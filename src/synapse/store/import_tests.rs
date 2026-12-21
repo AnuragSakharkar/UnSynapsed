@@ -105,14 +105,18 @@ fn database(dir: &Path, broken: bool) -> Result<()> {
     number(&mut meta, blob.len());
     rows.push((reference, meta));
 
-    let mut batch = 1u64.to_le_bytes().to_vec();
+    write_log(dir, "000002.log", 1, rows)
+}
+
+fn write_log(dir: &Path, name: &str, seq: u64, rows: Vec<(Vec<u8>, Vec<u8>)>) -> Result<()> {
+    let mut batch = seq.to_le_bytes().to_vec();
     batch.extend((rows.len() as u32).to_le_bytes());
     for (k, v) in rows {
         batch.push(1);
         bytes(&mut batch, &k);
         bytes(&mut batch, &v);
     }
-    fs::write(dir.join("000002.log"), log(&batch))?;
+    fs::write(dir.join(name), log(&batch))?;
     Ok(())
 }
 
@@ -144,6 +148,63 @@ fn setup_and_device_import_keep_bindings_after_record_31() -> Result<()> {
         let (out, report) = profiles::welcome(&dir, &lib, false, true)?;
         assert_eq!(out.macros.len(), 1);
         assert!(out.products.is_empty() && !report.contains("device profile record"));
+    }
+    Ok(())
+}
+
+#[test]
+fn unsynced_index_profile_and_macro_folder_are_imported_together() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("test.indexeddb.leveldb");
+    database(&dir, false)?;
+    // A later LevelDB batch replaces the entire directory. The old Test
+    // profile still exists on disk but only the new entry is in the local index.
+    let root = "/account/devices/167/profiles/";
+    let mut index = b"\x01\xff\x14\xff\x0foS\x04pathS".to_vec();
+    bytes(&mut index, root.as_bytes());
+    index.extend(b"S\x06commonoS\x08itemsMapoS\x02idT{\x01{\x01");
+    index.extend(b"S\x05localoS\x08itemsMapoS\x03newTS\x02idF{\x02{\x01{\x03");
+    let node = |path: &str, payload: Value| {
+        let mut row = b"\x01\xff\x14\xff\x0foS\x04pathS".to_vec();
+        bytes(&mut row, path.as_bytes());
+        row.extend(b"S\x06commono{\x00S\x05localoS\x0bcontentTypeS\x10application/jsonS\x04bodyS");
+        bytes(
+            &mut row,
+            json!({"payload":payload.to_string()})
+                .to_string()
+                .as_bytes(),
+        );
+        row.extend(b"{\x02{\x03");
+        (key(1, path), row)
+    };
+    let rows = vec![
+        (key(1, root), index),
+        node(
+            &format!("{root}new"),
+            json!({"guid":"new","name":"Offline",
+            "sidePanelMappings":{"12ButtonSide":[{"inputID":"KEY_3","outputType":"macroGroup",
+            "macroGroup":{"guid":"g","macroPlaybackOption":"Once","repeatCount":1}}]}}),
+        ),
+        node(
+            "/macro/editorProfiles/group",
+            json!({"type":"folder","name":"Local",
+            "childs":[{"type":"file","guid":"g"}]}),
+        ),
+    ];
+    write_log(&dir, "000003.log", 100, rows)?;
+    let lib = Library::default();
+    for (out, report) in [
+        profiles::welcome(&dir, &lib, true, false)?,
+        profiles::import(&dir, &lib)?,
+        profiles::import_buttons(&dir, &PRODUCTS[&167], &lib)?,
+    ] {
+        let profiles = &out.products[&167].entries;
+        assert!(!profiles.contains_key("Test"), "{report}");
+        assert_eq!(
+            profiles["Offline"][0]["side-3-KEY_3"].name.as_deref(),
+            Some("Named")
+        );
+        assert_eq!(out.folders.entries["Named"], ["Local"]);
     }
     Ok(())
 }

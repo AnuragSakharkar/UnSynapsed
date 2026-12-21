@@ -369,6 +369,33 @@ fn node_path(mut key: &[u8]) -> Option<&[u8]> {
     (len == key.len() && key.starts_with(b"\0/")).then_some(key)
 }
 
+// Synapse uses remoteStorage.getLatest(node, true). A directory is a
+// complete index, never a patch. For a file, an explicit local deletion
+// wins even without a content type. A partial local record must not
+// hide a usable synced copy. Older stores can omit both content types.
+fn effective(mut doc: Value) -> Value {
+    let local = &doc["local"];
+    let has_text = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
+    if doc["path"].as_str().is_some_and(|s| s.ends_with('/')) {
+        if local["itemsMap"].is_object() {
+            doc["common"] = doc["local"].take();
+        }
+    } else if local["body"] == false
+        || (has_text(&local["body"]) && has_text(&local["contentType"]))
+    {
+        doc["common"] = doc["local"].take();
+    } else if !has_text(&doc["common"]["body"]) {
+        if has_text(&doc["body"]) && has_text(&doc["contentType"]) {
+            // Legacy flat nodes predate the split between synced and local.
+            let body = doc["body"].take();
+            doc["common"] = serde_json::json!({"body": body});
+        } else if has_text(&local["body"]) && local.get("contentType").is_none() {
+            doc["common"] = doc["local"].take();
+        }
+    }
+    doc
+}
+
 fn documents(
     dir: &Path,
     rows: &Rows,
@@ -435,6 +462,7 @@ fn documents(
             continue;
         }
         match data.and_then(|bytes| value::decode_record(&bytes, budget)) {
+            Ok(doc) if name == "nodes" => result.push(effective(doc)),
             Ok(doc) => result.push(doc),
             Err(e) if e.is::<SnapshotChanged>() => return Err(e),
             Err(e) => {
@@ -482,6 +510,54 @@ mod tests {
         );
         assert_eq!(attempts, 1);
     }
+    #[test]
+    fn unsynced_local_changes_replace_the_synced_copy() {
+        use serde_json::json;
+        // Shapes from a Synapse 4 database whose last sync predates a new profile.
+        let index = effective(json!({
+            "path": "/account/devices/167/profiles/",
+            "common": {"itemsMap": {"old": true, "kept": true}},
+            "local": {"itemsMap": {"kept": true, "new": true, "gone": false}},
+        }));
+        assert_eq!(
+            index["common"]["itemsMap"],
+            json!({"kept": true, "new": true, "gone": false})
+        );
+        let created = effective(json!({
+            "path": "/account/devices/167/profiles/new",
+            "common": {},
+            "local": {"body": "{\"payload\":\"{}\"}"},
+        }));
+        assert_eq!(created["common"]["body"], "{\"payload\":\"{}\"}");
+        let deleted = effective(json!({"common": {"body": "x"}, "local": {"body": false}}));
+        assert_eq!(deleted["common"]["body"], false);
+        let synced = json!({"common": {"body": "x"}});
+        assert_eq!(effective(synced.clone()), synced);
+    }
+    #[test]
+    fn incomplete_local_nodes_do_not_mask_valid_synced_or_legacy_copies() {
+        use serde_json::json;
+        for local in [
+            json!({}),
+            json!({"body":null}),
+            json!({"body":"incomplete"}),
+            json!({"body":"", "contentType":"application/json"}),
+            json!({"itemsMap": {"stray": true}}),
+        ] {
+            let copy = effective(json!({"path":"/file", "local":local,
+                "common":{"body":"synced","contentType":"application/json"}}));
+            assert_eq!(copy["common"]["body"], "synced");
+        }
+        let legacy = effective(json!({"path":"/file", "local":{"timestamp":45},
+            "body":"legacy","contentType":"application/json"}));
+        assert_eq!(legacy["common"]["body"], "legacy");
+        let mut dir = json!({"path":"/dir/", "common":{"itemsMap":{"id":true}},
+            "local":{"timestamp":45}});
+        assert_eq!(effective(dir.clone())["common"]["itemsMap"]["id"], true);
+        dir["local"]["itemsMap"] = json!({});
+        assert_eq!(effective(dir)["common"]["itemsMap"], json!({}));
+    }
+
     #[test]
     fn deleted_and_superseded_records_stay_out() {
         let key = [0, 1, 1, 1, 99];
