@@ -2144,12 +2144,20 @@ fn flux_tx(pid: u16) -> Result<u8> {
     }
 }
 
-fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
-    let data = l.request(tx, 15, 0x80, 80, &[])?;
+/// The five-byte records of a Chroma region list. Blade laptops (seen on
+/// the Blade 16 029F) declare one more byte than their records and send a
+/// zero there. Only zero padding shorter than a record is ignored.
+pub(crate) fn region_records(data: &[u8]) -> Result<&[u8]> {
+    let end = data.len() - data.len() % 5;
     ensure!(
-        !data.is_empty() && data.len().is_multiple_of(5),
+        end > 0 && data[end..].iter().all(|&b| b == 0),
         "Malformed region list"
     );
+    Ok(&data[..end])
+}
+fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
+    let data = l.request(tx, 15, 0x80, 80, &[])?;
+    let data = region_records(&data)?;
     let mut found = vec![];
     for r in data.chunks_exact(5) {
         let zone = r[0];
@@ -3589,6 +3597,31 @@ mod tests {
         assert_eq!(effect.read(&mut link).unwrap(), Value::Effect(3, [0; 3]));
         link.pid = 0xa4;
         assert!(effect.read(&mut link).is_err());
+    }
+
+    #[test]
+    fn blade_16_region_list_with_trailing_zero() {
+        // Captured read-only from a Blade 16 (029F): 0F:80 declares 11 bytes,
+        // the keyboard (zone 5, 6 x 16) and the lid logo (zone 4), then 00.
+        let real = [
+            0x05, 0x19, 0x03, 0x06, 0x10, 0x04, 0x19, 0x05, 0x01, 0x01, 0x00,
+        ];
+        assert_eq!(region_records(&real).unwrap(), &real[..10]);
+        let mut sim = Simulated::default();
+        sim.values.insert((15, 0, 0, 0), real.to_vec());
+        let mut link = Link {
+            pid: 0x29f,
+            io: Box::new(sim),
+        };
+        assert_eq!(
+            regions(&mut link, 0x1f).unwrap(),
+            [5, 4].map(|zone| Control::Zone { tx: 0x1f, zone })
+        );
+        // Anything other than short zero padding is still rejected.
+        assert!(region_records(&real[..9]).is_err());
+        assert!(region_records(&[0x05, 0x19, 0x03, 0x06, 0x10, 0x04]).is_err());
+        assert!(region_records(&[0; 4]).is_err());
+        assert!(region_records(&[]).is_err());
     }
 
     #[test]
