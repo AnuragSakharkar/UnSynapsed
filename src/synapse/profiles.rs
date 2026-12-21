@@ -93,6 +93,21 @@ fn input_for<'a>(p: &'a Product, row: &Value, panel: Option<&str>) -> Option<(us
         id => id,
     };
     let buttons = &p.layout().buttons;
+    let panel = panel.or_else(|| {
+        if p.family != "Mouse" || !id.starts_with("KEY_") {
+            return None;
+        }
+        // Only resolve an unscoped number on an interchangeable layout.
+        // Fixed panels and keyboards keep their normal input lookup.
+        let small = buttons.iter().filter(|b| b.view == "Side view 2").count();
+        if matches!(small, 6 | 7)
+            && buttons.iter().filter(|b| b.view == "Side view 3").count() == 12
+        {
+            actions::legacy_panel(row, small)
+        } else {
+            None
+        }
+    });
     let mut candidates = buttons.iter().filter(|b| {
         b.input == id
             && panel.is_none_or(|panel| {
@@ -1290,6 +1305,39 @@ mod tests {
         assert_eq!(again.profiles[1].name, "First (2)");
         assert_eq!(again, convert(&again, &docs, &ms).unwrap().0);
     }
+    #[test]
+    fn flat_panel_mappings_keep_their_plate_and_layer() -> Result<()> {
+        let mut data = example();
+        data["sidePanelMappings"] =
+            json!({"2ButtonSide":[],"6ButtonSide":[],"7ButtonSide":[],"12ButtonSide":[]});
+        let key = json!({"inputID":"KEY_1","inputType":"KeyInput","outputType":"macroGroup",
+            "macroGroup":{"guid":"g","macroPlaybackOption":"Once","repeatCount":1}});
+        let mut pad = key.clone();
+        pad["inputType"] = json!("DKMInput");
+        data["mappings"] = json!([key, pad,
+            {"inputID":"Button4","isHyperShift":true,"outputType":"keyboardGroup","keyboardGroup":{"key":"KEY_4","modifiers":[]}},
+            {"inputID":"DKM_SB_210","outputType":"profileNavigationGroup","profileNavigationGroup":{"profileNavigationAssignment":"CycleUp"}}
+        ]);
+        let p = parse(&data, Target::Mouse)?;
+        assert_eq!(p.macro_names[&64], "g");
+        assert_eq!(p.macro_names[&80], "g");
+        assert_eq!(p.maps[&260].value, 33);
+        assert_eq!(p.maps[&128].kind, ActionKind::Profile);
+        for pid in [0x67, 0x8f, 0x93, 0xa7, 0xe7] {
+            let model = &crate::catalog::PRODUCTS[&pid];
+            assert_eq!(input_for(model, &key, None), Some((0, "side-3-KEY_1")));
+            assert_eq!(input_for(model, &pad, None), Some((0, "side-2-KEY_1")));
+            assert_eq!(input_for(model, &json!({"inputID":"KEY_1"}), None), None);
+            assert_eq!(
+                input_for(model, &key, Some("12ButtonSide")),
+                Some((0, "side-3-KEY_1"))
+            );
+        }
+        data["sidePanelMappings"]["12ButtonSide"] = json!([key]);
+        assert!(parse(&data, Target::Mouse).is_err());
+        Ok(())
+    }
+
     #[test]
     fn preserve_small_plate_identity_across_import() {
         let mut doc = example();

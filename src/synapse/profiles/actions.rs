@@ -424,6 +424,31 @@ pub(super) fn assignment(
     Ok(item)
 }
 
+// Older profiles can put detachable-panel assignments in the body list.
+// KEY_1 through KEY_6 have two physical addresses. Synapse uses DKMInput
+// for the smaller pad and KeyInput for the number row in this format.
+pub(super) fn legacy_panel(row: &Value, small: usize) -> Option<&'static str> {
+    let id = row["inputID"].as_str()?;
+    if matches!(id, "Button4" | "Button5") {
+        return Some("2ButtonSide");
+    }
+    let key = id.strip_prefix("KEY_")?;
+    let n = match key {
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+            usize::from(key.as_bytes()[0] - b'0')
+        }
+        "0" | "MINUS" | "HYPEN" | "HYPHEN" | "EQUAL" => return Some("12ButtonSide"),
+        _ => return None,
+    };
+    match (row["inputType"].as_str(), small) {
+        (Some("DKMInput"), 6) if n <= 6 => Some("6ButtonSide"),
+        (Some("DKMInput"), 7) if n <= 7 => Some("7ButtonSide"),
+        _ if n > small => Some("12ButtonSide"),
+        (Some("KeyInput"), _) => Some("12ButtonSide"),
+        _ => None,
+    }
+}
+
 // These IDs are switch addresses, not the output's action codes. The same
 // inputID can appear on different side plates with different physical IDs.
 fn physical(panel: Option<&str>, id: &str) -> Result<u16> {
@@ -474,6 +499,7 @@ pub(super) fn map_rows(p: &mut Profile, panel: Option<&str>, rows: &Value) -> Re
             None => false,
             Some(value) => value.as_bool().context("Invalid layer")?,
         };
+        let panel = panel.or_else(|| legacy_panel(row, 6));
         let key = physical(panel, id)? + if shift { 256 } else { 0 };
         ensure!(key != 1, "Primary click is protected");
         ensure!(!p.maps.contains_key(&key), "Duplicate button");
