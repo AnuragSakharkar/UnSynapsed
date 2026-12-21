@@ -50,8 +50,8 @@ pub enum Job {
     HeadsetPresence(crate::catalog::units::Unit),
     RestoreHeadset(crate::catalog::audio_restore::Request),
     GamePresets(crate::catalog::game_audio::Request),
-    InspectDock(u16, u16),
-    Pair(u16, u16),
+    InspectDock(u16),
+    Pair(u16, crate::pairing::Kind),
     Unpair(u16, u16),
     ConfirmPair(RequestId, u16, u16),
     StopPairing,
@@ -237,7 +237,7 @@ pub enum Reply {
     LightingRule(u16, Result<bool, String>),
     Switched(Result<profiles::Switched, String>),
     Dock(Result<crate::pairing::Inventory, String>),
-    Found(RequestId),
+    Found(RequestId, Vec<u16>),
     Unpaired(Result<crate::pairing::Inventory, String>),
     Paired(Result<u16, String>),
     Tracking(Tracking),
@@ -397,7 +397,7 @@ impl Worker {
                     ),
                 ));
             }
-            let mut pairing: Option<(RequestId, u16, crate::pairing::Pairing)> = None;
+            let mut pairing: Option<(RequestId, crate::pairing::Pairing)> = None;
             let mut reviewed: Option<crate::pairing::Review> = None;
             let mut tick = Instant::now() + TICK;
             let mut frame = Instant::now();
@@ -604,7 +604,7 @@ impl Worker {
                         id,
                         job: Job::ConfirmPair(request, receiver, pid),
                     }) => {
-                        if let Some((current, _, session)) = pairing.as_mut()
+                        if let Some((current, session)) = pairing.as_mut()
                             && *current == request
                             && let Err(e) = session.confirm(receiver, pid)
                         {
@@ -643,10 +643,10 @@ impl Worker {
                     }
                     Ok(Request {
                         id,
-                        job: Job::InspectDock(receiver, pid),
+                        job: Job::InspectDock(receiver),
                     }) => {
                         reviewed = None;
-                        let result = crate::pairing::Review::open(receiver, pid)
+                        let result = crate::pairing::Review::open(receiver)
                             .map(|review| {
                                 let inventory = review.inventory;
                                 reviewed = Some(review);
@@ -699,7 +699,7 @@ impl Worker {
                     }
                     Ok(Request {
                         id,
-                        job: Job::Pair(receiver, pid),
+                        job: Job::Pair(receiver, kind),
                     }) => {
                         if let Some(reply) = state.stop_browser() {
                             send(reply);
@@ -708,10 +708,10 @@ impl Worker {
                             .take()
                             .context("Check the receiver again.")
                             .and_then(|review| {
-                                crate::pairing::Pairing::start_for(review, receiver, pid)
+                                crate::pairing::Pairing::start_for(review, receiver, kind)
                             }) {
                             Ok(session) => {
-                                pairing = Some((id, pid, session));
+                                pairing = Some((id, session));
                                 poll = Instant::now() + PAIR_POLL;
                             }
                             Err(e) => finish(id, Reply::Paired(Err(format!("{e:#}")))),
@@ -787,17 +787,17 @@ impl Worker {
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {
-                        if let Some((id, pid, session)) = pairing.as_mut() {
-                            let was_reviewing = session.reviewing();
+                        if let Some((id, session)) = pairing.as_mut() {
+                            let was_reviewing = session.found().is_some();
                             let result = match session.poll() {
-                                Ok(false) => {
-                                    if !was_reviewing && session.reviewing() {
-                                        send(Reply::Found(*id));
+                                Ok(None) => {
+                                    if !was_reviewing && let Some(ids) = session.found() {
+                                        send(Reply::Found(*id, ids.to_vec()));
                                     }
                                     poll = Instant::now() + PAIR_POLL;
                                     continue;
                                 }
-                                Ok(true) => Ok(*pid),
+                                Ok(Some(pid)) => Ok(pid),
                                 Err(e) => Err(format!("{e:#}")),
                             };
                             finish(*id, Reply::Paired(result));
@@ -2056,7 +2056,7 @@ mod delivery_tests {
             Reply::Error(_)
         ));
         assert!(matches!(
-            reject_for_pairing(Job::InspectDock(DOCK, DONGLE)),
+            reject_for_pairing(Job::InspectDock(DOCK)),
             Reply::Dock(Err(_))
         ));
     }

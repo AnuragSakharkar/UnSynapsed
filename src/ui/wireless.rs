@@ -3,18 +3,16 @@ use super::*;
 mod hue;
 mod lighting;
 mod room;
-use crate::pairing::{Inventory as Radios, KEYBOARDS, MICE, RECEIVERS, Status, supports};
+use crate::pairing::{Inventory as Radios, KEYBOARDS, Kind, MICE, RECEIVERS, supports};
 
 #[derive(Default)]
 pub(super) struct PairDialog {
     open: bool,
-    pid: u16,
     pub receiver: u16,
-    checked: bool,
     radios: Option<Radios>,
     remove: Option<u16>,
     removing: bool,
-    pub found: Option<crate::worker::RequestId>,
+    pub found: Option<(crate::worker::RequestId, Vec<u16>)>,
     checking: bool,
     waiting: bool,
     message: String,
@@ -23,46 +21,37 @@ impl PairDialog {
     pub(super) fn busy(&self) -> bool {
         self.open || self.waiting || self.checking || self.removing
     }
-    pub fn open(&mut self, pid: u16) {
-        self.receiver_for(DOCK, pid);
-    }
-    pub fn receiver_for(&mut self, receiver: u16, pid: u16) {
-        let pid = if supports(receiver, pid) {
-            pid
-        } else {
-            MICE.iter()
-                .find(|m| supports(receiver, m.0))
-                .map_or(0, |m| m.0)
+    pub fn open_for_connected(&mut self, connected: &[u16]) {
+        let mut receivers = RECEIVERS.iter().filter(|r| connected.contains(&r.0));
+        let selected = match (receivers.next(), receivers.next()) {
+            (Some(&(id, _)), None) => id,
+            _ => 0,
         };
+        self.receiver_for(selected);
+    }
+    pub fn receiver_for(&mut self, receiver: u16) {
         *self = Self {
             open: true,
             receiver,
-            pid,
             ..Default::default()
         };
     }
     pub fn checked(&mut self, result: Result<Radios, String>) {
         self.checking = false;
-        self.radios = result.as_ref().ok().copied();
-        self.checked = matches!(
-            result.as_ref().map(|r| r.status(self.pid)),
-            Ok(Status::Empty)
-        );
+        self.radios = None;
         self.message = match result {
-            Ok(r) if !r.known() => {
-                "The receiver reported an unknown pairing. Changes are disabled.".into()
-            }
-            Ok(r) => match r.status(self.pid) {
-                Status::Empty => "The selected slot is available. Scan to find your device.".into(),
-                Status::Awake => "This device is already paired and awake.".into(),
-                Status::Asleep => {
-                    "This device is paired and asleep. Wake it to check the connection.".into()
-                }
-                Status::Occupied => {
-                    "That slot is in use. To replace the device, unpair it first.".into()
-                }
-            },
             Err(e) => e,
+            Ok(r) if r.receiver != self.receiver => "Receiver changed. Check again.".into(),
+            Ok(r) => {
+                self.radios = Some(r);
+                if !r.known() {
+                    "The receiver reported an unknown pairing. Changes are disabled.".into()
+                } else if r.available(Kind::Mouse) || r.available(Kind::Keyboard) {
+                    "Scan for the device you want to add.".into()
+                } else {
+                    "All slots are occupied. If your device is listed, it is already paired.".into()
+                }
+            }
         };
     }
     pub(super) fn removing(&self) -> Option<u16> {
@@ -70,16 +59,15 @@ impl PairDialog {
     }
     pub fn unpaired(&mut self, result: Result<Radios, String>) {
         self.removing = false;
-        self.checked = false;
         self.remove = None;
-        self.radios = result.as_ref().ok().copied();
+        // The worker consumed the inspection when removing the device.
+        self.radios = None;
         self.message = match result {
             Ok(_) => "Device unpaired. Check the receiver to start a new pairing.".into(),
             Err(e) => e,
         };
     }
     pub fn finished(&mut self, result: Result<u16, String>) {
-        self.checked = false;
         self.waiting = false;
         self.found = None;
         self.radios = None;
@@ -536,7 +524,7 @@ impl App {
             heading(ui, "HyperSpeed Pairing Utility");
             ui.add_enabled_ui(self.pending.is_none() && d.remove.is_none(), |ui| {
                 let prev_receiver = d.receiver;
-                let receiver_name = RECEIVERS.iter().find(|r| r.0 == d.receiver).map_or("Receiver", |r| r.1);
+                let receiver_name = RECEIVERS.iter().find(|r| r.0 == d.receiver).map_or("Choose a receiver", |r| r.1);
                 Grid::new("pair-settings").spacing(vec2(14., 8.)).show(ui, |ui| {
                     ui.label("Receiver");
                     ComboBox::from_id_salt("receiver")
@@ -549,25 +537,7 @@ impl App {
                         });
                     ui.end_row();
                     if d.receiver != prev_receiver {
-                        d.receiver_for(d.receiver, d.pid);
-                    }
-                    let prev = d.pid;
-                    ui.label("Device");
-                    ComboBox::from_id_salt("radio-pid")
-                        .width(380.)
-                        .selected_text(radio_name(d.pid))
-                        .show_ui(ui, |ui| {
-                            for &(pid, name) in MICE.iter().chain(KEYBOARDS) {
-                                if supports(d.receiver, pid) {
-                                    ui.selectable_value(&mut d.pid, pid, name);
-                                }
-                            }
-                        });
-                    ui.end_row();
-                    if prev != d.pid {
-                        d.radios = None;
-                        d.checked = false;
-                        d.message.clear();
+                        d.receiver_for(d.receiver);
                     }
                 });
             });
@@ -620,17 +590,26 @@ impl App {
                 return;
             }
             if !d.waiting && !d.checking {
-                ui.label("1   Connect one receiver and close other Razer software.");
-                ui.label("2   Disconnect the new device’s cable and original receiver.");
-                ui.label("3   Use 2.4 GHz mode and wake the device near the receiver.");
-                caption(ui, "Keep other devices of the same model off.");
+                ui.label("1   Connect the receiver by USB and close other Razer software.");
+                ui.label("2   Unplug the new device's cable and original receiver.");
+                ui.label("3   Select 2.4 GHz mode. Check the receiver, then scan.");
+                caption(ui, "Bluetooth pairing is separate. Keep other devices of the same model off.");
                 ui.separator();
             }
-            if let Some(id) = d.found {
-                heading(ui, "Device found");
-                ui.label(format!("Pair {} with this receiver?", radio_name(d.pid)));
-                if primary(ui, "Pair device", true) {
-                    if self.worker.submit(Job::ConfirmPair(id, d.receiver, d.pid)).is_ok() {
+            if let Some((id, devices)) = &d.found {
+                heading(ui, "Compatible devices");
+                caption(ui, "Only pair a device you recognize.");
+                let mut choice = None;
+                for &pid in devices {
+                    ui.horizontal_wrapped(|ui| {
+                        if primary(ui, "Pair device", true) {
+                            choice = Some(pid);
+                        }
+                        ui.label(radio_name(pid));
+                    });
+                }
+                if let Some(pid) = choice {
+                    if self.worker.submit(Job::ConfirmPair(*id, d.receiver, pid)).is_ok() {
                         d.found = None;
                     } else {
                         d.finished(Err("Device worker stopped".into()));
@@ -640,7 +619,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(if d.waiting {
-                        "Waiting for the device…"
+                        "Wake the device near the receiver. Press a button to make it discoverable…"
                     } else {
                         "Checking the receiver…"
                     });
@@ -658,16 +637,22 @@ impl App {
                         d.finished(Err("Device worker stopped".into()));
                     }
                 } else if !d.checking {
-                    if primary(ui, "Check receiver", self.pending.is_none()) {
+                    if primary(ui, "Check receiver", d.receiver != 0 && self.pending.is_none()) {
                         d.message.clear();
-                        d.checked = false;
                         d.checking = true;
                         d.radios = None;
-                        job = Some(Job::InspectDock(d.receiver, d.pid));
+                        job = Some(Job::InspectDock(d.receiver));
                     }
-                    if d.checked && primary(ui, "Scan for device", self.pending.is_none()) {
-                        d.waiting = true;
-                        job = Some(Job::Pair(d.receiver, d.pid));
+                    if let Some(radios) = d.radios {
+                        for kind in [Kind::Mouse, Kind::Keyboard] {
+                            if radios.available(kind)
+                                && primary(ui, &format!("Scan for {}", kind.label()), self.pending.is_none())
+                            {
+                                d.waiting = true;
+                                d.radios = None;
+                                job = Some(Job::Pair(d.receiver, kind));
+                            }
+                        }
                     }
                     if command(ui, "Close").clicked() {
                         d.open = false;

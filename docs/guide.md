@@ -3,7 +3,7 @@
 [Back to the README](../README.md)
 
 - **Setup** · [Build and permissions](#building) · [First launch](#first-launch) · [System tray](#opening-the-app-and-using-the-tray)
-- **Devices** · [Support](#device-support) · [Pairing](#pairing-a-mouse) · [Wi-Fi](#add-wifi-device) · [Catalog controls](#editing-a-catalog-device) · [Dedicated controls](#dedicated-mouse-and-dock-controls)
+- **Devices** · [Support](#device-support) · [Pairing](#pairing-a-mouse-or-keyboard) · [Wi-Fi](#add-wifi-device) · [Catalog controls](#editing-a-catalog-device) · [Dedicated controls](#dedicated-mouse-and-dock-controls)
 - **Profiles and macros** · [Linked Games](#linked-games) · [Import profiles](#moving-device-profiles-from-synapse-4) · [Import macros](#moving-macros-from-synapse) · [Record and edit](#editing-and-recording-macros) · [Recovery](#importing-and-recovering-local-data)
 - **App** · [Privacy and storage](#privacy-and-files) · [Verify a download](#verify-a-download) · [Updates](#manual-updates) · [Diagnostics](#diagnostics)
 - **Development** · [Testing and limitations](#validation-and-limits) · [Contributing](../CONTRIBUTING.md) · [References](#references)
@@ -28,25 +28,28 @@ The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct conne
 | 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 487 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
 | 116 products | [Onboard profiles](#storing-profiles-on-the-device) on supported connections. 81 support multiple slots and 35 have one. Onboard macro storage is a separate capability on 76 models. |
 | 48 products on Windows | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
-| 4 wireless receivers | The [pairing utility](../src/pairing.rs) checks the current pairing and can pair a compatible mouse with an empty receiver. |
+| 4 wireless receivers | The [pairing utility](../src/pairing.rs) checks paired devices and scans for compatible mice and keyboards in free slots. |
 | 7 Wi-Fi lights | [Local discovery and lighting](../src/wifi/mod.rs) for Key Light Chroma and six Aether models. |
 | 66 catalog mouse models | Add and remove sensitivity stages on 96 wired or receiver connections. The editor also checks the range, step and independent X/Y support for each sensor. |
 | 45 catalog mouse models | Selected physical switches can be queried on compatible routes. Each write depends on successful DPI, switch inventory, layer and assignment reads on the connected device. |
 | Naga V2 Pro | Wired and receiver battery status, model-specific power and sensitivity, mapping, tracking distances, wheel stages and two live lighting zones. The hardware paths are experimental. |
 | Naga V3 Pro and Mouse Dock V2 Pro | Dedicated editors share the paired connection. See the hardware checks below. |
 
-### Pairing a mouse
+### Pairing a mouse or keyboard
 
-Open **Mouse Dock V2 Pro → Pairing → Open Pairing Utility** or select a receiver in **Devices & Modules**. Choose the receiver and mouse, then select **Check receiver**. This reads the existing pairing. A sleeping mouse still occupies its slot.
+1. Close Synapse. Connect only the receiver you want to use. Disconnect the new device’s charging cable and original dongle. Turn off other devices of the same model.
+2. Open **Pairing → Open Pairing Utility** on the dock page, or select the receiver under **Devices & Modules**. Select **Check receiver**. A sleeping device still occupies its slot.
+3. Choose **Scan for mouse** or **Scan for keyboard**. Set the device to 2.4 GHz and press a button or key near the receiver. Bluetooth pairing in Windows is separate.
+4. Check the model in the scan results, then select **Pair device**. Wait for verification before reconnecting other receivers.
 
-| Receiver | Compatible mouse models in the utility |
-| --- | --- |
-| Mouse Dock V2 Pro | 17 |
-| Mouse Dock Pro | 11 |
-| HyperPolling Wireless Dongle | 17 |
-| HyperFlux V2 Hard Edition | 19 |
+| Receiver | Compatible mice | Compatible keyboards |
+| --- | ---: | ---: |
+| Mouse Dock V2 Pro | 17 | 9 |
+| Mouse Dock Pro | 11 | — |
+| HyperPolling Wireless Dongle | 17 | — |
+| HyperFlux V2 Hard Edition | 19 | 9 |
 
-For a new pairing, close Synapse, connect one receiver, unplug the mouse cable and original receiver, and switch the mouse to 2.4 GHz. Keep other mice of the same model off. Choose **Pair mouse** and press a button close to the receiver. Only an empty receiver offers this action. The worker checks the slot again, scans for a single matching radio ID and checks the resulting pairing. Existing or ambiguous pairings block the operation. **Stop waiting** ends observation and cannot reverse a command already sent. Check the receiver again after an interruption. Unpairing, replacing existing pairings and adding a second device to an occupied receiver are unsupported. A successful pairing does not give the mouse all the controls available over a direct USB connection.
+If the slot you need is occupied, **Unpair…** asks you to confirm removal. Have a spare input device or cable ready. **Stop waiting** cannot undo a command already sent. Check the receiver again after an interruption. The controls available through a receiver can differ from those available over USB.
 
 ### Add WiFi Device
 

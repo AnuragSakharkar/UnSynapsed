@@ -12,8 +12,7 @@ pub(crate) fn discover(usb: &[u16]) -> (Routes, bool) {
         .iter()
         .filter(|(pid, _)| usb.contains(pid))
         .filter_map(|&(pid, _)| {
-            let compatible = MICE.iter().find(|(radio, _)| supports(pid, *radio))?.0;
-            let mut link = open_receiver(pid, compatible).ok()?;
+            let mut link = open_receiver(pid).ok()?;
             Inventory::read(&mut link).ok()
         });
     let mut shared_dock = false;
@@ -59,7 +58,7 @@ fn resolve(usb: &[u16], lists: impl Iterator<Item = Inventory>) -> Routes {
 
 pub(crate) fn controls(pid: u16, routes: &Routes) -> Result<Link> {
     if let Some(&receiver) = routes.get(&pid) {
-        return Radio::attach(open_receiver(receiver, pid)?, pid);
+        return Radio::attach(open_receiver(receiver)?, pid);
     }
     PRODUCTS
         .get(&pid)

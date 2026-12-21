@@ -511,7 +511,7 @@ impl App {
         );
         self.artwork.symbol(ui, "pair", b.min + vec2(62., 93.), 43.);
         if link_at(ui, b.min + vec2(104., 89.), "Open Pairing Utility") {
-            self.pair.open(DONGLE);
+            self.pair.open_for_connected(&self.hardware.connected);
         }
     }
     pub(super) fn scroll_panel(&mut self, ui: &mut Ui, o: Pos2) {
@@ -705,7 +705,7 @@ impl App {
             }
         }
         if link_at(ui, b.min + vec2(408., 106.), "Open Pairing Utility") {
-            self.pair.open(DONGLE);
+            self.pair.receiver_for(DOCK);
         }
         if self.pending.is_none() && link_at(ui, b.min + vec2(408., 80.), "Check connection") {
             self.discover();

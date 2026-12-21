@@ -60,6 +60,15 @@ impl Inventory {
             supports(self.receiver, d.pid) && !std::mem::replace(&mut classes[index], true)
         })
     }
+    pub fn available(&self, kind: Kind) -> bool {
+        self.known()
+            && self.devices().count() < usize::from(self.count)
+            && !self.devices().any(|d| Kind::of(d.pid) == kind)
+            && kind
+                .radios()
+                .iter()
+                .any(|&(pid, _)| supports(self.receiver, pid))
+    }
     pub fn status(&self, pid: u16) -> Status {
         if !supports(self.receiver, pid) || !self.known() {
             return Status::Occupied;
@@ -127,8 +136,8 @@ pub(crate) struct Review {
     examined: Instant,
 }
 impl Review {
-    pub fn open(receiver: u16, pid: u16) -> Result<Self> {
-        Self::from_link(open_receiver(receiver, pid)?)
+    pub fn open(receiver: u16) -> Result<Self> {
+        Self::from_link(open_receiver(receiver)?)
     }
     pub(super) fn from_link(mut dock: Link) -> Result<Self> {
         let inventory = Inventory::read(&mut dock)?;
@@ -141,9 +150,9 @@ impl Review {
     pub fn expired(&self) -> bool {
         self.examined.elapsed() >= TIMEOUT
     }
-    pub(super) fn claim(mut self, receiver: u16, pid: u16) -> Result<Link> {
+    pub(super) fn claim(mut self, receiver: u16) -> Result<Link> {
         ensure!(
-            !self.expired() && self.dock.pid == receiver && supports(receiver, pid),
+            !self.expired() && self.dock.pid == receiver,
             "Check the receiver again before continuing."
         );
         self.inventory
@@ -158,9 +167,16 @@ impl Review {
             before.known() && before.devices().any(|d| d.pid == pid),
             "Choose a paired device from this receiver."
         );
-        let mut dock = self.claim(receiver, pid)?;
+        let mut dock = self.claim(receiver)?;
         before.unchanged(&Inventory::read(&mut dock)?)?;
-        let ack = dock.request(pairing_tx(receiver, pid), 0, 0x42, 2, &pid.to_be_bytes());
+        // UMA's unbind payload has a product ID only, so its middleware
+        // stays on the linker instead of selecting the mouse endpoint.
+        let tx = if receiver == HYPERPOLLING {
+            BASE
+        } else {
+            Kind::of(pid).tx(receiver)
+        };
+        let ack = dock.request(tx, 0, 0x42, 2, &pid.to_be_bytes());
         let verify = || "Unpair was sent. Check the receiver to confirm its current state.";
         for _ in 0..=10 {
             let after = Inventory::read(&mut dock).with_context(verify)?;

@@ -351,7 +351,7 @@ impl App {
             heading(ui, "HyperPolling Wireless");
             ui.horizontal_wrapped(|ui| {
                 if ui.link("Open Pairing Utility").clicked() {
-                    self.pair.receiver_for(p.pid, 0);
+                    self.pair.receiver_for(p.pid);
                 }
             });
         });

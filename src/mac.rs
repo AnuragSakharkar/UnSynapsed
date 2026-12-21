@@ -1061,7 +1061,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(
             events[0].as_ref().unwrap(),
-            &crate::pairing::Event::Found(crate::model::DONGLE)
+            &crate::pairing::Event::Found(vec![crate::model::DONGLE])
         );
         unsafe { on_dock_removal(context, 0, sender) };
         assert!(state.failed.get());

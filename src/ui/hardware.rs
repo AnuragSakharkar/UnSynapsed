@@ -811,7 +811,7 @@ impl App {
         if crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid)
             && command(ui, "Open Pairing Utility").clicked()
         {
-            self.pair.receiver_for(pid, DONGLE);
+            self.pair.receiver_for(pid);
         }
         let paired = self.hardware.dock_route(pid);
         let online = self.hardware.connected.contains(&pid) || paired.is_some();

@@ -752,9 +752,9 @@ impl App {
                     }
                 }
                 Reply::Dock(result) => self.pair.checked(result),
-                Reply::Found(id) => {
+                Reply::Found(id, choices) => {
                     if self.pending == Some(id) {
-                        self.pair.found = Some(id);
+                        self.pair.found = Some((id, choices));
                     }
                 }
                 Reply::Unpaired(result) => {

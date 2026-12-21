@@ -72,16 +72,41 @@ pub const KEYBOARDS: &[(u16, &str)] = &[
 pub(crate) fn keyboard(pid: u16) -> bool {
     KEYBOARDS.iter().any(|p| p.0 == pid)
 }
-// The scan, bind and unbind methods obtain the *other* dual-link object.
-// The upper three transaction bits select a path. Keep the low bits used
-// by our synchronous feature transport, including the Linker base route.
-fn pairing_tx(receiver: u16, pid: u16) -> u8 {
-    if !matches!(receiver, DOCK | HYPERFLUX) {
-        BASE
-    } else if keyboard(pid) {
-        MOUSE
-    } else {
-        0x9f
+// The radio PID is learned from the scan-end notification, never guessed
+// from a model. Use the class the user chose for the scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Mouse,
+    Keyboard,
+}
+impl Kind {
+    pub fn of(pid: u16) -> Self {
+        if keyboard(pid) {
+            Self::Keyboard
+        } else {
+            Self::Mouse
+        }
+    }
+    fn radios(self) -> &'static [(u16, &'static str)] {
+        match self {
+            Self::Mouse => MICE,
+            Self::Keyboard => KEYBOARDS,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mouse => "mouse",
+            Self::Keyboard => "keyboard",
+        }
+    }
+    fn tx(self, receiver: u16) -> u8 {
+        // UMA has a single slot, but its category-specific mouse scan and
+        // bind use getRzDevice("MOUSE", true) just like dual-link receivers.
+        match (receiver, self) {
+            (DOCK | HYPERFLUX | HYPERPOLLING, Self::Mouse) => 0x9f,
+            (DOCK | HYPERFLUX, Self::Keyboard) => MOUSE,
+            _ => BASE,
+        }
     }
 }
 pub fn supports(receiver: u16, pid: u16) -> bool {
@@ -101,10 +126,10 @@ pub fn supports(receiver: u16, pid: u16) -> bool {
     }
 }
 
-fn open_receiver(receiver: u16, pid: u16) -> Result<Link> {
+fn open_receiver(receiver: u16) -> Result<Link> {
     ensure!(
-        supports(receiver, pid),
-        "Choose a compatible receiver and device"
+        RECEIVERS.iter().any(|r| r.0 == receiver),
+        "Unknown receiver"
     );
     if receiver == DOCK {
         return Link::connect(receiver);
@@ -149,7 +174,7 @@ fn slots(receiver: u16, data: &[u8], pid: u16) -> Result<Status> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Scanning,
-    Found(u16),
+    Found(Vec<u16>),
     Pairing,
     Paired,
 }
@@ -162,10 +187,23 @@ pub(crate) fn parse_event(data: &[u8]) -> Result<Option<Event>> {
     };
     let event = match (*code, tail) {
         (0x37, [1, ..]) => Event::Scanning,
-        (0x37, [2, 0, ..]) => bail!("No device found. Wake the selected device near the receiver"),
-        (0x37, [2, 1, hi, lo, _, _, ..]) => Event::Found(u16::from_be_bytes([*hi, *lo])),
-        (0x37, [2, 2..=255, ..]) => {
-            bail!("Multiple devices found. Leave only the selected device in pairing mode")
+        (0x37, [2, 0, ..]) => bail!(
+            "No device found. Unplug its cable and original receiver, switch to 2.4 GHz and press a button near the receiver while scanning."
+        ),
+        // The 16-byte report carries up to three four-byte entries.
+        (0x37, [2, count @ 1..=3, entries @ ..]) => {
+            let entries = entries
+                .get(..usize::from(*count) * 4)
+                .context("Incomplete receiver scan")?;
+            let ids = entries
+                .chunks_exact(4)
+                .map(|b| u16::from_be_bytes([b[0], b[1]]))
+                .collect::<Vec<_>>();
+            ensure!(
+                ids.iter().all(|&id| !matches!(id, 0 | 0xffff)),
+                "Invalid device in receiver scan"
+            );
+            Event::Found(ids)
         }
         (0x36, [1, ..]) => Event::Pairing,
         (0x36, [2, ..]) => Event::Paired,
@@ -325,10 +363,10 @@ impl Events for Listener {
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 enum Phase {
-    Scanning,
-    Found,
-    Confirmed,
-    Verifying,
+    Scanning(Kind),
+    Found(Vec<u16>),
+    Confirmed(u16),
+    Verifying(u16),
     Stopped,
 }
 
@@ -337,7 +375,6 @@ enum Phase {
 pub struct Pairing {
     dock: Link,
     events: Box<dyn Events>,
-    pid: u16,
     phase: Phase,
     before: Inventory,
     started: Instant,
@@ -345,43 +382,46 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    pub fn start_for(review: Review, receiver: u16, pid: u16) -> Result<Self> {
+    pub fn start_for(review: Review, receiver: u16, kind: Kind) -> Result<Self> {
         let before = review.inventory;
-        let dock = review.claim(receiver, pid)?;
+        let dock = review.claim(receiver)?;
         let events = Box::new(Listener::open(receiver)?);
-        Self::scan(dock, events, pid, &connected()?, Some(before))
+        Self::scan(dock, events, kind, before)
     }
-    pub(crate) fn reviewing(&self) -> bool {
-        matches!(self.phase, Phase::Found)
+    pub(crate) fn found(&self) -> Option<&[u16]> {
+        match &self.phase {
+            Phase::Found(ids) => Some(ids),
+            _ => None,
+        }
     }
     pub(crate) fn confirm(&mut self, receiver: u16, pid: u16) -> Result<()> {
         self.check_time()?;
         ensure!(
-            self.reviewing() && receiver == self.dock.pid && pid == self.pid,
+            receiver == self.dock.pid && self.found().is_some_and(|ids| ids.contains(&pid)),
             "The discovery changed. Check the receiver again."
         );
-        self.phase = Phase::Confirmed;
+        self.phase = Phase::Confirmed(pid);
         Ok(())
     }
     fn scan(
         mut dock: Link,
         mut events: Box<dyn Events>,
-        pid: u16,
-        devices: &[u16],
-        inspected: Option<Inventory>,
+        kind: Kind,
+        inspected: Inventory,
     ) -> Result<Self> {
-        check_connections(dock.pid, pid, devices)?;
         let before = Inventory::read(&mut dock)?;
-        if let Some(review) = inspected {
-            review.unchanged(&before)?;
-        }
-        before.require_free(pid)?;
+        inspected.unchanged(&before)?;
+        ensure!(
+            before.available(kind),
+            "The {} slot is occupied or unavailable. Check the receiver again.",
+            kind.label()
+        );
         ensure!(
             events.drain()?.is_empty(),
             "Another pairing operation is active"
         );
         let started = Instant::now();
-        let ack = dock.request(pairing_tx(dock.pid, pid), 0, 0x46, 1, &[1])?;
+        let ack = dock.request(kind.tx(dock.pid), 0, 0x46, 1, &[1])?;
         ensure!(
             ack.first() == Some(&1),
             "Receiver did not confirm scan start"
@@ -389,16 +429,17 @@ impl Pairing {
         Ok(Self {
             dock,
             events,
-            pid,
-            phase: Phase::Scanning,
+            phase: Phase::Scanning(kind),
             before,
             started,
             last_check: None,
         })
     }
 
-    pub fn poll(&mut self) -> Result<bool> {
-        self.advance(connected)
+    pub fn poll(&mut self) -> Result<Option<u16>> {
+        // Inspect all direct connections, including a twin managed by another
+        // editor. Receiver operations stay confined to the reviewed handle.
+        self.advance(|| crate::catalog::units::Scope::Unfiltered.run(connected))
     }
 
     fn check_time(&self) -> Result<()> {
@@ -409,61 +450,77 @@ impl Pairing {
         Ok(())
     }
 
-    fn advance(&mut self, inventory: impl FnOnce() -> Result<Vec<u16>>) -> Result<bool> {
+    fn advance(&mut self, inventory: impl FnOnce() -> Result<Vec<u16>>) -> Result<Option<u16>> {
         let phase = std::mem::replace(&mut self.phase, Phase::Stopped);
         self.check_time()?;
         match phase {
-            Phase::Scanning => {
-                let mut found = false;
+            Phase::Scanning(kind) => {
+                let mut found = None;
                 for event in self.events.drain()? {
                     match event {
-                        Event::Scanning if !found => (),
-                        Event::Found(id) if !found => {
-                            ensure!(
-                                id == self.pid,
-                                "A different device was found. Check your selection"
-                            );
-                            found = true;
-                        }
+                        Event::Scanning if found.is_none() => (),
+                        Event::Found(ids) if found.is_none() => found = Some(ids),
                         _ => bail!("Conflicting receiver notifications. Check the receiver"),
                     }
                 }
-                if !found {
-                    self.phase = Phase::Scanning;
-                    return Ok(false);
-                }
-                check_connections(self.dock.pid, self.pid, &inventory()?)?;
+                let Some(ids) = found else {
+                    self.phase = Phase::Scanning(kind);
+                    return Ok(None);
+                };
+                let devices = inventory()?;
                 self.before.unchanged(&Inventory::read(&mut self.dock)?)?;
-                self.phase = Phase::Found;
-                return Ok(false);
+                let mut choices = Vec::new();
+                let mut blocked = None;
+                for &pid in &ids {
+                    if !supports(self.dock.pid, pid) || Kind::of(pid) != kind {
+                        continue;
+                    }
+                    // Binding identifies only the radio PID. Two editions
+                    // with the same PID cannot be distinguished during SET.
+                    if ids.iter().filter(|&&id| id == pid).count() != 1 {
+                        blocked = Some(anyhow::anyhow!(
+                            "Multiple devices of the same model found. Turn the others off and scan again."
+                        ));
+                    } else if let Err(e) = check_connections(self.dock.pid, pid, &devices) {
+                        blocked = Some(e);
+                    } else {
+                        choices.push(pid);
+                    }
+                }
+                if choices.is_empty()
+                    && let Some(error) = blocked
+                {
+                    return Err(error);
+                }
+                ensure!(
+                    !choices.is_empty(),
+                    "No compatible {} found. Check the receiver and the device type.",
+                    kind.label()
+                );
+                self.phase = Phase::Found(choices);
+                return Ok(None);
             }
-            Phase::Found => {
+            Phase::Found(choices) => {
                 ensure!(
                     self.events.drain()?.is_empty(),
                     "The discovery changed. Scan again."
                 );
-                self.phase = Phase::Found;
-                return Ok(false);
+                self.phase = Phase::Found(choices);
+                return Ok(None);
             }
-            Phase::Confirmed => {
-                check_connections(self.dock.pid, self.pid, &inventory()?)?;
+            Phase::Confirmed(pid) => {
+                check_connections(self.dock.pid, pid, &inventory()?)?;
                 self.before.unchanged(&Inventory::read(&mut self.dock)?)?;
-                self.before.require_free(self.pid)?;
+                self.before.require_free(pid)?;
                 ensure!(
                     self.events.drain()?.is_empty(),
                     "Receiver state changed during the scan"
                 );
                 self.check_time()?;
-                let [hi, lo] = self.pid.to_be_bytes();
+                let [hi, lo] = pid.to_be_bytes();
                 let ack = self
                     .dock
-                    .request(
-                        pairing_tx(self.dock.pid, self.pid),
-                        0,
-                        0x41,
-                        3,
-                        &[1, hi, lo],
-                    )
+                    .request(Kind::of(pid).tx(self.dock.pid), 0, 0x41, 3, &[1, hi, lo])
                     .context(
                         "Pairing may have been sent. Check the receiver before trying again",
                     )?;
@@ -471,9 +528,9 @@ impl Pairing {
                     ack.first() == Some(&1),
                     "Unconfirmed pairing request. Check the receiver"
                 );
-                self.phase = Phase::Verifying;
+                self.phase = Phase::Verifying(pid);
             }
-            Phase::Verifying => {
+            Phase::Verifying(pid) => {
                 let mut paired = false;
                 for event in self.events.drain()? {
                     paired |= event == Event::Paired;
@@ -489,26 +546,26 @@ impl Pairing {
                         .last_check
                         .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
                 {
-                    self.phase = Phase::Verifying;
-                    return Ok(false);
+                    self.phase = Phase::Verifying(pid);
+                    return Ok(None);
                 }
                 self.last_check = Some(Instant::now());
                 // Neither a success notification nor a SET echo identifies
                 // the new occupant. Check the radio and its neighbor twice.
                 let after = Inventory::read(&mut self.dock)?;
-                if self.before.paired(&after, self.pid)? {
+                if self.before.paired(&after, pid)? {
                     let second = Inventory::read(&mut self.dock)?;
                     ensure!(
-                        self.before.paired(&second, self.pid)?,
+                        self.before.paired(&second, pid)?,
                         "Pairing changed during verification."
                     );
-                    return Ok(true);
+                    return Ok(Some(pid));
                 }
-                self.phase = Phase::Verifying;
+                self.phase = Phase::Verifying(pid);
             }
             Phase::Stopped => bail!("Pairing session has ended"),
         }
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -604,15 +661,21 @@ mod tests {
     fn parse_only_expected_notifications() {
         assert_eq!(parse_event(&[1, 0x37, 1]).unwrap(), None);
         assert_eq!(parse_event(&[5, 0x15, 0]).unwrap(), None);
-        assert_eq!(parse_event(&FOUND).unwrap(), Some(Event::Found(DONGLE)));
+        assert_eq!(
+            parse_event(&FOUND).unwrap(),
+            Some(Event::Found(vec![DONGLE]))
+        );
         assert_eq!(
             parse_event(&[9, 0x37, 2, 1, 0xb0, 11, 0, 0]).unwrap(),
-            Some(Event::Found(0xb00b))
+            Some(Event::Found(vec![0xb00b]))
         );
         for invalid in [
             &FOUND[..2],
             &FOUND[..7],
             &[9, 0x37, 2, 0],
+            &[5, 0x37, 2, 2, 0, 205, 0, 0],
+            &[5, 0x37, 2, 1, 255, 255, 0, 0],
+            &[5, 0x37, 2, 4, 0, 205, 0, 0],
             &[5, 0x37, 4],
             &[9, 0x36, 3],
             &[5, 0x36, 4],
@@ -634,7 +697,7 @@ mod tests {
             buf[..report.len()].copy_from_slice(report);
             Ok(report.len())
         })?;
-        assert_eq!(events, [Event::Found(DONGLE), Event::Scanning]);
+        assert_eq!(events, [Event::Found(vec![DONGLE]), Event::Scanning]);
         Ok(())
     }
 
@@ -651,7 +714,7 @@ mod tests {
             Ok(1)
         });
         assert!(result.is_err());
-        assert_eq!(events, [Event::Found(DONGLE)]);
+        assert_eq!(events, [Event::Found(vec![DONGLE])]);
         let mut events = Vec::new();
         let result = drain_reports(&mut events, |buf| {
             buf[..3].copy_from_slice(&[5, 0x37, 1]);
@@ -686,14 +749,15 @@ mod tests {
             self.reports.borrow_mut().push(data.to_vec());
         }
         fn start(self: &Rc<Self>) -> Result<Pairing> {
-            self.start_for(DOCK, DONGLE)
+            self.start_for(DOCK, Kind::Mouse)
         }
-        fn start_for(self: &Rc<Self>, receiver: u16, mouse: u16) -> Result<Pairing> {
-            let dock = Link {
+        fn start_for(self: &Rc<Self>, receiver: u16, kind: Kind) -> Result<Pairing> {
+            let mut dock = Link {
                 pid: receiver,
                 io: Box::new(Feature(self.clone(), [0; 90])),
             };
-            Pairing::scan(dock, Box::new(self.clone()), mouse, &[receiver], None)
+            let before = Inventory::read(&mut dock)?;
+            Pairing::scan(dock, Box::new(self.clone()), kind, before)
         }
     }
     impl Events for Rc<Rig> {
@@ -745,11 +809,11 @@ mod tests {
     fn poll(session: &mut Pairing) -> Result<bool> {
         let receiver = session.dock.pid;
         let result = session.advance(|| Ok(vec![receiver]))?;
-        if session.reviewing() {
-            session.confirm(receiver, session.pid)?;
-            return session.advance(|| Ok(vec![receiver]));
+        if let Some(&[pid]) = session.found() {
+            session.confirm(receiver, pid)?;
+            return Ok(session.advance(|| Ok(vec![receiver]))?.is_some());
         }
-        Ok(result)
+        Ok(result.is_some())
     }
 
     fn reviewed(rig: &Rc<Rig>) -> Result<Review> {
@@ -779,30 +843,30 @@ mod tests {
         assert_eq!(slots(DOCK, &BOTH, 0x25c)?, Status::Awake);
         assert_eq!(slots(DOCK, &BOTH, 0x271)?, Status::Occupied);
         for (device, expected) in [(0x25c, 0x1f), (DONGLE, 0x9f)] {
-            assert_eq!(pairing_tx(DOCK, device), expected);
-            assert_eq!(pairing_tx(HYPERFLUX, device), expected);
+            assert_eq!(Kind::of(device).tx(DOCK), expected);
+            assert_eq!(Kind::of(device).tx(HYPERFLUX), expected);
         }
-        assert_eq!(pairing_tx(DOCK_PRO, DONGLE), 0xff);
+        assert_eq!(Kind::Mouse.tx(DOCK_PRO), 0xff);
         Ok(())
     }
     #[test]
     fn discovery_alone_never_binds_and_a_sleeping_neighbor_must_survive() -> Result<()> {
         let rig = Rig::new();
         rig.slots.set(SLEEP);
-        let mut p = rig.start_for(DOCK, 0x25c)?;
+        let mut p = rig.start_for(DOCK, Kind::Keyboard)?;
         rig.notify(&[5, 0x37, 2, 1, 2, 92, 0, 0]);
         for _ in 0..3 {
-            assert!(!p.advance(|| Ok(vec![DOCK]))?);
+            assert_eq!(p.advance(|| Ok(vec![DOCK]))?, None);
         }
-        assert!(p.reviewing());
+        assert_eq!(p.found(), Some(&[0x25c][..]));
         assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
         assert!(p.confirm(DOCK, DONGLE).is_err());
         p.confirm(DOCK, 0x25c)?;
-        assert!(!p.advance(|| Ok(vec![DOCK]))?);
+        assert_eq!(p.advance(|| Ok(vec![DOCK]))?, None);
         assert_eq!(*rig.writes.borrow(), [vec![0x46, 1], vec![0x41, 1, 2, 92]]);
         assert_eq!(*rig.endpoints.borrow(), [0x1f, 0x1f]);
         rig.slots.set(BOTH);
-        assert!(p.advance(|| Ok(vec![DOCK]))?);
+        assert_eq!(p.advance(|| Ok(vec![DOCK]))?, Some(0x25c));
         let before = Inventory::parse(DOCK, &SLEEP)?;
         assert!(
             before
@@ -817,7 +881,7 @@ mod tests {
         rig.slots.set([2, 1, 2, 92, 0, 255, 255]);
         let mut p = rig.start()?;
         rig.notify(&FOUND);
-        assert!(!p.advance(|| Ok(vec![DOCK]))?);
+        assert_eq!(p.advance(|| Ok(vec![DOCK]))?, None);
         rig.slots.set(EMPTY);
         p.confirm(DOCK, DONGLE)?;
         assert!(p.advance(|| Ok(vec![DOCK])).is_err());
@@ -860,10 +924,10 @@ mod tests {
 
     #[test]
     fn honor_per_receiver_targets_and_high_pid_byte() -> Result<()> {
-        for (receiver, mouse) in [
-            (DOCK_PRO, 0xa8u16),
-            (HYPERPOLLING, 0xb005),
-            (HYPERFLUX, 0xb007),
+        for (receiver, mouse, expected_tx) in [
+            (DOCK_PRO, 0xa8u16, BASE),
+            (HYPERPOLLING, 0xb005, 0x9f),
+            (HYPERFLUX, 0xb007, 0x9f),
         ] {
             let rig = Rig::new();
             let [hi, lo] = mouse.to_be_bytes();
@@ -871,7 +935,7 @@ mod tests {
             if single {
                 rig.slots.set([1, 0, 255, 255, 0, 0, 0]);
             }
-            let mut session = rig.start_for(receiver, mouse)?;
+            let mut session = rig.start_for(receiver, Kind::Mouse)?;
             rig.notify(&[5, 0x37, 2, 1, hi, lo, 0, 0]);
             assert!(!poll(&mut session)?);
             rig.slots.set(if single {
@@ -881,11 +945,132 @@ mod tests {
             });
             assert!(poll(&mut session)?);
             assert_eq!(*rig.writes.borrow(), [vec![0x46, 1], vec![0x41, 1, hi, lo]]);
+            assert_eq!(*rig.endpoints.borrow(), [expected_tx, expected_tx]);
+
+            if receiver == HYPERPOLLING {
+                let review = Review::from_link(Link {
+                    pid: receiver,
+                    io: Box::new(Feature(rig.clone(), [0; 90])),
+                })?;
+                rig.after_removal.set(Some([1, 0, 255, 255, 0, 0, 0]));
+                review.remove(receiver, mouse)?;
+                assert_eq!(*rig.endpoints.borrow(), [0x9f, 0x9f, BASE]);
+            }
         }
         let rig = Rig::new();
-        assert!(rig.start_for(HYPERPOLLING, 0xa8).is_err());
-        assert!(rig.start_for(0x7e, DONGLE).is_err());
+        assert!(rig.start_for(HYPERPOLLING, Kind::Keyboard).is_err());
+        assert!(rig.start_for(0x7e, Kind::Mouse).is_err());
         assert!(rig.writes.borrow().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_scans_require_a_compatible_discovery_before_confirmation() -> Result<()> {
+        for &(receiver, _) in RECEIVERS {
+            for &(pid, _) in MICE.iter().chain(KEYBOARDS) {
+                let rig = Rig::new();
+                let kind = Kind::of(pid);
+                let scan = rig.start_for(receiver, kind);
+                if kind == Kind::Keyboard && !matches!(receiver, DOCK | HYPERFLUX) {
+                    assert!(scan.is_err());
+                    assert!(rig.writes.borrow().is_empty());
+                    continue;
+                }
+                let mut session = scan?;
+                assert!(session.confirm(receiver, pid).is_err());
+                let [hi, lo] = pid.to_be_bytes();
+                rig.notify(&[5, 0x37, 2, 1, hi, lo, 0, 0]);
+                let read = session.advance(|| Ok(vec![receiver]));
+                assert_eq!(
+                    read.is_ok(),
+                    supports(receiver, pid),
+                    "{receiver:04x}/{pid:04x}"
+                );
+                if read.is_ok() {
+                    assert_eq!(session.found(), Some(&[pid][..]));
+                    assert!(session.confirm(0, pid).is_err());
+                    assert!(session.confirm(receiver, 0).is_err());
+                    session.confirm(receiver, pid)?;
+                    assert!(session.confirm(receiver, pid).is_err());
+                }
+                assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn first_dock_pro_lists_distinct_compatible_mice_and_pairs_only_the_selected_radio()
+    -> Result<()> {
+        let rig = Rig::new();
+        rig.slots.set([1, 0, 255, 255, 0, 0, 0]);
+        let mut session = rig.start_for(DOCK_PRO, Kind::Mouse)?;
+        // Keyboard, original Basilisk V3 Pro, and Basilisk V3 Pro 35K.
+        rig.notify(&[5, 0x37, 2, 3, 2, 92, 0, 0, 0, 0xab, 0, 0, 0, 0xcd, 0, 128]);
+        for _ in 0..2 {
+            assert_eq!(session.advance(|| Ok(vec![DOCK_PRO]))?, None);
+        }
+        assert_eq!(session.found(), Some(&[0xab, 0xcd][..]));
+        assert!(session.confirm(DOCK_PRO, 0x25c).is_err());
+        assert!(session.confirm(DOCK_PRO, DONGLE).is_err());
+        assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+        session.confirm(DOCK_PRO, 0xcd)?;
+        assert_eq!(session.advance(|| Ok(vec![DOCK_PRO]))?, None);
+        rig.slots.set([1, 1, 0, 0xcd, 0, 0, 0]);
+        assert_eq!(session.advance(|| Ok(vec![DOCK_PRO]))?, Some(0xcd));
+        assert_eq!(*rig.endpoints.borrow(), [BASE, BASE]);
+        assert_eq!(
+            *rig.writes.borrow(),
+            [vec![0x46, 1], vec![0x41, 1, 0, 0xcd]]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_unique_disconnected_candidates_are_offered() -> Result<()> {
+        for excluded in [0xcc, 0xcd, 0xce] {
+            let rig = Rig::new();
+            let mut session = rig.start_for(DOCK_PRO, Kind::Mouse)?;
+            rig.notify(&[5, 0x37, 2, 2, 0, 0xcd, 0, 0, 0, 0xab, 0, 0]);
+            session.advance(|| Ok(vec![DOCK_PRO, excluded]))?;
+            assert_eq!(session.found(), Some(&[0xab][..]));
+            assert!(session.confirm(DOCK_PRO, 0xcd).is_err());
+            session.confirm(DOCK_PRO, 0xab)?;
+            session.advance(|| Ok(vec![DOCK_PRO, excluded]))?;
+            assert_eq!(
+                *rig.writes.borrow(),
+                [vec![0x46, 1], vec![0x41, 1, 0, 0xab]]
+            );
+        }
+        let rig = Rig::new();
+        let mut session = rig.start_for(DOCK_PRO, Kind::Mouse)?;
+        rig.notify(&[5, 0x37, 2, 3, 0, 0xcd, 0, 0, 0, 0xab, 0, 0, 0, 0xcd, 0, 128]);
+        session.advance(|| Ok(vec![DOCK_PRO]))?;
+        assert_eq!(session.found(), Some(&[0xab][..]));
+        assert!(session.confirm(DOCK_PRO, 0xcd).is_err());
+        assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+        Ok(())
+    }
+
+    #[test]
+    fn no_bind_after_discovery_times_out_or_the_connection_changes() -> Result<()> {
+        for condition in 0..5 {
+            let rig = Rig::new();
+            let mut session = rig.start_for(DOCK_PRO, Kind::Mouse)?;
+            rig.notify(&[5, 0x37, 2, 1, 0, 0xcd, 0, 0]);
+            assert_eq!(session.advance(|| Ok(vec![DOCK_PRO]))?, None);
+            let mut attached = vec![DOCK_PRO];
+            session.confirm(DOCK_PRO, 0xcd)?;
+            match condition {
+                0 => session.started -= TIMEOUT,
+                1 => attached.push(0xcc), // USB
+                2 => attached.push(0xce), // Bluetooth
+                3 => rig.notify(&FOUND),
+                _ => attached.clear(),
+            }
+            assert!(session.advance(|| Ok(attached)).is_err());
+            assert_eq!(*rig.writes.borrow(), [vec![0x46, 1]]);
+        }
         Ok(())
     }
 
@@ -945,7 +1130,8 @@ mod tests {
     #[test]
     fn wrong_ambiguous_or_changed_target_cannot_trigger_bind() -> Result<()> {
         for report in [
-            &[5, 0x37, 2, 1, 0, 168, 0, 0][..],
+            &[5, 0x37, 2, 1, 0, 0x42, 0, 0][..],
+            &[5, 0x37, 2, 1, 2, 92, 0, 0],
             &[5, 0x37, 2, 2, 0, 232, 0, 0, 0, 232, 0, 0],
             &[9, 0x36, 2],
         ] {
