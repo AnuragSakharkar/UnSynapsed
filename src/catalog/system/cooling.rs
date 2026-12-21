@@ -114,6 +114,9 @@ pub struct Setting {
     fans: [Fan; 4],
     pub limits: Option<Limits>,
     pub levels: Option<[u8; 2]>,
+    /// The firmware Max fan override, where it is known to be readable.
+    #[serde(default)]
+    pub max_fan: Option<bool>,
 }
 impl Setting {
     pub fn fixed(self) -> bool {
@@ -147,6 +150,8 @@ impl Setting {
                 || "individual fan speeds".into(),
                 |v| format!("{} RPM", u16::from(v) * 100),
             )
+        } else if self.max_fan == Some(true) {
+            "Max fan".into()
         } else {
             "Auto".into()
         };
@@ -170,6 +175,10 @@ impl Setting {
     }
     pub(crate) fn validate_change(self, next: Self) -> Result<()> {
         ensure!(self != next, "No change");
+        ensure!(
+            self.max_fan != Some(true) || (self.code == next.code && self.fans == next.fans),
+            "Max fan is on. Turn it off before changing the mode or fan speed."
+        );
         let m = mode(self.pid, next.code, self.battery)?;
         ensure!(
             !m.pad && self.code != 7,
@@ -408,6 +417,7 @@ fn read_with(link: &mut Link, power: Power) -> Result<Setting> {
             );
         }
     }
+    let max_fan = max_fan(link)?;
     ensure!(power()? == battery, "Power changed. Refresh and try again.");
     Ok(Setting {
         pid: link.pid,
@@ -417,6 +427,17 @@ fn read_with(link: &mut Link, power: Power) -> Result<Setting> {
         fans,
         limits,
         levels,
+        max_fan,
+    })
+}
+/// Blade 16 (029F) only: bit 1 of the shared power control byte (07:8F)
+/// is the firmware Max fan override, read back on this model by Lazer.
+/// While it is set the fans run at full speed and the mode still reads Auto.
+fn max_fan(link: &mut Link) -> Result<Option<bool>> {
+    Ok(if link.pid == 0x29f {
+        Some(super::get_byte(link, 15)? & 2 != 0)
+    } else {
+        None
     })
 }
 
