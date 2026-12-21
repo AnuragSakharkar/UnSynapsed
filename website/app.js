@@ -277,8 +277,9 @@ function detail(m,p) {
   if(p.storage && m.memory) {
     const mem=m.memory;
     const headline=el("div","memory");
+    const slots=(mem.reportedOnly?"Up to ":"")+mem.slots+" profile slot"+(mem.slots===1?"":"s");
     headline.append(el("strong","","Onboard memory"),el("span","",
-      [mem.slots+" profile slot"+(mem.slots===1?"":"s"),mem.macros?"Compatible macros":"No macro storage",
+      [slots,mem.macros?"Compatible macros":"No macro storage",
         mem.switch?"Physical profile switch":"",mem.navigation?"Assignable profile switching":""].filter(Boolean).join("   ·   ")));
     block.append(headline);
   }

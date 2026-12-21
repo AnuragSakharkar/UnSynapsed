@@ -306,14 +306,45 @@ fn avnera(io: &mut dyn Reports, request: &[u8], reply: &[u8], size: usize) -> Re
     }
     bail!("Missing or mismatched headset reply")
 }
-fn avnera_state(io: &mut dyn Reports, setting: Setting) -> Result<Vec<u8>> {
+pub(super) fn has_receiver(pid: u16) -> bool {
+    matches!(
+        Device::route(pid),
+        Ok((Device::Avnera | Device::Mxic(_), _, _))
+    )
+}
+
+pub(super) fn online(pid: u16) -> Result<bool> {
+    let (device, interface, _) = Device::route(pid)?;
+    ensure!(has_receiver(pid), "No headset receiver");
+    link_status(device, open_reports(pid, interface)?.as_mut())
+}
+
+// AudioAvneraDevice.getLinkStatus and AudioMxicDevice.getWirelessConnectionStatus
+// refer to the headset, not to the always-present USB dongle. Mxic command
+// 32 uses the same scoped remote mode as the other PA/PI headset reads.
+fn link_status(device: Device, io: &mut dyn Reports) -> Result<bool> {
+    match device {
+        Device::Avnera => avnera_online(io),
+        Device::Mxic(id) => Ok(mxic_field(io, id, 32, None)? == 1),
+        _ => bail!("No headset receiver"),
+    }
+}
+
+fn avnera_online(io: &mut dyn Reports) -> Result<bool> {
     let status = avnera(
         io,
         &[253, 4, 0, 0, 5, 129, 170, 198, 1],
         &[254, 0, 4, 15, 5, 129, 170, 198],
         1,
     )?;
-    ensure!(status == [1], "No active headset on this receiver");
+    match status.as_slice() {
+        [0] => Ok(false),
+        [1] => Ok(true),
+        _ => bail!("Invalid headset link status"),
+    }
+}
+fn avnera_state(io: &mut dyn Reports, setting: Setting) -> Result<Vec<u8>> {
+    ensure!(avnera_online(io)?, "No active headset on this receiver");
     match setting {
         Setting::Haptic => avnera(io, &[253, 4, 2, 241, 3, 32, 0], &[254, 2, 4, 31, 6, 32], 3),
         Setting::Light => avnera(io, &[253, 4, 18, 241, 2, 113], &[254, 18, 4, 31, 3, 113], 1),
@@ -766,6 +797,13 @@ pub(crate) fn valid_time(seconds: u16) -> bool {
 }
 
 pub(super) fn open(p: &Product) -> Result<(Session, Readings)> {
+    open_selected(p, |_| true)
+}
+
+pub(super) fn open_selected(
+    p: &Product,
+    selected: impl Fn(Control) -> bool,
+) -> Result<(Session, Readings)> {
     let (device, interface, fields) = Device::route(p.pid)?;
     let mut session = Session {
         pid: p.pid,
@@ -776,13 +814,16 @@ pub(super) fn open(p: &Product) -> Result<(Session, Readings)> {
     };
     let mut rows = vec![];
     for &s in fields {
+        if !selected(Control::Sound(s)) {
+            continue;
+        }
         let result = session.read(s);
         if let Ok(v) = result {
             session.baseline.push((s, v));
         }
         rows.push((Control::Sound(s), result.map_err(|e| format!("{e:#}"))));
     }
-    if p.pid == 0x555 {
+    if p.pid == 0x555 && selected(Control::PlaybackEq) {
         let live = remote(session.io.as_mut(), 2, |io| bands::read(&mut Eq(io)));
         session.bank = live.as_ref().ok().copied();
         rows.push((

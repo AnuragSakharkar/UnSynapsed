@@ -48,6 +48,9 @@ use std::{cell::RefCell, rc::Rc};
 
 struct State {
     active: u8,
+    serial: u8,
+    wrong_offset: bool,
+    wrong_count: bool,
     driver: bool,
     function_row: Option<(u8, bool)>,
     slots: BTreeMap<u8, Vec<u8>>,
@@ -76,6 +79,7 @@ impl Transport for Device {
             s.writes.push((class, op));
         }
         let data = match (class, op) {
+            (0, 0x82) => vec![s.serial; 22],
             (0, 0x84) => vec![if s.driver { 3 } else { 0 }, 0],
             (0, 4) => {
                 assert_eq!(a, [0, 0]);
@@ -95,7 +99,7 @@ impl Transport for Device {
             })
             .chain(s.slots.keys().copied())
             .collect(),
-            (5, 0x80) => vec![s.slots.len() as u8],
+            (5, 0x80) => vec![s.slots.len() as u8 + u8::from(s.wrong_count)],
             (5, 0x8a) => vec![self.spec.slots],
             (5, 2) => {
                 assert!(s.slots.insert(a[0], vec![0; 250]).is_none());
@@ -111,6 +115,9 @@ impl Transport for Device {
                     bytes.copy_from_slice(&a[5..]);
                 }
                 v[5..].copy_from_slice(bytes);
+                if s.wrong_offset {
+                    v[2] ^= 1;
+                }
                 v
             }
             (4, 0x85 | 5) => {
@@ -161,6 +168,9 @@ fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {
     let s = *spec(pid).unwrap();
     let inner = Rc::new(RefCell::new(State {
         active: 1,
+        serial: b'Y',
+        wrong_count: false,
+        wrong_offset: false,
         driver: !s.controller(),
         function_row: match pid {
             0x2c2 | 0x2da => Some((0x9f, false)),
@@ -266,21 +276,120 @@ fn detects_same_label_replacement_and_sixth_keyboard_slot() -> Result<()> {
     assert_eq!(now.active, 6);
     Ok(())
 }
-#[test]
-fn controller_presets_use_utf16_and_never_set_driver_mode() -> Result<()> {
-    let (mut link, state) = device(0xa4c);
-    for id in 1..=4 {
-        let mut data = format!("Preset {id}")
+fn controller(pid: u16, ids: &[u8]) -> (Link, Rc<RefCell<State>>) {
+    let (link, state) = device(pid);
+    state.borrow_mut().slots.clear();
+    for &id in ids {
+        let mut data = format!("Preset {id} 🎮")
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>();
         data.resize(80, 0);
         state.borrow_mut().slots.insert(id, data);
     }
+    (link, state)
+}
+#[test]
+fn controller_directory_authorizes_only_reported_presets_on_pc_routes() -> Result<()> {
+    let mut routes = 0;
+    for p in PRODUCTS.values().filter(|p| p.family == "Gamepad") {
+        if matches!(p.variant, "Xbox" | "PS" | "BLE") {
+            assert!(spec(p.pid).is_none());
+            continue;
+        }
+        routes += 1;
+        let (mut link, state) = controller(p.pid, &[1, 2, 3, 4]);
+        let inv = inspect(&mut link)?;
+        assert_eq!(inv.slots[&4], "Preset 4 🎮");
+        assert_eq!(inv.capacity, 4);
+        let wireless = matches!(p.model, 0xa4c | 0xa57 | 0xa74 | 0x1025 | 0x1030);
+        assert_eq!(inv.receiver.is_some(), wireless);
+        assert_eq!(inv.key(4)?.identity, inv.receiver);
+        assert!(state.borrow().writes.is_empty());
+    }
+    assert_eq!(routes, 15);
+    let (mut link, state) = controller(0xa57, &[1]);
     let inv = inspect(&mut link)?;
-    assert_eq!(inv.slots[&4], "Preset 4");
-    assert_eq!(inv.activate(&mut link, 4)?.active, 4);
-    assert_eq!(state.borrow().writes, [(5, 4)]);
+    assert_eq!(inv.capacity, 1);
+    assert!(inv.activate(&mut link, 2).is_err());
+    assert!(Review::read(&mut link, sample(0xa57), 2).is_err());
+    state.borrow_mut().wrong_offset = true;
+    assert!(inspect(&mut link).is_err());
+    state.borrow_mut().wrong_offset = false;
+    state.borrow_mut().wrong_count = true;
+    assert!(inspect(&mut link).is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn controller_store_targets_inactive_preset_and_preserves_other_slots() -> Result<()> {
+    for pid in [0xa4c, 0xa74, 0xa79] {
+        let (mut link, state) = controller(pid, &[1, 2, 4]);
+        let mut local = sample(pid);
+        local.settings.clear();
+        let mut binding = Binding::new(ActionKind::Media);
+        binding.value = 0xe2;
+        local.layers[0].insert(
+            "BUTTON_M1".into(),
+            Assignment {
+                binding,
+                name: None,
+            },
+        );
+        assert!(Review::read(&mut link, local.clone(), 3).is_err());
+        let review = Review::read(&mut link, local, 4)?;
+        assert!(state.borrow().writes.is_empty());
+        let inv = review.store(&mut link)?;
+        assert_eq!(inv.active, 1);
+        assert_eq!(state.borrow().keys.len(), 1);
+        assert_eq!(state.borrow().keys[&[4, 16, 0]], [10, 2, 0xe2, 0, 0, 0, 0]);
+        assert_eq!(inv.activate(&mut link, 4)?.active, 4);
+        assert_eq!(state.borrow().writes, [(2, 12), (5, 4)]);
+    }
+    Ok(())
+}
+
+#[test]
+fn receiver_replacement_blocks_switch_even_when_controller_names_match() -> Result<()> {
+    let (mut link, state) = controller(0xa78, &[1, 2]);
+    let inv = inspect(&mut link)?;
+    state.borrow_mut().serial = b'Z';
+    assert!(inv.activate(&mut link, 2).is_err());
+    state.borrow_mut().serial = 0;
+    assert!(inspect(&mut link).is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn stored_controller_links_follow_usb_aliases_and_reject_replacement_peers() -> Result<()> {
+    for routes in [
+        &[0xa4c][..], // shared USB and receiver ID
+        &[0xa57, 0xa59],
+        &[0xa74, 0xa75, 0xa78, 0xa79],
+        &[0x1025, 0x1027],
+        &[0x1030, 0x1032],
+    ] {
+        let (mut wired, _) = controller(routes[0], &[1, 2]);
+        let key = inspect(&mut wired)?.key(2)?;
+        let saved: crate::model::Slot = serde_json::from_slice(&serde_json::to_vec(&key)?)?;
+        assert!(saved.identity.is_some());
+        for &pid in routes {
+            let (mut link, state) = controller(pid, &[1, 2]);
+            state.borrow_mut().active = 2;
+            assert!(saved.matches(&inspect(&mut link)?.key(2)?));
+            assert!(saved.matches(&active_key(&mut link, 2)?.0));
+            state.borrow_mut().serial = b'Z';
+            // A later switch starts with a fresh inventory, not the one
+            // that originally authorized storage on this receiver.
+            let replacement = inspect(&mut link)?.key(2)?;
+            assert_eq!(saved.label, replacement.label);
+            assert!(!saved.matches(&replacement));
+            assert!(!saved.matches(&active_key(&mut link, 2)?.0));
+            assert!(state.borrow().writes.is_empty());
+        }
+    }
     Ok(())
 }
 

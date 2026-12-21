@@ -91,6 +91,10 @@ def route(c, model, notes):
         names.append("Scroll wheel settings")
     if c["automatic_polling"] and c["polling_rates"] and not c["requires_paired_id"]:
         names.append("Smart polling")
+    if ready and c.get("headset_restore"):
+        names.append("Restore headset settings on reconnect")
+        if c.get("headset_presence"):
+            names.append("Restore on wireless wake")
     if c["keymap_selection"]:
         names.append("Keymap selection")
     if onboard and ob["slots"]:
@@ -153,6 +157,8 @@ def load(source, platform, records, art, notes):
         if memory["slots"]:
             model["memory"] = dict(slots=memory["slots"], macros=memory["stored_macros"],
                                    switch=memory["hardware_switch"], navigation=memory["navigation"] != "-")
+            if memory.get("reported_slots_only"):
+                model["memory"]["reportedOnly"] = True
         models.append(model)
 
     # The dashboard audit deliberately excludes legacy and ambiguous IDs.

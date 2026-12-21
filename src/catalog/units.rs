@@ -44,7 +44,7 @@ impl Unit {
     pub(crate) fn persistent(self) -> Self {
         Self { arrival: 0, ..self }
     }
-    fn folder(self) -> String {
+    pub(crate) fn folder(self) -> String {
         format!(
             "{}{:04x}-{:032x}",
             if self.bluetooth { "bt-" } else { "" },
@@ -114,12 +114,12 @@ pub(crate) fn accepts(pid: u16, identify: impl FnOnce() -> Option<Unit>) -> bool
 // the split across restarts as soon as a unit has its own saved data.
 fn partition(
     usb: &mut Vec<u16>,
-    physical: Vec<Unit>,
+    physical: &[Unit],
     split: &mut BTreeSet<u16>,
     saved: impl Fn(Unit) -> bool,
 ) -> Vec<Unit> {
     let mut groups = BTreeMap::<u16, BTreeSet<Unit>>::new();
-    for unit in physical {
+    for &unit in physical {
         if usb.contains(&unit.pid) && super::PRODUCTS.contains_key(&unit.pid) {
             groups.entry(unit.pid).or_default().insert(unit);
         }
@@ -141,19 +141,42 @@ fn partition(
     units
 }
 
-pub(crate) fn discover() -> Result<(Vec<u16>, Vec<Unit>)> {
+// Keep the physical identity for audio restores even when there is only
+// one headset. A new USB arrival can have the same product ID as the old one.
+#[derive(Default)]
+pub(crate) struct Discovery {
+    pub usb: Vec<u16>,
+    pub units: Vec<Unit>,
+    pub headsets: BTreeMap<u16, Unit>,
+}
+
+impl Discovery {
+    fn track(&mut self, physical: &[Unit]) {
+        for &unit in physical {
+            if self.usb.contains(&unit.pid) && super::audio_restore::supported(unit.pid) {
+                self.headsets.insert(unit.pid, unit);
+            }
+        }
+    }
+}
+pub(crate) fn discover() -> Result<Discovery> {
     match ACTIVE.with_borrow(Clone::clone) {
-        Scope::Unfiltered => Ok((crate::link::connected()?, Vec::new())),
+        Scope::Unfiltered => Ok(Discovery {
+            usb: crate::link::connected()?,
+            ..Default::default()
+        }),
         Scope::Device(unit) => {
             let present = if unit.bluetooth {
                 super::ble::connected().contains(&unit.pid)
             } else {
                 physical()?.contains(&unit)
             };
-            Ok((
-                present.then_some(unit.pid).into_iter().collect(),
-                Vec::new(),
-            ))
+            let mut found = Discovery {
+                usb: present.then_some(unit.pid).into_iter().collect(),
+                ..Default::default()
+            };
+            found.track(&[unit]);
+            Ok(found)
         }
         Scope::Primary(split) => {
             let mut usb = Scope::Unfiltered.run(crate::link::connected)?;
@@ -163,12 +186,18 @@ pub(crate) fn discover() -> Result<(Vec<u16>, Vec<Unit>)> {
             let mut pinned = split
                 .write()
                 .map_err(|_| anyhow::anyhow!("USB inventory unavailable"))?;
-            let units = partition(&mut usb, physical, &mut pinned, |u| {
+            let units = partition(&mut usb, &physical, &mut pinned, |u| {
                 saved
                     .as_ref()
                     .is_some_and(|dir| dir.join(u.folder()).is_dir())
             });
-            Ok((usb, units))
+            let mut found = Discovery {
+                usb,
+                units,
+                ..Default::default()
+            };
+            found.track(&physical);
+            Ok(found)
         }
     }
 }
@@ -336,8 +365,8 @@ mod tests {
             #[cfg(target_os = "linux")]
             if pid == super::super::display::FAST {
                 let mut usb = vec![pid];
-                let stands = vec![Unit::new(pid, b"1-1", 1), Unit::new(pid, b"1-2", 1)];
-                assert!(partition(&mut usb, stands, &mut BTreeSet::new(), |_| false).is_empty());
+                let stands = [Unit::new(pid, b"1-1", 1), Unit::new(pid, b"1-2", 1)];
+                assert!(partition(&mut usb, &stands, &mut BTreeSet::new(), |_| false).is_empty());
                 assert_eq!(usb, [pid]); // Handled by display::Ports and its EDID checks.
                 tested.insert(product.model);
                 continue;
@@ -347,18 +376,18 @@ mod tests {
             let b = Unit::new(pid, b"parent b", 12);
             let mut pinned = BTreeSet::new();
             let mut usb = vec![pid];
-            assert!(partition(&mut usb, vec![a, a, a], &mut pinned, |_| false).is_empty());
+            assert!(partition(&mut usb, &[a, a, a], &mut pinned, |_| false).is_empty());
             assert_eq!(usb, [pid]);
-            let pair = partition(&mut usb, vec![b, a, a, b], &mut pinned, |_| false);
+            let pair = partition(&mut usb, &[b, a, a, b], &mut pinned, |_| false);
             assert!(usb.is_empty());
             assert_eq!(pair.len(), 2);
             assert!(pair.contains(&a) && pair.contains(&b));
             usb.push(pid);
-            assert_eq!(partition(&mut usb, vec![b], &mut pinned, |_| false), [b]);
+            assert_eq!(partition(&mut usb, &[b], &mut pinned, |_| false), [b]);
             assert!(usb.is_empty());
             usb.push(pid);
             assert_eq!(
-                partition(&mut usb, vec![b], &mut BTreeSet::new(), |u| u == b),
+                partition(&mut usb, &[b], &mut BTreeSet::new(), |u| u == b),
                 [b]
             );
         }

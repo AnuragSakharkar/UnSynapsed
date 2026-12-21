@@ -5,6 +5,8 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Default)]
 struct State {
     active: u8,
+    serial: u8,
+    replace_after: Option<usize>,
     dock: bool,
     writes: Vec<Vec<u8>>,
     bad_readback: bool,
@@ -23,6 +25,7 @@ struct Device {
 
 impl Transport for Device {
     fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+        wire::encode(layout(self.pid).unwrap(), 0, packet)?;
         self.last = *packet;
         assert_eq!(packet[1], 0);
         if packet[7] < 0x80 {
@@ -30,6 +33,13 @@ impl Transport for Device {
                 .borrow_mut()
                 .writes
                 .push(packet[5..8 + usize::from(packet[5])].into());
+            {
+                let mut state = self.state.borrow_mut();
+                if state.replace_after == Some(state.writes.len()) {
+                    // Let all echoes still match. Only the peer changed.
+                    state.serial = b'Y';
+                }
+            }
             if packet[6..8] == [12, 6] && self.state.borrow().lost_motor == Some(packet[9]) {
                 self.state.borrow_mut().lost_motor = None;
                 bail!("Lost motor acknowledgement")
@@ -52,23 +62,32 @@ impl Transport for Device {
     fn recv(&mut self) -> Result<[u8; 90]> {
         let mut reply = self.last;
         let state = self.state.borrow();
-        let slot = if self.pid == 0xa4c { state.active } else { 1 };
+        let slot = state.active;
         if reply[7] >= 0x80 {
             let body = match reply[5..11] {
                 [4, 0, 0x93, 0, 0, 0] if self.pid == 0xa4c => vec![1, 0, 0, 0],
                 [2, 7, 0x84, 0, 0, 0] => vec![0, 1],
                 [2, 7, 0x80, 0, 0, 0] => vec![0, 128],
-                [80, 5, 0x81, 0, 0, 0] if self.pid == 0xa4c => vec![3, 1, 2, 3],
+                [22, 0, 0x82, 0, 0, 0] => vec![state.serial; 22],
+                [1, 5, 0x80, 0, 0, 0] => vec![3],
+                [80, 5, 0x81, 0, 0, 0] => vec![3, 1, 2, 3],
                 [1, 0, 0xd3, 0, 0, 0] if matches!(self.pid, 0xa74 | 0xa75 | 0xa7c | 0xa7d) => {
                     vec![2]
                 }
-                [1, 5, 0x84, 0, 0, 0] if self.pid == 0xa4c => vec![state.active],
+                [1, 5, 0x84, 0, 0, 0] => vec![state.active],
                 [2, 0, 0x8e, s, 0, 0] if s == slot && matches!(self.pid, 0xa45 | 0xa4c) => {
                     vec![s, 1]
                 }
-                [2, 0, 0xc0, 1, 0, 0] if !matches!(self.pid, 0xa45 | 0xa4c) => vec![1, 8],
+                [2, 0, 0xc0, s, 0, 0] if s == slot && !matches!(self.pid, 0xa45 | 0xa4c) => vec![
+                    s,
+                    if matches!(self.pid, 0x1027 | 0x1032) {
+                        16
+                    } else {
+                        8
+                    },
+                ],
                 [2, 12, 0x97, s, 0, 0] if s == slot => vec![s, 0],
-                [9, 12, 0x85, s, id @ 1..=2, 0] if s == slot => {
+                [9, 12, 0x85, s @ 1..=3, id @ 1..=2, 0] => {
                     vec![s, id, 0, 7, 0xa0, 0x3c, 0x0e, 0xe0, 0]
                 }
                 [3, 12, 0x86, s @ 1..=4, id @ 5..=8, 0] => {
@@ -76,7 +95,9 @@ impl Transport for Device {
                 }
                 [3, 12, 0x82, s, id @ 1..=2, 0] if s == slot => vec![s, id, 50],
                 [2, 12, 0x9c, 1, 0, 0] if self.pid == 0x1013 => vec![1, 0],
-                [2, 12, 0x9b, 1, 0, 0] if !socd_options(self.pid).is_empty() => vec![1, 0],
+                [2, 12, 0x9b, s, 0, 0] if s == slot && !socd_options(self.pid).is_empty() => {
+                    vec![s, 0]
+                }
                 [3, 12, 0x92, s, side @ 1..=2, 0] if s == slot => vec![s, side, 0],
                 [3, 12, 0x95, s, side @ 1..=2, 0] => vec![s, side, 0],
                 [4, 12, 0x93, s, side @ 1..=2, 0] => {
@@ -113,7 +134,8 @@ impl Transport for Device {
 
 fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {
     let state = Rc::new(RefCell::new(State {
-        active: 2,
+        active: if pid == 0xa4c { 2 } else { 1 },
+        serial: b'X',
         ..Default::default()
     }));
     let io = Box::new(Device {
@@ -130,14 +152,14 @@ pub(in crate::catalog) fn check_route(product: &Product) {
     assert_eq!(rows.len(), product.controls.len());
     assert!(!rows.is_empty() && state.borrow().writes.is_empty());
     if product.variant == "Receiver" {
-        assert_eq!(rows, [(Control::Battery(0), Ok(Value::Battery(50, true)))]);
-        return;
+        assert!(rows.contains(&(Control::Battery(0), Ok(Value::Battery(50, true)))));
+        assert!(!rows.iter().any(|(c, _)| c.live_only()));
     }
-    assert!(rows.iter().any(|(_, v)| *v == Ok(Value::Polling(1000))));
+    assert!(rows.iter().any(|(_, v)| matches!(v, Ok(Value::Polling(_)))));
     for (control, value) in rows {
         let value = value.unwrap();
         if let Control::Gamepad(s) = control {
-            assert_eq!(value, s.starting_value());
+            assert_eq!(value, s.starting_value_for(product.pid));
         }
     }
 }
@@ -207,9 +229,11 @@ fn switches_and_sleep_use_exact_selector_and_byte_order() {
         ),
     ] {
         let (mut link, state) = device(pid);
+        let slot = (!matches!(field, Field::Sleep | Field::InstantSwitch)).then_some(1);
         let s = Setting {
             field,
-            slot: None,
+            slot,
+            peer: slot.and_then(|_| peer(&mut link).unwrap()),
             alternate: None,
         };
         Control::Gamepad(s)
@@ -243,11 +267,97 @@ fn changed_slot_or_unadvertised_profile_cannot_be_written() {
 }
 
 #[test]
+fn receiver_edits_require_the_same_controller_and_active_preset() -> Result<()> {
+    for pid in [0xa59, 0xa78, 0xa79, 0x1027, 0x1032] {
+        let (mut link, state) = device(pid);
+        state.borrow_mut().active = 3;
+        let (c, old) = read_controls(&PRODUCTS[&pid], &mut link)
+            .into_iter()
+            .find(|(c, _)| !c.rates_for(pid).is_empty())
+            .unwrap();
+        let old = old.unwrap();
+        let new = Value::Polling(250);
+        state.borrow_mut().serial = b'Y';
+        assert!(c.change(&mut link, old, new).is_err());
+        state.borrow_mut().serial = b'X';
+        state.borrow_mut().active = 1;
+        assert!(c.change(&mut link, old, new).is_err());
+        assert!(state.borrow().writes.is_empty());
+        state.borrow_mut().active = 3;
+        c.change(&mut link, old, new)?;
+        assert_eq!(state.borrow().writes, [[2, 0, 0x40, 3, 32]]);
+        if matches!(pid, 0x1027 | 0x1032) {
+            assert_eq!(c.rates_for(pid), [250, 500]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_peer_stops_multi_report_edits_and_recovery_even_with_matching_echoes() -> Result<()> {
+    for (field, target, first_op) in [
+        (Field::Motors, Value::Motors([1; 4]), 6),
+        (Field::PreventDouble, Value::Toggle(true), 5),
+        (
+            Field::Actuation(Side::Right),
+            Value::Trigger(Trigger::Digital {
+                point: 65,
+                rapid: true,
+            }),
+            0x15,
+        ),
+    ] {
+        for slot in [1, 3] {
+            let (mut link, state) = device(0xa78);
+            let setting = Setting {
+                field,
+                slot: (slot == 1).then_some(slot),
+                peer: peer(&mut link)?,
+                alternate: None,
+            };
+            state.borrow_mut().replace_after = Some(1);
+            let result = if slot == 1 {
+                Control::Gamepad(setting).change(&mut link, setting.starting_value(), target)
+            } else {
+                setting.write_slot(&mut link, slot, target)
+            };
+            assert!(result.is_err());
+            let state = state.borrow();
+            assert_eq!(state.writes.len(), 1, "{field:?}, slot {slot}");
+            assert_eq!(state.writes[0][1..4], [12, first_op, slot]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn peer_replaced_on_lost_ack_cannot_receive_rollback_writes() -> Result<()> {
+    let (mut link, state) = device(0xa79);
+    let setting = Setting {
+        field: Field::Motors,
+        slot: None,
+        peer: peer(&mut link)?,
+        alternate: None,
+    };
+    state.borrow_mut().replace_after = Some(2);
+    state.borrow_mut().lost_motor = Some(6);
+    let target = Value::Motors([3; 4]);
+    assert!(setting.write_slot(&mut link, 3, target).is_err());
+    assert!(setting.write_slot(&mut link, 3, target).is_err());
+    assert_eq!(
+        state.borrow().writes,
+        [[3, 12, 6, 3, 5, 50], [3, 12, 6, 3, 6, 50]]
+    );
+    Ok(())
+}
+
+#[test]
 fn reject_unavailable_controls_and_never_repeat_unconfirmed_write() {
     let (mut link, state) = device(0xa57);
     let polling = Setting {
         field: Field::Polling,
-        slot: None,
+        slot: Some(1),
+        peer: peer(&mut link).unwrap(),
         alternate: std::option::Option::None,
     };
     for rate in [0, 125, 500, 16000] {
@@ -256,14 +366,17 @@ fn reject_unavailable_controls_and_never_repeat_unconfirmed_write() {
     let sleep = Setting {
         field: Field::Sleep,
         slot: None,
+        peer: std::option::Option::None,
         alternate: std::option::Option::None,
     };
     assert!(sleep.write(&mut link, Value::Sleep(301)).is_err());
     link.pid = 0xa59;
+    state.borrow_mut().serial = b'Y';
     assert!(polling.write(&mut link, Value::Polling(1000)).is_err());
     assert!(sleep.write(&mut link, Value::Sleep(900)).is_err());
     assert!(state.borrow().writes.is_empty());
     link.pid = 0xa57;
+    state.borrow_mut().serial = b'X';
     state.borrow_mut().bad_readback = true;
     assert!(
         Control::Gamepad(polling)
@@ -289,13 +402,19 @@ fn opposite_directions_keep_their_firmware_codes_and_model_options() -> Result<(
         let s = Setting {
             field: Field::OpposingDirections,
             slot: std::option::Option::None,
+            peer: std::option::Option::None,
             alternate: std::option::Option::None,
         };
-        let c = Control::Gamepad(s);
-        assert!(PRODUCTS[&pid].controls.contains(&c));
+        assert!(PRODUCTS[&pid].controls.contains(&Control::Gamepad(s)));
         assert_eq!(options.iter().map(|&m| m as u8).collect::<Vec<_>>(), codes);
         for mode in [Last, First, AbsoluteUp, None] {
             let (mut link, state) = device(pid);
+            let s = Setting {
+                slot: (pid != 0x1013).then_some(1),
+                peer: peer(&mut link)?,
+                ..s
+            };
+            let c = Control::Gamepad(s);
             if codes.contains(&(mode as u8)) {
                 c.change(&mut link, Value::Socd(Neutral), Value::Socd(mode))?;
                 assert_eq!(state.borrow().writes, [vec![2, 12, 27, 1, mode as u8]]);
@@ -306,7 +425,7 @@ fn opposite_directions_keep_their_firmware_codes_and_model_options() -> Result<(
             }
         }
     }
-    for pid in [0xa57, 0xa78, 0x1027, 0x1032, 0x1012] {
+    for pid in [0xa57, 0xa59, 0x1012] {
         assert!(socd_options(pid).is_empty());
     }
     Ok(())
@@ -319,10 +438,12 @@ fn stick_edits_keep_the_other_side_and_each_calibration_field() -> Result<()> {
     ] {
         let (mut l, state) = device(pid);
         let slot = if pid == 0xa4c { 2 } else { 1 };
+        let peer = peer(&mut l)?;
         let setting = |field| {
             Control::Gamepad(Setting {
                 field,
-                slot: (pid == 0xa4c).then_some(slot),
+                slot: Some(slot),
+                peer,
                 alternate: std::option::Option::None,
             })
         };
@@ -367,7 +488,8 @@ fn lost_right_stick_reply_restores_both_copies_of_prevention() -> Result<()> {
     state.borrow_mut().drop_right_reply = true;
     let switch = Control::Gamepad(Setting {
         field: Field::PreventDouble,
-        slot: None,
+        slot: Some(1),
+        peer: peer(&mut link)?,
         alternate: std::option::Option::None,
     });
     assert!(
@@ -414,7 +536,7 @@ fn trigger_modes_are_independent_and_checked_on_each_controller_route() -> Resul
                 _ => None,
             })
             .collect();
-        if matches!(p.model, 0xa5a | 0x1013) || p.variant == "Receiver" {
+        if matches!(p.model, 0xa5a | 0x1013) {
             assert!(slots.is_empty());
             continue;
         }
@@ -464,7 +586,7 @@ fn trigger_modes_are_independent_and_checked_on_each_controller_route() -> Resul
         fresh.change(&mut link, analog, digital)?;
         assert_eq!(state.borrow().writes.len(), 5);
     }
-    assert_eq!((models.len(), routes), (7, 9));
+    assert_eq!((models.len(), routes), (7, 14));
     Ok(())
 }
 #[test]
@@ -473,6 +595,7 @@ fn trigger_rejects_invalid_ranges_wrong_sides_and_unconfirmed_slot_changes() -> 
     let s = Setting {
         field: Field::Actuation(Side::Left),
         slot: Some(2),
+        peer: peer(&mut l)?,
         alternate: std::option::Option::None,
     };
     for value in [
@@ -508,13 +631,14 @@ fn trigger_rejects_invalid_ranges_wrong_sides_and_unconfirmed_slot_changes() -> 
 }
 #[test]
 fn trigger_mode_and_bank_recover_when_a_write_reply_is_lost() -> Result<()> {
-    let setting = Setting {
-        field: Field::Actuation(Side::Right),
-        slot: None,
-        alternate: std::option::Option::None,
-    };
     for lost in [0x15, 0x16, 0x13] {
         let (mut l, state) = device(0xa74);
+        let setting = Setting {
+            field: Field::Actuation(Side::Right),
+            slot: Some(1),
+            peer: peer(&mut l)?,
+            alternate: std::option::Option::None,
+        };
         state.borrow_mut().lose_trigger_reply = Some(lost);
         let target = if lost == 0x13 {
             Trigger::Analog { start: 8, end: 55 }
@@ -577,17 +701,19 @@ fn vibration_covers_all_motors_and_slot_specific_transports() -> Result<()> {
         assert_eq!(s.read_slot(&mut link, slot)?, Value::Motors([1, 2, 5, 6]));
     }
     devices.sort_unstable();
-    assert_eq!(devices, [0xa45, 0xa4c, 0xa74, 0xa75, 0xa7c, 0xa7d]);
+    assert_eq!(
+        devices,
+        [0xa45, 0xa4c, 0xa74, 0xa75, 0xa78, 0xa79, 0xa7c, 0xa7d]
+    );
     Ok(())
 }
 
 #[test]
 fn mismatched_motor_reply_stops_and_partial_update_restores_individual_motors() -> Result<()> {
     let (mut link, state) = device(0xa74);
-    let c = *PRODUCTS[&0xa74]
-        .controls
-        .iter()
-        .find(|c| c.label() == "Haptic Intensity")
+    let (c, _) = read_controls(&PRODUCTS[&0xa74], &mut link)
+        .into_iter()
+        .find(|(c, _)| c.label() == "Haptic Intensity")
         .unwrap();
     let off = Value::Motors([0; 4]);
     let custom = Value::Motors([1, 5, 3, 6]);

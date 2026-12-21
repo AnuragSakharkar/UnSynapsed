@@ -70,6 +70,22 @@ fn headset() -> Headset {
     }
 }
 #[test]
+fn presence_checks_only_the_link_and_rejects_unverified_disconnects() {
+    for state in [0, 1, 2, 3] {
+        let mut s = Script::default();
+        s.link(state);
+        assert_eq!(
+            Board(&mut s).online().ok(),
+            (state <= 2).then_some(state != 0)
+        );
+        assert_eq!(s.sent, [vec![1, 154, 252, 0]]);
+    }
+    let mut s = Script::default();
+    s.input.extend([4, 14, 5, 1, 154, 252, 1, 0]);
+    assert!(Board(&mut s).online().is_err());
+}
+
+#[test]
 fn asynchronous_events_are_never_treated_as_acknowledgements() {
     let mut s = Script::default();
     s.prepare();

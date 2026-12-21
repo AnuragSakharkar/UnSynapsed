@@ -10,7 +10,9 @@ mod modern;
 #[cfg(not(target_os = "macos"))]
 use anyhow::Context;
 use anyhow::{Result, ensure};
-pub(super) use modern::{earbuds, headset_controls, headset_power, validate_display};
+pub(super) use modern::{
+    earbuds, headset_controls, headset_power, modern_receiver, receiver_online, validate_display,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {

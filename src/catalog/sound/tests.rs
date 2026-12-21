@@ -119,6 +119,27 @@ fn ripsaw_writes_only_the_selected_channel() {
 }
 
 #[test]
+fn headset_status_is_independent_of_the_usb_receiver() {
+    let mut io = Script::default();
+    for status in [0, 1, 255] {
+        io.expect(&[255, 10, 0, 253, 4, 0, 0, 5, 129, 170, 198, 1], 64);
+        io.respond(&[255, 10, 0, 254, 0, 4, 15, 5, 129, 170, 198, status], 64);
+        let expected = (status <= 1).then_some(status == 1);
+        assert_eq!(link_status(Device::Avnera, &mut io).ok(), expected);
+
+        // Already in remote mode. Reading link status must not change it.
+        io.expect(&[1, 128, 6, 80, 65, 14, 8, 1, 224], 64);
+        io.respond(&[1, 0, 12, 80, 73, 14, 0, 0, 0, 0, 0, 2, 0, 224, 1], 64);
+        io.expect(&[1, 128, 8, 80, 65, 8, 8, 3, 32], 64);
+        io.respond(
+            &[1, 0, 14, 80, 73, 8, 0, 0, 0, 0, 0, 4, 0, 32, 1, 1, status],
+            64,
+        );
+        assert_eq!(link_status(Device::Mxic(1), &mut io).ok(), expected);
+    }
+}
+
+#[test]
 fn avnera_timeout_keeps_the_enable_bit_and_checks_the_pair() {
     let mut io = Script::default();
     for seconds in [900u16, 900, 3600] {

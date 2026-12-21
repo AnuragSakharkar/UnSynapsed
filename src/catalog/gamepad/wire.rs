@@ -48,34 +48,36 @@ pub(in crate::catalog) fn open(pid: u16, route: Layout) -> Result<Box<dyn Transp
     }))
 }
 
-fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91]> {
+pub(super) fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91]> {
+    // Only the live profile list authorizes a preset. This wire-level
+    // bound also rejects malformed reports outside the product layout.
+    let spec = crate::catalog::onboard::MODELS[&route.model];
+    let slot = (1..=spec.slots.max(1)).contains(&packet[8]);
     let allowed = match packet[5..8] {
-        [2, 7, 0x80 | 0x84] => route.has_battery(),
-        _ if route.variant == "Receiver" => false,
+        [2, 7, 0x80 | 0x84] | [22, 0, 0x82] => route.has_battery(),
         [10, 2, 0x8c | 0x0c] => {
-            route.model != 0x1013
-                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
-                && matches!(packet[9], 16..=21 | 61)
-                && packet[10] == 0
+            route.model != 0x1013 && slot && matches!(packet[9], 16..=21 | 61) && packet[10] == 0
         }
         [1, 0, op @ (0x53 | 0xd3)] => {
-            matches!(route.model, 0xa74 | 0xa7c) && packet[8] <= if op == 0xd3 { 0 } else { 2 }
+            route.variant != "Receiver"
+                && matches!(route.model, 0xa74 | 0xa7c)
+                && packet[8] <= if op == 0xd3 { 0 } else { 2 }
         }
         [4, 0, 0x93] => route.model == 0xa4c,
-        [80, 5, 0x81] | [1, 5, 0x80 | 0x84] => route.model == 0xa4c,
-        [1, 5, 4] => route.model == 0xa4c && (1..=4).contains(&packet[8]),
+        [80, 5, 0x81] | [1, 5, 0x80 | 0x84] => spec.controller(),
+        [1, 5, 4] => spec.controller() && slot,
         [69, 5, 0x88] | [21, 5, 0x88] => {
-            route.model == 0xa4c
-                && (1..=4).contains(&packet[8])
+            spec.controller()
+                && slot
                 && packet[9] == 0
                 && matches!((packet[5], packet[10]), (69, 0) | (21, 64))
         }
-        [2, 7, 3 | 0x83] => route.has_battery(),
-        [2, 0, 0x0e | 0x8e] => matches!(route.model, 0xa45 | 0xa4c),
-        [2, 0, 0x40 | 0xc0] => !matches!(route.model, 0xa45 | 0xa4c),
+        [2, 7, 3 | 0x83] => route.variant != "Receiver" && route.has_battery(),
+        [2, 0, 0x0e | 0x8e] => slot && matches!(route.model, 0xa45 | 0xa4c),
+        [2, 0, 0x40 | 0xc0] => slot && !matches!(route.model, 0xa45 | 0xa4c),
         [3, 12, op @ (6 | 0x86)] => {
             route.has_motors()
-                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
+                && slot
                 && (5..=8).contains(&packet[9])
                 && if op == 6 {
                     super::motors::GAINS.contains(&packet[10])
@@ -83,11 +85,14 @@ fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91]> {
                     packet[10] == 0
                 }
         }
-        [80, 12, 0x98] | [51, 12, 0x99 | 0x19] => super::calibration::allowed(route, packet),
-        [2, 12, 0x17 | 0x97] | [3, 12, 0x12 | 0x92] => route.model != 0x1013,
+        [80, 12, 0x98] | [51, 12, 0x99 | 0x19] => {
+            route.variant != "Receiver" && super::calibration::allowed(route, packet)
+        }
+        [2, 12, 0x17 | 0x97] => spec.controller() && slot,
+        [3, 12, 0x12 | 0x92] => spec.controller() && slot && (1..=2).contains(&packet[9]),
         [3, 12, op @ (0x15 | 0x95)] | [4, 12, op @ (0x13 | 0x93 | 0x16 | 0x96)] => {
             route.has_triggers()
-                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
+                && slot
                 && (1..=2).contains(&packet[9])
                 && match op {
                     0x15 => packet[10] <= 1,
@@ -100,7 +105,7 @@ fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91]> {
         }
         [9, 12, op @ (0x05 | 0x85)] | [3, 12, op @ (0x02 | 0x82)] => {
             route.model != 0x1013
-                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
+                && slot
                 && (1..=2).contains(&packet[9])
                 && match op {
                     0x02 => super::CLUTCH.contains(&packet[10]),
@@ -112,10 +117,9 @@ fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91]> {
                         .all(|&v| v == 0),
                 }
         }
-        [2, 12, 0x1c | 0x9c] => route.model == 0x1013,
+        [2, 12, 0x1c | 0x9c] => route.model == 0x1013 && slot,
         [2, 12, op @ (0x1b | 0x9b)] => {
-            packet[8] == 1
-                && (op != 0x9b || packet[9] == 0)
+            slot && (op != 0x9b || packet[9] == 0)
                 && super::socd_options(route.model)
                     .iter()
                     .any(|&m| m as u8 == packet[9])
@@ -194,6 +198,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preset_reports_use_the_controller_layout_on_usb_and_receiver() {
+        let test = |pid, cmd: &[u8]| {
+            let mut packet = [0; 90];
+            packet[5..5 + cmd.len()].copy_from_slice(cmd);
+            encode(layout(pid).unwrap(), 0, &packet).is_ok()
+        };
+        for pid in [
+            0xa45, 0xa4c, 0xa57, 0xa59, 0xa5a, 0xa74, 0xa75, 0xa78, 0xa79, 0xa7c, 0xa7d, 0x1025,
+            0x1027, 0x1030, 0x1032,
+        ] {
+            for op in [[1, 5, 0x80], [80, 5, 0x81], [1, 5, 0x84]] {
+                assert!(test(pid, &op));
+            }
+            for slot in [0, 1, 4, 5, 255] {
+                let valid = (1..=4).contains(&slot);
+                for cmd in [
+                    &[1, 5, 4, slot][..],
+                    &[69, 5, 0x88, slot, 0, 0],
+                    &[21, 5, 0x88, slot, 0, 64],
+                    &[10, 2, 0x0c, slot, 16, 0],
+                    &[2, 12, 0x17, slot, 1],
+                ] {
+                    assert_eq!(test(pid, cmd), valid);
+                }
+                assert!(!test(pid, &[1, 5, 2, slot]));
+                assert!(!test(pid, &[1, 5, 3, slot]));
+            }
+            if layout(pid).unwrap().variant == "Receiver" {
+                assert!(!test(pid, &[1, 0, 0x53, 1]));
+                assert!(!test(pid, &[51, 12, 0x19, 1]));
+            }
+        }
+        assert!(!test(0x1013, &[1, 5, 4, 1]));
+    }
+
+    #[test]
     fn trigger_wire_rejects_other_slots_invalid_banks_and_unsupported_connections() {
         let test = |pid, cmd: &[u8]| {
             let mut packet = [0; 90];
@@ -201,7 +241,8 @@ mod tests {
             encode(layout(pid).unwrap(), 0, &packet).is_ok()
         };
         for pid in [
-            0xa45, 0xa4c, 0xa57, 0xa74, 0xa75, 0xa7c, 0xa7d, 0x1025, 0x1030,
+            0xa45, 0xa4c, 0xa57, 0xa59, 0xa74, 0xa75, 0xa78, 0xa79, 0xa7c, 0xa7d, 0x1025, 0x1027,
+            0x1030, 0x1032,
         ] {
             for id in [1, 2] {
                 for good in [
@@ -228,9 +269,10 @@ mod tests {
                     assert!(!test(pid, bad));
                 }
             }
-            assert_eq!(test(pid, &[3, 12, 0x15, 4, 2, 1]), pid == 0xa4c);
+            assert!(test(pid, &[3, 12, 0x15, 4, 2, 1]));
+            assert!(!test(pid, &[3, 12, 0x15, 5, 2, 1]));
         }
-        for pid in [0xa5a, 0x1013, 0xa59, 0xa78, 0xa79, 0x1027, 0x1032] {
+        for pid in [0xa5a, 0x1013] {
             assert!(!test(pid, &[3, 12, 0x15, 1, 2, 1]));
         }
     }
@@ -265,7 +307,10 @@ mod tests {
             (0x1025, 1, 3, true),
             (0xa74, 1, 3, false),
             (0xa74, 1, 2, true),
-            (0xa78, 1, 2, false),
+            (0xa78, 1, 2, true),
+            (0xa79, 4, 2, true),
+            (0x1027, 2, 3, true),
+            (0x1032, 5, 3, false),
             (0x1013, 0, 0, false),
             (0x1013, 2, 1, false),
             (0xa4c, 1, 1, false),
@@ -287,7 +332,7 @@ mod tests {
         packet[5..10].copy_from_slice(&[2, 12, 0x17, 1, 1]);
         assert!(encode(layout(0xa57).unwrap(), 0, &packet).is_ok());
         assert!(encode(layout(0x1013).unwrap(), 0, &packet).is_err());
-        assert!(encode(layout(0xa59).unwrap(), 0, &packet).is_err());
+        assert!(encode(layout(0xa59).unwrap(), 0, &packet).is_ok());
         packet[5..8].copy_from_slice(&[1, 0, 0x56]);
         assert!(encode(layout(0xa57).unwrap(), 0, &packet).is_err());
     }

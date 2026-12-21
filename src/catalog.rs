@@ -9,6 +9,8 @@ pub(crate) mod advanced;
 #[cfg(not(target_os = "macos"))]
 pub(crate) mod asrock;
 mod audio;
+pub(crate) mod audio_presence;
+pub(crate) mod audio_restore;
 pub(crate) mod backlight;
 pub(crate) mod bands;
 pub(crate) mod ble;

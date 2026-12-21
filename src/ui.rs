@@ -23,6 +23,7 @@ mod game_keys;
 mod games;
 mod guides;
 pub(crate) mod hardware;
+mod headsets;
 mod imports;
 mod keyboard;
 mod levels;
@@ -143,6 +144,7 @@ pub struct App {
     artwork: art::Artwork,
     desk: desktop::Desktop,
     hardware: hardware::Browser,
+    headsets: headsets::State,
     product: product_page::Page,
     photos: photos::Photos,
     tops: photos::Photos,
@@ -244,6 +246,7 @@ impl App {
             artwork,
             desk: desktop::Desktop::default(),
             hardware: hardware::Browser::default(),
+            headsets: Default::default(),
             product: product_page::Page::default(),
             photos: photos::Photos::products(),
             tops: photos::Photos::top(),
@@ -437,10 +440,12 @@ impl App {
                 self.hardware.oled_profile = Some((r.pid, name));
             }
         }
+        let headset_edit = self.headset_edit(&job);
         let Ok(id) = self.worker.submit(job) else {
             self.worker_stopped();
             return;
         };
+        self.headsets.edit = headset_edit;
         self.pending = Some(id);
         if sampling {
             return;
@@ -619,6 +624,9 @@ impl App {
                 }
             };
             let completed = event.finish(&mut self.pending);
+            if completed && let Some(edit) = self.headsets.edit.take() {
+                self.confirm_headset_edit(edit, &event.reply);
+            }
             if let Some(id) = event.completed {
                 self.shortcuts.finish_device_step(id, &event.reply);
             }
@@ -815,8 +823,11 @@ impl App {
                         self.hardware.message = status;
                     }
                 }
+                Reply::HeadsetPresence(unit, result) => self.headsets.presence(unit, result),
+                Reply::HeadsetRestored(unit, result) => self.headset_restored(unit, result),
                 Reply::Products(result, explicit) => {
                     if let Ok(scan) = &result {
+                        self.headsets.observe(&scan.headsets);
                         for pid in self.hardware.lost_connections(scan) {
                             self.disconnect_catalog(pid);
                             if self.online && route(self.pid).pid == pid {

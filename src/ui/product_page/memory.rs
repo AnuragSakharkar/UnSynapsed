@@ -2,6 +2,7 @@
 //! profile picker never authorizes an overwrite or an upload.
 use super::*;
 use crate::catalog::onboard::{self as storage, Inventory, Request, Response, Review, Source};
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(in crate::ui) struct Dialog {
@@ -16,6 +17,20 @@ pub(in crate::ui) struct Dialog {
 
 pub(super) fn available(p: &Product) -> bool {
     storage::spec(p.pid).is_some() || storage::bluetooth(p.pid)
+}
+
+// Controller slots are factory presets. A gap in the reported IDs is not
+// an invitation to create a profile there, even below the highest ID.
+fn slot_rows(
+    pid: u16,
+    capacity: u8,
+    slots: &BTreeMap<u8, String>,
+) -> impl Iterator<Item = (u8, Option<&str>)> {
+    let presets = storage::spec(pid).is_some_and(|s| s.controller());
+    (1..=capacity).filter_map(move |id| {
+        let name = slots.get(&id).map(String::as_str);
+        (!presets || name.is_some()).then_some((id, name))
+    })
 }
 
 fn source(lib: &Library, p: &Product) -> Option<Source> {
@@ -264,10 +279,16 @@ impl App {
                 } else {
                     false
                 };
-                let note = if recorded {
-                    ""
-                } else {
+                let note = if !recorded {
                     " Could not save the local slot link."
+                } else if slot != inv.active {
+                    " Choose Activate to use it."
+                } else {
+                    if visible && self.library.products[&model].selected == name {
+                        self.product.preview = false;
+                        self.product.edit_locally = false;
+                    }
+                    ""
                 };
                 (
                     inv,
@@ -404,16 +425,33 @@ impl Dialog {
         if inv.driver {
             ui.label("Saving or activating a profile switches this device to standalone mode. Close other device software first.");
         }
-        if inv.capacity == 1 {
+        if storage::spec(p.pid).is_some_and(|s| s.controller()) {
+            caption(
+                ui,
+                "Only slots reported by the controller are shown. Saving keeps the slot name.",
+            );
+        } else if inv.capacity == 1 {
             ui.label("This device stores one profile.");
         }
         let mut request = None;
-        for slot in 1..=inv.capacity {
-            let stored = inv.slots.get(&slot);
-            let link = set.and_then(|s| s.onboard.get(&slot));
+        for (slot, stored) in slot_rows(p.pid, inv.capacity, &inv.slots) {
+            let link = set.and_then(|s| {
+                let name = s.onboard.get(&slot)?;
+                if !wireless
+                    && let Some(expected) = s.stored_slots.get(&slot)
+                    && !expected.matches(&inv.key(slot).ok()?)
+                {
+                    return None;
+                }
+                Some(name)
+            });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                let label = stored.map_or("Empty", |s| s.as_str());
+                let label = match stored {
+                    None => "Empty",
+                    Some("") => "Unnamed",
+                    Some(name) => name,
+                };
                 ui.strong(format!("{slot}   {label}"));
                 if let Some(name) = link.filter(|n| stored.is_some() && **n != label) {
                     ui.label(format!("· {name}"));
@@ -489,7 +527,11 @@ pub(in crate::ui) fn summary(ui: &mut Ui, p: &Product, review: &Review) -> bool 
         review.source.name, review.slot
     ));
     if let Some(label) = review.inventory.slots.get(&review.slot) {
-        ui.label(format!("Replace the listed settings and assignments in “{label}”. Keep the slot name and all other inputs."));
+        if label.is_empty() {
+            ui.label("Replace the listed settings and assignments. Keep all other inputs.");
+        } else {
+            ui.label(format!("Replace the listed settings and assignments in “{label}”. Keep the slot name and all other inputs."));
+        }
     } else {
         ui.label(
             "Create a profile in this empty slot. Unspecified controls keep their initial values.",
@@ -568,4 +610,22 @@ pub(in crate::ui) fn summary(ui: &mut Ui, p: &Product, review: &Review) -> bool 
     }
     ui.add_space(8.);
     !missing.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controller_presets_keep_gaps_and_unnamed_slots_distinct() {
+        let slots = BTreeMap::from([(1, "Default".into()), (4, String::new())]);
+        let listed = |pid| slot_rows(pid, 4, &slots).collect::<Vec<_>>();
+        for pid in [0x0a74, 0x0a79, 0x1025] {
+            assert_eq!(listed(pid), [(1, Some("Default")), (4, Some(""))]);
+        }
+        assert_eq!(
+            listed(0x00a7),
+            [(1, Some("Default")), (2, None), (3, None), (4, Some(""))]
+        );
+    }
 }

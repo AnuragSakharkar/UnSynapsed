@@ -347,7 +347,19 @@ fn destinations(
     let spec = onboard::spec(l.pid).context("Unknown onboard route")?;
     let product = PRODUCTS.get(&l.pid).context("Unknown product")?;
     let mut found = BTreeMap::new();
-    for &c in product.controls.iter().filter(|c| c.stored(spec)) {
+    let stored = product.controls.iter().copied().filter(|c| c.stored(spec));
+    // Empty and local-only plans must stay offline. Bind the controller
+    // once, only when there is an actual preset setting to review.
+    let peer = if spec.controller() && stored.clone().any(|c| settings.contains_key(c.label())) {
+        super::gamepad::peer(l)?
+    } else {
+        None
+    };
+    for c in stored {
+        let c = match c {
+            Control::Gamepad(s) => Control::Gamepad(s.for_profile(peer)),
+            other => other,
+        };
         if let Control::Chroma(tx) = c {
             let level = settings.remove(ALL_LEVELS);
             let effect = settings.remove(ALL_EFFECTS);

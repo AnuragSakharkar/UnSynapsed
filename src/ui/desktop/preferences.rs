@@ -99,6 +99,8 @@ struct Preferences {
     tested_switches: BTreeMap<String, std::collections::BTreeSet<u8>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     local_playback: BTreeMap<u16, crate::catalog::onboard::local::Automatic>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    headset_restore: crate::catalog::audio_restore::Book,
     scenes: BTreeMap<String, Light>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     games: crate::games::Games,
@@ -132,6 +134,7 @@ impl Default for Preferences {
             room: Default::default(),
             tested_switches: Default::default(),
             local_playback: Default::default(),
+            headset_restore: Default::default(),
             scenes: BTreeMap::new(),
             games: Default::default(),
             pause_linked_inputs: false,
@@ -571,6 +574,17 @@ impl App {
         } else {
             next.speaker_pairs.retain(|p| p.pid != pid);
         }
+        self.store_preferences(next);
+    }
+    pub(in crate::ui) fn headset_settings(&self) -> &crate::catalog::audio_restore::Book {
+        &self.desk.prefs.data.headset_restore
+    }
+    pub(in crate::ui) fn save_headset_settings(
+        &mut self,
+        edit: impl FnOnce(&mut crate::catalog::audio_restore::Book),
+    ) {
+        let mut next = self.desk.prefs.data.clone();
+        edit(&mut next.headset_restore);
         self.store_preferences(next);
     }
     pub(in crate::ui) fn local_approvals(

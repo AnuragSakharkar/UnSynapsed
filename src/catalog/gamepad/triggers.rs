@@ -1,7 +1,7 @@
 //! Each trigger has two banks and one active mode. Changes select the
 //! requested mode before setting the relevant bank, as in the Sage client.
 //! The inactive setting stays on the controller.
-use super::{Link, Side};
+use super::{Link, Side, WriteGuard};
 use anyhow::{Result, bail, ensure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -85,7 +85,8 @@ impl Selector {
         Ok(value)
     }
 
-    fn select(self, link: &mut Link, digital: bool) -> Result<()> {
+    fn select(self, link: &mut Link, digital: bool, guard: WriteGuard) -> Result<()> {
+        guard.check(link)?;
         link.request(
             0,
             12,
@@ -93,14 +94,17 @@ impl Selector {
             3,
             &[self.slot, self.side as u8, u8::from(digital)],
         )?;
-        link.confirm(|l| Ok(self.mode(l)? == digital), "Trigger mode")
+        link.confirm(|l| Ok(self.mode(l)? == digital), "Trigger mode")?;
+        guard.check(link)
     }
 
-    fn set(self, link: &mut Link, target: Trigger) -> Result<()> {
+    fn set(self, link: &mut Link, target: Trigger, guard: WriteGuard) -> Result<()> {
         let [x, y] = target.data();
         let op = if target.digital() { 0x16 } else { 0x13 };
+        guard.check(link)?;
         link.request(0, 12, op, 4, &[self.slot, self.side as u8, x, y])?;
-        link.confirm(|l| Ok(self.read(l)? == target), "Trigger settings")
+        link.confirm(|l| Ok(self.read(l)? == target), "Trigger settings")?;
+        guard.check(link)
     }
 
     pub(super) fn write(
@@ -108,6 +112,7 @@ impl Selector {
         link: &mut Link,
         target: Trigger,
         alternate: Option<Trigger>,
+        guard: WriteGuard,
     ) -> Result<()> {
         ensure!(target.valid(), "Check the trigger range or actuation point");
         let before = self.read(link)?;
@@ -126,7 +131,7 @@ impl Selector {
         );
         let change = (|| -> Result<()> {
             if change_mode {
-                self.select(link, target.digital())?;
+                self.select(link, target.digital(), guard)?;
             }
             let current = self.bank(link, target.digital())?;
             ensure!(
@@ -134,12 +139,13 @@ impl Selector {
                 "Trigger settings changed"
             );
             if current != target {
-                self.set(link, target)?;
+                self.set(link, target, guard)?;
             }
             Ok(())
         })();
         if let Err(err) = change {
             let rollback = (|| -> Result<()> {
+                guard.check(link)?;
                 if self.mode(link)? == target.digital() {
                     let now = self.bank(link, target.digital())?;
                     ensure!(
@@ -149,10 +155,10 @@ impl Selector {
                     // A factory digital bank can report zero until first use.
                     // Never issue an out-of-range restoration write for it.
                     if now != previous && previous.valid() {
-                        self.set(link, previous)?;
+                        self.set(link, previous, guard)?;
                     }
                     if change_mode {
-                        self.select(link, before.digital())?;
+                        self.select(link, before.digital(), guard)?;
                     }
                     if now != previous && !previous.valid() {
                         bail!("The inactive digital bank was uninitialized and could not be reset");

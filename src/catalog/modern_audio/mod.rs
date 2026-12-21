@@ -74,6 +74,17 @@ pub(in crate::catalog) fn headset_power(pid: u16) -> bool {
     model(pid).is_some_and(Model::has_battery)
 }
 
+pub(in crate::catalog) fn modern_receiver(pid: u16) -> bool {
+    model(pid).is_some_and(|m| m.receiver)
+}
+
+pub(in crate::catalog) fn receiver_online(pid: u16) -> Result<bool> {
+    let m = model(pid)
+        .filter(|m| m.receiver)
+        .context("No audio receiver")?;
+    Ok(Headset::open(m)?.exchange(Request::Connected, None)? == 1)
+}
+
 pub(in crate::catalog) fn headset_controls(pid: u16, variant: &str) -> Result<Vec<Control>> {
     use Kind::*;
     let m = model(pid).context("Unregistered USB headset")?;
@@ -575,11 +586,15 @@ impl Model {
             }
             match (cmd, data) {
                 (Assign(s), [1, trigger, _]) if s.trigger() == Some(*trigger) => &data[2..],
-                (Connected, [1, 0..=1]) if self.kind == Kind::Airoha => return Ok(1),
-                (Connected, [1, 1..=3, 0..=3])
+                // Airoha reports [wireless, Bluetooth]. Earbuds prefix
+                // both connection masks with the device type.
+                (Connected, [n @ 0..=1, 0..=1]) if self.kind == Kind::Airoha => {
+                    return Ok((*n).into());
+                }
+                (Connected, [1, n @ 0..=3, 0..=3])
                     if matches!(self.kind, Kind::Earbuds | Kind::Kuromi) =>
                 {
-                    return Ok(1);
+                    return Ok(u16::from(*n != 0));
                 }
                 (Battery | Charging, [0, _]) | (Dnd | Silence, [1, _]) => &data[1..],
                 (Timeout, [hi, lo]) => {
@@ -642,7 +657,7 @@ impl Model {
         let b = data[0];
         match cmd {
             Assign(s) if s.accepts(b.into()) => Ok(b.into()),
-            Connected if b == 1 => Ok(1),
+            Connected if b <= 1 => Ok(b.into()),
             Battery if b <= 100 => Ok(b.into()),
             Charging if self.kind == Kind::Airoha && matches!(b, 4 | 5) => Ok(b.into()),
             Charging | Dnd | Silence | SideSwitch | Prompt(_) if b <= 1 => Ok(b.into()),
@@ -675,23 +690,29 @@ struct Headset {
 }
 
 pub(super) fn open(pid: u16, model: Model) -> Result<Box<dyn Transport>> {
-    #[cfg(not(target_os = "macos"))]
-    let device = super::open_usb(pid, model.interface)?;
-    #[cfg(target_os = "macos")]
-    let device = if model.feature() {
-        Device::Feature(crate::mac::Audio::open(pid, model.interface)?)
-    } else {
-        Device::Interrupt(crate::mac::Interrupt::open(pid, model.interface)?)
-    };
-    Ok(Box::new(Headset {
-        model,
-        device,
-        seq: 0,
-        reply: None,
-    }))
+    ensure!(pid == model.pid, "Wrong USB audio model");
+    Ok(Box::new(Headset::open(model)?))
 }
 
 impl Headset {
+    fn open(model: Model) -> Result<Self> {
+        let pid = model.pid;
+        #[cfg(not(target_os = "macos"))]
+        let device = super::open_usb(pid, model.interface)?;
+        #[cfg(target_os = "macos")]
+        let device = if model.feature() {
+            Device::Feature(crate::mac::Audio::open(pid, model.interface)?)
+        } else {
+            Device::Interrupt(crate::mac::Interrupt::open(pid, model.interface)?)
+        };
+        Ok(Self {
+            model,
+            device,
+            seq: 0,
+            reply: None,
+        })
+    }
+
     fn exchange(&mut self, cmd: Request, value: Option<u16>) -> Result<u16> {
         self.seq = self.seq % 31 + 1;
         let sent = self.model.frame(cmd, value, self.seq);

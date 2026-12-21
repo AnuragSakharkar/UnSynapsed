@@ -60,6 +60,13 @@ impl Devices {
         }
         list
     }
+    pub fn restore_headset(
+        &self,
+        request: crate::catalog::audio_restore::Request,
+    ) -> Result<usize> {
+        let pid = request.unit.pid;
+        request.restore(|control| self.presets.requested(pid, control))
+    }
     pub fn select_audio(&mut self, change: crate::catalog::Change) -> Result<()> {
         if matches!(
             change.control,

@@ -289,6 +289,11 @@ impl Bank {
         self.active.retain(|_, d| !d.owned.is_empty());
         reports
     }
+    pub(crate) fn requested(&self, pid: u16, control: Control) -> bool {
+        self.requested
+            .keys()
+            .any(|&(id, field)| id == pid && field.control() == control)
+    }
     pub fn manual(&mut self, pid: u16, control: Control) {
         if let Some(d) = self.active.get_mut(&pid) {
             d.owned.retain(|field, _| field.control() != control);

@@ -144,6 +144,11 @@ fn connection(p: &Product) -> Value {
         "hardware": p.has_hardware(),
         "writable": p.can_write(),
         "separate_actions": p.separate_actions(),
+        "headset_restore": if catalog::audio_restore::supported(p.pid) {
+            p.controls.iter().copied().filter(|&c| catalog::audio_restore::eligible(c))
+                .map(|c|c.label()).collect::<Vec<_>>()
+        } else { vec![] },
+        "headset_presence": catalog::audio_presence::supported(p.pid),
         "catalog_live_brightness": catalog::scenes::adaptive::candidate(p.pid),
         "catalog_scene_candidate": catalog::scenes::candidate(p.pid),
         "acknowledgment_only": acknowledgment_only,
@@ -240,6 +245,7 @@ pub fn report() -> Value {
         rows.push(json!({
             "onboard": {
                 "slots": memory.slots,
+                "reported_slots_only": memory.controller(),
                 "protocol": memory.protocol,
                 "navigation": memory.navigation,
                 "source": memory.source,

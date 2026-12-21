@@ -47,6 +47,8 @@ pub enum Job {
     InputMode(input_mode::Command),
     Turns(Vec<crate::catalog::turn::Rule>),
     AudioGames(bool),
+    HeadsetPresence(crate::catalog::units::Unit),
+    RestoreHeadset(crate::catalog::audio_restore::Request),
     GamePresets(crate::catalog::game_audio::Request),
     InspectDock(u16, u16),
     Pair(u16, u16),
@@ -152,6 +154,7 @@ pub struct Inventory {
     #[cfg(windows)]
     pub owners: crate::catalog::dynamic_lighting::Owners,
     pub units: Vec<crate::catalog::units::Unit>,
+    pub headsets: BTreeMap<u16, crate::catalog::units::Unit>,
     pub usb: Vec<u16>,
     pub radios: crate::pairing::radio::Routes,
     pub shared_dock: bool,
@@ -208,6 +211,8 @@ fn bound_macros(
 pub enum Reply {
     #[cfg(target_os = "linux")]
     Raptor(Result<crate::catalog::display::Target, String>),
+    HeadsetPresence(crate::catalog::units::Unit, Result<bool, String>),
+    HeadsetRestored(crate::catalog::units::Unit, Result<usize, String>),
     GamePresets(Vec<crate::catalog::game_audio::Report>),
     Sensitivity(Result<sensitivity::Change, String>),
     CalibrateKeys(u16, Result<actuation::magnetic::Reply, String>),
@@ -900,6 +905,8 @@ fn reject_for_pairing(job: Job) -> Reply {
 // waiting for a read/review must release their pending state on rejection.
 fn aborted(job: Job, reason: String) -> Reply {
     match job {
+        Job::HeadsetPresence(unit) => Reply::HeadsetPresence(unit, Err(reason)),
+        Job::RestoreHeadset(r) => Reply::HeadsetRestored(r.unit, Err(reason)),
         Job::GamePresets(_) => Reply::Error(reason),
         Job::Pod(..) => Reply::Pod(Err(reason)),
         #[cfg(target_os = "linux")]
@@ -964,6 +971,7 @@ struct Session {
     last_scan: Option<Instant>,
     last_presence: Option<Instant>,
     units: Vec<crate::catalog::units::Unit>,
+    headsets: BTreeMap<u16, crate::catalog::units::Unit>,
     usb: Vec<u16>,
     #[cfg(target_os = "linux")]
     raptors: crate::catalog::display::Ports,
@@ -1018,9 +1026,10 @@ impl Session {
             crate::catalog::ble::scan_for(Some(unit.pid))?;
         }
         self.last_presence = Some(Instant::now());
-        let (usb, units) = crate::catalog::units::discover()?;
-        self.units = units;
-        Ok(self.scan_usb(usb))
+        let found = crate::catalog::units::discover()?;
+        self.units = found.units;
+        self.headsets = found.headsets;
+        Ok(self.scan_usb(found.usb))
     }
 
     // Check USB presence without reading settings or invalidating an in-flight
@@ -1030,16 +1039,20 @@ impl Session {
             return None;
         }
         self.last_presence = Some(Instant::now());
-        let (usb, units) = match crate::catalog::units::discover() {
+        let found = match crate::catalog::units::discover() {
             Ok(usb) => usb,
             Err(e) => {
                 self.last_scan = None;
                 return Some(Err(e));
             }
         };
-        (self.units != units || self.needs_scan(&usb)).then(|| {
-            self.units = units;
-            Ok(self.scan_usb(usb))
+        (self.units != found.units
+            || self.headsets != found.headsets
+            || self.needs_scan(&found.usb))
+        .then(|| {
+            self.units = found.units;
+            self.headsets = found.headsets;
+            Ok(self.scan_usb(found.usb))
         })
     }
 
@@ -1173,6 +1186,7 @@ impl Session {
             owners: self.owners.clone(),
             plates,
             units: self.units.clone(),
+            headsets: self.headsets.clone(),
             usb,
             radios,
             shared_dock,
@@ -1495,6 +1509,27 @@ impl Session {
                     .and_then(|()| self.read_base_controls(pid))
                     .map_err(|e| format!("Read system lighting again. {e:#}"));
                 return Ok(Reply::Controls(pid, result));
+            }
+            Job::HeadsetPresence(unit) => {
+                let result = if self.headsets.get(&unit.pid) == Some(&unit) {
+                    crate::catalog::units::Scope::Device(unit)
+                        .run(|| crate::catalog::audio_presence::online(unit.pid))
+                        .map_err(|e| format!("{e:#}"))
+                } else {
+                    Err("Headset connection changed".into())
+                };
+                return Ok(Reply::HeadsetPresence(unit, result));
+            }
+            Job::RestoreHeadset(request) => {
+                let unit = request.unit;
+                let result = if self.headsets.get(&unit.pid) == Some(&unit) {
+                    self.extra
+                        .restore_headset(request)
+                        .map_err(|e| format!("{e:#}"))
+                } else {
+                    Err("Headset connection changed".into())
+                };
+                return Ok(Reply::HeadsetRestored(unit, result));
             }
             Job::GamePresets(request) => {
                 return Ok(Reply::GamePresets(

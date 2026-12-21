@@ -37,6 +37,37 @@ fn audio_valkyrie_uses_full_report_xor_and_zero_based_indicators() {
 }
 
 #[test]
+fn receiver_status_decodes_radio_independently_of_bluetooth() {
+    for pid in [0x565, 0x568, 0x577, 0x592, 0xa61, 0xa81] {
+        let m = model(pid).unwrap();
+        let sent = m.frame(Connected, None, 1);
+        let max = if earbuds(pid) { 3 } else { 1 };
+        for radio in 0..=max + 1 {
+            let mut reply = sent;
+            reply[1] = 2;
+            if m.kind == Kind::Airoha {
+                reply[6] = 2;
+                reply[9..11].copy_from_slice(&[radio, 1]);
+            } else if earbuds(pid) {
+                reply[6] = 3;
+                reply[9..12].copy_from_slice(&[1, radio, 3]);
+            } else {
+                reply[6] = 5;
+                reply[11..14].copy_from_slice(&[1, 1, radio]);
+            }
+            reply[62] = xor(&reply[if m.v4() { 3 } else { 0 }..62]);
+            assert_eq!(
+                m.decode(Connected, &sent, &reply).ok(),
+                (radio <= max).then_some(u16::from(radio != 0)),
+                "{pid:04X}, status {radio}"
+            );
+            reply[62] ^= 1;
+            assert!(m.decode(Connected, &sent, &reply).is_err());
+        }
+    }
+}
+
+#[test]
 fn receiver_checks_precede_each_exchange_and_block_disconnected_writes() {
     let m = model(0x565).unwrap();
     let set = packet([2, 24, 5, 1, 1, 0]);

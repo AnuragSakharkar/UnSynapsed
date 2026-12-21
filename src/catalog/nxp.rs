@@ -302,6 +302,10 @@ impl Session {
         serial::with(self.pid, |p| headset.change(p, c))
     }
 }
+pub(super) fn online(pid: u16) -> Result<bool> {
+    ensure!(known(pid), "Wrong headset");
+    serial::with(pid, |p| Board(p).online())
+}
 pub(super) fn battery(pid: u16) -> Result<(u8, bool)> {
     ensure!(known(pid), "Wrong headset");
     serial::with(pid, |p| {

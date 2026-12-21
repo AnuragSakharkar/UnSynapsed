@@ -36,7 +36,7 @@ pub(crate) fn starting_value(pid: u16, c: Control) -> Option<Value> {
             enabled: true,
             level: 4,
         },
-        Control::Gamepad(s) if !s.switches_usb() => s.starting_value(),
+        Control::Gamepad(s) if !s.switches_usb() => s.starting_value_for(pid),
         Control::Scroll(s) => s.initial(),
         Control::Valkyrie(s) => s.base(),
         Control::Cancellation | Control::Sound(super::sound::Setting::Cancellation) => {

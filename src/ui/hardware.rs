@@ -1296,7 +1296,12 @@ impl App {
                 let metadata = options_changed(ui, &old_options, &options);
                 let commit = ready && can_save && (committed || metadata || choice == Choice::Save);
                 let live_only = c.live_only();
-                if filter.is_some() && !live_only && commit {
+                // A confirmed headset edit must use the same profile on the
+                // device page and in Devices & Modules.
+                let remember = filter.is_some()
+                    || (crate::catalog::audio_restore::eligible(*c)
+                        && crate::catalog::audio_restore::supported(pid));
+                if remember && !live_only && commit {
                     save = Some((key, *edit, options.clone()));
                 }
                 let immediate =

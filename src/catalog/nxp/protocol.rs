@@ -75,16 +75,21 @@ impl<T: Read + Write> Board<'_, T> {
         }
     }
     pub(super) fn connected(&mut self) -> Result<()> {
+        ensure!(self.online()?, "Headset is disconnected or asleep");
+        Ok(())
+    }
+    pub(super) fn online(&mut self) -> Result<bool> {
         self.0.write_all(&[1, 154, 252, 0])?;
         let until = Instant::now() + Duration::from_secs(2);
         for _ in 0..16 {
             let b = self.event(until)?;
             if b.get(4..6) == Some(&[154, 252]) {
-                ensure!(
-                    matches!(b.get(7), Some(1 | 2)),
-                    "Headset is disconnected or asleep"
-                );
-                return Ok(());
+                // AudioNXPDevice.getLinkStatus distinguishes disconnected (0),
+                // connected (1) and streaming (2) on the same serial port.
+                return match b.as_slice() {
+                    [4, 14, _, _, 154, 252, 0, state @ 0..=2, ..] => Ok(*state != 0),
+                    _ => bail!("Invalid headset link status"),
+                };
             }
         }
         bail!("No headset link status")

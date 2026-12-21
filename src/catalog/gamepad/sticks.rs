@@ -1,7 +1,7 @@
 //! Controller class 0C. The two zone packets each carry a copy of the
 //! double-deadzone switch and additional calibration data. Even a one-bit
 //! change must preserve all of those neighboring fields.
-use super::{Link, Value};
+use super::{Link, Value, WriteGuard};
 use anyhow::{Context, Result, bail, ensure};
 
 pub const DEADZONES: [u8; 8] = [0, 3, 5, 7, 9, 11, 13, 15];
@@ -62,22 +62,35 @@ pub(super) fn prevent(link: &mut Link, slot: u8) -> Result<Value> {
     Ok(Value::Toggle(left[8] != 0))
 }
 
-fn send(link: &mut Link, side: Side, report: Report) -> Result<()> {
+fn send(link: &mut Link, side: Side, report: Report, guard: WriteGuard) -> Result<()> {
+    guard.check(link)?;
     link.request(0, 12, 5, 9, &report)?;
-    link.confirm(|l| Ok(zones(l, report[0], side)? == report), side.label())
+    link.confirm(|l| Ok(zones(l, report[0], side)? == report), side.label())?;
+    guard.check(link)
 }
 
-pub(super) fn set_deadzone(link: &mut Link, slot: u8, side: Side, value: u8) -> Result<()> {
+pub(super) fn set_deadzone(
+    link: &mut Link,
+    slot: u8,
+    side: Side,
+    value: u8,
+    guard: WriteGuard,
+) -> Result<()> {
     ensure!(DEADZONES.contains(&value), "Unsupported deadzone");
     let mut report = zones(link, slot, side)?;
     if report[3] != value {
         report[3] = value;
-        send(link, side, report)?;
+        send(link, side, report, guard)?;
     }
     Ok(())
 }
 
-pub(super) fn set_prevent(link: &mut Link, slot: u8, enabled: bool) -> Result<()> {
+pub(super) fn set_prevent(
+    link: &mut Link,
+    slot: u8,
+    enabled: bool,
+    guard: WriteGuard,
+) -> Result<()> {
     let sides = [Side::Left, Side::Right];
     let before = [zones(link, slot, sides[0])?, zones(link, slot, sides[1])?];
     ensure!(
@@ -99,7 +112,7 @@ pub(super) fn set_prevent(link: &mut Link, slot: u8, enabled: bool) -> Result<()
                 "Thumbstick settings changed"
             );
             touched = i + 1;
-            send(link, sides[i], target[i])?;
+            send(link, sides[i], target[i], guard)?;
         }
         Ok(())
     })();
@@ -107,6 +120,7 @@ pub(super) fn set_prevent(link: &mut Link, slot: u8, enabled: bool) -> Result<()
         let mut errors = Vec::new();
         for i in (0..touched).rev() {
             let mut restore = || -> Result<()> {
+                guard.check(link)?;
                 let now = zones(link, slot, sides[i])?;
                 if now == before[i] {
                     return Ok(());
@@ -115,7 +129,7 @@ pub(super) fn set_prevent(link: &mut Link, slot: u8, enabled: bool) -> Result<()
                     now == target[i],
                     "Another controller changed the zone settings"
                 );
-                send(link, sides[i], before[i])
+                send(link, sides[i], before[i], guard)
             };
             if let Err(err) = restore().with_context(|| sides[i].label()) {
                 errors.push(format!("{err:#}"));

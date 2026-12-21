@@ -87,6 +87,7 @@ impl App {
         self.poll_game_keys(ctx);
         self.sync_turns();
         self.poll_switches(ctx);
+        self.poll_headsets(ctx);
         self.poll_controls(ctx);
         self.poll_panels(ctx);
         self.poll_playback(ctx);

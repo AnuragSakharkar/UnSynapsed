@@ -632,8 +632,9 @@ fn controller_import_distinguishes_left_from_right_when_source_order_changes() {
         "controllerDigitalActuation":{"digitalActuations":[{"controllerId":1,"isActive":true,"actuationPoint":40,"isRapidTrigger":true}]}
     });
     let imported = Settings::read(&PRODUCTS[&2676], &data);
-    assert_eq!(imported.connections.len(), 2);
-    for pid in [0xa74, 0xa75] {
+    // Both PC USB variants and their receivers, never the Xbox routes.
+    assert_eq!(imported.connections.len(), 4);
+    for pid in [0xa74, 0xa75, 0xa78, 0xa79] {
         let values = &imported.connections[&pid];
         assert_eq!(
             values["4-way D-pad (ignore diagonals)"],

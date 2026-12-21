@@ -49,7 +49,7 @@ impl Spec {
     pub fn feature(&self, name: &str) -> bool {
         self.features.split(',').any(|k| k == name)
     }
-    fn controller(self) -> bool {
+    pub(crate) fn controller(self) -> bool {
         matches!(self.protocol, "sage" | "sagepc")
     }
     pub fn permits(self, value: u16) -> bool {
@@ -121,8 +121,7 @@ fn route_spec(p: &Product) -> Option<(u16, Spec)> {
                 s.tx |= 0x80;
             }
         }
-        ("sage" | "sagepc", "Gamepad")
-            if p.variant != "Receiver" && super::gamepad::layout(p.pid).is_some() => {}
+        ("sage" | "sagepc", "Gamepad") if super::gamepad::layout(p.pid).is_some() => {}
         _ => return None,
     }
     Some((p.pid, s))
@@ -142,8 +141,12 @@ pub(crate) struct Inventory {
     pub capacity: u8,
     pub active: u8,
     pub slots: BTreeMap<u8, String>,
-    // The opaque ID distinguishes two profiles with identical names.
+    // Opaque profile IDs or, for controllers without profile UUIDs, the
+    // controller fingerprint. Slot keys keep these across app restarts.
     identities: BTreeMap<u8, [u8; 16]>,
+    // A different controller can connect to the same receiver between
+    // review and confirmation without a USB disconnect.
+    receiver: Option<super::gamepad::Peer>,
     pub driver: bool,
 }
 fn read_slot(l: &mut Link, s: Spec) -> Result<u8> {
@@ -209,7 +212,21 @@ fn occupied(l: &mut Link, s: Spec) -> Result<Vec<u8>> {
         bail!("Unknown profile count")
     };
     let list = l.request(s.tx, 5, 0x81, 80, &[])?;
+    if s.controller() {
+        // The Sage directory contains the number of actual presets. A
+        // count mismatch is not a partially populated keyboard directory.
+        ensure!(
+            list.first() == Some(&count),
+            "Controller preset list changed"
+        );
+    }
     ids(&list, count, s.slots)
+}
+
+pub(super) fn controller_slots(l: &mut Link) -> Result<Vec<u8>> {
+    let s = supported(l)?;
+    ensure!(s.controller(), "Expected a gamepad");
+    occupied(l, s)
 }
 
 pub(crate) fn mode(l: &mut Link, s: Spec) -> Result<bool> {
@@ -232,7 +249,10 @@ fn controller_name(l: &mut Link, slot: u8) -> Result<String> {
     let mut total = None;
     for (offset, len) in [(0, 64), (64, 16)] {
         let v = l.request(0, 5, 0x88, len + 5, &[slot, 0, offset])?;
-        ensure!(v.len() >= 5, "Missing controller profile name");
+        ensure!(
+            v.len() >= 5 && v.starts_with(&[slot, 0, offset]),
+            "Incorrect controller profile or name offset"
+        );
         let size = u16::from_be_bytes([v[3], v[4]]) as usize;
         ensure!(
             *total.get_or_insert(size) == size,
@@ -258,10 +278,19 @@ fn controller_name(l: &mut Link, slot: u8) -> Result<String> {
     Ok(name)
 }
 
-fn read_key(l: &mut Link, s: Spec, id: u8) -> Result<crate::model::Slot> {
+fn read_key(
+    l: &mut Link,
+    s: Spec,
+    id: u8,
+    peer: Option<super::gamepad::Peer>,
+) -> Result<crate::model::Slot> {
     use crate::model::Slot;
     if s.controller() && s.slots > 1 {
-        return Ok(Slot::named(id, &controller_name(l, id)?));
+        return Ok(Slot {
+            id,
+            label: controller_name(l, id)?,
+            identity: peer,
+        });
     }
     if id == 1 && (s.slots == 1 || PRODUCTS[&l.pid].family == "Mouse") {
         return Ok(Slot::named(id, "Default"));
@@ -282,36 +311,54 @@ fn read_key(l: &mut Link, s: Spec, id: u8) -> Result<crate::model::Slot> {
 /// profile names must not make the active profile unusable.
 pub(super) fn active_key(l: &mut Link, id: u8) -> Result<(crate::model::Slot, bool)> {
     let spec = supported(l)?;
+    let peer = super::gamepad::peer(l)?;
     ensure!(active(l)? == id, "The active profile changed");
     let driver = mode(l, spec)?;
-    let key = read_key(l, spec, id)?;
-    ensure!(active(l)? == id, "The active profile changed");
+    let key = read_key(l, spec, id, peer)?;
+    ensure!(
+        active(l)? == id && peer == super::gamepad::peer(l)?,
+        "The device or active profile changed"
+    );
     Ok((key, driver))
 }
 pub(crate) fn inspect(l: &mut Link) -> Result<Inventory> {
     let s = supported(l)?;
+    let receiver = super::gamepad::peer(l)?;
     let current = active(l)?;
     let driver = mode(l, s)?;
     let mut slots = BTreeMap::new();
     let mut identities = BTreeMap::new();
     for id in occupied(l, s)? {
-        let key = read_key(l, s, id)?;
+        let key = read_key(l, s, id, receiver)?;
         if let Some(identity) = key.identity {
             identities.insert(id, identity);
         }
         slots.insert(id, key.label);
     }
     ensure!(
-        slots.contains_key(&current) && current == active(l)?,
+        slots.contains_key(&current)
+            && current == active(l)?
+            && receiver == super::gamepad::peer(l)?,
         "Active profile changed. Refresh the device"
     );
+    // Synapse uses the same four-position UI for controllers that return
+    // only one preset. Only the directory can authorize a destination.
+    let capacity = if s.controller() {
+        *slots
+            .keys()
+            .next_back()
+            .context("Missing controller presets")?
+    } else {
+        s.slots
+    };
     Ok(Inventory {
         pid: l.pid,
-        capacity: s.slots,
+        capacity,
         active: current,
         driver,
         slots,
         identities,
+        receiver,
     })
 }
 
@@ -329,7 +376,9 @@ impl Inventory {
     }
     fn check(&self, l: &mut Link) -> Result<()> {
         ensure!(
-            self.pid == l.pid && self.active == active(l)?,
+            self.pid == l.pid
+                && self.active == active(l)?
+                && self.receiver == super::gamepad::peer(l)?,
             "Active profile changed. Review again"
         );
         Ok(())
@@ -360,6 +409,7 @@ impl Inventory {
         ensure!(
             !now.driver
                 && now.active == id
+                && now.receiver == self.receiver
                 && now.slots == self.slots
                 && now.identities == self.identities,
             "Unexpected slot after switching"
@@ -607,7 +657,10 @@ impl Review {
         }
         let now = inspect(l)?;
         ensure!(
-            !now.driver && now.slots == inv.slots && now.identities == inv.identities,
+            !now.driver
+                && now.slots == inv.slots
+                && now.identities == inv.identities
+                && now.receiver == inv.receiver,
             "Profile inventory changed during storage"
         );
         Ok(now)
@@ -665,6 +718,7 @@ fn wireless(pid: u16, request: Request) -> Result<Response> {
             slots,
             driver: false,
             identities: BTreeMap::new(),
+            receiver: None,
         })
     };
     match request {

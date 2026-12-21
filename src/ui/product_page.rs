@@ -648,6 +648,7 @@ impl App {
             let mut menu = child(ui, rect(o, 43., 86., 231., 33.), "model-profiles");
             let fallback = Profiles::default();
             let profiles = self.library.products.get(&p.model).unwrap_or(&fallback);
+            let active = self.linked_catalog_slot(p.pid);
             let mut choice = None;
             let mut preview = false;
             ComboBox::from_id_salt(("profile", p.model))
@@ -655,21 +656,20 @@ impl App {
                 .truncate()
                 .selected_text(if self.catalog_preview(p.pid) {
                     format!("{} · Preview", profiles.selected)
+                } else if let Some(id) = active
+                    && profiles.onboard.get(&id) == Some(&profiles.selected)
+                    && crate::catalog::onboard::spec(p.pid).is_some_and(|s| s.controller())
+                {
+                    format!("{} · Slot {id}", profiles.selected)
                 } else {
                     profiles.selected.clone()
                 })
                 .show_ui(&mut menu, |ui| {
                     for name in profiles.entries.keys() {
-                        let id = profiles
-                            .onboard
-                            .iter()
-                            .find_map(|(id, n)| (n == name).then_some(*id));
-                        let label = if id.is_some() && id == self.linked_catalog_slot(p.pid) {
-                            format!("{name}   • Active")
-                        } else if let Some(id) = id {
-                            format!("{name}   · Slot {id}")
-                        } else {
-                            name.clone()
+                        let label = match self.catalog_profile_slot(p, name) {
+                            Some(id) if Some(id) == active => format!("{name}   • Active"),
+                            Some(id) => format!("{name}   · Slot {id}"),
+                            None => name.clone(),
                         };
                         if ui
                             .selectable_label(&profiles.selected == name, label)
@@ -930,10 +930,13 @@ impl App {
             return;
         }
         let tabs = p.tabs();
+        self.headset_restore_overview(ui, p.pid);
         if memory::available(p) {
-            let slots = crate::catalog::onboard::MODELS[&p.model].slots;
-            let action = if slots > 1 {
-                format!("{slots} onboard profiles")
+            let spec = crate::catalog::onboard::MODELS[&p.model];
+            let action = if spec.controller() {
+                format!("Up to {} onboard profiles", spec.slots)
+            } else if spec.slots > 1 {
+                format!("{} onboard profiles", spec.slots)
             } else {
                 "One onboard profile".to_owned()
             };

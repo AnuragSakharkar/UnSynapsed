@@ -170,6 +170,15 @@ impl App {
         self.snap.active_key()
     }
 
+    // A local profile can have copies in several slots. Keep the verified
+    // active copy when selecting its name in the menu or a linked game.
+    pub(super) fn catalog_profile_slot(&self, p: &Product, name: &str) -> Option<u8> {
+        let links = &self.library.products.get(&p.model)?.onboard;
+        self.linked_catalog_slot(p.pid)
+            .filter(|id| links.get(id).is_some_and(|n| n == name))
+            .or_else(|| links.iter().find_map(|(id, n)| (n == name).then_some(*id)))
+    }
+
     pub(super) fn catalog_selection(&self, p: &Product, name: &str) -> Option<Selection> {
         if !self.hardware.connected.contains(&p.pid)
             || !(onboard::spec(p.pid).is_some_and(|s| s.slots > 1) || onboard::bluetooth(p.pid))
@@ -177,10 +186,7 @@ impl App {
             return None;
         }
         let set = self.library.products.get(&p.model)?;
-        let id = set
-            .onboard
-            .iter()
-            .find_map(|(id, n)| (n == name).then_some(*id))?;
+        let id = self.catalog_profile_slot(p, name)?;
         let slot = if onboard::bluetooth(p.pid) {
             Slot::named(id, &format!("Profile {id}"))
         } else {
@@ -532,7 +538,7 @@ impl App {
             let active = if mouse {
                 Some(self.snap.slot)
             } else {
-                self.active_catalog_slot(pid)
+                self.linked_catalog_slot(pid)
             };
             items.push(Item {
                 pid,
@@ -573,6 +579,25 @@ mod tests {
             from: None,
             origin: Origin::Manual,
         }
+    }
+    #[test]
+    fn selecting_a_profile_with_two_copies_preserves_the_verified_active_slot() {
+        let mut app = App::workspace(&Context::default());
+        let p = &PRODUCTS[&0x0a74];
+        app.hardware.connected.push(p.pid);
+        let set = app.library.products.entry(p.model).or_default();
+        let name = set.selected.clone();
+        for id in [1, 4] {
+            set.link_slot(id, None, name.clone());
+            set.stored_slots
+                .insert(id, Slot::named(id, &format!("Profile {id}")));
+        }
+        let fourth = set.stored_slots[&4].clone();
+        app.switching.observe(p.pid, 4, Some(fourth.clone()));
+        assert_eq!(app.catalog_selection(p, &name).unwrap().slot, fourth);
+        app.switching
+            .observe(p.pid, 4, Some(Slot::named(4, "Other")));
+        assert_eq!(app.catalog_selection(p, &name).unwrap().slot.id, 1);
     }
     #[test]
     fn relative_selection_wraps_across_linked_slots_and_rejects_stale_or_ambiguous_devices() {

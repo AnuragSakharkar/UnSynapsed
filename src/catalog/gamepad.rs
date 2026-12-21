@@ -91,8 +91,8 @@ pub fn socd_options(pid: u16) -> &'static [Socd] {
     use Socd::*;
     match pid {
         0x1013 => &[Neutral, First, Last, AbsoluteUp, None],
-        0x1025 | 0x1030 => &[Neutral, First, Last, None],
-        0xa74 | 0xa75 | 0xa7c | 0xa7d => &[Neutral, First, Last],
+        0x1025 | 0x1027 | 0x1030 | 0x1032 => &[Neutral, First, Last, None],
+        0xa74 | 0xa75 | 0xa78 | 0xa79 | 0xa7c | 0xa7d => &[Neutral, First, Last],
         _ => &[],
     }
 }
@@ -164,19 +164,15 @@ impl Layout {
             Sleep,
         ]
         .into_iter()
-        .filter(move |field| {
-            // A receiver can be connected without a controller.
-            self.variant != "Receiver"
-                && match field {
-                    Polling => true,
-                    Motors => self.has_motors(),
-                    Enumeration => matches!(self.model, 0xa74 | 0xa7c),
-                    Actuation(_) => self.has_triggers(),
-                    Sleep => self.has_battery(),
-                    InstantSwitch => self.model == 0x1013,
-                    OpposingDirections => !socd_options(self.model).is_empty(),
-                    _ => self.model != 0x1013,
-                }
+        .filter(move |field| match field {
+            Polling => true,
+            Motors => self.has_motors(),
+            Enumeration => self.variant != "Receiver" && matches!(self.model, 0xa74 | 0xa7c),
+            Actuation(_) => self.has_triggers(),
+            Sleep => self.variant != "Receiver" && self.has_battery(),
+            InstantSwitch => self.model == 0x1013,
+            OpposingDirections => !socd_options(self.model).is_empty(),
+            _ => self.model != 0x1013,
         })
     }
 }
@@ -209,6 +205,7 @@ pub(super) fn controls(
         controls.push(Control::Gamepad(Setting {
             field,
             slot: None,
+            peer: None,
             alternate: None,
         }));
     }
@@ -236,72 +233,104 @@ enum Field {
 pub struct Setting {
     field: Field,
     slot: Option<u8>,
+    peer: Option<Peer>,
     // The non-active trigger bank from this read. A mode switch can
     // restore it without silently resetting the user's actuation point.
     alternate: Option<Trigger>,
 }
 
-// The V3 Pro can switch between onboard profiles. Resolve only a slot
-// the controller advertises and recheck it before reading or writing.
-fn slots(link: &mut Link) -> Result<Vec<u8>> {
-    let data = link.request(0, 5, 0x81, 80, &[])?;
-    let (&count, ids) = data
-        .split_first()
-        .context("Empty controller profile list")?;
-    let ids = ids
-        .get(..usize::from(count))
-        .context("Incomplete controller profile list")?;
-    Ok(ids.to_vec())
+// The receiver remains present when its controller disconnects or changes.
+// Use the same controller serial on its USB aliases, including 0A4C where
+// cable and receiver share a PID. Keep only the fingerprint in slot links.
+pub(super) type Peer = [u8; 16];
+
+pub(super) fn peer(link: &mut Link) -> Result<Option<Peer>> {
+    if !layout(link.pid).is_some_and(Layout::has_battery) {
+        return Ok(None);
+    }
+    let bytes = link.request(0, 0, 0x82, 22, &[])?;
+    let serial = bytes.split(|&b| b == 0).next().unwrap_or_default();
+    ensure!(
+        bytes.len() == 22
+            && serial.iter().all(u8::is_ascii_graphic)
+            && serial
+                .iter()
+                .any(|b| b.is_ascii_alphanumeric() && *b != b'0'),
+        "Wake the controller and check its connection"
+    );
+    let hash = ring::digest::digest(&ring::digest::SHA256, serial);
+    Ok(Some(hash.as_ref()[..16].try_into()?))
 }
 
 fn active_slot(link: &mut Link) -> Result<u8> {
-    let ids = slots(link)?;
-    let [slot] = link.request(0, 5, 0x84, 1, &[])?[..] else {
-        bail!("Invalid active controller profile")
-    };
-    ensure!(
-        slot != 0 && slot != 0xff && ids.iter().filter(|&&id| id == slot).count() == 1,
-        "Active controller profile unavailable"
-    );
+    let ids = super::onboard::controller_slots(link)?;
+    let slot = super::onboard::active(link)?;
+    ensure!(ids.contains(&slot), "Active controller profile unavailable");
     Ok(slot)
 }
 
+// Multi-report edits may target an inactive preset. Keep the original active
+// preset and controller identity for every step, including any recovery write.
+#[derive(Clone, Copy)]
+struct WriteGuard {
+    slot: u8,
+    active: u8,
+    peer: Option<Peer>,
+}
+impl WriteGuard {
+    fn check(self, link: &mut Link) -> Result<()> {
+        let ids = super::onboard::controller_slots(link)?;
+        ensure!(
+            ids.contains(&self.slot)
+                && ids.contains(&self.active)
+                && super::onboard::active(link)? == self.active
+                && peer(link)? == self.peer,
+            "Controller or active profile changed. Read controls again"
+        );
+        Ok(())
+    }
+}
+
 pub(super) fn read_controls(product: &Product, link: &mut Link) -> Readings {
-    let slot = (link.pid == 0xa4c).then(|| active_slot(link));
+    // Bind all profile controls to the same physical slot. The surrounding
+    // session checks the active ID before and after this batch. Each reply
+    // echoes its slot and changes recheck the selection before writing.
+    let selection = super::onboard::spec(link.pid)
+        .filter(|s| s.controller())
+        .map(|_| active_slot(link).and_then(|id| Ok((id, peer(link)?))));
     product
         .controls
         .iter()
         .map(|&control| {
-            let bound = match (control, &slot) {
-                (Control::Gamepad(s), Some(result)) if s.field != Field::Sleep => match result {
-                    Ok(id) => Control::Gamepad(Setting {
-                        slot: Some(*id),
-                        ..s
-                    }),
-                    Err(err) => return (control, Err(format!("{err:#}"))),
-                },
-                _ => control,
+            let Control::Gamepad(mut s) = control else {
+                return (control, control.read(link).map_err(|e| format!("{e:#}")));
             };
-            let reading = bound.read(link);
-            if let (Control::Gamepad(mut s), Ok(Value::Trigger(active))) = (bound, &reading)
-                && let Field::Actuation(side) = s.field
+            if s.profile_supported()
+                && let Some(selection) = &selection
             {
-                let selector = triggers::Selector {
-                    slot: s.slot.unwrap_or(1),
-                    side,
-                };
-                match selector.bank(link, !active.digital()) {
-                    Ok(other) => s.alternate = Some(other),
-                    Err(e) => {
-                        return (
-                            bound,
-                            Err(format!("Cannot read the other trigger mode. {e:#}")),
-                        );
+                match selection {
+                    Ok((id, peer)) => {
+                        s.slot = Some(*id);
+                        s.peer = *peer;
                     }
+                    Err(e) => return (control, Err(format!("{e:#}"))),
                 }
-                return (Control::Gamepad(s), Ok(Value::Trigger(*active)));
             }
-            (bound, reading.map_err(|err| format!("{err:#}")))
+            let reading = (|| -> Result<Value> {
+                s.check_polling(link)?;
+                let slot = s.slot.unwrap_or(1);
+                let value = s.read_at(link, slot)?;
+                if let (Field::Actuation(side), Value::Trigger(active)) = (s.field, value) {
+                    let selector = triggers::Selector { slot, side };
+                    s.alternate = Some(
+                        selector
+                            .bank(link, !active.digital())
+                            .context("Cannot read the other trigger mode")?,
+                    );
+                }
+                Ok(value)
+            })();
+            (Control::Gamepad(s), reading.map_err(|e| format!("{e:#}")))
         })
         .collect()
 }
@@ -412,6 +441,13 @@ impl Setting {
             }
     }
 
+    pub(super) fn starting_value_for(self, pid: u16) -> Value {
+        if self.field == Field::Polling && matches!(pid, 0x1027 | 0x1032) {
+            return Value::Polling(500);
+        }
+        self.starting_value()
+    }
+
     pub fn starting_value(self) -> Value {
         match self.field {
             Field::Polling => Value::Polling(1000),
@@ -432,9 +468,10 @@ impl Setting {
         }
         match pid {
             0xa45 | 0xa4c | 0x1013 => &[250, 1000],
-            0xa57 | 0xa5a => &[250, 1000, 2000, 4000, 8000],
-            0xa74 | 0xa75 | 0xa7c | 0xa7d => &[250, 500, 1000, 2000, 4000, 8000],
+            0xa57 | 0xa59 | 0xa5a => &[250, 1000, 2000, 4000, 8000],
+            0xa74 | 0xa75 | 0xa78 | 0xa79 | 0xa7c | 0xa7d => &[250, 500, 1000, 2000, 4000, 8000],
             0x1025 | 0x1030 => &[250, 500, 1000, 2000],
+            0x1027 | 0x1032 => &[250, 500],
             _ => &[],
         }
     }
@@ -445,22 +482,29 @@ impl Setting {
             route.fields().any(|field| field == self.field),
             "Unavailable controller setting"
         );
-        // Sleep is device-wide. All controllers other than the V3 Pro
-        // advertise one profile, with slot 0 mapped to slot 1 by Synapse.
-        if link.pid == 0xa4c && self.field != Field::Sleep {
+        self.check_polling(link)?;
+        if self.profile_supported() && route.model != 0x1013 {
             let slot = self.slot.context("Read the controller profile first")?;
-            if self.field == Field::Polling {
-                wire::require_wired_v3_pro(link.io.as_mut())?;
-            }
             ensure!(
-                slot == active_slot(link)?,
-                "Controller profile changed. Read controls again"
+                slot == active_slot(link)? && self.peer == peer(link)?,
+                "Controller or active profile changed. Read controls again"
             );
             Ok(slot)
         } else {
-            ensure!(self.slot.is_none(), "Unexpected controller profile");
+            // Kitsune, USB enumeration and sleep have no profile selector.
+            ensure!(
+                self.slot.is_none() && self.peer.is_none(),
+                "Unexpected controller profile"
+            );
             Ok(1)
         }
+    }
+
+    fn check_polling(self, link: &mut Link) -> Result<()> {
+        if link.pid == 0xa4c && self.field == Field::Polling {
+            wire::require_wired_v3_pro(link.io.as_mut())?;
+        }
+        Ok(())
     }
 
     // 00:0e is the original 1 kHz profile command. 00:40 uses an
@@ -507,25 +551,25 @@ impl Setting {
 
     // Profile storage can target an inactive, allocated controller slot.
     // Interactive controls still require the slot bound during discovery.
+    pub(super) fn for_profile(self, peer: Option<Peer>) -> Self {
+        Self { peer, ..self }
+    }
+
     fn check_profile(self, link: &mut Link, slot: u8) -> Result<()> {
         ensure!(
             self.profile_supported()
                 && layout(link.pid).is_some_and(|r| r.fields().any(|field| field == self.field)),
             "Unavailable controller profile setting"
         );
-        if link.pid == 0xa4c {
-            if self.field == Field::Polling {
-                wire::require_wired_v3_pro(link.io.as_mut())?;
-            }
-            ensure!(
-                slot != 0
-                    && slot != 0xff
-                    && slots(link)?.iter().filter(|&&s| s == slot).count() == 1,
-                "Unknown controller profile"
-            );
-        } else {
-            ensure!(slot == 1, "Invalid controller slot");
-        }
+        self.check_polling(link)?;
+        ensure!(
+            super::onboard::controller_slots(link)?.contains(&slot),
+            "Unknown controller profile"
+        );
+        ensure!(
+            self.peer == peer(link)?,
+            "Controller changed. Review the profile again"
+        );
         Ok(())
     }
 
@@ -623,28 +667,38 @@ impl Setting {
 
     pub(super) fn write(self, link: &mut Link, value: Value) -> Result<()> {
         let slot = self.check_route(link)?;
-        self.write_at(link, slot, value)
+        self.write_at(link, slot, value, slot)
     }
 
     pub(super) fn write_slot(self, link: &mut Link, slot: u8, value: Value) -> Result<()> {
+        let active = super::onboard::active(link)?;
         self.check_profile(link, slot)?;
-        self.write_at(link, slot, value)
+        self.write_at(link, slot, value, active)
     }
 
-    fn write_at(self, link: &mut Link, slot: u8, value: Value) -> Result<()> {
+    fn write_at(self, link: &mut Link, slot: u8, value: Value, active: u8) -> Result<()> {
+        let guard = WriteGuard {
+            slot,
+            active,
+            peer: self.peer,
+        };
         match (self.field, value) {
             (Field::Actuation(side), Value::Trigger(value)) => {
-                return triggers::Selector { slot, side }.write(link, value, self.alternate);
+                return triggers::Selector { slot, side }.write(link, value, self.alternate, guard);
             }
-            (Field::Motors, Value::Motors(v)) => return motors::write_profile(link, slot, v),
+            (Field::Motors, Value::Motors(v)) => {
+                return motors::write_profile(link, slot, v, guard);
+            }
             (Field::Deadzone(side), Value::Deadzone(v)) => {
-                return sticks::set_deadzone(link, slot, side, v);
+                return sticks::set_deadzone(link, slot, side, v, guard);
             }
             (Field::Clutch(side), Value::Clutch(v)) if CLUTCH.contains(&v) => {
                 link.request(0, 12, 2, 3, &[slot, side as u8, v])?;
                 return Ok(());
             }
-            (Field::PreventDouble, Value::Toggle(v)) => return sticks::set_prevent(link, slot, v),
+            (Field::PreventDouble, Value::Toggle(v)) => {
+                return sticks::set_prevent(link, slot, v, guard);
+            }
             _ => {}
         }
         match value {
