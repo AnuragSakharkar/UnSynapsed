@@ -88,6 +88,11 @@ impl App {
         if !self.update_library(next) {
             return false;
         }
+        if let Removal::Catalog(link) = old
+            && link.layer == 0
+        {
+            self.edit_local_approvals(link.model, |a| a.forget(&link.profile, &[&link.key]));
+        }
         // A device read can own the live settings while Customize is
         // showing saved assignments. Never reset the remaining buttons.
         if let Some(link) = refresh {

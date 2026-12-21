@@ -59,6 +59,174 @@ fn every_local_input_matches_its_model_and_direction() {
 }
 
 #[test]
+fn automatic_playback_covers_each_assignable_local_control() -> Result<()> {
+    let mut count = 0;
+    let mut models = std::collections::BTreeSet::new();
+    for p in PRODUCTS
+        .values()
+        .filter(|p| p.pid == p.model && supported(p.pid))
+    {
+        for b in &p.layout().buttons {
+            if !b.assignment_allowed(p) {
+                continue;
+            }
+            let Some(route) = inputs::route(p, b).filter(|r| r.local()) else {
+                continue;
+            };
+            let eight = route == Route::Stick(true);
+            let mut lib = Library::default();
+            let set = lib.products.entry(p.model).or_default();
+            set.entries.get_mut("Default").unwrap()[0].insert(b.id.clone(), Assignment::default());
+            let mut plan = Automatic::default();
+            assert!(selected_rules(p, &lib, eight, Some(&plan)).0.is_empty());
+            plan.record(p, &lib, eight, &[&b.id])?;
+            let (rules, errors, defaults) = selected_rules(p, &lib, eight, Some(&plan));
+            assert!(errors.is_empty(), "{} · {errors:?}", b.id);
+            assert_eq!(
+                rules.len(),
+                defaults.count_ones() as usize + 1,
+                "{} {}",
+                p.name,
+                b.id
+            );
+            let mask = u32::MAX >> (32 - rules.len());
+            let ctl = Control::automatic(mask);
+            ctl.select_auto(replacement::wheel_mask(&rules), Some(false));
+            Selection::new(&rules, mask, &ctl, eight)?;
+            ctl.activate_auto();
+            assert_eq!(ctl.armed.load(Ordering::Acquire), 0);
+            ctl.isolated.store(true, Ordering::Release);
+            ctl.activate_auto();
+            assert_eq!(ctl.armed.load(Ordering::Acquire), mask);
+            models.insert(p.model);
+            count += 1;
+        }
+    }
+    assert_eq!((count, models.len()), (259, 48));
+    Ok(())
+}
+
+#[test]
+fn automatic_playback_delivers_the_first_press_and_release_only_after_isolation() -> Result<()> {
+    let p = &PRODUCTS[&0x22b];
+    let mut lib = Library::default();
+    let layer = &mut lib
+        .products
+        .entry(p.model)
+        .or_default()
+        .entries
+        .get_mut("Default")
+        .unwrap()[0];
+    for id in ["KEY_1", "KEY_2"] {
+        layer.insert(
+            id.into(),
+            Assignment {
+                binding: Binding {
+                    value: 4,
+                    ..Default::default()
+                },
+                name: None,
+            },
+        );
+    }
+    let mut plan = Automatic::default();
+    plan.record(p, &lib, false, &["KEY_2"])?;
+    let (rules, _, _) = selected_rules(p, &lib, false, Some(&plan));
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].trigger, Trigger::Keypad(1));
+    let state = Control::automatic(1);
+    state.select_auto(0, None);
+    let mut gates = [Gate::default()];
+    let log = Log::default();
+    let mut player = Player::new(&log, 1);
+    let mut press = |k, down| {
+        dispatch(
+            &rules,
+            &mut gates,
+            &state,
+            Some(&mut player),
+            Signal::Keypad,
+            Sample::Button(k, down),
+        )
+    };
+    press(1, true)?;
+    assert!(log.0.borrow().is_empty());
+    state.isolated.store(true, Ordering::Release);
+    state.activate_auto();
+    press(0, true)?;
+    press(1, true)?;
+    press(1, true)?;
+    press(1, false)?;
+    assert_eq!(*log.0.borrow(), [(4, true), (4, false)]);
+    state.cancel.store(true, Ordering::Release);
+    press(1, true)?;
+    assert_eq!(log.0.borrow().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn automatic_playback_rechecks_each_action_and_never_enables_an_import_as_a_group() -> Result<()> {
+    let p = &PRODUCTS[&0x22b];
+    let mut lib = Library::default();
+    lib.macros.push(Sequence {
+        name: "First".into(),
+        steps: vec![Step::Down(4), Step::Up(4)],
+    });
+    let set = lib.products.entry(p.model).or_default();
+    let keys = &mut set.entries.get_mut("Default").unwrap()[0];
+    keys.insert(
+        "KEY_1".into(),
+        Assignment {
+            binding: Binding::new(ActionKind::MacroRepeat),
+            name: Some("First".into()),
+        },
+    );
+    keys.insert("KEY_2".into(), Assignment::default());
+    set.copy_active("Other".into(), false);
+    set.selected = "Default".into();
+    let mut plan = Automatic::default();
+    plan.record(p, &lib, false, &["KEY_1"])?;
+    plan.record(p, &lib, false, &["KEY_2"])?;
+    let count = |lib: &Library, plan: &Automatic| selected_rules(p, lib, false, Some(plan)).0.len();
+    assert_eq!(count(&lib, &plan), 2);
+    lib.products.get_mut(&p.model).unwrap().selected = "Other".into();
+    assert_eq!(count(&lib, &plan), 0);
+    lib.products.get_mut(&p.model).unwrap().selected = "Default".into();
+    lib.macros[0].steps = vec![Step::Down(5), Step::Up(5)];
+    assert_eq!(count(&lib, &plan), 1);
+    plan.record(p, &lib, false, &["KEY_1"])?;
+    assert_eq!(count(&lib, &plan), 2);
+    plan.forget("Default", &["KEY_2"]);
+    assert_eq!(count(&lib, &plan), 1);
+    lib.products
+        .get_mut(&p.model)
+        .unwrap()
+        .entries
+        .get_mut("Default")
+        .unwrap()[0]
+        .remove("KEY_1");
+    plan.record(p, &lib, false, &["KEY_1"])?;
+    assert!(plan.empty());
+    Ok(())
+}
+
+#[test]
+fn automatic_playback_waits_for_a_wheel_source_and_cannot_arm_after_cancellation() {
+    let ctl = Control::automatic(3);
+    ctl.select_auto(3, None);
+    assert!(ctl.identifying.load(Ordering::Acquire));
+    assert_eq!(ctl.replace.load(Ordering::Acquire), 0);
+    ctl.select_auto(3, Some(true));
+    assert!(!ctl.identifying.load(Ordering::Acquire));
+    assert_eq!(ctl.media.load(Ordering::Acquire), 3);
+    assert_eq!(ctl.pulses.load(Ordering::Acquire), 0);
+    ctl.isolated.store(true, Ordering::Release);
+    ctl.cancel.store(true, Ordering::Release);
+    ctl.activate_auto();
+    assert_eq!(ctl.armed.load(Ordering::Acquire), 0);
+}
+
+#[test]
 fn a_second_interface_cannot_double_fire_a_tested_input() {
     let mut gate = Gate::default();
     assert!(!gate.edge(Signal::Special, false));
@@ -265,7 +433,7 @@ fn wheel_session(rules: Vec<Rule>) -> Session {
 }
 
 #[test]
-fn every_keyboard_requires_a_second_test_and_never_fires_from_passive_copies() -> Result<()> {
+fn manual_wheel_tests_never_fire_from_passive_copies() -> Result<()> {
     let mut models = 0;
     let mut reversed = 0;
     for p in PRODUCTS
@@ -421,7 +589,7 @@ fn stick_sample(id: &str, eight: bool) -> Sample<'static> {
 }
 
 #[test]
-fn all_special_keys_and_directions_need_a_fresh_complete_vendor_cycle() -> Result<()> {
+fn manual_special_key_and_stick_tests_require_a_complete_vendor_cycle() -> Result<()> {
     use crate::worker::input_mode::Mode;
     let (mut keys, mut directions) = (0, 0);
     for p in PRODUCTS

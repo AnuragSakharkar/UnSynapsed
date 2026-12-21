@@ -90,12 +90,9 @@ impl App {
         shortcuts::keymaps::editor(ui, &mut action, &names, !pulse);
         self.product.draft.binding = action.binding();
         if names.len() < 2 {
-            caption(
-                ui,
-                "Add another map under Keymap, then test Local playback.",
-            );
+            caption(ui, "Add another map under Keymap to use local switching.");
         } else {
-            caption(ui, "Switches the tested keys while Local playback is on.");
+            caption(ui, "Switches your saved local assignments.");
         }
     }
 
@@ -119,7 +116,8 @@ impl App {
                 || set.selected.clone(),
                 |m| format!("{} · {}", m.id, set.selected),
             );
-            ui.add_enabled_ui(playing.is_none() && !self.product.assigning(), |ui| {
+            let editable = playing.is_none_or(|s| s.automatic()) && !self.product.assigning();
+            ui.add_enabled_ui(editable, |ui| {
                 ui.horizontal(|ui| {
                     ComboBox::from_id_salt(("local-keymap", p.model))
                         .selected_text(shown)

@@ -25,8 +25,17 @@ impl App {
         self.game_keys
             .armed
             .iter()
-            .chain(&self.game_keys.linked)
+            .chain(self.game_keys.linked.iter().filter(|s| {
+                s.active()
+                    || (!self.linked_inputs_paused()
+                        && self
+                            .games
+                            .focus
+                            .as_deref()
+                            .is_some_and(|p| crate::games::same_path(p, &s.path)))
+            }))
             .any(|s| s.pid == pid || s.config.includes(pid))
+            || self.game_keys.tester.as_ref().is_some_and(|t| t.pid == pid)
     }
     fn stop_local_keys(&mut self) {
         if let Some(mut s) = self.game_keys.armed.take()

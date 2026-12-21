@@ -2517,7 +2517,11 @@ impl App {
                 caption(ui, route.description());
                 caption(
                     ui,
-                    "Test and enable this assignment in Customize → Local playback. It stays on this computer and works while UnSynapsed runs.",
+                    if preview {
+                        "Preview only. Select the active profile before saving to enable local playback."
+                    } else {
+                        "Save starts local playback for this control while UnSynapsed runs. Release the control before saving."
+                    },
                 );
                 special::windows_filter_hint(ui, route, p.pid);
                 if crate::game_keys::assignments::available(p, input) {
@@ -2596,6 +2600,8 @@ impl App {
                     if idle && self.pending.is_some() {
                         self.pending_turn = pending;
                     }
+                } else if route.is_some_and(inputs::Route::local) {
+                    self.saved_local_inputs(p, &[&input.id]);
                 } else {
                     self.hardware.message = "Local profile saved. Device unchanged.".into();
                 }

@@ -294,7 +294,7 @@ impl Editor {
             );
             caption(
                 ui,
-                "Test and enable the assignment under Customize → Local playback.",
+                "Save starts local playback while UnSynapsed runs. Release the control first.",
             );
             caption(ui, self.port.backend());
             return;
@@ -419,6 +419,10 @@ impl App {
             );
             if self.update_library(next) {
                 self.desk.changes.saved = true;
+                if pad::digital(p, b) {
+                    self.saved_local_inputs(p, &[&b.id]);
+                    return true;
+                }
                 self.hardware.message = if remove {
                     "Removed local switch action."
                 } else {

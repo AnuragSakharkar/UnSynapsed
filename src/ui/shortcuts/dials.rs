@@ -329,7 +329,11 @@ impl App {
         let mut library = self.library.clone();
         let profiles = library.products.entry(p.model).or_default();
         let layer = &mut profiles.entries.get_mut(&profiles.selected).unwrap()[0];
+        let mut local = Vec::new();
         for (input, binding) in preview.rows {
+            if inputs::route(p, input).is_some_and(inputs::Route::local) {
+                local.push(input.id.as_str());
+            }
             if inputs::route(p, input).is_some()
                 && defaults::binding(p.model, &input.id, false).as_ref() == Some(&binding)
             {
@@ -344,7 +348,15 @@ impl App {
                 );
             }
         }
-        self.commit_new_links(ctx, preview.links, Some(library))
+        if !self.commit_new_links(ctx, preview.links, Some(library)) {
+            return false;
+        }
+        if local.is_empty() {
+            self.hardware.message = "Grouped assignments saved to this local profile.".into();
+        } else {
+            self.saved_local_inputs(p, &local);
+        }
+        true
     }
 
     pub(in crate::ui) fn wheel_editor(
@@ -456,7 +468,10 @@ impl App {
                 caption(ui, "Save registers these shortcuts.");
             }
             if plan.local && mode != Mode::Volume {
-                caption(ui, "Test rotations in Local playback.");
+                caption(
+                    ui,
+                    "Save starts local playback. If prompted, turn the wheel once to identify its input.",
+                );
                 if cfg!(windows)
                     && inputs::route(p, wheel.up).is_some_and(|r| r.windows_filter(p.pid))
                 {
@@ -498,7 +513,6 @@ impl App {
             && self.save_wheel(ui.ctx(), p, plan)
         {
             self.desk.changes.saved = true;
-            self.hardware.message = "Grouped assignments saved to this local profile.".into();
             return true;
         }
         cancel

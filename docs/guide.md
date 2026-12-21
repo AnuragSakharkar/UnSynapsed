@@ -23,7 +23,7 @@ The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct conne
 | 332 products | The [settings registry](../devices/panels.json) describes 5,757 fields on 979 of 1,119 tabs outside Help. The other tabs contain information, input layouts or controls that depend on live data. |
 | 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 487 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
 | 116 products | [Onboard profiles](#storing-profiles-on-the-device) on supported connections. 74 have multiple slots and 42 have one. Onboard macro storage is a separate capability on 76 models. |
-| 48 products on Windows | [Local playback](#local-playback) can replace selected controls while the app runs. The hardware and OS must pass a live input test. |
+| 48 products on Windows | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
 | 4 wireless receivers | The [pairing utility](../src/pairing.rs) checks the current pairing and can pair a compatible mouse with an empty receiver. |
 | 7 Wi-Fi lights | [Local discovery and lighting](../src/wifi/mod.rs) for Key Light Chroma and six Aether models. |
 | 66 catalog mouse models | Add and remove sensitivity stages on 96 wired or receiver connections. The editor also checks the range, step and independent X/Y support for each sensor. |
@@ -142,20 +142,22 @@ When **Read keymaps** appears next to the active slot, use it to list existing m
 
 ### Local playback
 
-Use this for buttons, wheels or thumbstick directions that cannot store an individual assignment in device memory. **Replacement is the default.** The app checks the input first. A correct signal alone cannot prove that every native action stopped, so watch the device and your operating system during the test.
+For a control marked **Local playback**, choose an action on the **Standard** layer and select **Save locally**. Release the button and center any thumbstick first. UnSynapsed checks the device and starts replacing that input. Keep the app running, including in the tray.
 
-1. Connect the device, close other controllers and open **Local playback**. Choose a direction mode if shown. Use **Assign a control…** or the device diagram on the **Standard** layer. Choose an action and **Save locally**.
-2. Choose **Test inputs**. Turn a keyboard wheel once in each direction you want to identify. Its normal function can still run here. For other buttons and thumbsticks, select the controls before pressing them.
-3. Choose **Test replacement**. Wait for setup to finish, then try each selected control within one minute. Release each button and center the stick. Watch for **Intercepted** or **Signal verified**. If the original action still runs, choose **Cancel test**. Otherwise confirm the check when prompted and choose **Enable selected**.
-4. **Stop playback** releases the controls. Changing profiles or assignments, editing macros, recording, disconnecting or exiting also stops playback. Importing a profile and restarting the app never enable playback. **Keep original actions too**, where offered, explicitly allows both actions.
+Open **Customize → Local playback** to see which assignments are on. If a keyboard reports both scrolling and volume, turn its wheel once to identify the input. That first turn can still change volume or scroll. If setup fails, the assignment stays saved. Check the message, correct the problem and choose **Retry playback**.
+
+- UnSynapsed remembers the controls you save for each profile and connection. Playback resumes after a restart or reconnect. Recording and active game links can temporarily take priority.
+- **Stop playback** pauses automatic replacement for that device across restarts. Choose **Resume playback** or save a new assignment to start again.
+- To activate an older or imported assignment, open it on the active profile and save it. Do the same after changing the actions in a linked macro. Saving one control leaves unrelated imports inactive. Profile previews stay local.
+- **Test inputs** is optional. Stop automatic playback first. Select the controls you want to diagnose, choose **Test replacement** and check that the original actions stop. For a wheel, turn each direction once before selecting it. **Enable selected** runs this test selection for the current session. **Keep original actions too**, where available, deliberately allows both actions.
 
 Shortcuts, mouse actions, media controls, disabled buttons and compatible macros are available according to the input and platform. Pair every press with a release. Fixed delays can be up to 60 seconds and random delays up to 5 seconds. A single wheel step has no held state. Commands and program launches never run from local macros.
 
-**Thumbsticks** · 4-way can press two cardinal directions together. 8-way gives each diagonal its own action. Selecting a direction replaces the whole stick. Default directions use navigation keys. Uncheck a direction to leave it inactive. On a supported analog keypad the test temporarily uses digital output. **Read device mode → Change device mode** is a separate explicit change to the device-wide report mode and the runtime mapping in profile 1. Choose **Analog** there to return to joystick output.
+**Thumbsticks** · 4-way can press two cardinal directions together. 8-way gives each diagonal its own action. Selecting a direction replaces the whole stick. Default directions use navigation keys. Uncheck a direction to leave it inactive. On a supported analog keypad, local playback temporarily uses digital output. **Read device mode → Change device mode** is a separate explicit change to the device-wide report mode and the runtime mapping in profile 1. Choose **Analog** there to return to joystick output.
 
-**Other controls** · The cooling pad supports short presses. Connect the Wireless Control Pod through your operating system and use **Scan paired Bluetooth**. All pod gestures are tested together, including the default mute and media actions. Source gestures need an assignment. UnSynapsed does not change the system’s default playback device.
+**Other controls** · The cooling pad supports short presses. Connect the Wireless Control Pod through your operating system and use **Scan paired Bluetooth**. The pod switches all gestures together and keeps the default mute and media actions for untouched controls. Source gestures need an assignment. UnSynapsed does not change the system’s default playback device.
 
-Testing can temporarily switch a whole device into software mode and pause other onboard assignments. Stop playback or cancel the test to restore the previous mode. If restoration cannot be verified, reconnect the device before trying again.
+Playback and testing can temporarily switch a whole device into software mode and pause other onboard assignments. Stop playback or cancel the test to restore the previous mode. If restoration cannot be verified, reconnect the device before trying again.
 
 - **Windows** uses standard device access for most controls. Replacing the original action on some keyboard wheels, gaming keypads and mouse number pads needs a device filter. See [Windows input support](#windows-input-support).
 - **Linux** needs device access and permission to use `/dev/uinput` for output. Dedicated wheel and keypad inputs also need exclusive access to the corresponding `/dev/input/event*` nodes.
@@ -165,11 +167,11 @@ Testing can temporarily switch a whole device into software mode and pause other
 
 Synapse can stay closed. Import and back up anything you want to keep before uninstalling it. Onboard profiles, stored macros and ordinary device settings work independently of the optional input filter.
 
-On affected devices, connect by USB or receiver and open **Customize → Local playback → Check Windows support** before starting a test. This checks which filter Windows reports without opening the controls or changing the device. You can check before creating assignments.
+On affected devices, connect by USB or receiver and open **Customize → Local playback → Check Windows support** to check compatibility. This shows which filter Windows reports without opening the controls or changing the device. You can check before creating assignments.
 
 Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. UnSynapsed looks for **UnSynapsed Controls** on the selected interfaces first. This independent x64 driver is in development. Its package still needs Microsoft signing and physical testing. The app does not install drivers.
 
-If an existing compatible Razer filter is present, UnSynapsed can use it without running Synapse. Removing it before a signed replacement is available leaves those particular remaps unavailable. If neither filter is present, **Test replacement** stops before changing device mode. **Keep original actions too**, where offered, leaves the native action enabled.
+If an existing compatible Razer filter is present, UnSynapsed can use it without running Synapse. Removing it before a signed replacement is available leaves those particular remaps unavailable. If neither filter is present, the assignment stays inactive and the app leaves the device in its original mode. **Keep original actions too**, where offered, leaves the native action enabled.
 
 Locking Windows or switching desktops stops playback. Release the controls and repeat the test after returning to your desktop. If the app shuts down unexpectedly while the wheel is in software mode, reconnect the keyboard to restore its usual wheel behavior.
 

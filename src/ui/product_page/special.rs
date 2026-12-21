@@ -1,5 +1,6 @@
 //! A dial preset is part of an onboard save. Software playback is a
-//! separate session. Replacement is opt-in and always starts with a dry run.
+//! separate session. Saving starts replacement, with a manual diagnostic mode.
+mod automatic;
 use super::*;
 use crate::catalog::onboard::{Request, cooling, joystick, local, pod};
 use inputs::Route;
@@ -92,6 +93,7 @@ impl App {
         if let Some(mut session) = self.playback.remove(&pid)
             && let Err(e) = session.stop()
         {
+            self.playback_failed(pid, format!("{e:#}"));
             self.info(format!("{} · {e:#}", PRODUCTS[&pid].name));
             return false;
         }
@@ -99,28 +101,49 @@ impl App {
     }
 
     pub(in crate::ui) fn poll_playback(&mut self, ctx: &Context) {
-        if self.playback.is_empty() {
+        if self.playback.is_empty() && self.local_approvals().is_empty() {
             return;
         }
         let mut errors = Vec::new();
-        self.playback.retain(|pid, session| {
+        let mut failures = Vec::new();
+        let mut sessions = std::mem::take(&mut self.playback);
+        sessions.retain(|pid, session| {
             if self.closing
                 || self.stopped
                 || self.recorder.is_some()
                 || !session.current(&self.library)
+                || (session.automatic()
+                    && (self.editor.game_take.is_some()
+                        || self.catalog_inactive(*pid, false)
+                        || self.foreground_inputs(*pid)
+                        || self.local_approvals().get(pid).is_none_or(|a| a.paused)))
                 || !self.hardware.connected.contains(pid)
             {
                 if let Err(e) = session.stop() {
+                    failures.push((*pid, format!("{e:#}")));
                     errors.push(format!("{} · {e:#}", PRODUCTS[pid].name));
                 }
                 return false;
             }
             if let Some(e) = session.error() {
-                errors.push(format!("{} · {e}", PRODUCTS[pid].name));
+                if session.automatic() {
+                    failures.push((*pid, e.clone()));
+                    errors.push(format!(
+                        "{} · Assignments saved. Local playback stopped. {e}",
+                        PRODUCTS[pid].name
+                    ));
+                } else {
+                    errors.push(format!("{} · {e}", PRODUCTS[pid].name));
+                }
                 return false;
             }
             true
         });
+        self.playback = sessions;
+        for (pid, msg) in failures {
+            self.playback_failed(pid, msg);
+        }
+        self.restore_playback(&mut errors);
         if !errors.is_empty() {
             self.info(errors.join("\n"));
         }
@@ -160,9 +183,14 @@ impl App {
             let running = self.playback.contains_key(&p.pid);
             let title = match self.playback.get(&p.pid) {
                 Some(s) if s.playing() => "Local playback · On",
-                Some(s) if s.armed() != 0 => "Local playback · Starting",
+                Some(s) if s.identifying() => "Local playback · Turn the wheel once",
+                Some(s) if s.automatic() || s.armed() != 0 => "Local playback · Starting",
                 Some(s) if s.replacing() != 0 => "Local playback · Testing replacement",
                 Some(_) => "Local playback · Testing inputs",
+                None if self.playback_error(p).is_some() => "Local playback · Inactive",
+                None if self.local_approvals().get(&p.pid).is_some_and(|a| a.paused) => {
+                    "Local playback · Paused"
+                }
                 None => "Local playback",
             };
             let panel = CollapsingHeader::new(title)
@@ -173,16 +201,22 @@ impl App {
     }
 
     fn playback_panel(&mut self, ui: &mut Ui, p: &Product) {
+        if self.playback.get(&p.pid).is_some_and(|s| s.automatic()) {
+            self.local_assignment_picker(ui, p, self.local_stick_mode(p));
+        }
+        if self.automatic_panel(ui, p) {
+            return;
+        }
         if !self.playback.contains_key(&p.pid) && self.foreground_inputs(p.pid) {
             caption(
                 ui,
-                "Stop foreground playback before testing device-specific assignments.",
+                "The active game is using these inputs. Automatic playback resumes when it releases them.",
             );
             return;
         }
         caption(
             ui,
-            "Use Standard assignments while UnSynapsed runs. Changing profiles or assignments, recording, disconnecting or exiting stops playback.",
+            "Save a Standard assignment to start playback automatically. Test inputs is optional and only applies to the current session.",
         );
         if let Some(s) = self.playback.get_mut(&p.pid) {
             let mut stop = false;
@@ -408,37 +442,7 @@ impl App {
         {
             self.info(local::windows_support(p.pid));
         }
-        let entries = self
-            .library
-            .products
-            .get(&p.model)
-            .map(|s| &s.entries[&s.selected][0]);
-        ComboBox::from_id_salt(("local-assign", p.pid))
-            .selected_text("Assign a control…")
-            .width(300.)
-            .show_ui(ui, |ui| {
-                for (index, b) in p.layout().buttons.iter().enumerate() {
-                    let Some(route) = inputs::route(p, b).filter(|r| r.local()) else {
-                        continue;
-                    };
-                    if !b.assignment_allowed(p)
-                        || matches!(route, Route::Stick(mode) if mode != eight)
-                    {
-                        continue;
-                    }
-                    let current = entries.and_then(|map| map.get(&b.id));
-                    let pad = super::analog::saved(&self.library, p, b);
-                    if ui
-                        .selectable_label(current.is_some() || pad.is_some(), &b.label)
-                        .clicked()
-                    {
-                        self.product.layer = 0;
-                        self.product.start_assignment(index);
-                        self.product.draft = current.cloned().unwrap_or_default();
-                        self.product.pad = pad;
-                    }
-                }
-            });
+        self.local_assignment_picker(ui, p, eight);
         let (rules, warnings, _) = local::playback_rules(p, &self.library, eight);
         for rule in &rules {
             ui.label(&rule.label);
@@ -471,6 +475,40 @@ impl App {
                 Err(e) => self.info(format!("{e:#}")),
             }
         }
+    }
+
+    fn local_assignment_picker(&mut self, ui: &mut Ui, p: &Product, eight: bool) {
+        let entries = self
+            .library
+            .products
+            .get(&p.model)
+            .map(|s| &s.entries[&s.selected][0]);
+        ComboBox::from_id_salt(("local-assign", p.pid))
+            .selected_text("Assign a control…")
+            .width(300.)
+            .show_ui(ui, |ui| {
+                for (index, b) in p.layout().buttons.iter().enumerate() {
+                    let Some(route) = inputs::route(p, b).filter(|r| r.local()) else {
+                        continue;
+                    };
+                    if !b.assignment_allowed(p)
+                        || matches!(route, Route::Stick(mode) if mode != eight)
+                    {
+                        continue;
+                    }
+                    let current = entries.and_then(|map| map.get(&b.id));
+                    let pad = super::analog::saved(&self.library, p, b);
+                    if ui
+                        .selectable_label(current.is_some() || pad.is_some(), &b.label)
+                        .clicked()
+                    {
+                        self.product.layer = 0;
+                        self.product.start_assignment(index);
+                        self.product.draft = current.cloned().unwrap_or_default();
+                        self.product.pad = pad;
+                    }
+                }
+            });
     }
 
     fn local_stick_mode(&self, p: &Product) -> bool {

@@ -97,6 +97,8 @@ struct Preferences {
     room: BTreeMap<String, crate::wifi::room::Options>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     tested_switches: BTreeMap<String, std::collections::BTreeSet<u8>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    local_playback: BTreeMap<u16, crate::catalog::onboard::local::Automatic>,
     scenes: BTreeMap<String, Light>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     games: crate::games::Games,
@@ -129,6 +131,7 @@ impl Default for Preferences {
             calibrations: Default::default(),
             room: Default::default(),
             tested_switches: Default::default(),
+            local_playback: Default::default(),
             scenes: BTreeMap::new(),
             games: Default::default(),
             pause_linked_inputs: false,
@@ -570,6 +573,43 @@ impl App {
         }
         self.store_preferences(next);
     }
+    pub(in crate::ui) fn local_approvals(
+        &self,
+    ) -> &BTreeMap<u16, crate::catalog::onboard::local::Automatic> {
+        &self.desk.prefs.data.local_playback
+    }
+    pub(in crate::ui) fn save_local_approval(
+        &mut self,
+        pid: u16,
+        plan: crate::catalog::onboard::local::Automatic,
+    ) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        if plan.empty() {
+            next.local_playback.remove(&pid);
+        } else {
+            next.local_playback.insert(pid, plan);
+        }
+        self.store_preferences(next)
+    }
+
+    pub(in crate::ui) fn edit_local_approvals(
+        &mut self,
+        model: u16,
+        edit: impl Fn(&mut crate::catalog::onboard::local::Automatic),
+    ) {
+        if self.local_approvals().is_empty() {
+            return;
+        }
+        let mut next = self.desk.prefs.data.clone();
+        next.local_playback.retain(|pid, plan| {
+            if PRODUCTS.get(pid).is_some_and(|p| p.model == model) {
+                edit(plan);
+            }
+            !plan.empty()
+        });
+        self.store_preferences(next);
+    }
+
     pub(in crate::ui) fn tested_switches(
         &mut self,
         pid: u16,
@@ -1308,6 +1348,25 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_playback_round_trips_separately_from_the_library() -> Result<()> {
+        let mut prefs = Preferences::default();
+        let p = &PRODUCTS[&0x22b];
+        let mut library = crate::model::Library::default();
+        let set = library.products.entry(p.model).or_default();
+        set.entries.get_mut("Default").unwrap()[0].insert("KEY_1".into(), Default::default());
+        let plan = prefs.local_playback.entry(p.pid).or_default();
+        plan.record(p, &library, false, &["KEY_1"])?;
+        plan.paused = true;
+        let json = serde_json::to_vec(&prefs)?;
+        let read = Preferences::decode(Some(&json))?;
+        assert_eq!(read.local_playback, prefs.local_playback);
+        assert!(read.local_playback[&p.pid].requested(&library.products[&p.model]));
+        assert!(read.local_playback[&p.pid].paused);
+        assert!(Preferences::decode(Some(b"{}"))?.local_playback.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn automatic_links_restore_only_reviewed_actions_after_restart() -> Result<()> {

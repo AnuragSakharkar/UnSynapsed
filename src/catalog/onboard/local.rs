@@ -1,6 +1,6 @@
-//! Opt-in playback. The profile is data, never an instruction to start a
-//! listener. A session is bound to one physical route, profile and revision.
-//! Each control must first produce a matching signal during a dry run.
+//! Save activates the selected device-specific replacements. Manual testing
+//! remains available separately. Imported data does not start a listener.
+mod automatic;
 use super::{
     PRODUCTS, Product, cooling,
     inputs::{self, Route},
@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{bindings::Sequence, game_keys::depth::Mappings, model::Library, product::Assignment};
 use anyhow::{Context, Result, ensure};
+pub(crate) use automatic::Automatic;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -89,11 +90,21 @@ pub(crate) fn validate(route: Route, a: &Assignment, macros: &[Sequence]) -> Res
     compile(route, a, macros).map(drop)
 }
 
+#[cfg(test)]
 pub(crate) fn rules(p: &Product, lib: &Library, eight: bool) -> (Vec<Rule>, Vec<String>) {
+    profile_rules(p, lib, eight, None)
+}
+
+fn profile_rules(
+    p: &Product,
+    lib: &Library,
+    eight: bool,
+    auto: Option<&Automatic>,
+) -> (Vec<Rule>, Vec<String>) {
     let Some(set) = lib.products.get(&p.model) else {
         return Default::default();
     };
-    let (mut rules, mut warnings) = rules_for(p, set, &set.selected, &lib.macros, eight);
+    let (mut rules, mut warnings) = rules_for(p, set, &set.selected, &lib.macros, eight, auto);
     rules.retain(|r| {
         if matches!(r.program, Program::Navigate(_)) {
             warnings.push(format!("{} · Choose a local keymap bank first.", r.label));
@@ -104,33 +115,49 @@ pub(crate) fn rules(p: &Product, lib: &Library, eight: bool) -> (Vec<Rule>, Vec<
     });
     (rules, warnings)
 }
+fn trigger(
+    p: &Product,
+    b: &'static crate::product::Input,
+    eight: bool,
+) -> Option<(Route, Trigger)> {
+    let route = inputs::route(p, b)?;
+    let trigger = match route {
+        Route::Volume(increment) => Trigger::Volume {
+            up: b.input == "ScrollUp",
+            increment,
+        },
+        Route::Special => Trigger::Special(reports::code(p.model, &b.id).expect("verified code")),
+        Route::Stick(mode) if mode == eight => Trigger::Stick(&b.id),
+        Route::Keypad(i) => Trigger::Keypad(i),
+        Route::Cooling(button) => Trigger::Cooling(button),
+        Route::Pod(gesture) => Trigger::Pod(gesture),
+        _ => return None,
+    };
+    Some((route, trigger))
+}
+
 fn rules_for(
     p: &Product,
     set: &crate::product::Profiles,
     name: &str,
     macros: &[Sequence],
     eight: bool,
+    auto: Option<&Automatic>,
 ) -> (Vec<Rule>, Vec<String>) {
     let mut rules = Vec::new();
     let mut warnings = Vec::new();
     {
         for b in &p.layout().buttons {
-            let Some(route) = inputs::route(p, b) else {
+            if auto.is_some_and(|a| !a.contains(name, &b.id)) {
+                continue;
+            }
+            let Some((route, trigger)) = trigger(p, b, eight) else {
                 continue;
             };
-            let trigger = match route {
-                Route::Volume(increment) => Trigger::Volume {
-                    up: b.input == "ScrollUp",
-                    increment,
-                },
-                Route::Special => {
-                    Trigger::Special(reports::code(p.model, &b.id).expect("verified code"))
+            let mut push = |rule: Rule| {
+                if auto.is_none_or(|a| a.matches(p, name, &b.id, &rule.program)) {
+                    rules.push(rule)
                 }
-                Route::Stick(mode) if mode == eight => Trigger::Stick(&b.id),
-                Route::Keypad(i) => Trigger::Keypad(i),
-                Route::Cooling(button) => Trigger::Cooling(button),
-                Route::Pod(gesture) => Trigger::Pod(gesture),
-                _ => continue,
             };
             if let Some(m) = set
                 .preferences
@@ -142,7 +169,7 @@ fn rules_for(
                 && m.target.port().available(p, b)
                 && m.validate(p.model).is_ok()
             {
-                rules.push(Rule {
+                push(Rule {
                     label: format!(
                         "{} → {} · {}",
                         b.label,
@@ -158,7 +185,7 @@ fn rules_for(
                 continue;
             };
             match compile(route, a, macros) {
-                Ok(program) => rules.push(Rule {
+                Ok(program) => push(Rule {
                     label: format!("{} → {}", b.label, a.label()),
                     trigger,
                     program,
@@ -177,23 +204,31 @@ pub(crate) fn playback_rules(
     lib: &Library,
     eight: bool,
 ) -> (Vec<Rule>, Vec<String>, u32) {
+    selected_rules(p, lib, eight, None)
+}
+fn selected_rules(
+    p: &Product,
+    lib: &Library,
+    eight: bool,
+    auto: Option<&Automatic>,
+) -> (Vec<Rule>, Vec<String>, u32) {
     if crate::product::keymaps::supported(p.model)
         && let Some(set) = lib.products.get(&p.model)
         && crate::product::keymaps::member(set, &set.selected).is_some()
     {
-        return match maps::build(p, set, eight, &lib.macros) {
+        return match maps::build(p, set, eight, &lib.macros, auto) {
             Ok(rules) => (rules, Vec::new(), 0),
             Err(e) => (Vec::new(), vec![format!("{e:#}")], 0),
         };
     }
-    let (mut rules, warnings) = rules(p, lib, eight);
+    let (mut rules, warnings) = profile_rules(p, lib, eight, auto);
     let mut defaults = 0;
     if let Some(set) = lib.products.get(&p.model)
         && rules.iter().any(|r| matches!(r.trigger, Trigger::Stick(_)))
     {
         for b in &p.layout().buttons {
             if inputs::route(p, b) != Some(Route::Stick(eight))
-                || set.entries[&set.selected][0].contains_key(&b.id)
+                || (auto.is_none() && set.entries[&set.selected][0].contains_key(&b.id))
                 || rules.iter().any(|r| r.trigger == Trigger::Stick(&b.id))
             {
                 continue;
@@ -216,7 +251,8 @@ pub(crate) fn playback_rules(
             let g = if b.id == "ControlPodClick" {
                 pod::Gesture::Mute
             } else if let Some(Route::Pod(g)) = inputs::route(p, b)
-                && !set.entries[&set.selected][0].contains_key(&b.id)
+                && (auto.is_some() || !set.entries[&set.selected][0].contains_key(&b.id))
+                && !rules.iter().any(|r| r.trigger == Trigger::Pod(g))
             {
                 g
             } else {
@@ -237,6 +273,8 @@ pub(crate) fn playback_rules(
 
 #[derive(Default)]
 struct Control {
+    automatic: u32,
+    identifying: AtomicBool,
     active_map: AtomicU32,
     seen: AtomicU32,
     pulses: AtomicU32,
@@ -272,6 +310,28 @@ impl Session {
         eight: bool,
         worker: &crate::worker::Worker,
     ) -> Result<Self> {
+        Self::open(pid, lib, eight, worker, None)?
+            .context("Save a supported Standard assignment first")
+    }
+    pub fn resume(
+        pid: u16,
+        lib: &Library,
+        eight: bool,
+        worker: &crate::worker::Worker,
+        approved: &Automatic,
+    ) -> Result<Option<Self>> {
+        if approved.paused {
+            return Ok(None);
+        }
+        Self::open(pid, lib, eight, worker, Some(approved))
+    }
+    fn open(
+        pid: u16,
+        lib: &Library,
+        eight: bool,
+        worker: &crate::worker::Worker,
+        auto: Option<&Automatic>,
+    ) -> Result<Option<Self>> {
         let p = PRODUCTS.get(&pid).context("Unknown input device")?;
         ensure!(
             supported(pid),
@@ -281,11 +341,14 @@ impl Session {
             .products
             .get(&p.model)
             .context("Save a local assignment first")?;
-        let (rules, warnings, defaults) = playback_rules(p, lib, eight);
+        let (rules, warnings, defaults) = selected_rules(p, lib, eight, auto);
         if rules.is_empty()
             && let Some(reason) = warnings.first()
         {
             anyhow::bail!("{reason}")
+        }
+        if rules.is_empty() {
+            return Ok(None);
         }
         let bank = if crate::product::keymaps::supported(p.model)
             && crate::product::keymaps::member(set, &set.selected).is_some()
@@ -301,14 +364,20 @@ impl Session {
         let checked = rules.iter().enumerate().fold(0, |mask, (i, r)| {
             mask | (u32::from(matches!(r.trigger, Trigger::Stick(_) | Trigger::Pod(_))) << i)
         });
-        let state = Arc::new(Control::default());
+        let automatic = if auto.is_some() {
+            u32::MAX >> (32 - rules.len())
+        } else {
+            0
+        };
+        let checked = checked | automatic;
+        let state = Arc::new(Control::automatic(automatic));
         let ctl = state.clone();
         let input = rules.clone();
         let mode = worker.input_mode();
         let worker = thread::Builder::new()
             .name("local controls".into())
             .spawn(move || run(pid, &input, eight, &ctl, mode))?;
-        Ok(Self {
+        Ok(Some(Self {
             model: p.model,
             name: set.selected.clone(),
             assignments: set.entries[&set.selected][0].clone(),
@@ -323,7 +392,13 @@ impl Session {
             rules,
             state,
             worker: Some(worker),
-        })
+        }))
+    }
+    pub fn automatic(&self) -> bool {
+        self.state.automatic != 0
+    }
+    pub fn identifying(&self) -> bool {
+        self.state.identifying.load(Ordering::Acquire)
     }
     pub fn keymap(&self) -> Option<u8> {
         let p = self.bank.as_ref()?;
@@ -383,7 +458,8 @@ impl Session {
         self.state.verified.load(Ordering::Acquire)
     }
     pub fn needs_mode(&self) -> bool {
-        self.checked & !self.wheels() != 0
+        (self.automatic() && self.wheels() != 0)
+            || self.checked & !self.wheels() != 0
             || (cfg!(any(windows, target_os = "macos"))
                 && self.state.media.load(Ordering::Acquire) & self.checked & self.wheels() != 0)
     }
@@ -624,6 +700,15 @@ fn listen(
     device: &mut Listener,
     capture: &mut Option<Capture>,
 ) -> Result<()> {
+    let wheels = replacement::wheel_mask(rules) & ctl.automatic;
+    ctl.select_auto(
+        wheels,
+        if wheels != 0 {
+            device.wheel_source()?
+        } else {
+            None
+        },
+    );
     let mut gates: Vec<Gate> = rules.iter().map(|_| Gate::default()).collect();
     let mut deadline = None;
     let mut prepared = None;
@@ -631,6 +716,27 @@ fn listen(
     while !ctl.cancel.load(Ordering::Acquire) {
         #[cfg(windows)]
         replacement::check_desktop()?;
+        if ctl.identifying.load(Ordering::Acquire) {
+            let mut source = None;
+            device.drain(eight, |kind, sample| {
+                let media = match (kind, sample) {
+                    (Signal::Wheel, Sample::Pulse(n)) if n != 0 => false,
+                    (Signal::Consumer, Sample::Media(-1 | 1)) => true,
+                    _ => return Ok(()),
+                };
+                ensure!(
+                    source.is_none_or(|old| old == media),
+                    "The wheel sent both scroll and volume. Try Test inputs in Local playback."
+                );
+                source = Some(media);
+                Ok(())
+            })?;
+            ctl.select_auto(wheels, source);
+            if source.is_none() {
+                thread::sleep(Duration::from_millis(3));
+                continue;
+            }
+        }
         let replace = ctl.replace.load(Ordering::Acquire);
         if replace != 0 && capture.is_none() {
             let selection = Selection::new(rules, replace, ctl, eight)?;
@@ -640,8 +746,8 @@ fn listen(
                 }
             }
             prepared = Some(player::prepare(rules, replace)?);
-            // No device mode change until an explicit test and successful
-            // output preflight. Discard everything queued before isolation.
+            // Both Save and manual testing require output preflight.
+            // Discard everything queued before isolation.
             device.drain(eight, |_, _| Ok(()))?;
             if ctl.cancel.load(Ordering::Acquire) {
                 break;
@@ -661,6 +767,9 @@ fn listen(
         }
         if let Some(c) = capture.as_ref() {
             c.verify()?;
+            if player.is_none() {
+                ctl.activate_auto();
+            }
         }
         ensure!(
             deadline.is_none_or(|d| Instant::now() < d),

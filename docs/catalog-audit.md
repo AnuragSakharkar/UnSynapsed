@@ -42,7 +42,7 @@ Across 115 models in the shared editor, `stored_input_ids` lists 4,256 individua
 | Controls | Count | Behavior |
 | --- | ---: | --- |
 | Command dial directions | 4 | Models 028D and 02C4 store a paired preset per profile. See `paired_dial` for available modes. |
-| Wheel directions | 46 | Local playback on 23 keyboards. Replacement requires a second test on the selected device. Five models reverse the volume mapping. |
+| Wheel directions | 46 | Local playback on 23 keyboards. If both scroll and volume reports are available, the first turn identifies the source. Five models reverse the volume mapping. |
 | Special keys | 13 | Local playback uses device-specific key reports. Media controls also check for the original consumer action. |
 | Thumbstick directions | 12 | Model 02EB can temporarily switch from analog input to 4-way or 8-way digital reporting for replacement. |
 | Reserved controls | 9 | Battery, connection, Fn and Xbox controls retain their device behavior. |
@@ -66,7 +66,7 @@ The compiled audit groups `local_playback` by connection. Count a layout ID once
 
 The connection field `windows_filter_inputs` lists the controls that require a per-device filter to suppress their original Windows action. It covers 141 controls on 29 models. The other 118 Windows controls use a separate signal or device mode. These counts describe code paths. They do not indicate that a filter is installed. See [Windows input support](guide.md#windows-input-support) for availability and testing.
 
-[Local playback](guide.md#local-playback) defaults to replacement. The user selects a device, tests each signal and confirms the result before enabling it. Temporary device modes, OS access and a compatible interface or filter are required where indicated. Only selected controls are remapped. Whole-stick and pod tests include their group defaults. A checked signal cannot certify suppression of every native action. These controls were checked with simulated reports and still need physical validation.
+[Local playback](guide.md#local-playback) starts on Save for the selected control. Automatic playback checks the saved action and device access before starting. Some inputs require temporary device modes or a compatible filter. Thumbstick and pod defaults are handled as a group. The manual test remains available to check for unwanted native actions. Coverage uses simulated inputs and still needs physical validation.
 
 `report4_codes` lists device key codes for input events. They are unrelated to slot addresses. `onboard_tuning` lists additional settings available in the profile review, including compatible thumbstick assignment, orientation and switch response presets. `keymap_selection` identifies a connection that supports listing and switching existing [keypad keymaps](guide.md#keypad-keymaps).
 
@@ -123,7 +123,7 @@ The controller editor also handles per-side deadzone, clutch, circularity and tr
 - The captured UI and device middleware disagree on maximum DPI for 00C4 (26,000 vs 20,000), minimum DPI for 009C (200 vs 100) and independent axes for 005C, 0065, 0073 and 0096. The editor follows the captured UI. These require hardware confirmation. Stage validation checks the model's range, increment and axis rules.
 - 17 layouts included extra default keys or mouse labels without a corresponding physical input. These are excluded from the input map. 0069 remains a distinct model. The product configuration identifies 00B5 as Bluetooth and 00B4 as the receiver. The additional IDs 0A62, 0A6D, 0F6E and 1020 are Bluetooth aliases. Shared IDs 0904, 0A21 and 0A65 have no automatic write target.
 - Three factory defaults conflict with the captured editor and are skipped. Atheris (0062) supplies 30% for a 3–10% battery setting. BlackWidow Essential (0237) and Core X V2 (0F51) supply Spectrum where the captured editor offers static and breathing. Other supported fields can still import.
-- Hardware checks were limited to the two Nagas and Mouse Dock V2 Pro. V2 standard tracking was read on a wired mouse. Asymmetric configuration replies and both V2 calibration write modes still require physical verification. The broader audit is a comparison of data and code, with simulated protocol tests. Physical pairing, Wi-Fi provisioning, other devices and the new hardware writes need independent device testing. Local playback is opt-in for the listed inputs only. Bluetooth control requires a supported, connected device. The app uses WinRT on Windows, BlueZ on Linux and Core Bluetooth on macOS. Account services and firmware updates are outside the implemented scope.
+- Hardware checks were limited to the two Nagas and Mouse Dock V2 Pro. V2 standard tracking was read on a wired mouse. Asymmetric configuration replies and both V2 calibration write modes still require physical verification. The broader audit is a comparison of data and code, with simulated protocol tests. Physical pairing, Wi-Fi provisioning, other devices and the new hardware writes need independent device testing. Saving a listed local assignment opts that control into playback. Bluetooth control requires a supported, connected device. The app uses WinRT on Windows, BlueZ on Linux and Core Bluetooth on macOS. Account services and firmware updates are outside the implemented scope.
 
 ## Selected hardware paths
 

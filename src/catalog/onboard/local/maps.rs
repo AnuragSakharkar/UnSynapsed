@@ -39,6 +39,7 @@ pub(super) fn build(
     set: &Profiles,
     eight: bool,
     macros: &[Sequence],
+    auto: Option<&Automatic>,
 ) -> Result<Vec<Rule>> {
     let current = maps::member(set, &set.selected).context("Choose a local keymap.")?;
     let members = maps::members(set, &current.bank)?;
@@ -54,7 +55,7 @@ pub(super) fn build(
             inputs::stick_preference_for(p, set, name).is_none_or(|m| m == eight),
             "Use the same thumbstick direction mode on every map. Check {name}."
         );
-        let (rows, issues) = rules_for(p, set, name, macros, eight);
+        let (rows, issues) = rules_for(p, set, name, macros, eight, auto);
         ensure!(issues.is_empty(), "Keymap {id} · {}", issues.join("\n"));
         for r in &rows {
             if let Program::Navigate(a) = r.program {

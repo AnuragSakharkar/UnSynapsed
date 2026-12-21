@@ -123,6 +123,7 @@ pub struct App {
     mixer: mixer::State,
     surround: Option<crate::catalog::levels::surround::Session>,
     playback: std::collections::BTreeMap<u16, crate::catalog::onboard::local::Session>,
+    playback_errors: std::collections::BTreeMap<u16, (String, String)>,
     worker: Worker,
     writes: automatic::Writes,
     switching: switching::State,
@@ -210,6 +211,7 @@ impl App {
             mixer: Default::default(),
             surround: None,
             playback: Default::default(),
+            playback_errors: Default::default(),
             tray: None,
             notices: Default::default(),
             exit_after_io: false,
@@ -569,6 +571,7 @@ impl App {
             session.stop();
         }
         self.stop_playback(pid);
+        self.playback_errors.remove(&pid);
         self.product.disconnected(pid);
         self.switching.disconnect(pid);
         if self.wheel_monitor == Some(pid) {

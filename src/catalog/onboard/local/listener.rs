@@ -117,6 +117,15 @@ pub(super) struct Listener {
 }
 
 impl Listener {
+    pub(super) fn wheel_source(&self) -> Result<Option<bool>> {
+        let relative = self.sources.iter().any(|s| s.mask & RELATIVE != 0);
+        #[cfg(windows)]
+        let relative = relative || self.wheel.is_some();
+        let media = self.sources.iter().any(|s| s.mask & MEDIA != 0);
+        ensure!(relative || media, "No accessible keyboard wheel interface.");
+        Ok((relative != media).then_some(media))
+    }
+
     pub(super) fn pod_container(&self) -> Result<crate::catalog::ble::pod::InputId> {
         #[cfg(not(target_os = "macos"))]
         use crate::catalog::ble::pod::InputId;
@@ -216,7 +225,7 @@ impl Listener {
                 "Unsupported keypad input"
             );
             // No passive keyboard subscription. The four switches are
-            // acquired together, only after Test replacement is clicked.
+            // acquired together after successful output preflight.
             return Ok(Self {
                 sources: Vec::new(),
                 switches: true,

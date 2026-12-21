@@ -78,6 +78,7 @@ fn follow(game: &mut Game, model: u16, old: &str, new: Option<&str>) {
 
 impl App {
     pub(in crate::ui) fn follow_key_link(&mut self, model: u16, old: &str, new: Option<&str>) {
+        self.edit_local_approvals(model, |a| a.follow(old, new));
         let mut games = self.game_links().clone();
         for game in games.values_mut() {
             follow(game, model, old, new);
@@ -217,7 +218,7 @@ impl App {
             )
         };
         ensure!(
-            !self.playback.contains_key(&pid),
+            self.playback.get(&pid).is_none_or(|s| s.automatic()),
             "Stop the other input session first"
         );
         if let Some(label) = self.conflicting_shortcut(&config) {
@@ -386,6 +387,22 @@ impl App {
                     self.info(format!("Local key playback stopped. {e:#}"))
                 }
                 continue;
+            }
+            // Give a reviewed foreground link exclusive use of its devices.
+            // Default device assignments resume once the program loses focus.
+            if focused {
+                let conflicts = self
+                    .playback
+                    .iter()
+                    .filter_map(|(&pid, session)| {
+                        (session.automatic() && (pid == s.pid || s.config.includes(pid)))
+                            .then_some(pid)
+                    })
+                    .collect::<Vec<_>>();
+                if !conflicts.into_iter().all(|pid| self.stop_playback(pid)) {
+                    self.game_keys.failed_link = Some(s.game.clone());
+                    continue;
+                }
             }
             if focused && let Err(e) = s.poll() {
                 self.game_keys.failed_link = Some(s.game.clone());
