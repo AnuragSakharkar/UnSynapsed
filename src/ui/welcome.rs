@@ -25,6 +25,7 @@ pub(super) struct Welcome {
     detected: Option<PathBuf>,
     manual: bool,
     path: String,
+    browser: file_browser::Browser,
     profiles: bool,
     macros: bool,
     pending: Option<Pending<Review>>,
@@ -70,6 +71,7 @@ impl Welcome {
             profiles: true,
             macros: true,
             path: String::new(),
+            browser: Default::default(),
             pending: None,
             review: None,
             error: None,
@@ -86,6 +88,7 @@ impl Welcome {
     }
 
     fn drop_file(&mut self, path: &Path) {
+        self.browser.close();
         self.manual = true;
         self.error = None;
         self.path = path.to_string_lossy().into_owned();
@@ -283,6 +286,7 @@ impl Welcome {
                     )
                     .clicked()
                 {
+                    self.browser.close();
                     self.manual = !self.manual;
                     self.error = None;
                 }
@@ -295,14 +299,7 @@ impl Welcome {
                 ui,
                 "Drop a copied database folder or a macro export (XML or JSON), or paste its path.",
             );
-            if ui
-                .add(
-                    TextEdit::singleline(&mut self.path)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Local file or folder"),
-                )
-                .changed()
-            {
+            if self.browser.import_row(ui, &mut self.path) {
                 self.error = None;
                 if is_export(file_browser::input_path(&self.path)) {
                     self.profiles = false;

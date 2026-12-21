@@ -60,6 +60,8 @@ impl Picker {
                 .desired_width(ui.available_width())
                 .hint_text(if self.web {
                     "https://"
+                } else if cfg!(windows) {
+                    "Drop an .exe or .lnk, or enter its path"
                 } else {
                     "Drop app or enter its full path"
                 }),
@@ -68,15 +70,17 @@ impl Picker {
             if small(
                 ui,
                 if self.files.kind().is_some() {
-                    "Hide files"
+                    "Cancel"
                 } else {
                     "Browse…"
                 },
             )
             .clicked()
             {
-                self.files
-                    .toggle(Kind::Program, Some(Path::new(&self.input)));
+                self.files.toggle(
+                    Kind::Launch,
+                    Some(crate::ui::file_browser::input_path(&self.input)),
+                );
             }
             if let Some(path) = self.files.show(ui) {
                 self.file(&path);
@@ -89,6 +93,8 @@ impl Picker {
             ui,
             if self.web {
                 "The shortcut opens this address in your browser."
+            } else if cfg!(windows) {
+                "Use a local .exe or a Windows shortcut with no arguments. Review the executable before saving."
             } else {
                 "The shortcut opens this application without arguments."
             },

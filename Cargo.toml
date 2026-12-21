@@ -115,6 +115,9 @@ windows = { version = "0.62.2", features = [
     "Devices_Enumeration",
     "Media_Control",
     "Storage_Streams",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Ole",
@@ -161,6 +164,7 @@ cpal = "=0.18.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-lite = "2.7"

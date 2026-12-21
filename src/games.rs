@@ -7,6 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) mod installed;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::process_path;
 /// A named, local input profile is separate from an onboard slot.
 /// Only an explicit review of an exact program and input plan grants playback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,9 +134,12 @@ impl Game {
         let input = input.trim().trim_matches('"');
         let path = Path::new(input);
         let resolved = if input.contains(['\\', '/']) {
-            Some(crate::launcher::application(&crate::launcher::resolve(
-                path,
-            )?)?)
+            let file = crate::launcher::resolve(path)?;
+            #[cfg(target_os = "linux")]
+            let file = linux::application(&file)?;
+            #[cfg(not(target_os = "linux"))]
+            let file = crate::launcher::application(&file)?;
+            Some(file)
         } else {
             None
         };
@@ -279,18 +286,11 @@ fn list(mut visit: impl FnMut(&str, u32, Option<&Path>)) -> Option<()> {
 #[cfg(target_os = "linux")]
 fn list(mut visit: impl FnMut(&str, u32, Option<&Path>)) -> Option<()> {
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        if !entry
-            .file_name()
-            .as_encoded_bytes()
-            .iter()
-            .all(u8::is_ascii_digit)
-        {
-            continue;
-        }
-        if let Ok(path) = std::fs::read_link(entry.path().join("exe"))
+        if let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse().ok())
+            && let Some(path) = process_path(pid)
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
         {
-            visit(name, 0, Some(&path));
+            visit(name, pid, Some(&path));
         }
     }
     Some(())

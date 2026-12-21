@@ -438,7 +438,7 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         if small(ui, if d.search.open() { "Hide games" } else { "Scan for games" })
                             .on_hover_text(if cfg!(target_os = "linux") {
-                                "Read local Steam installations"
+                                "Read local Steam, Lutris and Faugus Launcher installations"
                             } else {
                                 "Read local Steam and Epic Games installations"
                             })
@@ -455,9 +455,11 @@ impl App {
                             ("Running programs", Kind::Running),
                             ("Choose cover…", Kind::Cover),
                         ] {
-                            if small(ui, if d.files.kind() == Some(kind) { "Hide list" } else { label }).clicked() {
+                            let label = if d.files.kind() != Some(kind) { label }
+                            else if kind == Kind::Running { "Hide list" } else { "Cancel" };
+                            if small(ui, label).clicked() {
                                 d.search = Default::default();
-                                let origin = (kind == Kind::Program).then(|| std::path::Path::new(&d.name));
+                                let origin = (kind == Kind::Program).then(|| file_browser::input_path(&d.name));
                                 d.files.toggle(kind, origin);
                             }
                         }
@@ -535,7 +537,7 @@ impl App {
                         ui.selectable_value(&mut d.rule.while_focused, false, "While running");
                     });
                     if cfg!(target_os = "linux") {
-                        caption(ui, "Focus detection requires X11.");
+                        caption(ui, "On Wayland, choose While running. Focus detection requires X11.");
                     }
                     if !choices.is_empty() || !d.rule.devices.is_empty() {
                         caption(ui, "Optional. Select an existing slot and restore the previous one afterward unless you switch manually.");

@@ -74,7 +74,16 @@ impl Search {
                 .games
                 .iter()
                 .enumerate()
-                .filter(|(_, g)| query.is_empty() || g.title.to_lowercase().contains(&query))
+                .filter(|(_, g)| {
+                    query.is_empty()
+                        || g.title.to_lowercase().contains(&query)
+                        || g.store.to_lowercase().contains(&query)
+                        || g.executable.as_ref().is_some_and(|p| {
+                            p.file_name().is_some_and(|n| {
+                                n.to_string_lossy().to_lowercase().contains(&query)
+                            })
+                        })
+                })
                 .collect::<Vec<_>>();
             if rows.is_empty() {
                 caption(ui, "No games match this search.");
@@ -91,7 +100,13 @@ impl Search {
                                 [ui.available_width(), 26.],
                                 Button::selectable(false, label).truncate(),
                             )
-                            .on_hover_text(g.folder.display().to_string());
+                            .on_hover_text(
+                                g.executable
+                                    .as_ref()
+                                    .unwrap_or(&g.folder)
+                                    .display()
+                                    .to_string(),
+                            );
                         if row.clicked() {
                             picked = Some(index);
                         }

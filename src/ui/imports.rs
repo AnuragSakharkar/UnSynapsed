@@ -120,6 +120,7 @@ enum Dialog {
         product: Option<u16>,
         path: String,
         selected: Option<PathBuf>,
+        browser: file_browser::Browser,
     },
     Working(Pending<Transfer>, Phase),
     Review(Box<Recovery>, String),
@@ -192,6 +193,7 @@ impl Dialog {
                 product,
                 path,
                 selected,
+                browser,
             } => {
                 heading(ui, "Import Razer profiles");
                 let name = product
@@ -208,15 +210,10 @@ impl Dialog {
                 });
                 let changed = dropped.is_some();
                 if let Some(folder) = dropped {
+                    browser.close();
                     *path = folder;
                 }
-                if ui
-                    .add(
-                        TextEdit::singleline(path)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Database folder"),
-                    )
-                    .changed()
+                if browser.path_row(ui, path, file_browser::Kind::Folder, "Database folder")
                     || changed
                 {
                     *selected = database_folder(path);
@@ -318,6 +315,7 @@ impl App {
                     product,
                     path: String::new(),
                     selected: None,
+                    browser: Default::default(),
                 },
             });
         }

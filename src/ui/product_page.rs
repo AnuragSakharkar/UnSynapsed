@@ -2498,11 +2498,17 @@ impl App {
                 }
                 if let Some((_, bytes)) = baseline {
                     ui.label(format!("Current  ·  {}", describe(&bytes, |n| format!("Onboard slot {n}"))));
-                    if live.is_some() {
-                        caption(ui, "Save updates this profile and assigns the button on the mouse.");
-                    }
-                } else if !busy {
-                    caption(ui, "Only a local copy can be saved until the button has been read.");
+                }
+                if live.is_some() {
+                    caption(ui, "Save updates this profile and assigns the button on the mouse.");
+                } else if preview {
+                    caption(ui, "Save Locally keeps this edit on your computer. Select the active profile to update the mouse.");
+                } else if !busy && baseline.is_none() {
+                    caption(ui, if connected {
+                        "Save Locally leaves the mouse unchanged. Read the button first to enable Save."
+                    } else {
+                        "Save Locally leaves the mouse unchanged. Connect the mouse to assign this button."
+                    });
                 }
                 if !inspected {
                     if primary(ui, "Read controls", ready && !busy) {

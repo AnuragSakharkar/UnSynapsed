@@ -513,6 +513,13 @@ impl App {
         }
         items
     }
+    // Polling consumes a hotkey. Launches run on their own thread and do
+    // not need the hardware worker's pending request to finish.
+    fn dispatch_ready(action: &Destination, pending: bool, dimming: bool) -> bool {
+        !pending
+            || matches!(action, Destination::Launch(_) | Destination::Macro { .. })
+            || (dimming && matches!(action, Destination::GlobalBrightness(_)))
+    }
     fn run_shortcut(&mut self, ctx: &Context, key: Chord, action: Destination) {
         use Destination::*;
         let options = self.stored_choices();
@@ -727,10 +734,11 @@ impl App {
                 .find(|l| l.enabled && l.chord == key)
             {
                 let is_dial = matches!(link.action, Destination::GlobalBrightness(_));
-                if self.pending.is_none()
-                    || matches!(link.action, Destination::Macro { .. })
-                    || (is_dial && self.shortcuts.levels.running)
-                {
+                if Self::dispatch_ready(
+                    &link.action,
+                    self.pending.is_some(),
+                    self.shortcuts.levels.running,
+                ) {
                     self.run_shortcut(ctx, key, link.action.clone());
                     ctx.request_repaint();
                 }
@@ -1088,6 +1096,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn launch_hotkeys_survive_an_unrelated_device_request() {
+        let launch = Destination::Launch(Launch::Program {
+            file: std::path::PathBuf::from("viewer.exe"),
+            revision: [1; 32],
+        });
+        let cycle = Destination::Cycle {
+            model: 0xcc,
+            backward: false,
+        };
+        assert!(App::dispatch_ready(&launch, true, false));
+        assert!(!App::dispatch_ready(&cycle, true, false));
+        assert!(App::dispatch_ready(&cycle, false, false));
+    }
     #[test]
     fn lighting_shortcuts_follow_only_the_selected_scene() {
         let mut link = Link {

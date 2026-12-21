@@ -204,26 +204,22 @@ impl App {
             Destination::Text(block) => block.label(),
         }
     }
-    pub(in crate::ui) fn website_for_button(&self, b: &Binding) -> Option<String> {
-        self.global_links().iter().find_map(|link| {
-            if link.enabled
-                && link.chord.binding() == *b
-                && let Destination::Launch(Launch::Website(url)) = &link.action
-            {
-                Some(url.clone())
-            } else {
-                None
-            }
-        })
-    }
-    pub(in crate::ui) fn linked_action(&self, b: &Binding) -> Option<String> {
+    fn button_link(&self, b: &Binding) -> Option<&Link> {
         if b.kind != ActionKind::Shortcut {
             return None;
         }
         self.global_links()
             .iter()
             .find(|l| l.enabled && l.chord.binding() == *b)
-            .map(|l| self.shortcut_title(&l.action))
+    }
+    pub(in crate::ui) fn website_for_button(&self, b: &Binding) -> Option<String> {
+        match &self.button_link(b)?.action {
+            Destination::Launch(Launch::Website(url)) => Some(url.clone()),
+            _ => None,
+        }
+    }
+    pub(in crate::ui) fn linked_action(&self, b: &Binding) -> Option<String> {
+        self.button_link(b).map(|l| self.shortcut_title(&l.action))
     }
     pub(in crate::ui) fn propose(&mut self, action: Destination) -> Option<Binding> {
         let chord = self
@@ -581,8 +577,19 @@ impl App {
                     l.chord.label()
                 ),
             );
-        } else if let Some(title) = self.linked_action(binding.as_ref().unwrap_or(current)) {
-            caption(ui, format!("App shortcut · {title}"));
+        } else if let Some(link) = self.button_link(binding.as_ref().unwrap_or(current)) {
+            let title = self.shortcut_title(&link.action);
+            caption(
+                ui,
+                format!("App shortcut · {} · {title}", link.chord.label()),
+            );
+            if let Destination::Launch(action) = &link.action {
+                ui.add(Label::new(action.display()).wrap());
+                caption(ui, "Keep UnSynapsed running to use this shortcut.");
+            }
+            if let Some(error) = self.shortcuts.registry.errors.get(&link.chord) {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
         }
         if let Some(e) = &self.shortcuts.inline.error {
             ui.colored_label(Color32::LIGHT_RED, e);

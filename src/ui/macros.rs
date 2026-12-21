@@ -150,6 +150,7 @@ pub(super) struct Editor {
     take_target: Option<on_the_fly::Target>,
     record_start: usize,
     import_open: bool,
+    files: file_browser::Browser,
     path: String,
     report: String,
     updates: updates::Changes,
@@ -761,13 +762,11 @@ impl App {
                             Err(e) => self.editor.report = e.to_string(),
                         }
                     }
-                    ui.horizontal(|ui| {
-                        ui.add(TextEdit::singleline(&mut self.editor.path).hint_text("Local file or directory").desired_width(375.));
-                        if command(ui, "Import").clicked() {
-                            let path = file_browser::input_path(&self.editor.path).to_owned();
-                            self.import_paths(&[path]);
-                        }
-                    });
+                    self.editor.files.import_row(ui, &mut self.editor.path);
+                    if command(ui, "Import").clicked() {
+                        let path = file_browser::input_path(&self.editor.path).to_owned();
+                        self.import_paths(&[path]);
+                    }
                     ui.separator();
                     caption(ui, format!("Current macro · {} · {} events, including unsaved edits", self.seq.name, self.seq.steps.len()));
                     ui.horizontal_wrapped(|ui| {
@@ -800,6 +799,9 @@ impl App {
             });
             if modal.should_close() {
                 self.editor.import_open = false;
+            }
+            if !self.editor.import_open {
+                self.editor.files.close();
             }
         }
     }

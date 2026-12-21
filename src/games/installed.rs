@@ -1,5 +1,7 @@
 //! User-initiated installed-game discovery. Read local store manifests, never
 //! command lines or launch URIs. Opening a result still requires a user choice.
+#[cfg(target_os = "linux")]
+mod linux;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -230,6 +232,9 @@ impl Results {
     fn finish(&mut self) {
         let mut seen = BTreeSet::new();
         self.games.retain(|g| {
+            #[cfg(target_os = "linux")]
+            let id = g.executable.as_ref().unwrap_or(&g.folder).to_string_lossy();
+            #[cfg(not(target_os = "linux"))]
             let id = g.folder.to_string_lossy();
             seen.insert(if cfg!(windows) {
                 id.replace('/', "\\").to_ascii_lowercase()
@@ -321,6 +326,7 @@ pub(crate) fn discover() -> Results {
         ] {
             results.steam(&home.join(dir));
         }
+        linux::scan(&mut results, &home);
     }
     #[cfg(target_os = "macos")]
     {

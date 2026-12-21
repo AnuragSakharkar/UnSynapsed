@@ -3,6 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 pub(crate) mod properties;
+#[cfg(windows)]
+mod shortcut;
 use std::{
     fs,
     io::Read,
@@ -52,9 +54,6 @@ fn local_path(path: &Path) -> bool {
     {
         use std::path::{Component, Prefix};
         matches!(path.components().next(),Some(Component::Prefix(c)) if matches!(c.kind(),Prefix::Disk(_)))
-            && path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
             && path.components().all(
                 |p| !matches!(p,Component::Normal(name) if name.to_string_lossy().contains(':')),
             )
@@ -63,6 +62,14 @@ fn local_path(path: &Path) -> bool {
     {
         true
     }
+}
+
+fn executable_path(path: &Path) -> bool {
+    local_path(path)
+        && (!cfg!(windows)
+            || path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe")))
 }
 pub(crate) fn binary(path: &Path) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -83,8 +90,12 @@ pub(crate) fn binary(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn resolve(path: &Path) -> Result<PathBuf> {
+    resolve_local(path, executable_path)
+}
+
+fn resolve_local(path: &Path, accepts: impl Fn(&Path) -> bool) -> Result<PathBuf> {
     ensure!(
-        local_path(path),
+        accepts(path),
         "Choose the full local path to an application."
     );
     ensure!(crate::storage::local(path), "Choose a local drive.");
@@ -96,7 +107,7 @@ pub(crate) fn resolve(path: &Path) -> Result<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or(resolved);
     ensure!(
-        local_path(&resolved) && crate::storage::local(&resolved),
+        accepts(&resolved) && crate::storage::local(&resolved),
         "Choose a local application"
     );
     Ok(resolved)
@@ -147,7 +158,11 @@ impl Launch {
             );
             return Ok(Self::Website(input.to_owned()));
         }
-        let file = resolve(Path::new(input.trim_matches('"')))?;
+        let path = Path::new(input.trim_matches('"'));
+        #[cfg(windows)]
+        let file = shortcut::application_path(path)?;
+        #[cfg(not(windows))]
+        let file = resolve(path)?;
         Ok(Self::Program {
             revision: revision(&file)?,
             file,
@@ -156,7 +171,7 @@ impl Launch {
     // Preference validation must not open files at startup.
     pub fn valid(&self) -> bool {
         match self {
-            Self::Program { file, revision } => local_path(file) && *revision != [0; 32],
+            Self::Program { file, revision } => executable_path(file) && *revision != [0; 32],
             Self::Website(url) => website(url),
         }
     }

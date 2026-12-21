@@ -201,7 +201,7 @@ pub(crate) mod x11 {
                 .and_then(|mut a| a.next())
                 .filter(|id| *id != 0 && *id != std::process::id()))
         })?;
-        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+        crate::games::process_path(pid)
     }
 
     #[test]

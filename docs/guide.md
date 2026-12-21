@@ -101,7 +101,7 @@ A failed read after submission can still mean a change took effect. Check the de
 
 Choose **Device profiles**, **Macros**, both, or **Skip for now**. You can reopen setup under **Settings → UnSynapsed → Open setup**. Device profiles include the macros their button assignments need. Selecting **Macros** also imports supported standalone macros with their original names where possible. When importing from a Synapse database, new macros keep their original folders and creation dates when available. Importing again preserves your local organization.
 
-On Windows, setup looks for a local Synapse 4 database. On any platform, drop a copied database folder or paste its path. For XML or JSON macro exports or a folder of XML files, select **Macros** only.
+On Windows, setup looks for a local Synapse 4 database. It reads unsynced edits and skips deleted profiles. If a local edit is incomplete, it uses the last complete synced record. On any platform, browse to a copied database folder, drop it into setup or paste its path. For XML or JSON macro exports or a folder of XML files, select **Macros** only.
 
 Choose **Review import**. Setup can skip unsupported records or offer one category when it cannot read the other. Check the counts, warnings and renamed entries, then choose **Import** to save locally. Your source files and devices stay unchanged. Keep Synapse and a backup until you have verified your assignments and playback.
 
@@ -224,8 +224,10 @@ If you remove the profile open in the dedicated mouse or dock editor, that edito
 
 Use a different set of buttons in each program, even if your device has no free onboard slots.
 
+On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including native and Flatpak installations. For Wine or Proton, select the game’s `.exe`. Matching requires a single identifiable game executable. On Wayland choose **While running** for supported links. Focus changes require X11.
+
 1. Save a local profile for each program. Choose **Preview without switching** in the device profile menu to edit assignments locally.
-2. In **Linked Games**, add or edit a program. Use **Browse** or **Running programs** to select the executable that owns its window.
+2. In **Linked Games**, add or edit a program. Use **Browse** to open the system file picker, including other drives, or choose the executable under **Running programs**. Select the program that owns the game window.
 3. Under **Local profiles**, choose a mouse and/or keyboard or keypad profile. On supported mice you can also use the profile’s active DPI while focused. Leave the onboard slot set to **None** for that device.
 4. Save the link. Under **Local input profiles**, review the mappings and skipped inputs. Choose **Enable automatically** for one link or enable all available links. For a temporary test, check **This session only** before enabling.
 
@@ -364,6 +366,14 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 Use **Settings → UnSynapsed** for sign-in launch, tray startup and notices. Sign-in launch defaults to off and applies to the current account and executable. Turn it off before moving the executable. If a tray is unavailable, the window stays open.
 
 **App Shortcuts** assigns Ctrl+1 through Ctrl+9 (Command on macOS) to pages. These shortcuts work in the focused window outside menus, text fields and recordings. Alt+Left and Alt+Right navigate history. Global shortcuts are configured separately and can run while the window is hidden. Back up `desktop.json` with your library to keep preferences, shortcuts and lighting scenes.
+
+### Launching a program from a button
+
+Choose **Launch Program → Browse…**, select the application, then choose **Use target**. On Windows you can select a local `.exe` or a `.lnk` shortcut to one without arguments. Review the executable path before saving. Changing the shortcut later does not change the approved target.
+
+Keep UnSynapsed running. If you see **Save locally**, the physical button stays unchanged. Select the active profile and read the button to enable **Save**, or review the trigger assignment under **Onboard profiles**. If the application binary changes, approve it again. Imported launch actions never run automatically.
+
+Global launch shortcuts work on Windows, macOS and Linux with X11. On Wayland, global shortcuts are limited to approved macros.
 
 ## Privacy and files
 
@@ -509,7 +519,7 @@ The Windows hardware pass used a Naga V3 Pro connected through a Mouse Dock V2 P
 
 A separate test with that mouse and dock changed, read back and restored polling, live DPI, brightness on four zones, sleep timeout, low-battery threshold, Smart Dimming, wheel settings and Smart-Reel. The wheel acknowledged Free-Spin while charging but stayed in Tactile. With the mouse awake off the pad, Free-Spin and restoration to Tactile both succeeded. An unassigned, delay-only test macro was uploaded, verified and deleted. This test did not play any macros or change button assignments, saved DPI stages, calibration or pairing.
 
-A simulated HID device exercises profile writes, multi-page macro creation, deletion, remapping and rollback. Live lighting tests count simulated transfers and model frame timing. They do not measure wireless battery drain. On Windows, the wired V3 and its stock receiver exposed their control reports on USB interface 3. Read-only checks verified DPI, polling, all 66 active assignments, all three stored mouse lighting zones and the cross-profile macro scan on both connections. Stock receiver writes and physical devices on macOS and Linux still need testing. Bluetooth support uses BlueZ on Linux and Core Bluetooth on macOS. Firmware updates, full Chroma Studio scenes, Synapse cloud profiles and arbitrary application launches are outside this build.
+A simulated HID device exercises profile writes, multi-page macro creation, deletion, remapping and rollback. Live lighting tests count simulated transfers and model frame timing. They do not measure wireless battery drain. On Windows, the wired V3 and its stock receiver exposed their control reports on USB interface 3. Read-only checks verified DPI, polling, all 66 active assignments, all three stored mouse lighting zones and the cross-profile macro scan on both connections. Stock receiver writes and physical devices on macOS and Linux still need testing. Bluetooth support uses BlueZ on Linux and Core Bluetooth on macOS. Firmware updates, full Chroma Studio scenes, Synapse cloud profiles and arbitrary command lines are outside this build.
 
 ## References
 

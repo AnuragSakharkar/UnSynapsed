@@ -151,17 +151,22 @@ impl Picker {
                     ok = o.rows.iter().any(|p| p.enabled) && (!o.movement || o.screen.iter().all(|n| *n > 0)) && (!self.exporting || !self.path.trim().is_empty());
                 }
             });
+        let picking = matches!(self.browser, Browser::Native(..));
         ui.separator();
         ui.horizontal(|ui| {
             if command(ui, "Cancel").clicked() {
                 Action::Close
             } else if self.file.is_none() {
-                if primary(ui, "Open", !self.path.trim().is_empty()) {
+                if primary(ui, "Open", !picking && !self.path.trim().is_empty()) {
                     Action::OpenFile(file_browser::input_path(&self.path).to_owned())
                 } else {
                     Action::Wait
                 }
-            } else if primary(ui, if self.exporting { "Export" } else { "Review" }, ok) {
+            } else if primary(
+                ui,
+                if self.exporting { "Export" } else { "Review" },
+                ok && !picking,
+            ) {
                 Action::CheckFile
             } else {
                 Action::Wait

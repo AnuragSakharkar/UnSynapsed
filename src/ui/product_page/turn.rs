@@ -98,7 +98,7 @@ impl App {
         if small(
             ui,
             if self.product.turn_files.kind().is_some() {
-                "Hide files"
+                "Cancel"
             } else {
                 "Browse…"
             },

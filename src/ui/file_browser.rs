@@ -1,9 +1,17 @@
 //! Local-only file selection shared by shortcut, game and artwork editors.
 use super::*;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
+
+#[cfg(windows)]
+mod dialog;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Program,
+    Launch,
     Cover,
     Emote,
     Display,
@@ -11,245 +19,327 @@ pub(super) enum Kind {
     Running,
     Profiles,
     Lighting,
+    Macros,
     Folder,
 }
 impl Kind {
-    pub fn accepts(self, p: &Path) -> bool {
-        let ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+    fn title(self) -> &'static str {
         match self {
-            Self::Report => ext == "csv",
-            Self::Display => matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "bmp"),
-            Self::Emote => matches!(ext.as_str(), "png" | "gif"),
-            Self::Cover => matches!(ext.as_str(), "jpg" | "jpeg" | "png"),
-            Self::Program => !cfg!(windows) || ext == "exe",
-            Self::Profiles => crate::profile_file::accepts(p),
-            Self::Lighting => crate::studio::exchange::accepts(p),
-            Self::Folder => false,
-            Self::Running => true,
+            Self::Program | Self::Launch => "Choose an application",
+            Self::Cover => "Choose cover artwork",
+            Self::Display | Self::Emote => "Choose an image",
+            Self::Report => "Open calibration report",
+            Self::Profiles => "Open a profile",
+            Self::Lighting => "Open lighting effects",
+            Self::Macros => "Open a macro file",
+            Self::Folder => "Choose a folder",
+            Self::Running => "Running programs",
         }
     }
-    fn home(self) -> PathBuf {
-        let dirs = directories::UserDirs::new();
-        if matches!(
-            self,
-            Self::Profiles | Self::Lighting | Self::Folder | Self::Report
-        ) {
-            if let Some(folder) = dirs
-                .as_ref()
-                .and_then(|d| d.download_dir())
-                .filter(|p| local(p) && p.is_dir())
-            {
-                return folder.to_owned();
-            }
-        } else if matches!(self, Self::Cover | Self::Emote | Self::Display) {
-            if let Some(pictures) = dirs.as_ref().and_then(|d| d.picture_dir()) {
-                return pictures.to_owned();
-            }
-        } else {
-            if cfg!(target_os = "macos") {
-                return PathBuf::from("/Applications");
-            }
+
+    fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Report => &["csv"],
+            Self::Display => &["jpg", "jpeg", "png", "bmp"],
+            Self::Emote => &["png", "gif"],
+            Self::Cover => &["jpg", "jpeg", "png"],
             #[cfg(windows)]
-            if let Some(dir) = std::env::var_os("ProgramFiles") {
-                return dir.into();
+            Self::Program => &["exe"],
+            #[cfg(windows)]
+            Self::Launch => &["exe", "lnk"],
+            #[cfg(not(windows))]
+            Self::Program | Self::Launch => &[],
+            Self::Profiles => &["synapse4", "unsynapsed"],
+            Self::Lighting => &["ChromaEffects", "unsynapsed-lighting"],
+            Self::Macros => &["xml", "json"],
+            Self::Folder | Self::Running => &[],
+        }
+    }
+
+    pub fn accepts(self, path: &Path) -> bool {
+        let types = self.extensions();
+        self != Self::Folder
+            && (types.is_empty()
+                || path
+                    .extension()
+                    .is_some_and(|ext| types.iter().any(|kind| ext.eq_ignore_ascii_case(kind))))
+    }
+
+    fn folder(self, origin: Option<&Path>) -> Option<PathBuf> {
+        if let Some(path) = origin.filter(|p| local(p)) {
+            // On macOS a selected .app is a directory on disk but a file
+            // to the open panel. Reopen its parent like any other program.
+            let app = cfg!(target_os = "macos")
+                && path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("app"));
+            if !app && path.is_dir() {
+                return Some(path.to_owned());
+            }
+            if let Some(dir) = path.parent().filter(|p| p.is_dir()) {
+                return Some(dir.to_owned());
             }
         }
-        dirs.map(|d| d.home_dir().into())
-            .unwrap_or_else(|| PathBuf::from("/"))
+        let dirs = directories::UserDirs::new()?;
+        let start = match self {
+            Self::Cover | Self::Emote | Self::Display => dirs.picture_dir(),
+            Self::Program | Self::Launch => {
+                #[cfg(target_os = "macos")]
+                return Some(PathBuf::from("/Applications"));
+                #[cfg(not(target_os = "macos"))]
+                return None;
+            }
+            _ => dirs.download_dir(),
+        };
+        start.filter(|p| local(p) && p.is_dir()).map(Path::to_owned)
     }
 }
-#[derive(Default)]
-pub(super) struct Browser {
-    mode: Option<Kind>,
-    directory: PathBuf,
-    files: Vec<(String, bool)>,
-    query: String,
-    message: String,
+
+#[cfg(not(windows))]
+fn pick(mode: Kind, start: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+    let mut dialog = rfd::FileDialog::new().set_title(mode.title());
+    if let Some(dir) = start {
+        dialog = dialog.set_directory(dir);
+    }
+    Ok(if mode == Kind::Folder {
+        dialog.pick_folder()
+    } else {
+        if !mode.extensions().is_empty() {
+            dialog = dialog.add_filter(mode.title(), mode.extensions());
+        }
+        dialog.pick_file()
+    })
 }
+
+type Selection = anyhow::Result<Option<PathBuf>>;
+
+fn validate(mode: Kind, selected: Option<PathBuf>) -> Selection {
+    let Some(path) = selected else {
+        return Ok(None);
+    };
+    anyhow::ensure!(local(&path), "Choose an item on a local drive.");
+    anyhow::ensure!(
+        path.to_str().is_some(),
+        "The selected path contains unsupported characters."
+    );
+    if mode == Kind::Folder {
+        anyhow::ensure!(path.is_dir(), "Choose an existing folder.");
+    } else {
+        anyhow::ensure!(mode.accepts(&path), "Unsupported file type.");
+        let bundle = cfg!(target_os = "macos")
+            && matches!(mode, Kind::Program | Kind::Launch)
+            && path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("app"))
+            && path.is_dir();
+        anyhow::ensure!(bundle || path.is_file(), "Choose an existing file.");
+    }
+    Ok(Some(path))
+}
+
+#[derive(Default)]
+pub(super) enum Browser {
+    #[default]
+    Closed,
+    Native(Kind, mpsc::Receiver<Selection>),
+    Running {
+        files: Vec<String>,
+        query: String,
+    },
+    Error(Kind, String),
+}
+
 /// Paths copied from a file manager can include surrounding quotes.
 pub(super) fn input_path(text: &str) -> &Path {
     Path::new(text.trim().trim_matches('"'))
 }
 
 impl Browser {
-    pub fn path_row(&mut self, ui: &mut Ui, text: &mut String, mode: Kind, hint: &str) {
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 108.).max(80.);
-            path_field(ui, text, hint, width);
-            let label = if self.mode.is_some() {
-                "Hide"
-            } else {
-                "Browse…"
-            };
-            if command(ui, label).clicked() {
-                self.toggle(mode, Some(input_path(text)));
+    pub fn path_row(&mut self, ui: &mut Ui, text: &mut String, mode: Kind, hint: &str) -> bool {
+        let changed = ui
+            .horizontal(|ui| {
+                let width = (ui.available_width() - 108.).max(80.);
+                let changed = path_field(ui, text, hint, width).changed();
+                let label = if self.kind().is_some() {
+                    "Cancel"
+                } else {
+                    "Browse…"
+                };
+                if command(ui, label).clicked() {
+                    self.toggle(mode, Some(input_path(text)));
+                }
+                changed
+            })
+            .inner;
+        self.update_path(ui, text, changed)
+    }
+
+    pub fn import_row(&mut self, ui: &mut Ui, text: &mut String) -> bool {
+        let changed = path_field(ui, text, "Local file or folder", ui.available_width()).changed();
+        ui.horizontal_wrapped(|ui| {
+            for (mode, label) in [
+                (Kind::Macros, "Choose file…"),
+                (Kind::Folder, "Choose folder…"),
+            ] {
+                if command(
+                    ui,
+                    if self.kind() == Some(mode) {
+                        "Cancel"
+                    } else {
+                        label
+                    },
+                )
+                .clicked()
+                {
+                    self.toggle(mode, Some(input_path(text)));
+                }
             }
         });
-        if let Some(path) = self.show(ui) {
-            *text = path.display().to_string();
+        self.update_path(ui, text, changed)
+    }
+
+    fn update_path(&mut self, ui: &mut Ui, text: &mut String, edited: bool) -> bool {
+        if edited {
+            self.close();
+            return true;
+        }
+        match self.show(ui) {
+            Some(path) => {
+                *text = path.display().to_string();
+                true
+            }
+            None => false,
         }
     }
 
     pub fn kind(&self) -> Option<Kind> {
-        self.mode
+        match self {
+            Self::Closed => None,
+            Self::Native(kind, _) | Self::Error(kind, _) => Some(*kind),
+            Self::Running { .. } => Some(Kind::Running),
+        }
     }
     pub fn close(&mut self) {
-        *self = Self::default();
+        // Dropping the receiver also invalidates a late result when this
+        // editor closes, a different target is dropped, or a new picker opens.
+        *self = Self::Closed;
     }
     pub fn toggle(&mut self, mode: Kind, origin: Option<&Path>) {
-        if self.mode == Some(mode) {
+        if self.kind() == Some(mode) {
             self.close();
-            return;
+        } else if mode == Kind::Running {
+            self.running();
+        } else {
+            self.open(mode, origin.map(Path::to_owned));
         }
-        self.mode = Some(mode);
-        let folder = origin
-            .filter(|s| local(s))
-            .and_then(|s| {
-                if mode == Kind::Folder && s.is_dir() {
-                    Some(s)
-                } else {
-                    s.parent()
-                }
-            })
-            .map(Path::to_owned)
-            .unwrap_or_else(|| mode.home());
-        self.browse(folder);
     }
     pub fn programs_in(&mut self, folder: PathBuf) {
-        self.mode = Some(Kind::Program);
-        self.browse(folder);
+        self.open(Kind::Program, Some(folder));
     }
-    fn browse(&mut self, path: PathBuf) {
-        let Some(mode) = self.mode else { return };
-        self.query.clear();
-        self.message.clear();
-        self.files.clear();
-        self.directory = path;
-        if mode == Kind::Running {
-            match crate::games::running_programs() {
-                Ok(files) => self.files = files.into_iter().map(|n| (n, false)).collect(),
-                Err(e) => self.message = e.to_string(),
-            }
-            return;
-        }
-        if !local(&self.directory) {
-            self.message = "Open a local folder.".into();
-            return;
-        }
-        let it = match std::fs::read_dir(&self.directory) {
-            Ok(files) => files,
-            Err(e) => {
-                self.message = e.to_string();
-                return;
-            }
+    fn open(&mut self, mode: Kind, origin: Option<PathBuf>) {
+        // The dialog may remain open while devices update or the user plays.
+        // Keep the UI, device worker and global shortcuts responsive.
+        #[cfg(windows)]
+        let owner = dialog::owner();
+        let (tx, rx) = mpsc::channel();
+        *self = match std::thread::Builder::new()
+            .name("file-dialog".into())
+            .spawn(move || {
+                let start = mode.folder(origin.as_deref());
+                #[cfg(windows)]
+                let result = dialog::pick(mode, start, owner);
+                #[cfg(not(windows))]
+                let result = pick(mode, start);
+                let _ = tx.send(result.and_then(|selected| validate(mode, selected)));
+            }) {
+            Ok(_) => Self::Native(mode, rx),
+            Err(e) => Self::Error(mode, e.to_string()),
         };
-        self.files = it
-            .flatten()
-            .filter_map(|entry| {
-                let typ = entry.file_type().ok()?;
-                let name = entry.file_name().into_string().ok()?;
-                let bundle = cfg!(target_os = "macos") && name.ends_with(".app");
-                let dir = typ.is_dir() && !bundle;
-                if !dir && !mode.accepts(&entry.path()) {
-                    return None;
-                }
-                Some((name, dir))
-            })
-            .collect();
-        self.files
-            .sort_by_cached_key(|(name, dir)| (!dir, name.to_lowercase()));
     }
+
+    fn running(&mut self) {
+        *self = match crate::games::running_programs() {
+            Ok(files) => Self::Running {
+                files,
+                query: String::new(),
+            },
+            Err(e) => Self::Error(Kind::Running, e.to_string()),
+        };
+    }
+
     pub fn show(&mut self, ui: &mut Ui) -> Option<PathBuf> {
-        let mode = self.mode?;
-        let mut pick = None;
-        ui.horizontal_wrapped(|ui| {
-            if mode == Kind::Running {
-                if small(ui, "Refresh list").clicked() {
-                    self.browse(PathBuf::new())
-                }
-            } else {
-                if let Some(p) = self.directory.parent()
-                    && small(ui, "Up").clicked()
-                {
-                    pick = Some((p.to_owned(), true));
-                }
-                if small(ui, "Home").clicked()
-                    && let Some(d) = directories::UserDirs::new()
-                {
-                    pick = Some((d.home_dir().to_owned(), true));
-                }
-                if mode == Kind::Folder
-                    && self.message.is_empty()
-                    && small(ui, "Select folder").clicked()
-                {
-                    pick = Some((self.directory.clone(), false));
-                }
-                let path = self.directory.display().to_string();
-                ui.add(Label::new(&path).truncate()).on_hover_text(path);
-            }
-        });
-        if !self.message.is_empty() {
-            ui.colored_label(Color32::LIGHT_RED, &self.message);
-        }
-        let hint = if mode == Kind::Running {
-            "Search running programs"
-        } else {
-            "Filter this folder"
-        };
-        ui.add(
-            TextEdit::singleline(&mut self.query)
-                .hint_text(hint)
-                .desired_width(ui.available_width()),
-        );
-        let query = self.query.to_lowercase();
-        let rows = self
-            .files
-            .iter()
-            .filter(|(s, _)| query.is_empty() || s.to_lowercase().contains(&query))
-            .collect::<Vec<_>>();
-        ScrollArea::vertical()
-            .id_salt("local-browser")
-            .max_height(144.)
-            .show_rows(ui, 22., rows.len(), |ui, range| {
-                for i in range {
-                    let (name, dir) = rows[i];
-                    let label = if *dir {
-                        format!("› {name}")
-                    } else {
-                        name.clone()
-                    };
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 22.],
-                            Button::selectable(false, label).truncate(),
-                        )
-                        .on_hover_text(name)
-                        .clicked()
-                    {
-                        let path = if mode == Kind::Running {
-                            PathBuf::from(name)
-                        } else {
-                            self.directory.join(name)
-                        };
-                        pick = Some((path, *dir));
+        match self {
+            Self::Closed => None,
+            Self::Native(kind, rx) => {
+                let result = match rx.try_recv() {
+                    Ok(result) => result,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        ui.ctx().request_repaint_after(Duration::from_millis(100));
+                        return None;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Err(anyhow::anyhow!("The file dialog closed unexpectedly."))
+                    }
+                };
+                match result {
+                    Ok(path) => {
+                        self.close();
+                        path
+                    }
+                    Err(error) => {
+                        *self = Self::Error(*kind, error.to_string());
+                        ui.ctx().request_repaint();
+                        None
                     }
                 }
-            });
-        if let Some((path, dir)) = pick {
-            if dir {
-                self.browse(path);
-            } else {
-                self.close();
-                return Some(path);
+            }
+            Self::Error(_, message) => {
+                ui.colored_label(Color32::LIGHT_RED, message.as_str());
+                None
+            }
+            Self::Running { files, query } => {
+                if small(ui, "Refresh list").clicked() {
+                    self.running();
+                    return None;
+                }
+                ui.add(
+                    TextEdit::singleline(query)
+                        .hint_text("Search running programs")
+                        .desired_width(ui.available_width()),
+                );
+                let query = query.to_lowercase();
+                let rows: Vec<_> = files
+                    .iter()
+                    .filter(|s| s.to_lowercase().contains(&query))
+                    .collect();
+                let mut pick = None;
+                ScrollArea::vertical()
+                    .id_salt("running-programs")
+                    .max_height(144.)
+                    .show_rows(ui, 22., rows.len(), |ui, range| {
+                        for i in range {
+                            let name = rows[i];
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 22.],
+                                    Button::selectable(false, name.as_str()).truncate(),
+                                )
+                                .on_hover_text(name)
+                                .clicked()
+                            {
+                                pick = Some(PathBuf::from(name));
+                            }
+                        }
+                    });
+                if pick.is_some() {
+                    self.close();
+                }
+                pick
             }
         }
-        None
     }
 }
+
 pub(super) use crate::storage::local;
 
 /// Always expose the destination end of long paths. Clicking returns to the
@@ -324,4 +414,73 @@ fn abbreviated_path_keeps_unicode_name_and_extension() {
     assert!(
         short.starts_with('…') && short.ends_with("⚙.unsynapsed") && short.chars().count() <= 16
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picked_files_remain_local_and_match_the_requested_format() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        assert_eq!(
+            validate(Kind::Folder, Some(dir.into()))?.as_deref(),
+            Some(dir)
+        );
+        assert!(validate(Kind::Folder, Some("relative".into())).is_err());
+        assert!(validate(Kind::Program, Some(dir.into())).is_err());
+        for (kind, name) in [
+            (Kind::Cover, "Cover.JPG"),
+            (Kind::Emote, "Animated.gif"),
+            (Kind::Display, "Image.bmp"),
+            (Kind::Report, "Results.csv"),
+            (Kind::Profiles, "Profile.synapse4"),
+            (Kind::Profiles, "Profile.unsynapsed"),
+            (Kind::Lighting, "Show.ChromaEffects"),
+            (Kind::Lighting, "Show.unsynapsed-lighting"),
+            (Kind::Macros, "Keyboard.XML"),
+            (Kind::Macros, "Library.json"),
+            (Kind::Program, "a game.exe"),
+        ] {
+            let path = dir.join(name);
+            assert!(validate(kind, Some(path.clone())).is_err());
+            std::fs::write(&path, [])?;
+            assert_eq!(kind.folder(Some(&path)).as_deref(), Some(dir));
+            assert!(validate(Kind::Folder, Some(path.clone())).is_err());
+            assert_eq!(validate(kind, Some(path.clone()))?, Some(path));
+        }
+        assert!(validate(Kind::Cover, Some(dir.join("Animated.gif"))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_or_replacing_a_picker_never_overwrites_the_previous_path() {
+        let ctx = Context::default();
+        let mut text = "keep.xml".to_string();
+        let (tx, rx) = mpsc::channel();
+        let mut picker = Browser::Native(Kind::Macros, rx);
+        tx.send(Ok(None)).unwrap();
+        let _ = offscreen_frame(&ctx, Default::default(), |ui| {
+            assert!(!picker.import_row(ui, &mut text));
+        });
+        assert_eq!(text, "keep.xml");
+        assert!(picker.kind().is_none());
+
+        let (tx, rx) = mpsc::channel();
+        let mut picker = Browser::Native(Kind::Profiles, rx);
+        picker.close();
+        assert!(tx.send(Ok(Some("late.unsynapsed".into()))).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn executable_filter_is_drive_independent_and_only_launch_accepts_shortcuts() {
+        let file = input_path(r#""D:\Games\My Game\game.EXE""#);
+        let link = Path::new(r"F:\Programs\App.LNK");
+        assert!(Kind::Program.accepts(file) && Kind::Launch.accepts(file));
+        assert!(Kind::Launch.accepts(link) && !Kind::Program.accepts(link));
+        assert!(!Kind::Launch.accepts(Path::new(r"D:\script.cmd")));
+        assert!(validate(Kind::Launch, Some(r"\\server\share\app.exe".into())).is_err());
+    }
 }
