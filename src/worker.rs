@@ -25,6 +25,8 @@ pub(crate) mod input_mode;
 pub(crate) mod keymaps;
 pub(crate) mod profiles;
 pub enum Job {
+    #[cfg(target_os = "linux")]
+    SelectRaptor(crate::catalog::display::Target),
     #[cfg(windows)]
     LightingOwner(u16, crate::catalog::dynamic_lighting::Owner),
     Sensitivity(sensitivity::Request),
@@ -145,6 +147,8 @@ impl Assignment {
 }
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Inventory {
+    #[cfg(target_os = "linux")]
+    pub raptors: crate::catalog::display::Ports,
     #[cfg(windows)]
     pub owners: crate::catalog::dynamic_lighting::Owners,
     pub usb: Vec<u16>,
@@ -201,6 +205,8 @@ fn bound_macros(
 }
 
 pub enum Reply {
+    #[cfg(target_os = "linux")]
+    Raptor(Result<crate::catalog::display::Target, String>),
     GamePresets(Vec<crate::catalog::game_audio::Report>),
     Sensitivity(Result<sensitivity::Change, String>),
     CalibrateKeys(u16, Result<actuation::magnetic::Reply, String>),
@@ -894,6 +900,8 @@ fn aborted(job: Job, reason: String) -> Reply {
     match job {
         Job::GamePresets(_) => Reply::Error(reason),
         Job::Pod(..) => Reply::Pod(Err(reason)),
+        #[cfg(target_os = "linux")]
+        Job::SelectRaptor(_) => Reply::Raptor(Err(reason)),
         Job::Discover => Reply::Products(Err(reason), true),
         Job::Sensitivity(_) => Reply::Sensitivity(Err(reason)),
         Job::CalibrateKeys(r) => Reply::CalibrateKeys(r.pid, Err(reason)),
@@ -954,6 +962,8 @@ struct Session {
     last_scan: Option<Instant>,
     last_presence: Option<Instant>,
     usb: Vec<u16>,
+    #[cfg(target_os = "linux")]
+    raptors: crate::catalog::display::Ports,
     radios: crate::pairing::radio::Routes,
     shows: crate::catalog::oled::Shows,
     emote: crate::catalog::emote::Display,
@@ -1019,6 +1029,10 @@ impl Session {
     }
 
     fn needs_scan(&self, usb: &[u16]) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.raptors.lost_stand() {
+            return true;
+        }
         self.usb != usb
             || self.last_scan.is_none_or(|t| t.elapsed() >= INVENTORY_INTERVAL)
             // An asleep mouse may wake behind a receiver without a USB event.
@@ -1030,7 +1044,20 @@ impl Session {
         self.last_scan = Some(Instant::now());
         self.usb.clone_from(&usb);
         let (radios, shared_dock) = crate::pairing::radio::discover(&usb);
-        let changed = |pid: &u16| self.radios.get(pid) != radios.get(pid);
+        #[cfg(target_os = "linux")]
+        let lost_stand = {
+            let next = crate::catalog::display::Ports::scan(&usb);
+            let lost = next.invalidate_missing(&self.raptors);
+            self.raptors = next;
+            lost
+        };
+        let changed = |pid: &u16| {
+            #[cfg(target_os = "linux")]
+            if *pid == crate::catalog::display::FAST && lost_stand {
+                return true;
+            }
+            self.radios.get(pid) != radios.get(pid)
+        };
         let mut devices = usb.clone();
         devices.extend(radios.keys().copied());
         let retained = devices
@@ -1125,6 +1152,8 @@ impl Session {
             }
         }
         Inventory {
+            #[cfg(target_os = "linux")]
+            raptors: self.raptors.clone(),
             #[cfg(windows)]
             owners: self.owners.clone(),
             plates,
@@ -1353,6 +1382,30 @@ impl Session {
                     r.flow,
                     r.run().map_err(|e| format!("{e:#}")),
                 ));
+            }
+            #[cfg(target_os = "linux")]
+            Job::SelectRaptor(target) => {
+                let pid = crate::catalog::display::FAST;
+                if self
+                    .panels
+                    .tokens()
+                    .any(|(output, _)| output == Output::Product(pid))
+                    || self.adaptive.status().contains_key(&pid)
+                    || self
+                        .extra
+                        .screens
+                        .get(&pid)
+                        .is_some_and(|s| s.running().is_some())
+                {
+                    return Ok(Reply::Raptor(Err("Stop active Raptor lighting or refresh rate rules before switching monitors.".into())));
+                }
+                if let Err(e) = target.activate() {
+                    return Ok(Reply::Raptor(Err(e.to_string())));
+                }
+                self.global.forget(pid);
+                self.extra.screens.remove(&pid);
+                *self.extra.get(pid) = Default::default();
+                return Ok(Reply::Raptor(Ok(target)));
             }
             Job::Inspect(pid) => {
                 return Ok(Reply::Controls(
@@ -1893,6 +1946,21 @@ mod delivery_tests {
         assert!(s.link.is_none());
         assert_eq!(s.power, (None, false));
         assert!(s.needs_scan(&[DOCK]));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raptor_port_change_triggers_a_scan_even_with_the_same_model() {
+        let pid = crate::catalog::display::FAST;
+        let s = Session {
+            raptors: crate::catalog::display::Ports {
+                usb: vec!["test-a".into(), "test-b".into()],
+                panels: 2,
+            },
+            last_scan: Some(Instant::now()),
+            usb: vec![pid],
+            ..Default::default()
+        };
+        assert!(s.needs_scan(&[pid]));
     }
     #[test]
     fn background_messages_cannot_complete_other_work() {

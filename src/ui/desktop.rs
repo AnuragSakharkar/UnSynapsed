@@ -9,6 +9,8 @@ mod tabs;
 
 #[derive(Default)]
 pub(super) struct Desktop {
+    #[cfg(target_os = "linux")]
+    pub(super) raptor_jump: Option<bool>,
     back: Vec<Location>,
     forward: Vec<Location>,
     pub(super) positions: std::collections::BTreeMap<u16, product_page::Position>,
@@ -53,6 +55,8 @@ const MODULES: [&str; 4] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tile {
+    #[cfg(target_os = "linux")]
+    Raptor(usize),
     Product(u16, Option<usize>),
     Module(usize),
 }
@@ -85,20 +89,59 @@ fn device_pids(browser: &hardware::Browser) -> Vec<u16> {
     ids
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
+fn raptor_title(index: usize) -> String {
+    format!(
+        "{} ({})",
+        PRODUCTS[&crate::catalog::display::FAST].name.to_uppercase(),
+        index + 1
+    )
+}
+
+fn device_tiles(browser: &hardware::Browser) -> Vec<Tile> {
+    let mut tiles = Vec::new();
+    for pid in device_pids(browser) {
+        #[cfg(target_os = "linux")]
+        if pid == crate::catalog::display::FAST && browser.separate_raptors() {
+            tiles.extend((0..browser.raptors.usb.len()).map(Tile::Raptor));
+            continue;
+        }
+        tiles.push(Tile::Product(pid, None));
+    }
+    tiles
+}
+
+#[derive(PartialEq, Eq)]
 struct Location {
+    #[cfg(target_os = "linux")]
+    raptor: Option<crate::catalog::display::Target>,
     page: Screen,
     device: Option<product_page::Position>,
     macro_tab: usize,
 }
 
+impl Desktop {
+    fn history(&mut self, forward: bool) -> (&mut Vec<Location>, &mut Vec<Location>) {
+        if forward {
+            (&mut self.forward, &mut self.back)
+        } else {
+            (&mut self.back, &mut self.forward)
+        }
+    }
+}
+
 impl App {
     fn location(&self) -> Location {
+        let device = (self.page == Screen::Product)
+            .then(|| self.product.position())
+            .flatten();
         Location {
             page: self.page,
-            device: (self.page == Screen::Product)
-                .then(|| self.product.position())
-                .flatten(),
+            #[cfg(target_os = "linux")]
+            raptor: device
+                .filter(|p| p.pid == crate::catalog::display::FAST)
+                .and_then(|_| self.hardware.raptor.clone()),
+            device,
             macro_tab: if self.page == Screen::Macro {
                 self.editor.view
             } else {
@@ -149,20 +192,41 @@ impl App {
         if self.recorder.is_some() || self.editor.game_take.is_some() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        {
+            let (history, _) = self.desk.history(forward);
+            while let Some(target) = history.last().and_then(|l| l.raptor.as_ref()) {
+                if !self.hardware.raptors.usb.contains(target) {
+                    history.pop();
+                    continue;
+                }
+                if self.hardware.raptor.as_ref() != Some(target) {
+                    let target = target.clone();
+                    self.switch_raptor(target, Some(forward));
+                    return;
+                }
+                break;
+            }
+        }
+        self.finish_jump(forward);
+    }
+    fn finish_jump(&mut self, forward: bool) {
         let current = self.keep_position();
-        let (a, b) = if forward {
-            (&mut self.desk.forward, &mut self.desk.back)
-        } else {
-            (&mut self.desk.back, &mut self.desk.forward)
-        };
-        if let Some(location) = a.pop() {
-            b.push(current);
+        let (history, opposite) = self.desk.history(forward);
+        if let Some(location) = history.pop() {
+            opposite.push(current);
             self.product.close_assignment();
             self.reset_assignment_link();
             self.product.stop_video();
             self.product.oled.leave();
             self.page = location.page;
             if let Some(pos) = location.device {
+                #[cfg(target_os = "linux")]
+                if let Some(target) = location.raptor
+                    && self.hardware.raptor.as_ref() != Some(&target)
+                {
+                    self.hardware.select_raptor(target);
+                }
                 self.hardware.select(pos.pid);
                 self.product.return_to(pos);
                 self.hardware.queue_read(pos.pid);
@@ -174,6 +238,18 @@ impl App {
             self.desk.buttons.close();
             self.desk.more = false;
         }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn resume_raptor_jump(&mut self, target: &crate::catalog::display::Target) -> bool {
+        let Some(forward) = self.desk.raptor_jump.take() else {
+            return false;
+        };
+        let (history, _) = self.desk.history(forward);
+        if history.last().and_then(|l| l.raptor.as_ref()) != Some(target) {
+            return false;
+        }
+        self.finish_jump(forward);
+        true
     }
     pub(super) fn header(&mut self, ui: &mut Ui) {
         if self.onboard.is_none() {
@@ -293,9 +369,24 @@ impl App {
             .selected
             .and_then(|pid| crate::catalog::PRODUCTS.get(&pid));
         let title = match self.page.group() {
-            Workspace::Product => {
-                active.map_or_else(|| "DEVICES & MODULES".into(), |p| device_title(p.name))
-            }
+            Workspace::Product => active.map_or_else(
+                || "DEVICES & MODULES".into(),
+                |p| {
+                    #[cfg(target_os = "linux")]
+                    if p.pid == crate::catalog::display::FAST
+                        && let Some(target) = &self.hardware.raptor
+                        && let Some(index) = self
+                            .hardware
+                            .raptors
+                            .usb
+                            .iter()
+                            .position(|usb| usb == target)
+                    {
+                        return device_title(&raptor_title(index));
+                    }
+                    device_title(p.name)
+                },
+            ),
             Workspace::Dock => device_title(self.profile_device_name(Target::Dock)),
             Workspace::Mouse => device_title(self.profile_device_name(Target::Mouse)),
             Workspace::Dashboard => crate::APP_NAME.into(),
@@ -559,10 +650,7 @@ impl App {
         let tile = (w - 120.) / 4.;
         let o = ui.cursor().min;
         let mut y = 14.;
-        let mut devices: Vec<_> = device_pids(&self.hardware)
-            .into_iter()
-            .map(|pid| Tile::Product(pid, None))
-            .collect();
+        let mut devices = device_tiles(&self.hardware);
         devices.extend(
             self.wifi
                 .lights
@@ -619,6 +707,11 @@ impl App {
                     border(ui, r, 5, GREEN);
                 }
                 let center = r.center_top() + vec2(0., 76.);
+                #[cfg(target_os = "linux")]
+                let item = match item {
+                    Tile::Raptor(_) => Tile::Product(crate::catalog::display::FAST, None),
+                    other => other,
+                };
                 if let Tile::Product(pid, saved) = item {
                     let light = saved.map(|idx| self.wifi.lights[idx]);
                     let product = PRODUCTS.get(&pid);
@@ -679,7 +772,11 @@ impl App {
                             "Unknown device"
                         };
                         let galley = ui.painter().layout(
-                            name.to_uppercase(),
+                            match items[slot] {
+                                #[cfg(target_os = "linux")]
+                                Tile::Raptor(index) => raptor_title(index),
+                                _ => name.to_uppercase(),
+                            },
                             FontId::proportional(14.),
                             INK,
                             tile - 20.,
@@ -702,10 +799,16 @@ impl App {
                         if art.is_some() { 12. } else { 13. },
                     );
                     if response.clicked() {
-                        if let Some(l) = light {
-                            self.open_light(ui.ctx(), l);
-                        } else {
-                            self.open_product(pid);
+                        match items[slot] {
+                            #[cfg(target_os = "linux")]
+                            Tile::Raptor(index) => self.open_raptor(index),
+                            _ => {
+                                if let Some(l) = light {
+                                    self.open_light(ui.ctx(), l);
+                                } else {
+                                    self.open_product(pid);
+                                }
+                            }
                         }
                     }
                 } else if let Tile::Module(i) = item {

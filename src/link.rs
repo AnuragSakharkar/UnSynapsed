@@ -63,7 +63,7 @@ pub fn open_interface(
     fallback: Option<(u16, u16)>,
 ) -> Result<Box<dyn Transport>> {
     let api = hidapi::HidApi::new()?;
-    let mut found = api.device_list().filter(|d| {
+    let found = api.device_list().filter(|d| {
         d.vendor_id() == 0x1532
             && d.product_id() == pid
             && (pid != crate::catalog::emote::PID || (d.usage_page(), d.usage()) == (12, 1))
@@ -72,6 +72,13 @@ pub fn open_interface(
                     && d.interface_number() < 0
                     && fallback == Some((d.usage_page(), d.usage()))))
     });
+    #[cfg(target_os = "linux")]
+    let mut found = found.filter(|d| {
+        !crate::catalog::display::supported(pid)
+            || crate::catalog::display::selected_stand(pid, d.path())
+    });
+    #[cfg(not(target_os = "linux"))]
+    let mut found = found;
     let d = found.next().context("No matching USB control interface")?;
     ensure!(
         found.all(|other| cfg!(target_os = "linux") && d.path() == other.path()),

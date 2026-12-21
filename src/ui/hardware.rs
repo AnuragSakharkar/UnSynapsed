@@ -21,6 +21,10 @@ use crate::product::{Preference, StageOptions, preference_key};
 
 #[derive(Default)]
 pub(super) struct Browser {
+    #[cfg(target_os = "linux")]
+    pub raptors: crate::catalog::display::Ports,
+    #[cfg(target_os = "linux")]
+    pub raptor: Option<crate::catalog::display::Target>,
     #[cfg(windows)]
     pub owners: crate::catalog::dynamic_lighting::Owners,
     pub(super) mixer: super::levels::State,
@@ -58,11 +62,22 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    #[cfg(target_os = "linux")]
+    fn lost_raptor(&self, next: &crate::worker::Inventory) -> bool {
+        self.raptor.as_ref().map_or_else(
+            || self.raptors.usb != next.raptors.usb,
+            |t| self.raptors.usb.contains(t) && !next.raptors.usb.contains(t),
+        )
+    }
     pub(super) fn lost_connections(&self, next: &crate::worker::Inventory) -> Vec<u16> {
         self.connected
             .iter()
             .copied()
             .filter(|pid| {
+                #[cfg(target_os = "linux")]
+                if *pid == crate::catalog::display::FAST && self.lost_raptor(next) {
+                    return true;
+                }
                 (!next.usb.contains(pid) && !next.radios.contains_key(pid))
                     || self.radios.get(pid) != next.radios.get(pid)
             })
@@ -162,6 +177,10 @@ impl Browser {
                 // The worker retains the selected device's handle while that
                 // connection stays present. An unrelated hotplug must not drop
                 // its pending edits. Removal still invalidates the whole read.
+                #[cfg(target_os = "linux")]
+                let explicit = explicit
+                    || (self.selected == Some(crate::catalog::display::FAST)
+                        && self.lost_raptor(&data));
                 let retained = self.selected.is_some_and(|pid| {
                     self.connected.contains(&pid)
                         && data.usb.contains(&pid)
@@ -173,6 +192,13 @@ impl Browser {
                     self.discovered(Ok(data.usb));
                 } else {
                     self.connected = data.usb;
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if data.raptors.usb.is_empty() {
+                        self.raptor = None;
+                    }
+                    self.raptors = data.raptors;
                 }
                 self.radios = data.radios;
                 self.shared_dock = data.shared_dock;
@@ -326,6 +352,19 @@ impl Browser {
         if self.queued == Some(pid) {
             self.queued = None;
         }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn separate_raptors(&self) -> bool {
+        self.raptors.usb.len() > 1
+            || (!self.raptors.usb.is_empty() && (self.raptor.is_some() || self.raptors.panels > 1))
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn select_raptor(&mut self, target: crate::catalog::display::Target) {
+        self.raptor = Some(target);
+        self.drafts.clear();
+        self.draft_profile = Default::default();
+        self.selected = None;
+        self.select(crate::catalog::display::FAST);
     }
     pub fn select(&mut self, pid: u16) {
         if self.selected != Some(pid) {

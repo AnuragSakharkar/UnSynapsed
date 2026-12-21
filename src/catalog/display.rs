@@ -16,7 +16,7 @@ mod platform;
 mod platform;
 
 #[cfg(target_os = "linux")]
-pub(crate) use platform::active_monitor;
+pub(crate) use platform::{Ports, Target, active_monitor, selected_stand};
 #[cfg(windows)]
 pub(crate) use platform::{active_paths, monitor_pid, target_name};
 mod session;
@@ -39,7 +39,12 @@ fn series(product: u16) -> Option<u16> {
 pub(crate) fn connected() -> Vec<u16> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        platform::displays()
+        // Enumerate every panel even while one editor is pinned to a stand.
+        #[cfg(target_os = "linux")]
+        let panels = platform::all_displays();
+        #[cfg(windows)]
+        let panels = platform::displays();
+        panels
             .unwrap_or_default()
             .into_iter()
             .filter_map(|d| series(d.product))

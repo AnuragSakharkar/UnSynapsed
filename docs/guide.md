@@ -402,6 +402,20 @@ Unplug and reconnect the USB device, then start UnSynapsed as your normal user. 
 
 Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use. The [optional pairing rules](../devices/71-unsynapsed-pairing.rules) cover receiver notifications during pairing. They can expose mouse input or keypad keystrokes to processes running as the active desktop user. Install them only when needed on a trusted computer and restrict them to your receiver.
 
+### Multiple Raptor monitors on Linux
+
+With two Raptor 27 (165 Hz) stands connected by USB, open the dashboard and select either monitor. The card and tab titles use (1) and (2) to distinguish the connected monitors. Opening a monitor leaves the selected profile unchanged.
+
+UnSynapsed reads the selected monitor’s picture settings through DisplayPort, HDMI or USB-C. It matches the USB serial to the monitor’s EDID serial locally. If the match is missing or ambiguous, the USB lighting controls remain available. No serial numbers are stored in the profiles. Stop any active lighting or refresh rate rule for the monitor before switching cards.
+
+For command-line diagnostics, quit the desktop app and specify the ports explicitly. These optional overrides are independent. Replace the example names with your own.
+
+```sh
+grep -ilE '^(0f12|0f28)$' /sys/bus/usb/devices/*/idProduct
+grep -l '^enabled$' /sys/class/drm/card*-*/enabled
+UNSYNAPSED_RAPTOR_USB=1-2.3 UNSYNAPSED_RAPTOR_DRM=card1-DP-3 ./UnSynapsed --read-controls 0F28
+```
+
 ### Artwork
 
 The Sidewinder logo, interface icons and [device artwork](../assets/devices/README.md) are embedded in the executable. Source builds and portable downloads use the same product images, side views and clickable regions. The app decodes product images as needed. No artwork downloads or companion files are required.

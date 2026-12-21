@@ -37,6 +37,8 @@ mod plates;
 mod ports;
 mod preset;
 pub(crate) mod product_page;
+#[cfg(target_os = "linux")]
+mod raptors;
 use navigation::Screen;
 mod profiles;
 mod regions;
@@ -936,6 +938,14 @@ impl App {
                 }
                 Reply::Controller(pid, result) => self.pad_result(pid, result),
                 Reply::Surface(pid, result) => self.mat_result(pid, result),
+                #[cfg(target_os = "linux")]
+                Reply::Raptor(result) => match result {
+                    Ok(target) => self.raptor_selected(target),
+                    Err(message) => {
+                        self.desk.raptor_jump = None;
+                        self.info(message);
+                    }
+                },
                 Reply::Controls(pid, result) => {
                     self.verify_keyboard_blocks(pid, result.as_ref().ok());
                     if crate::catalog::strips::spec(pid).is_some() {

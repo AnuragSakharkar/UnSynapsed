@@ -214,7 +214,11 @@ impl Control {
                 Ok(Value::Brightness(b[2]))
             }
             Self::Effect { tx, zone, mask } => {
-                let b = l.request(tx, 15, 0x82, 80, &[slot, zone])?;
+                let mut b = l.request(tx, 15, 0x82, 80, &[slot, zone])?;
+                // The 165 Hz stand omits the empty palette for spectrum cycling.
+                if (l.pid, tx, slot, zone) == (super::display::FAST, 0x1f, 0, 5) && b == [0, 5, 3] {
+                    b.resize(6, 0);
+                }
                 super::presets::decode(&b, mask, slot, zone)
             }
             Self::Scroll(s) => s.read(l, slot),
