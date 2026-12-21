@@ -1521,7 +1521,7 @@ impl Control {
                 1 => "Wheel effect",
                 4 => "Logo effect",
                 5 => "Backlight effect",
-                10 => "Underglow effect",
+                10 | 15 => "Underglow effect",
                 11 => "Stripe effect",
                 16 => "Right effect",
                 17 => "Left effect",
@@ -1537,7 +1537,7 @@ impl Control {
                 1 => "Live wheel brightness",
                 4 => "Live logo brightness",
                 5 => "Live backlight brightness",
-                10 => "Underglow brightness",
+                10 | 15 => "Underglow brightness",
                 11 => "Stripe brightness",
                 16 => "Live right brightness",
                 17 => "Live left brightness",
@@ -2142,7 +2142,7 @@ fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
             // underglow cannot be treated as part of the mouse.
             0xa7 | 0xa8 => tx == 0x1f && matches!(zone, 4 | 5),
             // Only the linker's own underglow. The mouse has another address.
-            0xa4 => tx == 0xff && zone == 10,
+            0xa4 => tx == 0xff && matches!(zone, 10 | 15),
             0xf1f => tx == 0x3f && matches!(zone, 26..=31),
             // The wireless controller has three ports. Use only the
             // protocol 2.5 interface, never the separate frame interface.
@@ -3532,6 +3532,39 @@ mod tests {
             regions(&mut link, 0x1f).unwrap(),
             [26, 28].map(|zone| Control::Zone { tx: 0x1f, zone })
         );
+    }
+
+    #[test]
+    fn physical_dock_region_fifteen_is_local_to_the_receiver() {
+        let mut sim = Simulated::default();
+        sim.values.insert((15, 0, 0, 0), vec![15, 25, 3, 1, 1]);
+        let mut link = Link {
+            pid: 0xa4,
+            io: Box::new(sim),
+        };
+        assert!(regions(&mut link, 0x1f).is_err());
+        assert_eq!(
+            regions(&mut link, 0xff).unwrap(),
+            [Control::Zone { tx: 0xff, zone: 15 }]
+        );
+    }
+
+    #[test]
+    fn physical_raptor_short_spectrum_is_scoped_to_backlight() {
+        let mut sim = Simulated::default();
+        sim.values.insert((15, 2, 0, 5), vec![0, 5, 3]);
+        let mut link = Link {
+            pid: display::FAST,
+            io: Box::new(sim),
+        };
+        let effect = Control::Effect {
+            tx: 31,
+            zone: 5,
+            mask: 8,
+        };
+        assert_eq!(effect.read(&mut link).unwrap(), Value::Effect(3, [0; 3]));
+        link.pid = 0xa4;
+        assert!(effect.read(&mut link).is_err());
     }
 
     #[test]

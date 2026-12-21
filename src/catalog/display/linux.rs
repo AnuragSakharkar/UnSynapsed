@@ -32,19 +32,41 @@ pub(super) struct Endpoint {
     adapter: Option<u32>,
     edid: Vec<u8>,
 }
+// On AMDGPU the ddc symlink may point to a hardware I2C controller
+// while DisplayPort DDC is carried by the connector's own AUX adapter.
+fn adapter_for(path: &Path) -> Option<u32> {
+    let bus = |name: &str| name.strip_prefix("i2c-")?.parse::<u32>().ok();
+    let mut aux = false;
+    let mut direct = None;
+    for entry in fs::read_dir(path).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        aux |= name.starts_with("drm_dp_aux");
+        if let Some(id) = bus(name) {
+            if direct.is_some() {
+                return None;
+            }
+            direct = Some(id);
+        }
+    }
+    if aux && direct.is_some() {
+        return direct;
+    }
+    let linked = fs::canonicalize(path.join("ddc")).ok()?;
+    bus(linked.file_name()?.to_str()?)
+}
+
 fn identify(path: &Path) -> Option<Endpoint> {
     let edid = fs::read(path.join("edid")).ok()?;
     let product = model(&edid)?;
     if fs::read_to_string(path.join("enabled")).ok()?.trim() != "enabled" {
         return None;
     }
-    let adapter = fs::canonicalize(path.join("ddc")).ok().and_then(|p| {
-        p.file_name()?
-            .to_str()?
-            .strip_prefix("i2c-")?
-            .parse::<u32>()
-            .ok()
-    });
+    let adapter = adapter_for(path);
     Some(Endpoint {
         product,
         path: path.to_owned(),
@@ -52,13 +74,42 @@ fn identify(path: &Path) -> Option<Endpoint> {
         edid,
     })
 }
+fn selected(wanted: Option<&std::ffi::OsStr>, actual: Option<&std::ffi::OsStr>) -> bool {
+    wanted.is_none() || wanted == actual
+}
+
+// A stand's USB topology and a panel's DRM connector are independent.
+// Never pair by enumeration order or substitute another port after unplug.
+pub(crate) fn selected_stand(path: &std::ffi::CStr) -> bool {
+    let Some(port) = std::env::var_os("UNSYNAPSED_RAPTOR_USB") else {
+        return true;
+    };
+    let Ok(node) = path.to_str() else {
+        return false;
+    };
+    let Some(name) = Path::new(node).file_name() else {
+        return false;
+    };
+    let Ok(device) = fs::canonicalize(Path::new("/sys/class/hidraw").join(name).join("device"))
+    else {
+        return false;
+    };
+    let usb = device
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name);
+    selected(Some(&port), usb)
+}
 pub(super) fn displays() -> Result<Vec<Endpoint>> {
+    let connector = std::env::var_os("UNSYNAPSED_RAPTOR_DRM");
     Ok(fs::read_dir("/sys/class/drm")?
         .flatten()
         .filter(|f| {
             let n = f.file_name();
             let name = n.to_string_lossy();
-            name.starts_with("card") && name.contains('-')
+            name.starts_with("card")
+                && name.contains('-')
+                && selected(connector.as_deref(), Some(&n))
         })
         .filter_map(|f| identify(&f.path()))
         .collect())
@@ -177,5 +228,43 @@ mod tests {
         packet[3] = 1;
         packet[10] = checksum(0x50, &packet[..10]);
         assert!(reply(0x10, packet).is_err());
+    }
+    #[test]
+    fn prefer_unique_connector_aux_over_ddc_link() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let mut edid = [0u8; 128];
+        edid[..12].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0, 0x4b, 0x52, 7, 0x14]);
+        edid[127] = 0u8.wrapping_sub(edid.iter().copied().fold(0, u8::wrapping_add));
+        fs::write(path.join("edid"), edid).unwrap();
+        fs::write(path.join("enabled"), "enabled").unwrap();
+        let bus = root.path().join("gpu/i2c-14");
+        fs::create_dir_all(&bus).unwrap();
+        std::os::unix::fs::symlink(bus, path.join("ddc")).unwrap();
+        assert_eq!(identify(path).unwrap().adapter, Some(14));
+        fs::create_dir(path.join("drm_dp_aux2")).unwrap();
+        fs::create_dir(path.join("i2c-16")).unwrap();
+        assert_eq!(identify(path).unwrap().adapter, Some(16));
+        fs::create_dir(path.join("i2c-17")).unwrap();
+        assert_eq!(identify(path).unwrap().adapter, None);
+    }
+
+    #[test]
+    fn raptor_selection_requires_exact_port_and_never_falls_back() {
+        let ports = ["1-2.1.3", "1-2.3.3"];
+        let matching = |wanted: Option<&str>| {
+            ports
+                .into_iter()
+                .filter(|p| selected(wanted.map(AsRef::as_ref), Some((*p).as_ref())))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matching(None), ports);
+        assert_eq!(matching(Some("1-2.3.3")), ["1-2.3.3"]);
+        assert!(matching(Some("1-2")).is_empty());
+        assert!(!selected(
+            Some("card1-DP-3".as_ref()),
+            Some("card1-DP-4".as_ref())
+        ));
+        assert!(!selected(Some("card1-DP-3".as_ref()), None));
     }
 }
