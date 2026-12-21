@@ -5,13 +5,14 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Polling {
     route: u16,
+    connection: Connection,
     selector: u8,
     pub hz: u16,
 }
 
 impl Polling {
-    pub(crate) fn from_snapshot(pid: u16, s: &Snapshot) -> Option<Self> {
-        let selector = if route(pid).paired().is_some() {
+    pub(crate) fn from_snapshot(r: Route, s: &Snapshot) -> Option<Self> {
+        let selector = if r.receiver_polling() {
             0
         } else if (1..=5).contains(&s.slot) {
             s.slot
@@ -19,7 +20,8 @@ impl Polling {
             return None;
         };
         Some(Self {
-            route: pid,
+            route: r.id,
+            connection: r.connection,
             selector,
             hz: s.hz?,
         })
@@ -31,9 +33,18 @@ impl Polling {
 }
 
 impl Link {
+    pub(crate) fn polling_route(&self) -> Route {
+        route(self.pid).via(self.io.paired_receiver().map(|(pid, _)| pid))
+    }
+
     pub(crate) fn polling(&mut self) -> Result<Polling> {
-        let r = route(self.pid);
-        let (selector, base, divisor) = if r.paired().is_some() {
+        let r = self.polling_route();
+        let (selector, base, divisor) = if matches!(r.connection, Connection::HyperPolling { .. }) {
+            let [0, divisor] = cmd::DOCK_POLL_RATE.read(self, 2, &[0])?[..] else {
+                bail!("Unexpected live polling reply")
+            };
+            (0, 8000, divisor)
+        } else if r.receiver_polling() {
             (0, 8000, cmd::DOCK_POLL_RATE.byte(self, 2, &[0], 1)?)
         } else {
             let slot = self.slot()?;
@@ -52,17 +63,19 @@ impl Link {
         ensure!(r.rates.contains(&hz), "Unexpected rate {hz}");
         Ok(Polling {
             route: self.pid,
+            connection: r.connection,
             selector,
             hz,
         })
     }
 
     pub(crate) fn set_rate(&mut self, before: Polling, hz: u16) -> Result<Polling> {
-        ensure!(self.pid == before.route, "Device connection changed");
+        let r = self.polling_route();
         ensure!(
-            route(self.pid).rates.contains(&hz),
-            "Rate unsupported on this receiver"
+            self.pid == before.route && r.connection == before.connection,
+            "Device connection changed"
         );
+        ensure!(r.rates.contains(&hz), "Rate unsupported on this receiver");
         self.verify()?;
         ensure!(
             self.polling()? == before,

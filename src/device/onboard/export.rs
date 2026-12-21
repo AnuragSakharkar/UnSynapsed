@@ -114,7 +114,7 @@ impl Link {
                 && self.keys()? == buttons,
             "The onboard profile changed during export. Try again."
         );
-        profile.validate(route(self.pid))?;
+        profile.validate(&self.polling_route())?;
         library.profiles.push(profile);
         Ok((library, warnings))
     }

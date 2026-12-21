@@ -186,9 +186,13 @@ impl Control {
             }
             Self::ProfilePolling(p) => p.read_slot(l, slot),
             Self::FastPolling { tx, .. } => {
-                // Legacy mouse requests declare just the slot. Keyboard
-                // requests reserve a second byte for the returned divisor.
-                let len = super::polling::request_size(l.pid);
+                // Paired receivers and keyboards reserve a second byte
+                // for the returned divisor. Keep legacy direct requests.
+                let len = if l.io.paired_receiver().is_some() {
+                    2
+                } else {
+                    super::polling::request_size(l.pid)
+                };
                 let [id, code] = l.request(tx, 0, 0xc0, len, &[slot])?[..] else {
                     bail!("Invalid polling response")
                 };
@@ -198,7 +202,9 @@ impl Control {
                 );
                 let hz = 8000 / u16::from(code);
                 ensure!(
-                    self.rates_for(l.pid).contains(&hz),
+                    self.rates_for(l.pid).contains(&hz)
+                        || l.io.paired_receiver().is_some()
+                            && super::polling::saved_rate(l.pid, hz),
                     "Unsupported polling rate"
                 );
                 Ok(Value::Polling(hz))
@@ -355,7 +361,11 @@ pub(super) fn snapshot(
     ensure!((1..=spec.slots).contains(&slot), "Invalid slot");
     let mut controls = BTreeMap::new();
     let p = &PRODUCTS[&l.pid];
-    for c in p.controls.iter().copied().filter(|c| c.stored(spec)) {
+    for &c in &p.controls {
+        let c = super::polling::for_link(l, c);
+        if !c.stored(spec) {
+            continue;
+        }
         if let Control::Chroma(tx) = c {
             let zones = match regions(l, tx) {
                 Ok(zones) => zones,
@@ -416,15 +426,27 @@ fn destinations(
     let spec = onboard::spec(l.pid).context("Unknown onboard route")?;
     let product = PRODUCTS.get(&l.pid).context("Unknown product")?;
     let mut found = BTreeMap::new();
-    let stored = product.controls.iter().copied().filter(|c| c.stored(spec));
     // Empty and local-only plans must stay offline. Bind the controller
     // once, only when there is an actual preset setting to review.
-    let peer = if spec.controller() && stored.clone().any(|c| settings.contains_key(c.label())) {
+    let peer = if spec.controller()
+        && product
+            .controls
+            .iter()
+            .any(|c| c.stored(spec) && settings.contains_key(c.label()))
+    {
         super::gamepad::peer(l)?
     } else {
         None
     };
-    for c in stored {
+    for &c in &product.controls {
+        let c = if settings.contains_key(c.label()) {
+            super::polling::for_link(l, c)
+        } else {
+            c
+        };
+        if !c.stored(spec) {
+            continue;
+        }
         let c = match c {
             Control::Gamepad(s) => Control::Gamepad(s.for_profile(peer)),
             other => other,
@@ -504,8 +526,11 @@ pub(crate) fn review(l: &mut Link, slot: u8, settings: &BTreeMap<String, Value>)
             );
             continue;
         }
-        if let (Control::FastPolling { .. }, Value::Polling(rate)) = (control, target)
-            && !super::polling::fits_link(l, rate)
+        if let (Control::FastPolling { .. } | Control::ProfilePolling(_), Value::Polling(rate)) =
+            (control, target)
+            && (!super::polling::fits_link(l, rate)
+                || !control.rates_for(l.pid).contains(&rate)
+                    && super::polling::saved_rate(l.pid, rate))
         {
             plan.skipped
                 .push(format!("{key} · {rate} Hz unavailable on this receiver"));

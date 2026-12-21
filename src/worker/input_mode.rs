@@ -1,5 +1,6 @@
 //! Temporary device modes for controls mapped by the host. The hardware
 //! worker owns each original link. Stop never reopens a device by PID.
+pub(crate) mod legacy;
 use super::{Job, Request, RequestId, Worker};
 use crate::{
     catalog::{
@@ -38,7 +39,11 @@ pub(crate) enum Mode {
 type Health = Arc<Mutex<Result<Instant, String>>>;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(crate) struct Command {
+pub(crate) enum Command {
+    Change(Change),
+    Legacy(legacy::Request),
+}
+pub(crate) struct Change {
     pid: u16,
     start: Option<(Mode, Health)>,
     deadline: Instant,
@@ -58,12 +63,12 @@ impl Host {
         self.0
             .send(Request {
                 id: RequestId(0),
-                job: Job::InputMode(Command {
+                job: Job::InputMode(Command::Change(Change {
                     pid,
                     start,
                     deadline,
                     reply,
-                }),
+                })),
             })
             .map_err(|_| anyhow::anyhow!("Device worker stopped"))?;
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -87,18 +92,21 @@ pub(crate) struct Guard {
 }
 impl Guard {
     pub(crate) fn check(&self) -> Result<()> {
-        let checked = self.health.lock().unwrap_or_else(|e| e.into_inner());
-        match &*checked {
-            Ok(last) if last.elapsed() < TIMEOUT => Ok(()),
-            Ok(_) => bail!("Lost contact with the device. Test replacement again."),
-            Err(msg) => bail!("Replacement stopped. {msg}"),
-        }
+        check_health(&self.health)
     }
     pub(crate) fn finish(&mut self) -> Result<()> {
         if let Some(host) = self.host.take() {
             host.change(self.pid, None)?;
         }
         Ok(())
+    }
+}
+fn check_health(health: &Health) -> Result<()> {
+    let checked = health.lock().unwrap_or_else(|e| e.into_inner());
+    match &*checked {
+        Ok(last) if last.elapsed() < TIMEOUT => Ok(()),
+        Ok(_) => bail!("Lost contact with the device. Test replacement again."),
+        Err(msg) => bail!("Replacement stopped. {msg}"),
     }
 }
 impl Drop for Guard {
@@ -110,6 +118,7 @@ impl Drop for Guard {
 enum Temporary {
     Pod(crate::catalog::ble::pod::Playback),
     Device(Driver),
+    Legacy(legacy::Keys),
     Cooling {
         link: Link,
         buttons: cooling::Buttons,
@@ -149,6 +158,7 @@ impl Temporary {
     fn verify(&mut self) -> Result<()> {
         match self {
             Self::Device(d) => d.verify(),
+            Self::Legacy(keys) => keys.verify(),
             Self::Pod(session) => session.verify(),
             Self::Cooling { link, buttons, .. } => buttons.verify(link),
         }
@@ -156,6 +166,7 @@ impl Temporary {
     fn finish(&mut self) -> Result<()> {
         match self {
             Self::Device(d) => d.finish(),
+            Self::Legacy(keys) => keys.finish(),
             Self::Pod(session) => session.finish(),
             Self::Cooling { link, changed, .. } => changed.restore(link),
         }
@@ -348,6 +359,10 @@ impl Modes {
         }
     }
     pub(crate) fn process(&mut self, cmd: Command, pairing: bool) -> Option<String> {
+        let cmd = match cmd {
+            Command::Change(cmd) => cmd,
+            Command::Legacy(cmd) => return cmd.process(self, pairing),
+        };
         let pid = cmd.pid;
         if let Some((mode, health)) = cmd.start {
             let start = || -> Result<Temporary> {

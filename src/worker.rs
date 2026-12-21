@@ -1069,9 +1069,9 @@ impl Session {
         crate::activity::stop();
     }
 
-    fn remember_snapshot(&mut self, pid: u16, s: &Snapshot) {
+    fn remember_snapshot(&mut self, r: Route, s: &Snapshot) {
         self.observed_slot = (s.slot != 0).then_some(s.slot);
-        self.rate = Polling::from_snapshot(pid, s);
+        self.rate = Polling::from_snapshot(r, s);
         self.power = (s.battery, s.charging);
         self.last_power = Some(Instant::now());
     }
@@ -1705,7 +1705,7 @@ impl Session {
                     .and_then(|mut l| l.snapshot(false).map(|s| (l, s)))
                 {
                     Ok((l, s)) => {
-                        self.remember_snapshot(l.pid, &s);
+                        self.remember_snapshot(l.polling_route(), &s);
                         self.link = Some(l);
                         return Ok(Reply::Connected(route.id, Box::new(s)));
                     }
@@ -1912,7 +1912,7 @@ impl Session {
         }
         s.rules = self.lighting.options();
         self.live.overlay(&mut s.profile);
-        let observed = Polling::from_snapshot(l.pid, &s);
+        let observed = Polling::from_snapshot(l.polling_route(), &s);
         if self.policy.is_some() && self.rate != observed {
             self.policy = None;
             message.push_str(" Automatic polling stopped. Check the original profile's rate.");
@@ -1926,7 +1926,7 @@ impl Session {
     fn refresh_slot(&mut self, slot: u8) -> Option<Reply> {
         self.forget_slot();
         let l = self.link.as_mut()?;
-        let pid = l.pid;
+        let polling_route = l.polling_route();
         // A complete key read can span multiple physical button presses.
         // Keep the slot unknown on failure so the next tick retries.
         let result = l.snapshot(true).and_then(|s| {
@@ -1939,7 +1939,7 @@ impl Session {
         });
         match result {
             Ok(s) => {
-                self.remember_snapshot(pid, &s);
+                self.remember_snapshot(polling_route, &s);
                 Some(Reply::SlotChanged(Box::new(s)))
             }
             Err(e) => {

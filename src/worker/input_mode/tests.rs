@@ -26,6 +26,7 @@ struct State {
     lose_pad_ack: u8,
 }
 struct Keyboard {
+    pid: u16,
     state: Rc<RefCell<State>>,
     reply: [u8; 90],
 }
@@ -79,12 +80,21 @@ impl Transport for Keyboard {
             assert_eq!(&command[5..7], &[2, 0]);
             assert_eq!(command[9], 0);
             match command[7] {
-                0x84 => self.reply[8] = state.mode,
+                0x84 => {
+                    ensure!(state.fail != 0x84, "Missing mode reply");
+                    self.reply[8] = state.mode;
+                }
                 4 => {
-                    assert!(matches!(command[8], 0 | 3));
+                    if matches!(self.pid, 0x011a | 0x011b) {
+                        assert_eq!(command[1], 0);
+                        assert!(matches!(command[8], 0 | 2));
+                        assert_eq!(command[88], 6 ^ command[8]);
+                    } else {
+                        assert!(matches!(command[8], 0 | 3));
+                    }
                     state.mode = command[8];
                     state.writes.push(command[8]);
-                    if state.lose_enter_ack && command[8] == 3 {
+                    if state.lose_enter_ack && command[8] != 0 {
                         anyhow::bail!("lost acknowledgement");
                     }
                 }
@@ -105,6 +115,7 @@ fn link(pid: u16, initial: u8) -> (Link, Rc<RefCell<State>>) {
         ..Default::default()
     }));
     let io = Box::new(Keyboard {
+        pid,
         state: state.clone(),
         reply: [0; 90],
     });
@@ -112,6 +123,93 @@ fn link(pid: u16, initial: u8) -> (Link, Rc<RefCell<State>>) {
 }
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
+}
+
+fn legacy_mode(link: Link, focused: bool) -> Result<Temporary> {
+    let (keys, initial) = legacy::Keys::probe(link)?;
+    keys.enter(&initial, focused).map(Temporary::Legacy)
+}
+
+#[test]
+fn original_macro_column_uses_mode_two_and_restores_only_its_own_changes() -> Result<()> {
+    for pid in [0x011a, 0x011b] {
+        let (device, state) = link(pid, 0);
+        state.borrow_mut().lose_enter_ack = true;
+        let mut session = legacy_mode(device, true)?;
+        session.verify()?;
+        assert_eq!(state.borrow().writes, [2]);
+        drop(session);
+        assert_eq!(state.borrow().writes, [2, 0]);
+
+        let (device, state) = link(pid, 2);
+        let mut session = legacy_mode(device, true)?;
+        session.verify()?;
+        drop(session);
+        assert!(state.borrow().writes.is_empty());
+
+        let (device, state) = link(pid, 0);
+        let mut session = legacy_mode(device, true)?;
+        state.borrow_mut().mode = 3;
+        assert!(session.verify().is_err());
+        state.borrow_mut().mode = 2;
+        drop(session);
+        assert_eq!(state.borrow().writes, [2]);
+        assert_eq!(state.borrow().mode, 2);
+
+        let (device, state) = link(pid, 0);
+        let mut session = legacy_mode(device, true)?;
+        state.borrow_mut().mode = 3;
+        assert!(session.finish().is_err());
+        drop(session);
+        assert_eq!(state.borrow().writes, [2]);
+        assert_eq!(state.borrow().mode, 3);
+    }
+    Ok(())
+}
+#[test]
+fn legacy_mode_refuses_a_tournament_board_busy_keyboard_lost_focus_or_failed_get() {
+    for (pid, initial, focused) in [
+        (0x011c, 0, true),
+        (0x011b, 3, true),
+        (0x011a, 0, false),
+        (0x011b, 9, true),
+    ] {
+        let (device, state) = link(pid, initial);
+        assert!(legacy_mode(device, focused).is_err());
+        assert!(state.borrow().writes.is_empty());
+    }
+    let (device, state) = link(0x011a, 0);
+    state.borrow_mut().fail = 0x84;
+    assert!(legacy_mode(device, true).is_err());
+    assert!(state.borrow().writes.is_empty());
+}
+
+#[test]
+fn a_cancelled_macro_key_request_cannot_release_a_newer_session() -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let target = crate::foreground::Target {
+        app: "example".into(),
+        window: 0,
+    };
+    let host = Host(tx);
+    assert!(host.legacy_keys(0x011c, &target).is_err());
+    drop(host.legacy_keys(0x011a, &target)?);
+    let (device, state) = link(0x011a, 0);
+    let lease = legacy_mode(device, true)?;
+    let mut modes = Modes::default();
+    modes
+        .0
+        .insert(0x011a, (lease, Arc::new(Mutex::new(Ok(Instant::now())))));
+    for _ in 0..2 {
+        let Job::InputMode(command) = rx.try_recv()?.job else {
+            panic!("Unexpected input request")
+        };
+        assert!(modes.process(command, false).is_none());
+    }
+    assert_eq!(state.borrow().writes, [2]);
+    drop(modes);
+    assert_eq!(state.borrow().writes, [2, 0]);
+    Ok(())
 }
 
 #[test]

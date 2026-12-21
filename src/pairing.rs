@@ -20,7 +20,7 @@ pub(crate) mod radio;
 pub(crate) use inventory::{Inventory, Review};
 
 pub(crate) const DOCK_PRO: u16 = 0xa4;
-const HYPERPOLLING: u16 = 0xb3;
+pub(crate) const HYPERPOLLING: u16 = 0xb3;
 const HYPERFLUX: u16 = 0xcf;
 
 pub const RECEIVERS: &[(u16, &str)] = &[

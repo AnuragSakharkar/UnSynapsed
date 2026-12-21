@@ -54,7 +54,7 @@ impl Link {
             p.target == Target::Mouse && (1..=5).contains(&request.slot),
             "Invalid mouse profile destination"
         );
-        p.validate(route(self.pid))?;
+        p.validate(&self.polling_route())?;
         p.device_keys_ready()?;
         self.verify()?;
         let active = self.slot()?;

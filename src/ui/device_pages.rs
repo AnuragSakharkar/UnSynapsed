@@ -39,8 +39,7 @@ fn surface(ui: &mut Ui, height: f32) -> Pos2 {
 impl App {
     pub(super) fn sensor(&mut self, ui: &mut Ui) {
         let route = route(self.pid);
-        let limit = self.hardware.rate_limit(self.pid);
-        let supported = &route.rates[..route.rates.partition_point(|n| *n <= limit)];
+        let supported = self.hardware.mouse_rates(self.pid);
         let h = sensitivity::height(&self.p);
         let o = surface(ui, 730_f32.max(h + 40.));
         let ruler = sensitivity::Ruler::for_route(route);
@@ -57,7 +56,7 @@ impl App {
             a,
             40.,
             80.,
-            if supported.len() < route.rates.len() {
+            if self.hardware.rate_limit(self.pid) == 1000 {
                 "Two devices share this dock. The limit is 1,000 Hz."
             } else {
                 "The frequency (Hz) of data updates in a second."
@@ -190,7 +189,7 @@ impl App {
                 ui,
                 cap + vec2(40., 103.),
                 &mut self.p.eco_hz,
-                route(self.pid).rates,
+                self.hardware.mouse_rates(self.pid),
                 false,
             );
         }
@@ -735,20 +734,20 @@ impl App {
                             ui,
                             "base",
                             self.p.edit_rate(self.pid, false),
-                            route(self.pid).rates,
+                            self.hardware.mouse_rates(self.pid),
                         );
                         ui.label("Game");
                         hz_menu(
                             ui,
                             "game",
                             self.p.edit_rate(self.pid, true),
-                            route(self.pid).rates,
+                            self.hardware.mouse_rates(self.pid),
                         );
                     });
                 }
                 if self.page == Screen::Power {
                     ui.checkbox(&mut self.p.eco, "Cap polling at the low battery threshold");
-                    hz_menu(ui, "cap", &mut self.p.eco_hz, route(self.pid).rates);
+                    hz_menu(ui, "cap", &mut self.p.eco_hz, self.hardware.mouse_rates(self.pid));
                 }
                 if !self.hardware.lighting_disabled && self.page == Screen::Lighting {
                     ui.horizontal(|ui| {

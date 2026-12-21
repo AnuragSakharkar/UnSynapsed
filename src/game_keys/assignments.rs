@@ -17,7 +17,8 @@ use anyhow::Context;
 
 pub(crate) fn board(p: &Product) -> bool {
     matches!(p.family, "Keyboard" | "Laptop")
-        && onboard::MODELS.get(&p.model).is_some_and(|s| s.slots == 0)
+        && (crate::product::legacy_keyboard_layout(p.model).is_some()
+            || onboard::MODELS.get(&p.model).is_some_and(|s| s.slots == 0))
 }
 pub(crate) fn mouse(p: &Product) -> bool {
     p.family == "Mouse"
@@ -51,6 +52,21 @@ fn keyboard_source(base: &crate::bindings::Binding) -> Option<u8> {
         && supports_key(key))
     .then_some(key)
 }
+pub(crate) fn legacy_macro_key(model: u16, id: &str) -> Option<u8> {
+    // In the legacy macro-key mode only, M1–M5 send F13–F17. Their factory
+    // assignments remain disabled. The Tournament board lacks this column.
+    if !matches!(model, 0x011a | 0x011b) {
+        return None;
+    }
+    let &[n @ b'1'..=b'5'] = id.strip_prefix("DKM_M_0")?.as_bytes() else {
+        return None;
+    };
+    let usage = 104 + (n - b'1');
+    supports_key(usage).then_some(usage)
+}
+pub(crate) fn keyboard_input(model: u16, id: &str) -> Option<u8> {
+    legacy_macro_key(model, id).or_else(|| keyboard_source(&defaults::binding(model, id, false)?))
+}
 fn usage(p: &Product, b: &Input) -> Option<u8> {
     let special = onboard::inputs::route(p, b);
     // Older keypads without a device-specific mapping can expose number
@@ -65,7 +81,7 @@ fn usage(p: &Product, b: &Input) -> Option<u8> {
     {
         return Some(button as u8);
     }
-    keyboard_source(&defaults::binding(p.model, &b.id, false)?)
+    keyboard_input(p.model, &b.id)
 }
 pub(crate) fn available(p: &Product, b: &Input) -> bool {
     supported(p) && usage(p, b).is_some()
@@ -113,13 +129,15 @@ pub(crate) struct Sources<'a> {
     pub live: Option<(u16, &'a Reports)>,
 }
 impl Sources<'_> {
-    fn source(self, p: &Product, b: &Input) -> Option<u8> {
-        let default = usage(p, b)?;
+    fn source(self, p: &Product, b: &Input, assigned: bool) -> Result<Option<u8>> {
+        let Some(default) = usage(p, b) else {
+            return Ok(None);
+        };
         if p.family != "Mouse" {
-            return Some(default);
+            return Ok(Some(default));
         }
         let Some(id) = crate::catalog::buttons::mouse_id(p, &b.input, &b.view) else {
-            return Some(default);
+            return Ok(Some(default));
         };
         if let Some(count) = self.plate {
             let matches = match id {
@@ -129,20 +147,32 @@ impl Sources<'_> {
                 _ => true,
             };
             if !matches {
-                return None;
+                return Ok(None);
             }
         }
         // A switch already playing a firmware macro is not a key press.
         // Never bind a guessed key or try to suppress the macro's output.
         if let Some((_, live)) = self.live {
-            let source = crate::bindings::Binding::from_report(live.get(&u16::from(id))?)?;
-            return match source.kind {
+            let Some(report) = live.get(&u16::from(id)) else {
+                // A partial scan must not turn a reviewed button mapping
+                // into a DPI-only link. Inactive plates were excluded above.
+                ensure!(
+                    !assigned,
+                    "Could not read {}. Wake the mouse and refresh its assignments.",
+                    b.label
+                );
+                return Ok(None);
+            };
+            let Some(source) = crate::bindings::Binding::from_report(report) else {
+                return Ok(None);
+            };
+            return Ok(match source.kind {
                 ActionKind::Mouse => pointer::Button::from_code(source.value).map(|b| b as u8),
                 ActionKind::Shortcut => keyboard_source(&source),
                 _ => None,
-            };
+            });
         }
-        Some(default)
+        Ok(Some(default))
     }
 }
 fn check_source(wheel: bool, kind: ActionKind) -> Result<()> {
@@ -172,6 +202,8 @@ enum Output {
 pub(super) struct Table {
     actions: Actions,
     profiles: Vec<(u16, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    legacy_macros: Option<(u16, u8)>,
     routing: BTreeMap<u8, [Option<Output>; 2]>,
     labels: Vec<String>,
     skipped: Vec<String>,
@@ -278,14 +310,14 @@ impl Config {
                 }
                 continue;
             }
-            let Some(key) = sources.unwrap_or_default().source(p, b) else {
-                if sources.is_some()
-                    && layers.iter().enumerate().any(|(i, layer)| {
-                        layer
-                            .get(&b.id)
-                            .is_some_and(|a| !row.original(p, b, i == 1, a))
-                    })
-                {
+            let assigned = sources.is_some()
+                && layers.iter().enumerate().any(|(i, layer)| {
+                    layer
+                        .get(&b.id)
+                        .is_some_and(|a| !row.original(p, b, i == 1, a))
+                });
+            let Some(key) = sources.unwrap_or_default().source(p, b, assigned)? else {
+                if assigned {
                     table.skipped.push(format!(
                         "{} · No matching local input on this device or plate",
                         b.label
@@ -363,8 +395,24 @@ impl Config {
         if let Some(buttons) = &config.live_buttons {
             table.labels.extend(buttons.labels());
         }
+        // Record ownership before combining profiles. A mouse emitting an
+        // F-key must never cause a keyboard mode change.
+        if matches!(p.pid, 0x011a | 0x011b) {
+            let mask = (104..=108)
+                .filter(|key| table.routing.contains_key(key))
+                .fold(0u8, |bits, key| bits | (1 << (key - 104)));
+            table.legacy_macros = (mask != 0).then_some((p.pid, mask));
+        }
         config.assignments = table;
         Ok(config)
+    }
+    pub(crate) fn legacy_macros(&self) -> Option<(u16, u8)> {
+        self.assignments.legacy_macros
+    }
+    pub(crate) fn conflicts_with(&self, key: u8) -> bool {
+        // Legacy macro mode enables all five M keys at once. Reserve
+        // F13–F17 for conflict checks without filtering unassigned keys.
+        self.uses(key) || (self.legacy_macros().is_some() && (104..=108).contains(&key))
     }
     pub(crate) fn includes(&self, pid: u16) -> bool {
         self.assignments.profiles.iter().any(|&(id, _)| id == pid)
@@ -379,8 +427,8 @@ impl Config {
         let mut table = other.assignments;
         for &k in table.routing.keys() {
             ensure!(
-                !self.uses(k),
-                "Both devices remap {}. Choose one source for this key.",
+                !self.conflicts_with(k),
+                "Both devices use {}. Choose one source for this key.",
                 key_name(k)
             );
         }
@@ -516,6 +564,93 @@ mod tests {
             },
             name: None,
         }
+    }
+    #[test]
+    fn legacy_blackwidows_use_only_local_keys_and_their_own_macro_column() -> Result<()> {
+        let macros = [Sequence {
+            name: "Test".into(),
+            steps: vec![Step::Down(6), Step::Up(6)],
+        }];
+        for (pid, count) in [(0x011a, 109), (0x011b, 109), (0x011c, 87)] {
+            let p = &PRODUCTS[&pid];
+            let full = pid != 0x011c;
+            assert!(board(p) && linkable(p, false));
+            assert!(onboard::spec(pid).is_none());
+            assert_eq!(p.tabs()[0], "Customize");
+            assert!(p.support().contains("Local key remapping"));
+            assert_eq!(p.support().contains("M1–M5"), full);
+            let keys = &p.layout().buttons;
+            assert_eq!(keys.len(), count);
+            assert_eq!(
+                keys.iter().filter(|k| k.id.starts_with("DKM_M_")).count(),
+                if full { 5 } else { 0 }
+            );
+            // Full-size and Tournament layouts use different IDs for Escape.
+            let escape_id = if full { "Esc" } else { "KEY_ESC" };
+            let escape = keys
+                .iter()
+                .find(|k| k.id == escape_id)
+                .with_context(|| format!("Missing Escape on {pid:04X}"))?;
+            assert!(!escape.editable(p) && !available(p, escape));
+            for key in keys.iter().filter(|k| k.editable(p)) {
+                assert!(
+                    available(p, key) && key.accepts_macro(p, false),
+                    "{pid:04X}: {}",
+                    key.id
+                );
+                assert!(crate::catalog::buttons::stored_address(p, key).is_none());
+            }
+            let mut profiles = Profiles::default();
+            let name = profiles.selected.clone();
+            profiles.entries.get_mut(&name).unwrap()[0]
+                .insert("KEY_A".into(), assigned(ActionKind::Shortcut, 5));
+            let ordinary = Config::reviewed(p, Some(&profiles), &macros)?;
+            assert!(ordinary.uses(4));
+            assert_eq!(ordinary.legacy_macros(), None);
+            for i in 0..5 {
+                let id = format!("DKM_M_0{}", i + 1);
+                let mut a = assigned(ActionKind::MacroRepeat, 1);
+                a.name = Some(macros[0].name.clone());
+                profiles.entries.get_mut(&name).unwrap()[0].insert(id, a);
+                let cfg = Config::linked(p, &profiles, &macros, Sources::default())?;
+                assert_eq!(cfg.uses(104 + i), full);
+                assert_eq!(cfg.legacy_macros(), full.then_some((pid, (2 << i) - 1)));
+                assert_eq!(cfg, Config::reviewed(p, Some(&profiles), &macros)?);
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn mouse_f_keys_do_not_arm_legacy_macro_keys() -> Result<()> {
+        let mut mouse = crate::model::Profile::default();
+        mouse.maps.insert(64, Binding::new(ActionKind::Disabled));
+        let live = BTreeMap::from([(64, assigned(ActionKind::Shortcut, 104).binding.encode()?)]);
+        let mouse = Config::linked(
+            &PRODUCTS[&crate::model::WIRED],
+            &project_mouse(&mouse),
+            &[],
+            Sources {
+                plate: Some(12),
+                live: Some((crate::model::DONGLE, &live)),
+            },
+        )?;
+        let mut profiles = Profiles::default();
+        let name = profiles.selected.clone();
+        profiles.entries.get_mut(&name).unwrap()[0]
+            .insert("KEY_A".into(), assigned(ActionKind::Shortcut, 5));
+        let p = &PRODUCTS[&0x011a];
+        let merged = Config::reviewed(p, Some(&profiles), &[])?.with_mouse(mouse.clone())?;
+        assert!(merged.uses(104));
+        assert_eq!(merged.legacy_macros(), None);
+        profiles.entries.get_mut(&name).unwrap()[0]
+            .insert("DKM_M_05".into(), assigned(ActionKind::Shortcut, 5));
+        let keyboard = Config::reviewed(p, Some(&profiles), &[])?;
+        assert_eq!(keyboard.legacy_macros(), Some((p.pid, 0b10000)));
+        assert!(!keyboard.uses(104));
+        assert!((104..=108).all(|k| keyboard.conflicts_with(k)));
+        assert!(!keyboard.conflicts_with(109));
+        assert!(keyboard.with_mouse(mouse).is_err());
+        Ok(())
     }
     #[test]
     fn a_key_releases_its_original_destination_after_layer_changes() {
@@ -688,6 +823,8 @@ mod tests {
             stream: None,
             typing: false,
             active: None,
+            legacy_host: None,
+            legacy: None,
             dpi_lease: None,
             button_lease: None,
         };

@@ -8,6 +8,8 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
+pub(super) const LEGACY_MACRO_HINT: &str = "M1–M5 normally send F13–F17 during playback. Those keys on other keyboards may trigger the same actions. Some Fn shortcuts may change while the program has focus.";
+
 #[derive(Default)]
 pub(super) struct State {
     selected: Option<String>,
@@ -15,6 +17,7 @@ pub(super) struct State {
     linked: Vec<Session>,
     session_only: bool,
     retry_link: Option<(String, Instant)>,
+    last_mouse_open: Option<(u16, Instant)>,
     failed_link: Option<String>,
     tester: Option<PadTest>,
     check: Option<Instant>,
@@ -45,7 +48,7 @@ impl App {
         }
     }
     fn conflicting_shortcut(&self, c: &Config) -> Option<String> {
-        self.shortcut_using(|u| c.uses(u))
+        self.shortcut_using(|u| c.conflicts_with(u))
     }
     fn applicable(&self, session: &Session) -> bool {
         if self.closing
@@ -346,6 +349,9 @@ impl App {
                 ui.label(format!("Disabled    {labels}"));
             }
             caption(ui, config.warning(mouse));
+            if config.legacy_macros().is_some() {
+                caption(ui, LEGACY_MACRO_HINT);
+            }
             caption(
                 ui,
                 "Games using raw input may ignore these changes. Editing these rules, switching profiles or quitting stops playback.",

@@ -6,6 +6,7 @@ use crate::model::{Model, Route, naga_v3_pro};
 pub enum Connection {
     Cable,
     Receiver,
+    HyperPolling { receiver: u16 },
     Dock { mouse: u16 },
 }
 
@@ -47,6 +48,27 @@ impl Model {
 }
 
 impl Route {
+    /// The 231 middleware selects USB high-speed polling only on a
+    /// HyperPolling master (UMA, ZIA or ZIA Refresh). The original dock
+    /// and UMA expose the mouse as a radio child. They don't own V2 LEDs.
+    pub(crate) fn via(mut self, receiver: Option<u16>) -> Self {
+        use crate::pairing::{DOCK_PRO, HYPERPOLLING};
+        if self.id == naga_v3_pro::DONGLE
+            && let Some(receiver @ (DOCK_PRO | HYPERPOLLING)) = receiver
+        {
+            self.connection = Connection::HyperPolling { receiver };
+            self.rates = &[125, 500, 1000, 2000, 4000, 8000];
+        }
+        self
+    }
+
+    pub(crate) fn receiver_polling(&self) -> bool {
+        matches!(
+            self.connection,
+            Connection::Dock { .. } | Connection::HyperPolling { .. }
+        )
+    }
+
     pub fn paired(&self) -> Option<u16> {
         match self.connection {
             Connection::Dock { mouse } => Some(mouse),

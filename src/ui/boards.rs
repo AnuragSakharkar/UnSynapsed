@@ -272,7 +272,9 @@ impl Board {
     }
 
     pub fn new(ui: &mut Ui, model: u16, bounds: Rect, visible: &[(usize, &Input)]) -> Self {
-        Self::from_layout(ui, model, frames(model, bounds), visible)
+        // Reuse the keycap contours, never another keyboard's illustration.
+        let layout = crate::product::legacy_keyboard_layout(model).unwrap_or(model);
+        Self::from_layout(ui, model, frames(layout, bounds), visible)
     }
 
     fn from_layout(
@@ -281,7 +283,8 @@ impl Board {
         (surface_bounds, board): (Rect, Rect),
         visible: &[(usize, &Input)],
     ) -> Self {
-        let source = KEYS.boards.get(&model);
+        let layout = crate::product::legacy_keyboard_layout(model).unwrap_or(model);
+        let source = KEYS.boards.get(&layout);
         let keys = visible
             .iter()
             .filter_map(|&(i, key)| {

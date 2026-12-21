@@ -429,7 +429,7 @@ impl Link {
         } else {
             s.unavailable.push(Unavailable::Polling)
         }
-        if route(self.pid).paired().is_none() {
+        if !self.polling_route().receiver_polling() {
             p.game_hz = 1000
         }
         if model.wireless {

@@ -124,6 +124,44 @@ impl App {
             .iter()
             .find(|p| p.target == Target::Mouse && p.name == key.profile)
     }
+    // Opening the device reads settings but defers both layers of button
+    // reports. A link can be reviewed or restored before Customize ever opens.
+    fn needs_linked_button_scan(&self, game: &Game) -> bool {
+        game.mouse.as_ref().is_some_and(|k| k.model == WIRED)
+            && self.ready()
+            && !self.desk.scanned
+            && self.confirmation.is_none()
+            && !self.pair.busy()
+            && !self.writes.in_progress()
+    }
+    // A background inventory can find the receiver after the initial
+    // connection attempt. Reopen only for a focused, approved mouse link.
+    // A sleeping receiver may stay visible, so throttle these reads.
+    fn linked_mouse_to_open(&self, game: &Game) -> Option<u16> {
+        let key = game.mouse.as_ref()?;
+        if self.online
+            || key.model != WIRED
+            || game.local_approval.is_none()
+            || self.pending.is_some()
+            || self.confirmation.is_some()
+            || self.pair.busy()
+            || self.writes.in_progress()
+            || self.desk.assignment
+            || self.dirty()
+        {
+            return None;
+        }
+        self.dedicated_profile(key)?;
+        let route = self.hardware.editor_route()?;
+        if self
+            .game_keys
+            .last_mouse_open
+            .is_some_and(|(pid, last)| pid == route.id && last.elapsed() < Duration::from_secs(5))
+        {
+            return None;
+        }
+        Some(route.id)
+    }
     pub(in crate::ui) fn linked_dpi(&self, key: &LocalKeys) -> Option<(u16, [u16; 2])> {
         use crate::catalog::{
             Value,
@@ -167,7 +205,19 @@ impl App {
                 None
             };
         let (pid, config) = if key.model == WIRED {
-            ensure!(mouse && self.online, "Connect the mouse first");
+            ensure!(
+                mouse && self.online,
+                "Wake the mouse and refresh the device list."
+            );
+            if self.snap.bindings.is_empty() {
+                ensure!(
+                    self.desk.scanned && self.pending.is_none(),
+                    "Reading mouse button assignments…"
+                );
+                anyhow::bail!(
+                    "No mouse button assignments were read. Wake the mouse and refresh the device list."
+                );
+            }
             let set = assignments::project_mouse(
                 self.dedicated_profile(key)
                     .context("Choose another mouse profile")?,
@@ -290,6 +340,15 @@ impl App {
             return;
         };
         if self.game_keys.failed_link.as_ref() == Some(id) {
+            return;
+        }
+        if let Some(pid) = self.linked_mouse_to_open(game) {
+            self.game_keys.last_mouse_open = Some((pid, Instant::now()));
+            self.send(Job::Open(pid));
+            return;
+        }
+        if self.needs_linked_button_scan(game) {
+            self.read_assignments();
             return;
         }
         if self
@@ -525,6 +584,12 @@ impl App {
         if waiting.is_empty() {
             return;
         }
+        if waiting
+            .iter()
+            .any(|(_, _, game, _)| self.needs_linked_button_scan(game))
+        {
+            self.read_assignments();
+        }
         let mut occupied = BTreeSet::new();
         CollapsingHeader::new(format!("Local input profiles  ·  {}", waiting.len()))
             .id_salt("review-inputs")
@@ -583,7 +648,12 @@ impl App {
                         }
                         if c.needs_filter() {
                             caption(ui, c.warning(game.mouse.is_some()));
-                            caption(ui, "Use standard device outputs. A button that already runs an onboard macro may have no separate key to intercept.");
+                            if c.legacy_macros().is_some() {
+                                caption(ui, LEGACY_MACRO_HINT);
+                            }
+                            if game.mouse.is_some() {
+                                caption(ui, "Use standard device outputs. A button that already runs an onboard macro may have no separate key to intercept.");
+                            }
                             caption(ui, "Games using raw input may ignore these mappings.");
                         }
                         if let Some(buttons) = &c.live_buttons {
@@ -652,6 +722,81 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_mouse_link_reads_buttons_without_opening_customize_or_saving_a_slot() -> Result<()>
+    {
+        let mut app = App::workspace(&Context::default());
+        app.hardware.refresh(
+            Ok(crate::worker::Inventory {
+                usb: vec![crate::pairing::DOCK_PRO],
+                radios: [(DONGLE, crate::pairing::DOCK_PRO)].into(),
+                plates: [(DONGLE, 12)].into(),
+                ..Default::default()
+            }),
+            true,
+        );
+        let route = app.hardware.editor_route().unwrap();
+        assert_eq!(route.id, DONGLE);
+        app.connect_editor(
+            route.id,
+            Snapshot::default(),
+            crate::synapse::profiles::imported_mouse(),
+        );
+        let choices = app.linkable_keys(true);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].profile, "First");
+        let mut game = Game {
+            program: Some(std::env::temp_dir().join("app.exe")),
+            mouse: Some(choices[0].clone()),
+            ..Game::new_link()
+        };
+        assert!(game.valid("app.exe"));
+        assert!(app.needs_linked_button_scan(&game));
+        assert!(app.linked_plan(&game).is_err());
+        // A missing source must not result in approval of a DPI-only subset.
+        game.local_dpi = true;
+        assert!(app.linked_plan(&game).is_err());
+        // A one-button refresh before the initial scan is still partial.
+        app.snap.bindings.insert(
+            64,
+            Binding {
+                value: 30,
+                ..Binding::new(ActionKind::Shortcut)
+            }
+            .encode()?,
+        );
+        assert!(app.needs_linked_button_scan(&game));
+        app.desk.scanned = true;
+        assert!(!app.needs_linked_button_scan(&game));
+        assert!(app.linked_plan(&game).is_err());
+        let mut scan = app.snap.clone();
+        scan.bindings.insert(
+            65,
+            Binding {
+                value: 31,
+                ..Binding::new(ActionKind::Shortcut)
+            }
+            .encode()?,
+        );
+        app.refresh_settings(scan, crate::worker::KeyRead::Scanned(Default::default()));
+        let (pid, config) = app.linked_plan(&game)?;
+        assert_eq!(pid, DONGLE);
+        assert_eq!(config.live_dpi, Some((DONGLE, [1800, 1900])));
+        assert!(config.uses(31));
+        assert!(config.approval(&game).is_ok());
+        assert!(game.devices.is_empty());
+        assert!(app.stored_choices().is_empty());
+        app.disconnect_mouse();
+        assert_eq!(app.linked_mouse_to_open(&game), None);
+        game.local_approval = Some(config.approval(&game)?);
+        assert_eq!(app.linked_mouse_to_open(&game), Some(DONGLE));
+        app.game_keys.last_mouse_open = Some((DONGLE, Instant::now()));
+        assert_eq!(app.linked_mouse_to_open(&game), None);
+        app.game_keys.last_mouse_open = None;
+        app.desk.assignment = true;
+        assert_eq!(app.linked_mouse_to_open(&game), None);
+        Ok(())
+    }
     #[test]
     fn dedicated_mouse_can_follow_more_applications_than_slots_without_selecting_or_storing()
     -> Result<()> {

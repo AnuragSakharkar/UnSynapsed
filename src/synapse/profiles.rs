@@ -867,6 +867,8 @@ fn depth_action(
 }
 
 #[cfg(test)]
+pub(crate) use tests::imported_mouse;
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -1377,8 +1379,7 @@ mod tests {
         assert_eq!(convert(&lib, &docs, &ms)?.0, lib);
         Ok(())
     }
-    #[test]
-    fn named_profiles_are_idempotent_and_preserve_hidden_stages() {
+    fn mouse_records() -> (Vec<Value>, Vec<Value>) {
         let docs = vec![
             json!({"path":"/account/devices/231/profiles/","common":{"itemsMap":{"id":true,"removed":false}}}),
             doc("/account/devices/231/profiles/id", example()),
@@ -1388,8 +1389,21 @@ mod tests {
             ),
         ];
         let ms = vec![
-            json!({"guid":"g","name":"Exact name","appEngine":{"events":[{"type":"delay","ms":20}]}}),
+            json!({"guid":"g","name":"Exact name","appEngine":{"events":[
+                {"type":"keyboard","flag":0,"scancode":30},
+                {"type":"delay","ms":20},
+                {"type":"keyboard","flag":1,"scancode":30}
+            ]}}),
         ];
+        (docs, ms)
+    }
+    pub(crate) fn imported_mouse() -> Result<Library> {
+        let (docs, ms) = mouse_records();
+        convert(&Library::default(), &docs, &ms).map(|v| v.0)
+    }
+    #[test]
+    fn named_profiles_are_idempotent_and_preserve_hidden_stages() {
+        let (docs, ms) = mouse_records();
         let (lib, _) = convert(&Library::default(), &docs, &ms).unwrap();
         assert_eq!(lib.selected[&Target::Mouse], "First");
         let p = &lib.profiles[0];

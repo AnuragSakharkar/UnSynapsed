@@ -187,7 +187,7 @@ impl Link {
         fields: Fields,
         expected_slot: Option<u8>,
     ) -> Result<ApplyCheck> {
-        let r = route(self.pid);
+        let r = self.polling_route();
         ensure!(
             p.target == Target::Mouse
                 || (p.target == Target::Dock
@@ -196,7 +196,7 @@ impl Link {
                     && p.lights.keys().all(|&id| id == DOCK_ZONE)),
             "Wrong target for this profile"
         );
-        p.validate(r)?;
+        p.validate(&r)?;
         if matches!(area, Area::Keys | Area::All) {
             p.device_keys_ready()?;
         }

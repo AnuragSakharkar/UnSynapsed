@@ -671,7 +671,18 @@ impl App {
         if !p.switching() {
             return;
         }
-        let Some(c) = p.controls.iter().find(|c| !c.rates_for(p.pid).is_empty()) else {
+        // A paired mouse can use a different polling protocol than its
+        // bundled receiver. Follow the control bound to the current link.
+        let reading = self
+            .hardware
+            .readings
+            .iter()
+            .find(|(c, _, _)| !c.rates_for(p.pid).is_empty())
+            .filter(|_| self.hardware.selected == Some(p.pid));
+        let Some(&c) = reading
+            .map(|(c, _, _)| c)
+            .or_else(|| p.controls.iter().find(|c| !c.rates_for(p.pid).is_empty()))
+        else {
             return;
         };
         let limit = self.hardware.rate_limit(p.pid);
@@ -683,22 +694,10 @@ impl App {
                 .filter(|r| *r <= limit && c.rates_for(p.pid).contains(r)),
             _ => None,
         };
-        let initial = self
-            .hardware
-            .readings
-            .iter()
-            .find_map(|(candidate, value, _)| match value {
-                Ok(Value::Polling(hz))
-                    if c == candidate
-                        || matches!(
-                            (c, candidate),
-                            (Control::ProfilePolling(_), Control::ProfilePolling(_))
-                        ) =>
-                {
-                    Some(*hz)
-                }
-                _ => None,
-            });
+        let initial = match reading {
+            Some((_, Ok(Value::Polling(hz)), _)) => Some(*hz),
+            _ => None,
+        };
         ui.add_space(12.);
         ui.label("SMART POLLING RATE SWITCHER");
         caption(ui, "Full-screen rate while UnSynapsed is running");

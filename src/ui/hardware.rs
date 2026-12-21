@@ -1483,6 +1483,12 @@ pub(super) fn selected_dpi(value: Value) -> Option<Value> {
 }
 
 impl Browser {
+    pub(super) fn mouse_rates(&self, pid: u16) -> &'static [u16] {
+        let rates = route(pid).via(self.radios.get(&pid).copied()).rates;
+        let limit = self.rate_limit(pid);
+        &rates[..rates.partition_point(|n| *n <= limit)]
+    }
+
     pub(super) fn rate_limit(&self, pid: u16) -> u16 {
         crate::catalog::polling::limit(pid, self.radios.get(&pid).copied(), self.shared_dock)
     }
@@ -3373,6 +3379,31 @@ mod tests {
             assert!(p.bluetooth);
             assert_eq!(p.connection_id(), format!("Bluetooth {pid:04X}"));
         }
+    }
+
+    #[test]
+    fn mouse_rates_follow_the_current_receiver_even_when_the_mouse_id_is_unchanged() {
+        use crate::{
+            model::{DOCK, DONGLE, WIRED},
+            pairing::{DOCK_PRO, HYPERPOLLING},
+        };
+        let mut browser = Browser::default();
+        assert_eq!(browser.mouse_rates(DONGLE), &[125, 500, 1000]);
+        for receiver in [DOCK_PRO, HYPERPOLLING] {
+            browser.radios.insert(DONGLE, receiver);
+            assert_eq!(
+                browser.mouse_rates(DONGLE),
+                &[125, 500, 1000, 2000, 4000, 8000]
+            );
+            assert_eq!(browser.mouse_rates(WIRED), &[125, 500, 1000]);
+        }
+        browser.radios.insert(DONGLE, 0xcf);
+        assert_eq!(browser.mouse_rates(DONGLE), &[125, 500, 1000]);
+        browser.radios.clear();
+        assert_eq!(browser.mouse_rates(DONGLE), &[125, 500, 1000]);
+        assert_eq!(browser.mouse_rates(DOCK).last(), Some(&8000));
+        browser.shared_dock = true;
+        assert_eq!(browser.mouse_rates(DOCK).last(), Some(&1000));
     }
 
     #[test]

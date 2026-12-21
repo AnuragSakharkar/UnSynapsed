@@ -197,10 +197,16 @@ fn fixed_speed_uses_firmware_limits_and_checks_each_fan() {
 }
 
 #[test]
-fn blade_16_uses_the_system_control_interface_on_both_generations() {
-    for pid in [0x029f, 0x02b7] {
+fn blade_16_uses_the_system_control_interface_and_display_card_across_generations() {
+    use super::super::screen;
+    for pid in [0x029f, 0x02b7, 0x02c6, 0x02e0] {
         let p = &crate::catalog::PRODUCTS[&pid];
         assert_eq!(p.interface, Some(if cfg!(windows) { 2 } else { 1 }));
+        assert_eq!(screen::laptop_rate(pid), Some(screen::DISPLAY));
+        assert_eq!(
+            screen::handles(pid, screen::DISPLAY),
+            !cfg!(target_os = "macos")
+        );
         for control in [
             crate::catalog::Control::BladeBrightness,
             crate::catalog::Control::PerformanceMode,
@@ -210,6 +216,40 @@ fn blade_16_uses_the_system_control_interface_on_both_generations() {
             assert!(p.controls.contains(&control), "{pid:04X} {control:?}");
         }
     }
+}
+
+#[test]
+fn blade_16_2026_performance_and_manual_speed_respect_the_reported_adapter() -> Result<()> {
+    let (mut link, ec) = mock();
+    link.pid = 0x02e0;
+    // RZ09-0581 reports 07/8C = 07 11 on 100 W USB-C and 11 11 on
+    // the recommended 280 W adapter. Both appear plugged in to Windows.
+    ec.borrow_mut().adapter = [7, 17];
+    let limited = read_with(&mut link, ac)?;
+    let mut performance = limited;
+    performance.select(2);
+    assert!(change_with(&mut link, ac, limited, performance).is_err());
+    let mut fixed = limited;
+    fixed.set_rpm(42);
+    assert!(change_with(&mut link, ac, limited, fixed).is_err());
+    assert!(ec.borrow().writes.is_empty());
+
+    ec.borrow_mut().adapter = [17, 17];
+    let balanced = read_with(&mut link, ac)?;
+    let mut next = balanced;
+    next.select(2);
+    change_with(&mut link, ac, balanced, next)?;
+    let auto = read_with(&mut link, ac)?;
+    assert_eq!(auto.name(), "Performance");
+    let mut manual = auto;
+    manual.set_rpm(42);
+    change_with(&mut link, ac, auto, manual)?;
+    assert_eq!(read_with(&mut link, ac)?, manual);
+    assert_eq!(ec.borrow().mode, [[2, 1]; 2]);
+    assert_eq!(ec.borrow().speeds, [42, 42]);
+    change_with(&mut link, ac, manual, auto)?;
+    assert_eq!(read_with(&mut link, ac)?, auto);
+    Ok(())
 }
 
 #[test]

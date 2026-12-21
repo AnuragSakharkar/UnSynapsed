@@ -2572,6 +2572,9 @@ impl App {
                     );
                 }
             } else if crate::game_keys::assignments::available(p, input) {
+                if crate::game_keys::assignments::legacy_macro_key(p.model, &input.id).is_some() {
+                    caption(ui, game_keys::LEGACY_MACRO_HINT);
+                }
                 caption(
                     ui,
                     if p.family == "Mouse" {
@@ -2955,7 +2958,9 @@ mod tests {
         let ctx = Context::default();
         configure(&ctx);
         let mut app = App::workspace(&ctx);
-        for p in PRODUCTS.values().filter(|p| p.variant == "Main") {
+        for p in PRODUCTS.values().filter(|p| {
+            p.variant == "Main" || crate::product::legacy_keyboard_layout(p.model).is_some()
+        }) {
             let input = RawInput {
                 screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 910.)),
                 ..Default::default()

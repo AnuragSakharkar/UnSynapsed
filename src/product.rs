@@ -11,6 +11,16 @@ pub(crate) mod defaults;
 pub(crate) mod function_row;
 mod imported;
 
+/// The older BlackWidows share the standard full-size / Tournament key
+/// geometry. They have their own USB IDs, lighting and local-only profiles.
+pub(crate) fn legacy_keyboard_layout(model: u16) -> Option<u16> {
+    match model {
+        0x011a | 0x011b => Some(0x0203),
+        0x011c => Some(0x0209),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Input {
     pub id: String,
@@ -78,7 +88,10 @@ impl Input {
     }
 
     pub fn editable(&self, product: &Product) -> bool {
-        self.enabled && !(product.family == "Mouse" && self.input == "LeftClick")
+        self.enabled
+            && !(product.family == "Mouse" && self.input == "LeftClick")
+            && (legacy_keyboard_layout(product.model).is_none()
+                || crate::game_keys::assignments::keyboard_input(product.model, &self.id).is_some())
     }
 }
 
@@ -136,7 +149,8 @@ impl Product {
         INDEX.get(&self.pid).is_some_and(|s| s.contains(query))
     }
     pub fn layout(&self) -> &'static Layout {
-        LAYOUTS.get(&self.model).unwrap_or(&EMPTY)
+        let model = legacy_keyboard_layout(self.model).unwrap_or(self.model);
+        LAYOUTS.get(&model).unwrap_or(&EMPTY)
     }
     pub fn tabs(&self) -> Vec<&'static str> {
         // Layouts also document informational pages from the source software.

@@ -153,6 +153,7 @@ fn parse(token: &str) -> Option<Binding> {
 }
 
 pub(crate) fn binding(model: u16, id: &str, shift: bool) -> Option<Binding> {
+    let model = super::legacy_keyboard_layout(model).unwrap_or(model);
     ORIGINAL.get(&model)?.get(id)?.actions[usize::from(shift)].clone()
 }
 
@@ -162,6 +163,13 @@ pub(crate) fn has_category(model: u16, key: &str) -> bool {
         .is_some_and(|items| items.values().any(|e| e.menu.has(key)))
 }
 pub(crate) fn menu(model: u16, id: &str) -> Option<Menu> {
+    if let Some(layout) = super::legacy_keyboard_layout(model) {
+        // Only offer actions the local keyboard player can execute.
+        return Some(Menu {
+            names: "DEFAULT,KEYBOARD_FUNCTION,MOUSE_FUNCTION,MACRO,RAZER_HYPERSHIFT,MULTIMEDIA,DISABLE",
+            locked: ORIGINAL.get(&layout)?.get(id)?.menu.locked,
+        });
+    }
     Some(ORIGINAL.get(&model)?.get(id)?.menu)
 }
 pub(crate) fn assignment(p: &Product, id: &str, shift: bool) -> Option<Assignment> {

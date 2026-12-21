@@ -167,8 +167,8 @@
 0111	0111	Other	Keyboard	1	0	SFF05	-	-	-	profile-leds	Nostromo
 0113	0113	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Orbweaver
 0118	0118	Other	Keyboard	1	0	SFF05	-	-	-	game	Deathstalker (Essential)
-011A	011A	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Ultimate 2013
-011B	011B	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Stealth
+011A	011A	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Ultimate 2013 / 2014
+011B	011B	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Stealth 2014 / Classic
 011C	011C	Other	Keyboard	1	0	SFF04	-	-	-	game	BlackWidow Tournament Edition 2014
 0201	0201	Other	Keypad	1	0	SFF05	-	-	-	profile-leds	Tartarus
 0202	0202	Other	Keyboard	1	0	SFF05	-	-	-	game	Deathstalker Expert

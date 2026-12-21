@@ -68,17 +68,16 @@ pub(super) fn dpi(link: &mut Link, slot: u8) -> Result<[u16; 2]> {
 }
 
 impl Settings {
-    fn desired(pid: u16, p: &Profile) -> Result<Self> {
-        let r = route(pid);
+    fn desired(r: Route, p: &Profile) -> Result<Self> {
         ensure!(
             p.target == Target::Mouse,
             "Only mouse profiles can be stored on the mouse"
         );
-        p.validate(r)?;
+        p.validate(&r)?;
         let free = p.enabled & 2 != 0;
         // The dock's 00/40 rate is a live receiver setting. Neither power
         // thresholds nor sleep timers carry a profile selector.
-        let rate = r.paired().is_none().then(|| (1000 / p.rates(pid)[0]) as u8);
+        let rate = (!r.receiver_polling()).then(|| (1000 / p.rates(r.id)[0]) as u8);
         let lights = p
             .lights
             .iter()
@@ -146,7 +145,7 @@ impl Link {
         warnings: &mut Vec<String>,
     ) -> Result<Profile> {
         let slot = key.id;
-        let r = route(self.pid);
+        let r = self.polling_route();
         let (active, stages) = self.read_stages(slot)?;
         // Portable profiles keep the stage table and active stage. A
         // separate out-of-stage DPI value cannot be restored from that file.
@@ -177,13 +176,14 @@ impl Link {
                 .push("The wheel mode is unset. The first enabled mode will be selected.".into());
         }
         (p.options.dim, p.options.percent) = self.smart_dim(slot)?;
-        if r.paired().is_none() {
+        if !r.receiver_polling() {
             let divisor = scalar(self, slot, cmd::POLL_RATE)?;
             ensure!(divisor.is_power_of_two(), "Invalid stored polling code");
             p.hz = 1000 / u16::from(divisor);
             ensure!(r.rates.contains(&p.hz), "Invalid stored polling rate");
         } else {
-            warnings.push("Dock polling is separate. The exported profile uses 1,000 Hz.".into());
+            warnings
+                .push("Receiver polling is separate. The exported profile uses 1,000 Hz.".into());
         }
         for &(id, name) in r.model.zones {
             match self.onboard_effect(id, slot) {
@@ -193,7 +193,7 @@ impl Link {
                 Err(e) => warnings.push(format!("Skipped {name} lighting · {e:#}")),
             }
         }
-        p.validate(r)?;
+        p.validate(&r)?;
         Ok(p)
     }
 
@@ -205,7 +205,7 @@ impl Link {
     ) -> Result<()> {
         ensure!((1..=5).contains(&slot), "Invalid onboard slot");
         let dest = Destination { slot, active };
-        let new = Settings::desired(self.pid, p)?;
+        let new = Settings::desired(self.polling_route(), p)?;
         dest.check(self)?;
         let mut old = new.read(self, slot)?;
         if old.stages != new.stages {
@@ -406,7 +406,7 @@ mod tests {
             },
         );
         link.store_profile_settings(3, 1, &p).unwrap();
-        let saved = Settings::desired(DOCK, &p)
+        let saved = Settings::desired(link.polling_route(), &p)
             .unwrap()
             .read(&mut link, 3)
             .unwrap();

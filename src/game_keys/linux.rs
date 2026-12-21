@@ -15,6 +15,7 @@ use x11rb::{
     protocol::{Event, xproto::*},
     rust_connection::RustConnection,
 };
+mod blackwidow;
 
 pub(super) fn scan(usage: u8) -> Option<u8> {
     u8::try_from(code(usage)? + 8).ok()
@@ -25,6 +26,7 @@ struct WindowKeys {
     conn: RustConnection,
     pairs: State,
     switches: BTreeMap<u8, u8>,
+    macro_keys: blackwidow::Keys,
     buttons: BTreeMap<u8, u8>,
     chord: BTreeMap<u8, bool>,
 }
@@ -73,8 +75,14 @@ impl WindowKeys {
             .check()
             .context("This mouse button is already in use by the game")?;
         }
+        let macro_keys = blackwidow::Keys::open(config.legacy_macros())?;
         let mut switches = BTreeMap::new();
         for &usage in config.sources().filter(|&&k| !Button::source(k)) {
+            if macro_keys.handles(usage) {
+                // hid-razer already removed these from X11. Do not also
+                // take F13–F17 from an unrelated keyboard in this window.
+                continue;
+            }
             let key = scan(usage).context("Unsupported X11 key")?;
             ensure!(
                 switches.insert(key, usage).is_none(),
@@ -99,6 +107,7 @@ impl WindowKeys {
             conn,
             pairs: State::open(config, target)?,
             switches,
+            macro_keys,
             buttons,
             chord: BTreeMap::new(),
         })
@@ -216,6 +225,9 @@ impl WindowKeys {
                     return Ok(());
                 }
             }
+            if !self.macro_keys.drain(&self.target, &mut self.pairs)? {
+                break;
+            }
             if check.elapsed() >= Duration::from_millis(60) {
                 if !self.target.focused() || !self.pairs.routing.healthy() {
                     break;
@@ -268,17 +280,23 @@ impl Drop for WindowKeys {
     }
 }
 pub(super) struct Guard {
+    driver_enabled: bool,
     ping: Option<mpsc::SyncSender<()>>,
     thread: Option<thread::JoinHandle<Result<()>>>,
 }
 impl Guard {
+    pub(super) fn legacy_macros_enabled(&self) -> bool {
+        self.driver_enabled
+    }
     pub(super) fn start(target: &Target, config: &Config) -> Result<Self> {
         let owner = WindowKeys::new(target, config)?;
+        let driver_enabled = owner.macro_keys.driver_enabled;
         let (ping, rx) = mpsc::sync_channel(1);
         let handle = thread::Builder::new()
             .name("game pair keys".into())
             .spawn(crate::catalog::units::scoped(move || owner.run(rx)))?;
         Ok(Self {
+            driver_enabled,
             ping: Some(ping),
             thread: Some(handle),
         })

@@ -289,6 +289,12 @@ pub(crate) fn accepts(pid: u16, key: &str, saved: Value) -> bool {
     } else {
         key
     };
+    if key == "Polling"
+        && let Value::Polling(rate) = saved
+        && super::polling::saved_rate(pid, rate)
+    {
+        return true;
+    }
     if super::scenes::candidate(pid) {
         if key
             .strip_prefix("zone-")

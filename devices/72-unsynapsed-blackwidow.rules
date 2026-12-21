@@ -1,0 +1,8 @@
+# Optional M1–M5 mode control for original full-size BlackWidows.
+# This mouse-protocol interface may also carry pointer reports. Install
+# only if needed on a trusted desktop. No keyboard or evdev access.
+ACTION!="add|change", GOTO="unsynapsed_blackwidow_end"
+SUBSYSTEM!="hidraw", GOTO="unsynapsed_blackwidow_end"
+SUBSYSTEMS=="usb", ATTRS{bInterfaceNumber}=="02", ATTRS{bInterfaceProtocol}=="02", ENV{.UNSYNAPSED_BW_MOUSE}="1"
+ATTRS{idVendor}=="1532", ATTRS{idProduct}=="011a|011b", ENV{.UNSYNAPSED_BW_MOUSE}=="1", TAG+="uaccess"
+LABEL="unsynapsed_blackwidow_end"

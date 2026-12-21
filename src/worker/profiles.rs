@@ -150,7 +150,7 @@ impl Session {
             r
         });
         if let Some(p) = &rules {
-            let supported = route(ticket.pid).rates;
+            let supported = l.polling_route().rates;
             ensure!(
                 supported.contains(&p.hz)
                     && (!p.smart || supported.contains(&p.game_hz))
@@ -172,7 +172,8 @@ impl Session {
                 && l.mouse_key(selected.id)? == selected,
             "The profile changed before the device read finished."
         );
-        self.remember_snapshot(ticket.pid, &snap);
+        let polling_route = l.polling_route();
+        self.remember_snapshot(polling_route, &snap);
         if let Some(p) = rules {
             let current = self.rate.context(
                 "Profile active. Check the polling rate before resuming automatic rules.",

@@ -993,7 +993,7 @@ impl App {
                             ui,
                             "games",
                             self.p.edit_rate(self.pid, true),
-                            route(self.pid).rates,
+                            self.hardware.mouse_rates(self.pid),
                         );
                     });
                 })

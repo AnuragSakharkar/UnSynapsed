@@ -106,6 +106,64 @@ impl Radio {
         self.checked = Instant::now();
         Ok(())
     }
+
+    // 00:40 sits between the pairing commands. Check the report against
+    // the addressed child and recheck its limits on the same handle.
+    fn check_polling(&mut self, report: &[u8; 90]) -> Result<()> {
+        use crate::catalog::{Control, polling};
+        let read = report[7] == 0xc0;
+        ensure!(
+            report[5] == 2 && report[8] <= 5 && report[10..88].iter().all(|b| *b == 0),
+            "Invalid device polling request"
+        );
+        let hz = if read {
+            ensure!(report[9] == 0, "Invalid polling read");
+            None
+        } else {
+            let code = report[9];
+            ensure!(code.is_power_of_two(), "Invalid polling rate");
+            Some(8000 / u16::from(code))
+        };
+        let rx = self.receiver.pid;
+        let rates = if self.pid == DONGLE {
+            let r = crate::routes::route(self.pid).via(Some(rx));
+            ensure!(
+                r.receiver_polling() && report[1] == MOUSE && report[8] == 0 && !self.shared,
+                "Polling requires a dedicated high-speed receiver"
+            );
+            r.rates
+        } else if keyboard(self.pid) {
+            let Some(&control) = PRODUCTS.get(&self.pid).and_then(|p| {
+                p.controls
+                    .iter()
+                    .find(|c| matches!(c, Control::FastPolling { tx, .. } if *tx == report[1]))
+            }) else {
+                bail!("No high-speed polling command for this keyboard")
+            };
+            control.rates_for(self.pid)
+        } else {
+            ensure!(report[1] == MOUSE, "Invalid mouse polling address");
+            let mut control = polling::paired_mouse(self.pid, rx, self.shared, None)
+                .context("No high-speed polling command for this mouse and receiver")?;
+            if !self.shared
+                && hz.is_some_and(|n| n > 1000 && !control.rates_for(self.pid).contains(&n))
+            {
+                let fw = polling::mouse_firmware(&mut self.receiver);
+                self.verify()?;
+                control = polling::paired_mouse(self.pid, rx, self.shared, fw)
+                    .context("Receiver changed. Refresh the device.")?;
+            }
+            control.rates_for(self.pid)
+        };
+        if let Some(hz) = hz {
+            let limit = polling::limit(self.pid, Some(rx), self.shared);
+            ensure!(
+                rates.contains(&hz) && hz <= limit,
+                "This receiver cannot use {hz} Hz. Refresh the device."
+            );
+        }
+        Ok(())
+    }
 }
 impl Transport for Radio {
     fn paired_receiver(&self) -> Option<(u16, bool)> {
@@ -128,40 +186,7 @@ impl Transport for Radio {
             self.verify()?;
         }
         if report[6] == 0 && report[7] & 0x7f == 0x40 {
-            // 00:40 is the polling command between the receiver inventory
-            // and pairing commands. Require the child's exact report shape.
-            let Some(&control) = PRODUCTS.get(&self.pid).and_then(|p| {
-                p.controls.iter().find(
-                    |c| matches!(c,crate::catalog::Control::FastPolling{tx,..} if *tx==report[1]),
-                )
-            }) else {
-                bail!("No high-speed polling command for this device")
-            };
-            let read = report[7] == 0xc0;
-            ensure!(
-                report[5]
-                    == if read {
-                        crate::catalog::polling::request_size(self.pid)
-                    } else {
-                        2
-                    }
-                    && report[8] <= 5
-                    && report[10..88].iter().all(|b| *b == 0),
-                "Invalid device polling request"
-            );
-            if read {
-                ensure!(report[9] == 0, "Invalid polling read");
-            } else {
-                let code = report[9];
-                ensure!(code.is_power_of_two(), "Invalid polling rate");
-                let hz = 8000 / u16::from(code);
-                let limit =
-                    crate::catalog::polling::limit(self.pid, Some(self.receiver.pid), self.shared);
-                ensure!(
-                    control.rates_for(self.pid).contains(&hz) && hz <= limit,
-                    "This receiver currently supports up to {limit} Hz. Refresh the device."
-                );
-            }
+            self.check_polling(report)?;
         }
         self.receiver.io.send(report)
     }
@@ -211,6 +236,8 @@ mod tests {
     struct Device {
         slots: [u8; 7],
         forwarded: Vec<(u8, u8, u8)>,
+        polling_code: u8,
+        firmware: [u8; 4],
         keyboard_mode: u8,
     }
     struct Fake(Rc<RefCell<Device>>, [u8; 90]);
@@ -226,6 +253,9 @@ mod tests {
                 let command = (d[1], d[6], d[7]);
                 dev.forwarded.push(command);
                 match command {
+                    (MOUSE, 0, 0x87) => self.1[8..12].copy_from_slice(&dev.firmware),
+                    (MOUSE, 0, 0xc0) => self.1[9] = dev.polling_code,
+                    (MOUSE, 0, 0x40) => dev.polling_code = d[9],
                     (MOUSE, 4, 0x85) => self.1[9..13].copy_from_slice(&[10, 40, 10, 40]),
                     (0x80, 0, 0x84) => self.1[8] = dev.keyboard_mode,
                     (0x80, 0, 4) => dev.keyboard_mode = d[8],
@@ -241,6 +271,80 @@ mod tests {
         fn recv(&mut self) -> Result<[u8; 90]> {
             Ok(self.1)
         }
+    }
+    #[test]
+    fn paired_mouse_cannot_reuse_a_faster_receivers_capabilities() -> Result<()> {
+        let device = Rc::new(RefCell::new(Device {
+            slots: [1, 1, 0, 0xcd, 0, 0, 0],
+            firmware: [1, 0, 4, 0],
+            polling_code: 8,
+            ..Default::default()
+        }));
+        let mut mouse = Radio::attach(
+            Link {
+                pid: DOCK_PRO,
+                io: Box::new(Fake(device.clone(), [0; 90])),
+            },
+            0xcd,
+        )?;
+        assert_eq!(mouse.request(MOUSE, 0, 0xc0, 2, &[0])?, [0, 8]);
+        mouse.request(MOUSE, 0, 0x40, 2, &[0, 1])?;
+        device.borrow_mut().firmware = [1, 0, 3, 0];
+        assert!(mouse.request(MOUSE, 0, 0x40, 2, &[1, 1]).is_err());
+        mouse.request(MOUSE, 0, 0x40, 2, &[0, 2])?;
+        assert_eq!(device.borrow().polling_code, 2);
+        assert!(mouse.request(BASE, 0, 0x40, 2, &[0, 1]).is_err());
+        assert!(mouse.request(MOUSE, 0, 0xc0, 1, &[0]).is_err());
+        Ok(())
+    }
+    #[test]
+    fn high_speed_radio_uses_the_live_rate_and_rechecks_the_mouse() -> Result<()> {
+        for rx in [DOCK_PRO, HYPERPOLLING] {
+            let device = Rc::new(RefCell::new(Device {
+                slots: [1, 1, 0, DONGLE as u8, 0, 0, 0],
+                polling_code: 8,
+                ..Default::default()
+            }));
+            let mut mouse = Radio::attach(
+                Link {
+                    pid: rx,
+                    io: Box::new(Fake(device.clone(), [0; 90])),
+                },
+                DONGLE,
+            )?;
+            let r = mouse.polling_route();
+            assert_eq!(r.paired(), None);
+            assert!(r.receiver_polling());
+            let first = mouse.polling()?;
+            assert_eq!(first.hz, 1000);
+            let snap = crate::device::Snapshot {
+                slot: 3,
+                hz: Some(1000),
+                ..Default::default()
+            };
+            assert_eq!(Some(first), crate::device::Polling::from_snapshot(r, &snap));
+            let fast = mouse.set_rate(first, 8000)?;
+            assert_eq!(fast.hz, 8000);
+            assert_eq!(device.borrow().polling_code, 1);
+            assert!(mouse.set_rate(fast, 250).is_err());
+            assert!(mouse.request(MOUSE, 0, 0x40, 2, &[1, 8]).is_err());
+            assert!(mouse.request(MOUSE, 0, 0x40, 2, &[0, 3]).is_err());
+            assert!(mouse.request(MOUSE, 0, 0xc0, 1, &[0]).is_err());
+            device.borrow_mut().slots[3] = 0xa8;
+            assert!(mouse.set_rate(fast, 1000).is_err());
+            assert_eq!(device.borrow().polling_code, 1);
+            assert_eq!(
+                device
+                    .borrow()
+                    .forwarded
+                    .iter()
+                    .filter(|c| c.2 < 128)
+                    .copied()
+                    .collect::<Vec<_>>(),
+                [(MOUSE, 0, 0x40)]
+            );
+        }
+        Ok(())
     }
     #[test]
     fn keyboard_standalone_keeps_its_slot_and_never_targets_the_docked_mouse() -> Result<()> {

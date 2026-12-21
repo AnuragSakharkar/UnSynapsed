@@ -257,7 +257,7 @@ On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including
 
 1. Save a local profile for each program. Choose **Preview without switching** in the device profile menu to edit assignments locally.
 2. In **Linked Games**, add or edit a program. Use **Browse** to open the system file picker, including other drives, or choose the executable under **Running programs**. Select the program that owns the game window.
-3. Under **Local profiles**, choose a mouse and/or keyboard or keypad profile. On supported mice you can also use the profile’s active DPI while focused. Leave the onboard slot set to **None** for that device.
+3. Under **Local profiles**, choose a saved or imported mouse, keyboard or keypad profile. Leave the onboard slot set to **None** for that device. On supported mice you can also use the profile’s active DPI while focused.
 4. Save the link. Under **Local input profiles**, review the mappings and skipped inputs. Choose **Enable automatically** for one link or enable all available links. For a temporary test, check **This session only** before enabling.
 
 Alt+Tab or click another window to switch. An unlinked window gets your normal inputs. Automatic links resume when UnSynapsed starts, including in the tray. **Pause local profile switching** pauses all local mappings across restarts. **Disable** forgets an individual approval and keeps its program link.
@@ -267,6 +267,10 @@ Existing links need one initial review. UnSynapsed remembers a fingerprint of th
 Supported numbered side buttons use the mouse’s live assignments while the program has focus. For example, mapping side button 2 to 4 leaves the keyboard’s 2 key alone. On focus loss, UnSynapsed restores the previous assignments if the plate, slot and live values still match.
 
 Other software mappings use standard input events. The same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. Linux requires a local X11 session for focus detection.
+
+**Older BlackWidow keyboards** · Save key assignments in **Customize**, link the keyboard profile to a program and keep UnSynapsed running. The full-size `011A` and `011B` models also have M1–M5. On systems that need it, UnSynapsed temporarily switches the keyboard to a mode that sends F13–F17 while the linked window has focus. Fn shortcuts may change during that time. The `011C` Tournament Edition has no macro column.
+
+On Linux, if `hid-razer` already exposes the M keys, UnSynapsed needs read access to the keyboard’s input event node. Otherwise, the optional [BlackWidow rule](../devices/72-unsynapsed-blackwidow.rules) grants access to the mode-control interface on full-size models. It does not grant access to keyboard events.
 
 **Onboard profiles, audio and lighting** have a separate timing option. **While focused** follows the active window. **While running** activates on launch and restores on exit. Existing links retain their timing. An onboard link selects a previously stored slot and restores the previous one unless you switch manually. Physical slot cycling still works with UnSynapsed closed on supported devices. Automatic app detection requires UnSynapsed to be running.
 
@@ -370,7 +374,7 @@ This table covers the Naga V3 Pro and Mouse Dock V2 Pro editors. For other devic
 | --- | --- |
 | Buttons | Body controls and 2-, 6- and 12-button plates, normal and HyperShift layers, shortcuts, media, turbo, clicks, DPI clutch and stages, profile functions, macros and wheel mode |
 | Macros | Record in this window or arm selected inputs for a linked game. Edit, export and assign macros. Upload compatible actions with confirmation. Sequence, Phased and desktop actions need the app running. |
-| Sensitivity | One to five DPI stages, independent X/Y values, active stage and connection-specific polling. The V3 Pro definition allows 100–50,000 DPI and up to 8,000 Hz through the dock. Cable and bundled receiver go up to 1,000 Hz. |
+| Sensitivity | One to five DPI stages, independent X/Y values, active stage and connection-specific polling. The V3 Pro supports 100–50,000 DPI and up to 8,000 Hz when paired alone to a Mouse Dock Pro, Mouse Dock V2 Pro or HyperPolling Wireless Dongle. Cable and bundled receiver go up to 1,000 Hz. |
 | Smart polling | Use a separate rate when a full-screen app is in front. Optionally restrict it to a comma-separated list of exact app names. Leaving the list empty includes full-screen video and other non-game apps. |
 | Wheel | Below the V3 button diagram in Customize. 24-step tactile, 48-step precision tactile, free-spin, skipped modes, Smart-Reel sensitivity and scroll acceleration |
 | Lighting | Logo, wheel, thumb grid and dock. Brightness, static, spectrum, breathing, dual breathing, reactive and wave effects depend on zone support. |

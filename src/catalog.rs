@@ -575,7 +575,8 @@ impl Product {
             }
             .into();
         }
-        self.controls
+        let mut labels = self
+            .controls
             .iter()
             .map(|c| {
                 if c.read_only() {
@@ -584,8 +585,16 @@ impl Product {
                     c.label().into()
                 }
             })
-            .collect::<Vec<_>>()
-            .join(" · ")
+            .collect::<Vec<_>>();
+        if crate::product::legacy_keyboard_layout(self.model).is_some() {
+            labels.push("Local key remapping".into());
+            if self.layout().buttons.iter().any(|b| b.id == "DKM_M_01") {
+                labels.push("Local macros including M1–M5".into());
+            } else {
+                labels.push("Local macros".into());
+            }
+        }
+        labels.join(" · ")
     }
 }
 
@@ -1395,6 +1404,11 @@ impl Control {
                 ..
             } => &[125, 500, 1000],
             Self::FastPolling {
+                max: 4000,
+                store_tx: Some(_),
+                ..
+            } => &[125, 500, 1000, 2000, 4000],
+            Self::FastPolling {
                 max: 8000,
                 store_tx: Some(_),
                 ..
@@ -2074,20 +2088,24 @@ impl Control {
                 } else {
                     0
                 };
-                l.request(tx, 0, 0x40, 2, &[selector, code])?;
-                if let Some(store) = store_tx {
-                    // These mice require distinct live and saved selectors.
-                    // Never advance to storage on a failed live write.
-                    ensure!(
-                        self.read(l)? == new,
-                        "Live polling rate did not change. Storage was skipped"
-                    );
-                    ensure!(
-                        self.edit_slot(l)? == slot,
-                        "Profile changed. Polling rate was not stored"
-                    );
-                    l.request(store, 0, 0x40, 2, &[slot, code])
-                        .context("Live rate changed. Saving the rate failed")?;
+                if let Some(store) = store_tx
+                    && l.io.paired_receiver().is_some()
+                {
+                    polling::change_paired_mouse(l, self, slot, old, hz, tx, store)?;
+                } else {
+                    l.request(tx, 0, 0x40, 2, &[selector, code])?;
+                    if let Some(store) = store_tx {
+                        ensure!(
+                            self.read(l)? == new,
+                            "Live polling rate did not change. Storage was skipped"
+                        );
+                        ensure!(
+                            self.edit_slot(l)? == slot,
+                            "Profile changed. Polling rate was not stored"
+                        );
+                        l.request(store, 0, 0x40, 2, &[slot, code])
+                            .context("Live rate changed. Saving the rate failed")?;
+                    }
                 }
             }
             (Self::Effect { .. } | Self::Zone { .. }, _) => self.write_at(l, 0, old, new)?,
@@ -2273,6 +2291,7 @@ fn read_controls_with(
     }
     let mut readings = vec![];
     for &c in &p.controls {
+        let c = polling::for_link(link, c);
         if matches!(c, Control::Display(_)) {
             continue;
         }

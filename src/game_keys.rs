@@ -8,6 +8,7 @@ use crate::{
     },
     foreground::Target,
     product::{Preference, Profiles, preference_key},
+    worker::input_mode,
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -320,6 +321,8 @@ pub(crate) struct Session {
     stream: Option<stream::Stream>,
     typing: bool,
     active: Option<(Target, Option<platform::Guard>)>,
+    legacy_host: Option<input_mode::Host>,
+    legacy: Option<input_mode::legacy::Guard>,
     dpi_lease: Option<std::sync::Arc<()>>,
     button_lease: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -355,6 +358,8 @@ impl Session {
             profile,
             game,
             path,
+            legacy_host: config.legacy_macros().map(|_| worker.input_mode()),
+            legacy: None,
             config,
             active: None,
             dpi_lease: None,
@@ -394,6 +399,7 @@ impl Session {
         self.dpi_lease = None;
         self.button_lease = None;
         self.active = None;
+        self.legacy = None;
     }
     pub fn stop(&mut self) -> Result<()> {
         self.release_focus();
@@ -450,6 +456,9 @@ impl Session {
                 && target.matches_program(&self.path)
                 && guard.as_mut().map_or(Ok(true), |g| g.running())?
             {
+                if let Some(keys) = &self.legacy {
+                    keys.check()?;
+                }
                 if let Some(s) = &mut self.stream {
                     s.poll(Some(target), true)?;
                 }
@@ -477,6 +486,20 @@ impl Session {
             .transpose()?;
         if let Some(s) = &mut self.stream {
             s.poll(Some(&target), true)?;
+        }
+        // hid-razer already exposes these switches on supported Linux
+        // systems. Do not take over an interface the kernel has configured.
+        #[cfg(target_os = "linux")]
+        let native = guard
+            .as_ref()
+            .is_some_and(platform::Guard::legacy_macros_enabled);
+        #[cfg(not(target_os = "linux"))]
+        let native = false;
+        if !native
+            && let Some((pid, _)) = keys.legacy_macros()
+            && let Some(host) = &self.legacy_host
+        {
+            self.legacy = Some(host.legacy_keys(pid, &target)?);
         }
         self.active = Some((target, guard));
         Ok(())
