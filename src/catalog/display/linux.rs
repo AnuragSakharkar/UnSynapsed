@@ -74,14 +74,118 @@ fn identify(path: &Path) -> Option<Endpoint> {
         edid,
     })
 }
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ports {
+    pub usb: Vec<String>,
+    pub panels: usize,
+}
+impl Ports {
+    pub fn scan() -> Self {
+        let mut usb = Vec::new();
+        for entry in fs::read_dir("/sys/bus/usb/devices")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            if path.join("idProduct").is_file()
+                && fs::read_to_string(path.join("idProduct")).is_ok_and(|id| id.trim() == "0f28")
+                && fs::read_to_string(path.join("idVendor")).is_ok_and(|id| id.trim() == "1532")
+            {
+                usb.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        let panels = all_displays()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| series(d.product) == Some(FAST))
+            .count();
+        usb.sort();
+        Self { usb, panels }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
+    pub usb: String,
+}
+
+type PanelId = [u8; 11];
+
+// The 165 Hz stand reports six digits, a letter and eight digits.
+// Its EDID serial omits digits 3–6. Never use a partial suffix or port order.
+fn stand_id(raw: &[u8]) -> Option<PanelId> {
+    let s = raw.split(|&v| v == 0).next()?.trim_ascii();
+    if s.len() != 15
+        || !s[..6].iter().all(u8::is_ascii_digit)
+        || !s[6].is_ascii_uppercase()
+        || !s[7..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let mut id = [0; 11];
+    id[..2].copy_from_slice(&s[..2]);
+    id[2..].copy_from_slice(&s[6..]);
+    Some(id)
+}
+fn panel_id(edid: &[u8]) -> Option<PanelId> {
+    let mut serials = edid
+        .get(54..126)?
+        .chunks_exact(18)
+        .filter(|v| v[..5] == [0, 0, 0, 255, 0]);
+    let id = serials.next()?[5..].trim_ascii().try_into().ok()?;
+    serials.next().is_none().then_some(id)
+}
+fn unique_id(wanted: Option<PanelId>, stands: &[Option<PanelId>]) -> Option<PanelId> {
+    let id = wanted?;
+    (stands.iter().all(Option::is_some) && stands.iter().filter(|s| **s == wanted).count() == 1)
+        .then_some(id)
+}
+
+// Keep identities on the serialized hardware worker. They never enter the
+// profile library, inventory, UI or logs. Diagnostics use their own thread.
+thread_local! {
+    static TARGET: std::cell::RefCell<Option<(Target,Option<PanelId>)>> = const { std::cell::RefCell::new(None) };
+}
+impl Target {
+    pub fn activate(&self) -> Result<()> {
+        let ports = Ports::scan();
+        ensure!(
+            ports.usb.contains(&self.usb),
+            "The selected Raptor stand disconnected. Refresh devices."
+        );
+        let mut wanted = None;
+        let mut ids = Vec::new();
+        for usb in ports.usb {
+            TARGET.set(Some((Target { usb: usb.clone() }, None)));
+            let id = crate::catalog::PRODUCTS[&FAST]
+                .open_controls()
+                .and_then(|mut link| link.request(0x1f, 0, 0x82, 22, &[]))
+                .ok()
+                .and_then(|raw| stand_id(&raw));
+            if usb == self.usb {
+                wanted = id;
+            }
+            ids.push(id);
+        }
+        TARGET.set(Some((self.clone(), unique_id(wanted, &ids))));
+        Ok(())
+    }
+}
+
 fn selected(wanted: Option<&std::ffi::OsStr>, actual: Option<&std::ffi::OsStr>) -> bool {
     wanted.is_none() || wanted == actual
 }
 
 // A stand's USB topology and a panel's DRM connector are independent.
 // Never pair by enumeration order or substitute another port after unplug.
-pub(crate) fn selected_stand(path: &std::ffi::CStr) -> bool {
-    let Some(port) = std::env::var_os("UNSYNAPSED_RAPTOR_USB") else {
+pub(crate) fn selected_stand(pid: u16, path: &std::ffi::CStr) -> bool {
+    let desktop = TARGET.with_borrow(|t| {
+        t.as_ref()
+            .filter(|_| pid == FAST)
+            .map(|(t, _)| std::ffi::OsString::from(&t.usb))
+    });
+    let Some(port) = desktop.or_else(|| std::env::var_os("UNSYNAPSED_RAPTOR_USB")) else {
         return true;
     };
     let Ok(node) = path.to_str() else {
@@ -101,15 +205,27 @@ pub(crate) fn selected_stand(path: &std::ffi::CStr) -> bool {
     selected(Some(&port), usb)
 }
 pub(super) fn displays() -> Result<Vec<Endpoint>> {
-    let connector = std::env::var_os("UNSYNAPSED_RAPTOR_DRM");
+    let mut list = all_displays()?;
+    TARGET.with_borrow(|current| {
+        let connector = std::env::var_os("UNSYNAPSED_RAPTOR_DRM");
+        list.retain(|d| {
+            if let Some((_, id)) = current
+                && series(d.product) == Some(FAST)
+            {
+                return id.is_some() && panel_id(&d.edid) == *id;
+            }
+            selected(connector.as_deref(), d.path.file_name())
+        });
+    });
+    Ok(list)
+}
+fn all_displays() -> Result<Vec<Endpoint>> {
     Ok(fs::read_dir("/sys/class/drm")?
         .flatten()
         .filter(|f| {
             let n = f.file_name();
             let name = n.to_string_lossy();
-            name.starts_with("card")
-                && name.contains('-')
-                && selected(connector.as_deref(), Some(&n))
+            name.starts_with("card") && name.contains('-')
         })
         .filter_map(|f| identify(&f.path()))
         .collect())
@@ -267,4 +383,23 @@ mod tests {
         ));
         assert!(!selected(Some("card1-DP-3".as_ref()), None));
     }
+}
+
+#[test]
+fn match_fast_stands_by_serial_without_using_port_order() {
+    let a = stand_id(b"123456A12345678\0\0").unwrap();
+    let b = stand_id(b"127890A98765432").unwrap();
+    assert_eq!(a, *b"12A12345678");
+    assert_ne!(a, b);
+    let mut edid = [0u8; 128];
+    edid[54..59].copy_from_slice(&[0, 0, 0, 255, 0]);
+    edid[59..70].copy_from_slice(&b);
+    edid[70..72].copy_from_slice(b"\n ");
+    assert_eq!(panel_id(&edid), Some(b));
+    assert_eq!(unique_id(Some(b), &[Some(a), Some(b)]), Some(b));
+    assert_eq!(unique_id(Some(b), &[Some(b), Some(b)]), None);
+    assert_eq!(unique_id(Some(b), &[Some(b), None]), None);
+    assert!(stand_id(b"123456A1234").is_none());
+    assert!(stand_id(b"123456!12345678").is_none());
+    assert!(panel_id(&edid[..66]).is_none());
 }

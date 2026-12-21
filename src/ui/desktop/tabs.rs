@@ -5,6 +5,8 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Open {
+    #[cfg(target_os = "linux")]
+    Raptor(usize),
     Module(Screen),
     Device(u16),
 }
@@ -111,7 +113,23 @@ impl App {
             .position()
             .filter(|_| group == Workspace::Product)
             .map(|v| v.pid);
-        for pid in device_pids(&self.hardware) {
+        for tile in device_tiles(&self.hardware) {
+            let pid = match tile {
+                #[cfg(target_os = "linux")]
+                Tile::Raptor(index) => {
+                    let pid = crate::catalog::display::FAST;
+                    let usb = &self.hardware.raptors.usb[index];
+                    let selected = active == Some(pid)
+                        && self.hardware.raptor.as_ref().is_some_and(|t| t.usb == *usb);
+                    let mut item = Item::device(pid, selected);
+                    item.destination = Open::Raptor(index);
+                    item.text = format!("RAPTOR 27 · USB {usb}");
+                    items.push(item);
+                    continue;
+                }
+                Tile::Product(pid, _) => pid,
+                Tile::Module(_) => continue,
+            };
             let Some(p) = PRODUCTS.get(&pid).filter(|p| p.variant != "Shared") else {
                 continue;
             };
@@ -173,6 +191,8 @@ impl App {
             }
             let c = o + vec2(x + 23., 23.);
             match item.destination {
+                #[cfg(target_os = "linux")]
+                Open::Raptor(_) => self.artwork.device_symbol(ui, item.icon, c, 21.),
                 Open::Device(_) => self.artwork.device_symbol(ui, item.icon, c, 21.),
                 Open::Module(_) => self.artwork.symbol(ui, item.icon, c, 21.),
             }
@@ -208,6 +228,8 @@ impl App {
             x += 42.;
         }
         match action {
+            #[cfg(target_os = "linux")]
+            Some(Open::Raptor(index)) => self.open_raptor(index),
             Some(Open::Module(page)) => self.go(page),
             Some(Open::Device(pid))
                 if self.page != Screen::Product || !self.product.opened(pid) =>
@@ -268,4 +290,20 @@ mod tests {
         assert!(app.pending.is_none());
         assert!(app.confirmation.is_none());
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn separate_raptor_cards_and_tabs_follow_the_physical_stand() {
+    let mut app = App::workspace(&Context::default());
+    let pid = crate::catalog::display::FAST;
+    app.hardware.discovered(Ok(vec![pid]));
+    app.hardware.raptors.usb = vec!["1-1".into(), "1-2".into()];
+    assert_eq!(device_tiles(&app.hardware).len(), 2);
+    let list = app.window_items();
+    assert_eq!(list.len(), 6);
+    assert_ne!(list[4].destination, list[5].destination);
+    assert_ne!(list[4].text, list[5].text);
+    app.hardware.raptors.usb.remove(0);
+    assert_eq!(device_tiles(&app.hardware).len(), 1);
 }

@@ -390,18 +390,17 @@ Other models may need access to their specific hidraw interface, video device or
 
 ### Multiple Raptor monitors on Linux
 
-The stand uses USB for lighting. The panel uses DDC/CI for picture settings. With two identical monitors, choose one USB port and one DRM connector independently before launching. The app cannot infer which cables go to the same monitor. Check the physical connections first.
+With two Raptor 27 (165 Hz) stands connected by USB, open the dashboard and select either monitor. Each card and tab shows the stand’s USB port. Each port gets its own local profile. Editing one stand leaves the other unchanged. Profiles follow the USB port if you move cables.
+
+UnSynapsed reads the selected monitor’s picture settings through DisplayPort, HDMI or USB-C. It matches the USB serial to the monitor’s EDID serial locally. If the match is missing or ambiguous, the USB lighting controls remain available. No serial numbers are stored in the profiles. Stop any active lighting or refresh rate rule for the monitor before switching cards.
+
+For command-line diagnostics, quit the desktop app and specify the ports explicitly. These optional overrides are independent. Replace the example names with your own.
 
 ```sh
-# List Raptor USB ports and enabled display connectors.
 grep -ilE '^(0f12|0f28)$' /sys/bus/usb/devices/*/idProduct
 grep -l '^enabled$' /sys/class/drm/card*-*/enabled
-
-# Example only. Replace each directory name with the corresponding port.
-UNSYNAPSED_RAPTOR_USB=1-2.3 UNSYNAPSED_RAPTOR_DRM=card1-DP-3 ./UnSynapsed
+UNSYNAPSED_RAPTOR_USB=1-2.3 UNSYNAPSED_RAPTOR_DRM=card1-DP-3 ./UnSynapsed --read-controls 0F28
 ```
-
-Open **Read controls** before editing. Quit the app from the tray before changing ports. Each selector is optional. Without a selector, multiple matching connections on that transport remain blocked. An unavailable selected port never falls back to another one. Settings are still saved per model. Check the port names again after moving cables or changing docks.
 
 ### Artwork
 

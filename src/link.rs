@@ -75,7 +75,7 @@ pub fn open_interface(
     #[cfg(target_os = "linux")]
     let mut found = found.filter(|d| {
         !crate::catalog::display::supported(pid)
-            || crate::catalog::display::selected_stand(d.path())
+            || crate::catalog::display::selected_stand(pid, d.path())
     });
     #[cfg(not(target_os = "linux"))]
     let mut found = found;

@@ -21,6 +21,10 @@ use crate::product::{Preference, StageOptions, preference_key};
 
 #[derive(Default)]
 pub(super) struct Browser {
+    #[cfg(target_os = "linux")]
+    pub raptors: crate::catalog::display::Ports,
+    #[cfg(target_os = "linux")]
+    pub raptor: Option<crate::catalog::display::Target>,
     #[cfg(windows)]
     pub owners: crate::catalog::dynamic_lighting::Owners,
     pub(super) mixer: super::levels::State,
@@ -174,6 +178,10 @@ impl Browser {
                 } else {
                     self.connected = data.usb;
                 }
+                #[cfg(target_os = "linux")]
+                {
+                    self.raptors = data.raptors;
+                }
                 self.radios = data.radios;
                 self.shared_dock = data.shared_dock;
                 self.paired_routes = data.paired_routes;
@@ -326,6 +334,19 @@ impl Browser {
         if self.queued == Some(pid) {
             self.queued = None;
         }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn separate_raptors(&self) -> bool {
+        self.raptors.usb.len() > 1
+            || (!self.raptors.usb.is_empty() && (self.raptor.is_some() || self.raptors.panels > 1))
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn select_raptor(&mut self, target: crate::catalog::display::Target) {
+        self.raptor = Some(target);
+        self.drafts.clear();
+        self.draft_profile = Default::default();
+        self.selected = None;
+        self.select(crate::catalog::display::FAST);
     }
     pub fn select(&mut self, pid: u16) {
         if self.selected != Some(pid) {

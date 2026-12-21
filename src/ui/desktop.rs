@@ -53,6 +53,8 @@ const MODULES: [&str; 4] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tile {
+    #[cfg(target_os = "linux")]
+    Raptor(usize),
     Product(u16, Option<usize>),
     Module(usize),
 }
@@ -83,6 +85,19 @@ fn device_pids(browser: &hardware::Browser) -> Vec<u16> {
             .unwrap_or(usize::MAX)
     });
     ids
+}
+
+fn device_tiles(browser: &hardware::Browser) -> Vec<Tile> {
+    let mut tiles = Vec::new();
+    for pid in device_pids(browser) {
+        #[cfg(target_os = "linux")]
+        if pid == crate::catalog::display::FAST && browser.separate_raptors() {
+            tiles.extend((0..browser.raptors.usb.len()).map(Tile::Raptor));
+            continue;
+        }
+        tiles.push(Tile::Product(pid, None));
+    }
+    tiles
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -559,10 +574,7 @@ impl App {
         let tile = (w - 120.) / 4.;
         let o = ui.cursor().min;
         let mut y = 14.;
-        let mut devices: Vec<_> = device_pids(&self.hardware)
-            .into_iter()
-            .map(|pid| Tile::Product(pid, None))
-            .collect();
+        let mut devices = device_tiles(&self.hardware);
         devices.extend(
             self.wifi
                 .lights
@@ -619,6 +631,11 @@ impl App {
                     border(ui, r, 5, GREEN);
                 }
                 let center = r.center_top() + vec2(0., 76.);
+                #[cfg(target_os = "linux")]
+                let item = match item {
+                    Tile::Raptor(_) => Tile::Product(crate::catalog::display::FAST, None),
+                    other => other,
+                };
                 if let Tile::Product(pid, saved) = item {
                     let light = saved.map(|idx| self.wifi.lights[idx]);
                     let product = PRODUCTS.get(&pid);
@@ -689,6 +706,15 @@ impl App {
                             galley,
                             INK,
                         );
+                    }
+                    #[cfg(target_os = "linux")]
+                    if let Tile::Raptor(index) = items[slot] {
+                        let usb = &self.hardware.raptors.usb[index];
+                        card_profile(ui, &response, r, &format!("USB {usb}"), 13.);
+                        if response.clicked() {
+                            self.open_raptor(index);
+                        }
+                        continue;
                     }
                     let status = light.map_or_else(
                         || self.card_status(pid).to_owned(),
