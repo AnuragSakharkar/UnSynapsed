@@ -250,22 +250,24 @@ struct Feature {
 #[cfg(not(target_os = "macos"))]
 pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
     let api = hidapi::HidApi::new()?;
-    let mut choices = api.device_list().filter(|d| {
-        d.vendor_id() == 0x1532
+    let mut choices = api
+        .device_list()
+        .filter(|d| crate::catalog::units::hid(d))
+        .filter(|d| {
+            d.vendor_id() == 0x1532
             && d.product_id() == pid
             && d.interface_number() == interface
             // The other Marci collection on interface 2 accepts lighting
             // frames. Power settings use Consumer Control exclusively.
             && (pid!=0xf66 || (d.usage_page(),d.usage())==(12,1))
             && matches!(d.bus_type(), hidapi::BusType::Usb)
-    });
+        });
     let d = choices.next().context("Missing USB control interface")?;
     ensure!(
         choices.all(|other| cfg!(target_os = "linux") && other.path() == d.path()),
         "Ambiguous USB control interface"
     );
-    d.open_device(&api)
-        .context("Cannot open USB control interface")
+    crate::catalog::units::open_hid(d, &api).context("Cannot open USB control interface")
 }
 
 pub(super) fn open(pid: u16, layout: Layout) -> Result<Box<dyn Transport>> {

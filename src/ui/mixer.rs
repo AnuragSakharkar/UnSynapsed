@@ -52,9 +52,9 @@ impl State {
         self.scan = Some(rx);
         if let Err(e) = std::thread::Builder::new()
             .name("mixer-devices".into())
-            .spawn(move || {
+            .spawn(crate::catalog::units::scoped(move || {
                 let _ = tx.send(Devices::scan().map_err(|e| format!("{e:#}")));
-            })
+            }))
         {
             self.scan = None;
             self.devices = Some(Err(e.to_string()));

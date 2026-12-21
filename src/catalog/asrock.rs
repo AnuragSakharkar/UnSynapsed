@@ -66,12 +66,15 @@ fn supported_board() -> bool {
 }
 
 fn controller(api: &HidApi) -> Option<&DeviceInfo> {
-    let mut devices = api.device_list().filter(|d| {
-        d.vendor_id() == 0x26ce
-            && d.product_id() == 0x01a2
-            && matches!(d.bus_type(), BusType::Usb)
-            && d.interface_number() == 0
-    });
+    let mut devices = api
+        .device_list()
+        .filter(|d| crate::catalog::units::hid(d))
+        .filter(|d| {
+            d.vendor_id() == 0x26ce
+                && d.product_id() == 0x01a2
+                && matches!(d.bus_type(), BusType::Usb)
+                && d.interface_number() == 0
+        });
     let first = devices.next()?;
     if !devices.all(|d| cfg!(target_os = "linux") && d.path() == first.path()) || !supported_board()
     {

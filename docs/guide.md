@@ -12,6 +12,10 @@
 
 Open **UnSynapsed → Devices & Modules**, search for a product or connection ID and choose **Open device page**. **Connected** filters by the latest hardware scan. A verified mouse connected through a supported dock appears alongside the dock. **Via dock** identifies the receiver. **With controls** filters by registered hardware support. The **Overview** tab lists controls for the selected connection. Settings marked local only stay on this computer.
 
+When you connect two copies of the same model, look for **(1)** and **(2)** on the dashboard and device tabs. Choose the numbered device before editing profiles, changing lighting or assigning buttons. Return to the dashboard to access the main library. For Bluetooth devices, use **Scan paired Bluetooth** first. [Multiple Raptor monitors on Linux](#multiple-raptor-monitors-on-linux) have a separate selection procedure.
+
+The number identifies a connection in the current session. UnSynapsed groups the interfaces on one USB device and separates matching product IDs when it can identify their physical connections. A cable and a receiver can be alternate routes to one device. If the operating system cannot distinguish two endpoints, unplug the other device before making changes. Some devices depend on their USB port for identity, so check your profile after moving a cable or swapping identical devices.
+
 USB presence is checked about every 2 seconds. A full inventory refresh runs about every 20 seconds or when the list changes. For the active dedicated mouse, battery checks run about every 5 seconds. Dock contact is checked about once per second and a change prompts a fresh charging read. **Rescan USB** requests an immediate update. For the Wireless Control Pod, use **Read controls** to refresh the level manually.
 
 The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct connection IDs from the December 2026 Synapse dashboard, plus five Bluetooth IDs from middleware metadata and 65 additional entries. Three IDs have ambiguous owners. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for coverage by family, conflicting defaults and how to inspect individual connections.
@@ -331,7 +335,7 @@ This table covers the Naga V3 Pro and Mouse Dock V2 Pro editors. For other devic
 | Wheel | Below the V3 button diagram in Customize. 24-step tactile, 48-step precision tactile, free-spin, skipped modes, Smart-Reel sensitivity and scroll acceleration |
 | Lighting | Logo, wheel, thumb grid and dock. Brightness, static, spectrum, breathing, dual breathing, reactive and wave effects depend on zone support. |
 | Power | Sleep timeout and a stored 5–100% low-battery threshold in 5% increments. The optional polling cap runs locally and pauses while charging. |
-| Profiles | New installations use one shared `library.json` with catalog entries grouped by model. A profile changes only the button assignments it contains. |
+| Profiles | The main library groups profiles by model. Numbered devices can have [separate libraries](#separate-device-libraries). A profile changes only the button assignments it contains. |
 
 The app reads settings before editing and checks device replies after writes. On the dedicated mouse, **button and wheel edits** update the onboard slot when you edit its active linked profile. Edits made in a local preview stay on this computer. Direct edits without a linked profile use live memory for buttons and the wheel. DPI, lighting, power and macro changes can persist. Direct onboard bindings use the slot ID and expected name. If a different controller rewrites the macro list, check those IDs before applying a saved profile.
 
@@ -368,6 +372,12 @@ Smart polling checks the foreground process or app name when enabled. It does no
 For the mouse diagram, UnSynapsed remembers previously read slot names in `<model-key>.labels.json` beside the library. Synapse can change slot IDs when rewriting events. If an old assignment still references a missing ID, the editor displays the historical label only when exactly one current onboard macro has that name. The drawer warns about stale references. Select the current onboard copy and verify playback before relying on the assignment. Historical labels never authorize a hardware write.
 
 New installations store profiles and drafts in `UnSynapsed/library.json` under the platform’s local configuration directory. Existing libraries in that folder keep their original filenames. Find the folder under **Settings → UnSynapsed → Local storage** and back it up before moving the installation.
+
+### Separate device libraries
+
+When matching devices first get separate editors, each starts with a copy of the main library. Changes to profiles and macros then stay with that copy. Onboard slot records and local playback permissions start fresh. The remaining device keeps its copy when you unplug the other one. The numbered Linux Raptor cards use the existing shared profile library.
+
+Back up the entire `UnSynapsed` folder, including `devices/`. Each separate library uses a folder derived from the product ID and a hash of the operating system’s connection identity. The number on the tab can change between launches.
 
 To recover macro drafts, drop a saved library JSON file onto the macro editor. Macros with the same name and different actions get a numbered suffix. Import never writes to hardware. Keep device dumps and personal macros private.
 
@@ -422,7 +432,7 @@ The Sidewinder logo, interface icons and [device artwork](../assets/devices/READ
 
 ### Opening the app and using the tray
 
-Opening another copy with the same local data directory brings back the existing window. Only one desktop worker can use the devices at a time. This also applies across portable folders. Quit other device controllers before changing settings. They do not share UnSynapsed’s lock.
+Opening another copy with the same local data directory brings back the existing window. Only one instance of UnSynapsed can manage the devices at a time. This also applies across portable folders. Quit other device controllers before changing settings. They do not share UnSynapsed’s lock.
 
 On Windows, **X** and **Alt+F4** hide the window when the tray icon is available. Click the icon or right-click and choose **Show Window** to return. Right-click and choose **Exit** to stop UnSynapsed. Closing the window during a recording stops capture and keeps the draft open. Exiting prompts you to save unsaved macro changes.
 

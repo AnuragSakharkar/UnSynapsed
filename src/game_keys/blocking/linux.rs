@@ -103,7 +103,7 @@ impl Guard {
         let (tx, rx) = mpsc::sync_channel(1);
         let handle = thread::Builder::new()
             .name("gaming-shortcuts".into())
-            .spawn(move || -> Result<()> {
+            .spawn(crate::catalog::units::scoped(move || -> Result<()> {
                 let mut seen = Instant::now();
                 while seen.elapsed() < Duration::from_secs(4) {
                     match rx.try_recv() {
@@ -124,7 +124,7 @@ impl Guard {
                     }
                 }
                 Ok(())
-            })?;
+            }))?;
         Ok(Self {
             ping: Some(tx),
             handle: Some(handle),

@@ -137,6 +137,7 @@ fn adapters(
             })?;
             if let Ok(path) = adapter_id(&devices, &device)
                 && usb_windows::product(&path, |_| true).is_some_and(|(n, _)| n == pid)
+                && crate::catalog::units::node(pid, &path)
             {
                 visit(&devices, &device, &path)?;
             }

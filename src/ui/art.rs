@@ -69,7 +69,7 @@ fn texture(bytes: &[u8]) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], &image)
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Artwork(HashMap<String, TextureHandle>);
 impl Artwork {
     pub fn load(ctx: &Context) -> Self {

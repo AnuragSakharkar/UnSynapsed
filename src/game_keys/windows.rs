@@ -244,9 +244,8 @@ impl Guard {
         };
         let (start, wait) = mpsc::sync_channel(1);
         let (tx, rx) = mpsc::sync_channel(1);
-        let thread = thread::Builder::new()
-            .name("game-keys".into())
-            .spawn(move || {
+        let thread = thread::Builder::new().name("game-keys".into()).spawn(
+            crate::catalog::units::scoped(move || {
                 if !filter.focused() {
                     return Ok(());
                 }
@@ -341,7 +340,8 @@ impl Guard {
                     }
                 }
                 Ok(())
-            })?;
+            }),
+        )?;
         let mut guard = Self {
             ping: Some(tx),
             join: Some(thread),

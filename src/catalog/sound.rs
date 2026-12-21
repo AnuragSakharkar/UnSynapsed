@@ -242,11 +242,14 @@ fn open_reports(pid: u16, interface: Option<i32>) -> Result<Box<dyn Reports>> {
         } else {
             ensure!(pid == 0xd03, "Missing USB interface");
             let api = hidapi::HidApi::new()?;
-            let mut hid = api.device_list().filter(|d| {
-                d.vendor_id() == 0x1532
-                    && d.product_id() == pid
-                    && matches!(d.bus_type(), hidapi::BusType::Usb)
-            });
+            let mut hid = api
+                .device_list()
+                .filter(|d| crate::catalog::units::hid(d))
+                .filter(|d| {
+                    d.vendor_id() == 0x1532
+                        && d.product_id() == pid
+                        && matches!(d.bus_type(), hidapi::BusType::Usb)
+                });
             let index = hid
                 .next()
                 .context("No capture card HID interface")?

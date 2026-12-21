@@ -59,6 +59,7 @@ pub(crate) mod strips;
 pub(crate) mod system;
 pub mod timers;
 pub(crate) mod turn;
+pub(crate) mod units;
 #[cfg(windows)]
 mod usb_windows;
 pub mod valkyrie;

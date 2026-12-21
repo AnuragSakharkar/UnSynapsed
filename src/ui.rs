@@ -48,6 +48,8 @@ mod studio;
 mod style;
 mod switching;
 mod sync;
+mod units;
+pub(crate) use units::Window;
 mod updates;
 mod welcome;
 mod window;
@@ -112,6 +114,7 @@ fn hz_menu(ui: &mut Ui, id: &str, v: &mut u16, rates: &[u16]) {
         });
 }
 pub struct App {
+    devices: units::Navigation,
     tray: Option<crate::tray::Tray>,
     notices: notifications::State,
     exit_after_io: bool,
@@ -209,7 +212,11 @@ impl App {
         a
     }
     fn workspace(ctx: &Context) -> Self {
+        Self::with_art(ctx, art::Artwork::load(ctx))
+    }
+    fn with_art(ctx: &Context, artwork: art::Artwork) -> Self {
         Self {
+            devices: Default::default(),
             mixer: Default::default(),
             surround: None,
             playback: Default::default(),
@@ -234,7 +241,7 @@ impl App {
             imports: Default::default(),
             pair: Default::default(),
             wifi: Default::default(),
-            artwork: art::Artwork::load(ctx),
+            artwork,
             desk: desktop::Desktop::default(),
             hardware: hardware::Browser::default(),
             product: product_page::Page::default(),
@@ -844,7 +851,9 @@ impl App {
                         } else {
                             self.msg = if !self.hardware.message.is_empty() {
                                 self.hardware.message.clone()
-                            } else if self.hardware.connected.is_empty() {
+                            } else if self.hardware.connected.is_empty()
+                                && self.hardware.units.is_empty()
+                            {
                                 "No devices detected. Browse Devices & Modules to work offline."
                                     .into()
                             } else {
@@ -1574,13 +1583,7 @@ impl eframe::App for App {
         self.guard_switch_calibration(ctx);
         self.poll_notices(ctx);
         self.poll_shortcuts(ctx);
-        self.poll_games(ctx);
-        self.poll_game_keys(ctx);
-        self.sync_turns();
-        self.poll_switches(ctx);
-        self.poll_controls(ctx);
-        self.poll_panels(ctx);
-        self.poll_playback(ctx);
+        self.run_devices(ctx);
         self.poll_update(ctx);
     }
 

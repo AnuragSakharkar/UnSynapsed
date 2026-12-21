@@ -103,18 +103,21 @@ pub(super) struct Hanbo(hidapi::HidDevice);
 impl Hanbo {
     fn open() -> Result<Self> {
         let api = hidapi::HidApi::new()?;
-        let mut matches = api.device_list().filter(|d| {
-            d.vendor_id() == 0x1532
-                && d.product_id() == 0xf35
-                && d.interface_number() == 0
-                && matches!(d.bus_type(), hidapi::BusType::Usb)
-        });
+        let mut matches = api
+            .device_list()
+            .filter(|d| crate::catalog::units::hid(d))
+            .filter(|d| {
+                d.vendor_id() == 0x1532
+                    && d.product_id() == 0xf35
+                    && d.interface_number() == 0
+                    && matches!(d.bus_type(), hidapi::BusType::Usb)
+            });
         let d = matches.next().context("Missing Hanbo control interface")?;
         ensure!(
             matches.all(|other| other.path() == d.path()),
             "Multiple Hanbo interfaces"
         );
-        Ok(Self(d.open_device(&api)?))
+        Ok(Self(crate::catalog::units::open_hid(d, &api)?))
     }
     fn frame(&mut self, command: u8, args: &[u8]) -> Result<()> {
         ensure!(args.len() <= 62, "Invalid cooler report");

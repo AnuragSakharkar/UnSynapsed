@@ -12,7 +12,24 @@ pub(crate) struct Session {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn target(pid: u16) -> Result<Endpoint> {
-    let mut found = platform::displays()?
+    let mut candidates = platform::displays()?;
+    ensure!(
+        crate::catalog::units::accepts(pid, crate::catalog::units::selected),
+        "Choose an individual monitor on the dashboard."
+    );
+    if let Some(unit) = crate::catalog::units::selected() {
+        ensure!(
+            unit.pid == pid && pid == FAST,
+            "Cannot safely match a USB stand to this display."
+        );
+        let raw =
+            crate::catalog::PRODUCTS[&FAST]
+                .open_controls()?
+                .request(0x1f, 0, 0x82, 22, &[])?;
+        let serial = stand_id(&raw).context("Cannot identify the selected monitor stand")?;
+        candidates.retain(|endpoint| endpoint.serial() == Some(serial));
+    }
+    let mut found = candidates
         .into_iter()
         .filter(|d| series(d.product) == Some(pid));
     let first = found

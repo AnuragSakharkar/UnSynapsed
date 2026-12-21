@@ -9,6 +9,7 @@ enum Open {
     Raptor(usize),
     Module(Screen),
     Device(u16),
+    Physical(units::Destination),
 }
 struct Item {
     destination: Open,
@@ -113,7 +114,25 @@ impl App {
             .position()
             .filter(|_| group == Workspace::Product)
             .map(|v| v.pid);
-        for tile in device_tiles(&self.hardware) {
+        for card in &self.devices.cards {
+            let selected = self.devices.current.is_some_and(|(u, _)| u == card.unit)
+                && (active == Some(card.pid)
+                    || Screen::dedicated(card.pid).is_some_and(|screen| screen.group() == group));
+            let mut item = Item::device(card.pid, selected);
+            item.destination = Open::Physical(units::Destination::Device(card.unit, card.pid));
+            item.text = card.title();
+            items.push(item);
+        }
+        let tiles = if self.devices.current.is_some() {
+            self.devices
+                .primary
+                .iter()
+                .map(|&pid| Tile::Product(pid, None))
+                .collect()
+        } else {
+            device_tiles(&self.hardware)
+        };
+        for tile in tiles {
             let pid = match tile {
                 #[cfg(target_os = "linux")]
                 Tile::Raptor(index) => {
@@ -128,12 +147,16 @@ impl App {
                     continue;
                 }
                 Tile::Product(pid, _) => pid,
-                Tile::Module(_) => continue,
+                Tile::Module(_) | Tile::Unit(..) => continue,
             };
             let Some(p) = PRODUCTS.get(&pid).filter(|p| p.variant != "Shared") else {
                 continue;
             };
-            if let Some(screen) = Screen::dedicated(pid) {
+            if self.devices.current.is_some() {
+                let mut item = Item::device(pid, false);
+                item.destination = Open::Physical(units::Destination::Primary(Some(pid)));
+                items.push(item);
+            } else if let Some(screen) = Screen::dedicated(pid) {
                 items.push(Item::dedicated(screen, p.name, screen.group() == group));
             } else {
                 let target = active
@@ -193,7 +216,9 @@ impl App {
             match item.destination {
                 #[cfg(target_os = "linux")]
                 Open::Raptor(_) => self.artwork.device_symbol(ui, item.icon, c, 21.),
-                Open::Device(_) => self.artwork.device_symbol(ui, item.icon, c, 21.),
+                Open::Device(_) | Open::Physical(_) => {
+                    self.artwork.device_symbol(ui, item.icon, c, 21.)
+                }
                 Open::Module(_) => self.artwork.symbol(ui, item.icon, c, 21.),
             }
             let color = if response.hovered() { GREEN } else { INK };
@@ -230,6 +255,7 @@ impl App {
         match action {
             #[cfg(target_os = "linux")]
             Some(Open::Raptor(index)) => self.open_raptor(index),
+            Some(Open::Physical(dest)) => self.change_device(dest),
             Some(Open::Module(page)) => self.go(page),
             Some(Open::Device(pid))
                 if self.page != Screen::Product || !self.product.opened(pid) =>

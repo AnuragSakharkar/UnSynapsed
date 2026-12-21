@@ -552,10 +552,30 @@ impl Library {
     }
 
     pub fn path(model: &Model) -> Result<std::path::PathBuf> {
-        Self::path_in(&crate::storage::directory()?, model)
+        Self::path_in(&crate::catalog::units::directory()?, model)
     }
     pub fn load(model: &Model) -> Result<Self> {
-        Self::decode(model, read_optional(&Self::path(model)?)?.as_deref())
+        let path = Self::path(model)?;
+        let data = read_optional(&path)?;
+        if data.is_none() && crate::catalog::units::selected().is_some() {
+            // Copy local drafts once. Onboard slot numbers and verification
+            // records are evidence about an individual device, never a model.
+            let source = Self::path_in(&crate::storage::directory()?, model)?;
+            let mut lib = Self::decode(model, read_optional(&source)?.as_deref())?;
+            lib.clear_hardware_history();
+            lib.save_at(&path, model, &Self::default())?;
+            return Ok(lib);
+        }
+        Self::decode(model, data.as_deref())
+    }
+    fn clear_hardware_history(&mut self) {
+        self.onboard.clear();
+        self.stored_slots.clear();
+        for book in self.products.values_mut() {
+            book.onboard.clear();
+            book.stored_slots.clear();
+            book.keymaps.clear();
+        }
     }
 
     fn decode(model: &Model, data: Option<&[u8]>) -> Result<Self> {
@@ -683,7 +703,7 @@ impl Library {
         names: &BTreeMap<u16, String>,
     ) -> Result<BTreeMap<u16, String>> {
         // Onboard slot numbers are scoped to a hardware model.
-        let path = crate::storage::directory()?.join(format!("{}.labels.json", model.key));
+        let path = crate::catalog::units::directory()?.join(format!("{}.labels.json", model.key));
         Self::remember_labels_at(&path, names)
     }
 
@@ -714,6 +734,27 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn separate_libraries_keep_drafts_but_drop_hardware_slot_claims() {
+        let mut original = Library::default();
+        original.onboard.insert(1, "Desk".into());
+        original.stored_slots.insert(1, Slot::named(1, "Desk"));
+        let book = original.products.entry(0xc4).or_default();
+        book.selected = "Desk".into();
+        book.entries.insert("Desk".into(), Default::default());
+        book.onboard.clone_from(&original.onboard);
+        book.stored_slots.clone_from(&original.stored_slots);
+        book.keymaps.entry(1).or_default().insert(2, "Desk".into());
+        let mut copy = original.clone();
+        copy.clear_hardware_history();
+        assert!(copy.onboard.is_empty() && copy.stored_slots.is_empty());
+        let new = &copy.products[&0xc4];
+        assert!(new.onboard.is_empty() && new.stored_slots.is_empty() && new.keymaps.is_empty());
+        assert_eq!(new.selected, "Desk");
+        assert!(new.entries.contains_key("Desk"));
+        assert!(original.products[&0xc4].onboard.contains_key(&1));
+    }
+
     #[test]
     fn new_library_uses_a_neutral_name_and_existing_libraries_stay_in_place() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -151,6 +151,7 @@ pub struct Inventory {
     pub raptors: crate::catalog::display::Ports,
     #[cfg(windows)]
     pub owners: crate::catalog::dynamic_lighting::Owners,
+    pub units: Vec<crate::catalog::units::Unit>,
     pub usb: Vec<u16>,
     pub radios: crate::pairing::radio::Routes,
     pub shared_dock: bool,
@@ -370,7 +371,7 @@ impl Worker {
         let (res, rx) = channel();
         let monitor_dpi = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = monitor_dpi.clone();
-        let handle = thread::spawn(move || {
+        let handle = thread::spawn(crate::catalog::units::scoped(move || {
             let deliver = |completed, reply| {
                 let _ = res.send(Delivery { completed, reply });
                 ctx.request_repaint();
@@ -381,6 +382,7 @@ impl Worker {
             let mut input_modes = input_mode::Modes::default();
             #[cfg(target_os = "windows")]
             if !cfg!(test)
+                && crate::catalog::units::selected().is_none()
                 && let Err(e) = crate::wheel::lines::recover()
             {
                 send(Reply::BrowserStopped(
@@ -878,7 +880,7 @@ impl Worker {
                     }
                 }
             }
-        });
+        }));
         Self {
             tx,
             rx,
@@ -961,6 +963,7 @@ struct Session {
     global: crate::brightness::Memory,
     last_scan: Option<Instant>,
     last_presence: Option<Instant>,
+    units: Vec<crate::catalog::units::Unit>,
     usb: Vec<u16>,
     #[cfg(target_os = "linux")]
     raptors: crate::catalog::display::Ports,
@@ -1007,8 +1010,17 @@ impl Session {
         Some(Reply::BrowserStopped(pid, message))
     }
     fn inventory(&mut self) -> Result<Inventory> {
+        // Only a verified entry from an explicit Bluetooth scan can create
+        // this worker. It opens just that service on its own OS event loop.
+        if self.last_presence.is_none()
+            && let Some(unit) = crate::catalog::units::selected().filter(|u| u.bluetooth)
+        {
+            crate::catalog::ble::scan_for(Some(unit.pid))?;
+        }
         self.last_presence = Some(Instant::now());
-        Ok(self.scan_usb(crate::link::connected()?))
+        let (usb, units) = crate::catalog::units::discover()?;
+        self.units = units;
+        Ok(self.scan_usb(usb))
     }
 
     // Check USB presence without reading settings or invalidating an in-flight
@@ -1018,14 +1030,17 @@ impl Session {
             return None;
         }
         self.last_presence = Some(Instant::now());
-        let usb = match crate::link::connected() {
+        let (usb, units) = match crate::catalog::units::discover() {
             Ok(usb) => usb,
             Err(e) => {
                 self.last_scan = None;
                 return Some(Err(e));
             }
         };
-        self.needs_scan(&usb).then(|| Ok(self.scan_usb(usb)))
+        (self.units != units || self.needs_scan(&usb)).then(|| {
+            self.units = units;
+            Ok(self.scan_usb(usb))
+        })
     }
 
     fn needs_scan(&self, usb: &[u16]) -> bool {
@@ -1157,6 +1172,7 @@ impl Session {
             #[cfg(windows)]
             owners: self.owners.clone(),
             plates,
+            units: self.units.clone(),
             usb,
             radios,
             shared_dock,

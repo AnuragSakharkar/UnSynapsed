@@ -170,7 +170,9 @@ pub(super) fn open(pid: u16) -> Result<impl Endpoint> {
             let Ok(id) = adapter_id(&devices, &device) else {
                 continue;
             };
-            if usb_id(&id).is_some_and(|(model, _)| model == pid) {
+            if usb_id(&id).is_some_and(|(model, _)| model == pid)
+                && crate::catalog::units::node(pid, &id)
+            {
                 ensure!(selected.is_none(), "Multiple matching microphone endpoints");
                 selected = Some((device, id));
             }

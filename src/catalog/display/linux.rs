@@ -32,6 +32,11 @@ pub(super) struct Endpoint {
     adapter: Option<u32>,
     edid: Vec<u8>,
 }
+impl Endpoint {
+    pub(super) fn serial(&self) -> Option<PanelId> {
+        panel_id(&self.edid)
+    }
+}
 // On AMDGPU the ddc symlink may point to a hardware I2C controller
 // while DisplayPort DDC is carried by the connector's own AUX adapter.
 fn adapter_for(path: &Path) -> Option<u32> {
@@ -159,32 +164,6 @@ impl From<&str> for Target {
     }
 }
 
-type PanelId = [u8; 11];
-
-// The 165 Hz stand reports six digits, a letter and eight digits.
-// Its EDID serial omits digits 3–6. Never use a partial suffix or port order.
-fn stand_id(raw: &[u8]) -> Option<PanelId> {
-    let s = raw.split(|&v| v == 0).next()?.trim_ascii();
-    if s.len() != 15
-        || !s[..6].iter().all(u8::is_ascii_digit)
-        || !s[6].is_ascii_uppercase()
-        || !s[7..].iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    let mut id = [0; 11];
-    id[..2].copy_from_slice(&s[..2]);
-    id[2..].copy_from_slice(&s[6..]);
-    Some(id)
-}
-fn panel_id(edid: &[u8]) -> Option<PanelId> {
-    let mut serials = edid
-        .get(54..126)?
-        .chunks_exact(18)
-        .filter(|v| v[..5] == [0, 0, 0, 255, 0]);
-    let id = serials.next()?[5..].trim_ascii().try_into().ok()?;
-    serials.next().is_none().then_some(id)
-}
 fn unique_id(wanted: Option<PanelId>, stands: &[Option<PanelId>]) -> Option<PanelId> {
     let id = wanted?;
     (stands.iter().all(Option::is_some) && stands.iter().filter(|s| **s == wanted).count() == 1)

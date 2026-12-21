@@ -304,6 +304,7 @@ pub(super) fn keypad_sources(
         let path = entry?.path();
         if usb_number(&path, "idVendor") == Some(0x1532)
             && usb_number(&path, "idProduct") == Some(pid)
+            && crate::catalog::units::usb_parent(pid, &path)
         {
             ensure!(device.is_none(), "Connect just one keypad of this model");
             device = Some(path.canonicalize()?);

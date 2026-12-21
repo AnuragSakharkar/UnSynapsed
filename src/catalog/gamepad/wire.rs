@@ -24,19 +24,21 @@ pub(in crate::catalog) fn open(pid: u16, route: Layout) -> Result<Box<dyn Transp
     #[cfg(not(target_os = "macos"))]
     let device = {
         let api = hidapi::HidApi::new()?;
-        let mut found = api.device_list().filter(|d| {
-            d.vendor_id() == 0x1532
-                && d.product_id() == pid
-                && d.interface_number() == route.interface
-                && matches!(d.bus_type(), hidapi::BusType::Usb)
-        });
+        let mut found = api
+            .device_list()
+            .filter(|d| crate::catalog::units::hid(d))
+            .filter(|d| {
+                d.vendor_id() == 0x1532
+                    && d.product_id() == pid
+                    && d.interface_number() == route.interface
+                    && matches!(d.bus_type(), hidapi::BusType::Usb)
+            });
         let d = found.next().context("Missing USB controller interface")?;
         ensure!(
             found.all(|other| cfg!(target_os = "linux") && d.path() == other.path()),
             "Ambiguous USB controller interface"
         );
-        d.open_device(&api)
-            .context("Cannot open USB controller interface")?
+        crate::catalog::units::open_hid(d, &api).context("Cannot open USB controller interface")?
     };
     Ok(Box::new(Feature {
         route,

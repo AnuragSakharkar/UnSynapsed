@@ -239,7 +239,7 @@ pub(crate) fn start(pid: u16) -> Result<View> {
     let (view, mut output) = channel();
     std::thread::Builder::new()
         .name("camera preview".into())
-        .spawn(move || {
+        .spawn(crate::catalog::units::scoped(move || {
             let shared = output.shared.clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let device = super::unique(pid, super::platform::devices()?)?;
@@ -254,7 +254,7 @@ pub(crate) fn start(pid: u16) -> Result<View> {
                 d.frame = None;
                 d.error = result.err().map(|e| format!("{e:#}"));
             }
-        })?;
+        }))?;
     Ok(view)
 }
 

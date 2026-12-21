@@ -21,7 +21,7 @@ impl Watch {
         let (report, status) = mpsc::sync_channel(4);
         let handle = std::thread::Builder::new()
             .name("stand sensor".into())
-            .spawn(move || {
+            .spawn(crate::catalog::units::scoped(move || {
                 let run = || -> anyhow::Result<()> {
                     let mut sensor = StandInput::open()?;
                     let _ = report.try_send(Ok(None));
@@ -51,7 +51,7 @@ impl Watch {
                     let _ = report.try_send(Err(format!("{e:#}")));
                     ctx.request_repaint()
                 }
-            });
+            }));
         Self {
             id,
             _stop: quit,
@@ -105,11 +105,11 @@ impl Audio {
         let ctx = ctx.clone();
         match std::thread::Builder::new()
             .name("stand audio".into())
-            .spawn(move || {
+            .spawn(crate::catalog::units::scoped(move || {
                 let reply = routing::route(flow, request).map_err(|e| format!("{e:#}"));
                 let _ = send.send(reply);
                 ctx.request_repaint();
-            }) {
+            })) {
             Ok(_) => {
                 self.reading.insert(flow, recv);
             }

@@ -57,13 +57,14 @@ const MODULES: [&str; 4] = [
 enum Tile {
     #[cfg(target_os = "linux")]
     Raptor(usize),
+    Unit(crate::catalog::units::Unit, u16),
     Product(u16, Option<usize>),
     Module(usize),
 }
 
 // A verified dock route can supply a mouse without a separate USB endpoint.
 // Keep the catalog editor separate when a model also has a dedicated editor.
-fn device_pids(browser: &hardware::Browser) -> Vec<u16> {
+pub(super) fn device_pids(browser: &hardware::Browser) -> Vec<u16> {
     let mut seen = std::collections::BTreeSet::new();
     let mut ids = browser.connected_models();
     ids.retain_mut(|pid| {
@@ -167,6 +168,10 @@ impl App {
         self.desk.forward.clear();
     }
     pub(super) fn go(&mut self, page: Screen) {
+        if page == Screen::Dashboard && self.devices.current.is_some() {
+            self.change_device(units::Destination::Primary(None));
+            return;
+        }
         if self.page != page {
             if self.defer_assignment(assignment::Leave::Page(page)) {
                 return;
@@ -207,6 +212,17 @@ impl App {
                 }
                 break;
             }
+        }
+        if self.devices.current.is_some()
+            && self
+                .desk
+                .history(forward)
+                .0
+                .last()
+                .is_some_and(|l| l.page == Screen::Dashboard)
+        {
+            self.change_device(units::Destination::Primary(None));
+            return;
         }
         self.finish_jump(forward);
     }
@@ -393,6 +409,18 @@ impl App {
             Workspace::Macros => "MACRO".into(),
             Workspace::Games => "LINKED GAMES".into(),
             Workspace::Settings => "SETTINGS".into(),
+        };
+        let title = if let Some((unit, n)) = self.devices.current {
+            if matches!(
+                self.page.group(),
+                Workspace::Settings | Workspace::Games | Workspace::Macros
+            ) {
+                format!("{title} · {} ({n})", PRODUCTS[&unit.pid].name)
+            } else {
+                format!("{title} ({n})")
+            }
+        } else {
+            title
         };
         let title = text(
             ui,
@@ -581,7 +609,7 @@ impl App {
             }
         }
     }
-    fn mouse_charge(&self) -> Option<(u8, bool)> {
+    pub(super) fn mouse_charge(&self) -> Option<(u8, bool)> {
         if self.stopped {
             None
         } else if self.online {
@@ -591,7 +619,7 @@ impl App {
         }
     }
 
-    fn card_status(&self, pid: u16) -> &str {
+    pub(super) fn card_status(&self, pid: u16) -> &str {
         // Keep saved selections visible even while previewing an unsaved edit.
         match Screen::dedicated(pid) {
             Some(Screen::Pairing) => self.selected_profile(Target::Dock).map_or_else(
@@ -652,6 +680,12 @@ impl App {
         let mut y = 14.;
         let mut devices = device_tiles(&self.hardware);
         devices.extend(
+            self.devices
+                .cards
+                .iter()
+                .map(|card| Tile::Unit(card.unit, card.pid)),
+        );
+        devices.extend(
             self.wifi
                 .lights
                 .iter()
@@ -707,8 +741,13 @@ impl App {
                     border(ui, r, 5, GREEN);
                 }
                 let center = r.center_top() + vec2(0., 76.);
-                #[cfg(target_os = "linux")]
+                let peer = match item {
+                    Tile::Unit(unit, pid) => self.devices.card(unit, pid),
+                    _ => None,
+                };
                 let item = match item {
+                    Tile::Unit(_, pid) => Tile::Product(pid, None),
+                    #[cfg(target_os = "linux")]
                     Tile::Raptor(_) => Tile::Product(crate::catalog::display::FAST, None),
                     other => other,
                 };
@@ -723,9 +762,15 @@ impl App {
                     let charge_at = r.right_top() + vec2(-23., 24.);
                     match Screen::dedicated(pid) {
                         Some(Screen::Pairing) => {}
-                        Some(_) => Self::draw_charge(ui, charge_at, self.mouse_charge()),
+                        Some(_) => Self::draw_charge(
+                            ui,
+                            charge_at,
+                            peer.map_or_else(|| self.mouse_charge(), |p| p.charge),
+                        ),
                         None if light.is_none() => {
-                            let power = if self.stopped {
+                            let power = if let Some(peer) = peer {
+                                peer.charge
+                            } else if self.stopped {
                                 None
                             } else {
                                 self.hardware.catalog_charge(pid)
@@ -745,7 +790,10 @@ impl App {
                             ui,
                             center + vec2(0., 82.),
                             Align2::CENTER_CENTER,
-                            device_title(PRODUCTS[&model].name),
+                            peer.map_or_else(
+                                || device_title(PRODUCTS[&model].name),
+                                |c| device_title(&c.title()),
+                            ),
                             14.,
                             INK,
                         );
@@ -775,7 +823,7 @@ impl App {
                             match items[slot] {
                                 #[cfg(target_os = "linux")]
                                 Tile::Raptor(index) => raptor_title(index),
-                                _ => name.to_uppercase(),
+                                _ => peer.map_or_else(|| name.to_uppercase(), |c| c.title()),
                             },
                             FontId::proportional(14.),
                             INK,
@@ -788,7 +836,12 @@ impl App {
                         );
                     }
                     let status = light.map_or_else(
-                        || self.card_status(pid).to_owned(),
+                        || {
+                            peer.map_or_else(
+                                || self.card_status(pid).to_owned(),
+                                |c| c.status.clone(),
+                            )
+                        },
                         |l| format!("Saved Wi-Fi light · {}", l.suffix()),
                     );
                     card_profile(
@@ -802,6 +855,9 @@ impl App {
                         match items[slot] {
                             #[cfg(target_os = "linux")]
                             Tile::Raptor(index) => self.open_raptor(index),
+                            Tile::Unit(unit, pid) => {
+                                self.change_device(units::Destination::Device(unit, pid))
+                            }
                             _ => {
                                 if let Some(l) = light {
                                     self.open_light(ui.ctx(), l);

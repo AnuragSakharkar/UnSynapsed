@@ -17,6 +17,9 @@ use windows_sys::Win32::{
 };
 
 pub(super) fn interface_container(path: &str) -> Result<[u8; 16]> {
+    Node::locate(&instance_id(path)?)?.container()
+}
+pub(super) fn instance_id(path: &str) -> Result<String> {
     ensure!(
         !path.is_empty() && !path.contains('\0'),
         "Invalid interface path"
@@ -48,7 +51,7 @@ pub(super) fn interface_container(path: &str) -> Result<[u8; 16]> {
         id.last() == Some(&0) && !id[..id.len() - 1].contains(&0),
         "Invalid interface instance ID"
     );
-    Node::locate(&String::from_utf16(&id[..id.len() - 1])?)?.container()
+    Ok(String::from_utf16(&id[..id.len() - 1])?)
 }
 
 pub(super) struct Node(u32);
@@ -103,6 +106,15 @@ impl Node {
             "Input devices changed during discovery"
         );
         Ok(result)
+    }
+    pub(super) fn arrival(&self) -> Result<u64> {
+        use windows_sys::Win32::Devices::Properties::{
+            DEVPKEY_Device_LastArrivalDate, DEVPROP_TYPE_FILETIME,
+        };
+        let (date, n) =
+            self.property::<8>(&DEVPKEY_Device_LastArrivalDate, DEVPROP_TYPE_FILETIME)?;
+        ensure!(n == 8, "Missing USB arrival time");
+        Ok(u64::from_le_bytes(date))
     }
     pub(super) fn container(&self) -> Result<[u8; 16]> {
         let (id, n) = self.property::<16>(&DEVPKEY_Device_ContainerId, DEVPROP_TYPE_GUID)?;

@@ -30,7 +30,7 @@ fn usb_id(node: &Path) -> Option<u16> {
     }
     let id = fs::read_to_string(usb.join("idProduct")).ok()?;
     let pid = u16::from_str_radix(id.trim(), 16).ok()?;
-    known(pid).then_some(pid)
+    (known(pid) && crate::catalog::units::usb_parent(pid, usb)).then_some(pid)
 }
 
 pub(super) fn devices() -> Result<Vec<(u16, Device)>> {

@@ -13,6 +13,7 @@ pub(in crate::ui) enum Leave {
     Page(Screen),
     ConfigureMacro(Option<String>),
     Device(u16),
+    Physical(super::super::units::Destination),
     #[cfg(target_os = "linux")]
     Raptor(crate::catalog::display::Target),
     Section(usize),
@@ -211,6 +212,7 @@ impl App {
             Leave::Page(page) => self.go(page),
             Leave::ConfigureMacro(name) => self.configure_macro(name),
             Leave::Device(pid) => self.open_product(pid),
+            Leave::Physical(target) => self.change_device(target),
             #[cfg(target_os = "linux")]
             Leave::Raptor(target) => self.switch_raptor(target, None),
             Leave::Back(forward) => self.jump(forward),

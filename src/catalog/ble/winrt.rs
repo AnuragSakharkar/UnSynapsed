@@ -18,14 +18,14 @@ use windows::{
 };
 #[derive(Default)]
 struct Devices {
-    entries: BTreeMap<u16, (HSTRING, BluetoothLEDevice)>,
+    entries: BTreeMap<Unit, (HSTRING, BluetoothLEDevice)>,
     // Battery reads and temporary mode checks must share the same queue
     // and notification subscription. All calls run on the device worker.
     pod: Weak<Connection>,
     runtime: Option<Runtime>,
 }
 thread_local! {static DEVICES:RefCell<Devices>=RefCell::new(Devices::default());}
-pub(crate) fn connected() -> Vec<u16> {
+pub(crate) fn known_units() -> Vec<Unit> {
     DEVICES.with_borrow_mut(|known| {
         known.entries.retain(|_, (_, dev)| {
             dev.ConnectionStatus()
@@ -217,6 +217,15 @@ impl Connection {
         Ok(conn)
     }
 }
+fn identity(pid: u16, id: &HSTRING) -> Unit {
+    let path = id.to_string();
+    if pid == crate::catalog::onboard::pod::PID
+        && let Ok(container) = crate::catalog::devnode::interface_container(&path)
+    {
+        return Unit::paired(pid, &container);
+    }
+    Unit::paired(pid, path.as_bytes())
+}
 pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
     DEVICES.with_borrow_mut(|known| -> Result<()> {
         if known.runtime.is_none() {
@@ -225,7 +234,7 @@ pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
         Ok(())
     })?;
     let mut entries = BTreeMap::new();
-    let mut duplicates = std::collections::BTreeSet::new();
+
     let mut last_error = None;
     for family in [Family::Kitty, Family::Rz30, Family::Pod] {
         if target.is_some_and(|id| Family::of(id) != Some(family)) {
@@ -240,30 +249,27 @@ pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
                 continue;
             }
             let id = item.Id()?;
+            if units::selected().is_some_and(|u| identity(u.pid, &id) != u) {
+                continue;
+            }
             match Connection::connect(&id, family) {
                 Ok(conn) => {
                     if target.is_some_and(|id| id != conn.pid) {
                         continue;
                     }
-                    if entries
-                        .insert(conn.pid, (id, conn.service.Device()?))
-                        .is_some()
-                    {
-                        duplicates.insert(conn.pid);
-                    }
+                    ensure!(
+                        entries
+                            .insert(identity(conn.pid, &id), (id, conn.service.Device()?))
+                            .is_none(),
+                        "Ambiguous Bluetooth service"
+                    );
                 }
                 Err(e) => last_error = Some(e),
             }
         }
     }
-    for pid in &duplicates {
-        entries.remove(pid);
-    }
     let empty = entries.is_empty();
     DEVICES.with_borrow_mut(|known| known.entries = entries);
-    if !duplicates.is_empty() {
-        bail!("Multiple Bluetooth devices of the same model. Connect one at a time and scan again");
-    }
     if empty {
         if let Some(e) = last_error {
             return Err(e.context("No supported paired device responded"));
@@ -274,9 +280,10 @@ pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
 }
 
 fn connect(pid: u16) -> Result<Connection> {
-    let id = DEVICES
-        .with_borrow(|devices| devices.entries.get(&pid).map(|(id, _)| id.clone()))
-        .context("Scan paired Bluetooth devices first")?;
+    let id = DEVICES.with_borrow(|devices| -> Result<_> {
+        let unit = unique(pid, devices.entries.keys())?;
+        Ok(devices.entries[&unit].0.clone())
+    })?;
     let connection =
         Connection::connect(&id, Family::of(pid).context("Unknown Bluetooth device")?)?;
     ensure!(connection.pid == pid, "Bluetooth product changed");
@@ -290,7 +297,8 @@ pub(super) fn shared(pid: u16) -> Result<Rc<Connection>> {
     if let Some(io) = DEVICES.with_borrow(|d| d.pod.upgrade()) {
         let id = io.service.DeviceId()?;
         ensure!(
-            DEVICES.with_borrow(|d| d.entries.get(&pid).is_some_and(|v| v.0 == id))
+            DEVICES
+                .with_borrow(|d| unique(pid, d.entries.keys()).is_ok_and(|u| d.entries[&u].0 == id))
                 && io.service.Device()?.ConnectionStatus()? == BluetoothConnectionStatus::Connected,
             "Bluetooth connection changed. Stop playback and scan again."
         );

@@ -194,6 +194,14 @@ impl LocalInput {
             if mask == 0 {
                 continue;
             }
+            if !crate::catalog::units::accepts(pid, || {
+                let serial = string_property(&d, c"SerialNumber").ok()??;
+                crate::catalog::ble::pod::InputId::serial(&serial)
+                    .ok()
+                    .map(|id| id.unit())
+            }) {
+                continue;
+            }
             // The Pod only has report 1 (private gestures) and consumer usages.
             // Never seize a Bluetooth interface or subscribe to keyboard reports.
             ensure!(

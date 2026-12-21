@@ -374,9 +374,9 @@ impl Session {
         let ctl = state.clone();
         let input = rules.clone();
         let mode = worker.input_mode();
-        let worker = thread::Builder::new()
-            .name("local controls".into())
-            .spawn(move || run(pid, &input, eight, &ctl, mode))?;
+        let worker = thread::Builder::new().name("local controls".into()).spawn(
+            crate::catalog::units::scoped(move || run(pid, &input, eight, &ctl, mode)),
+        )?;
         Ok(Some(Self {
             model: p.model,
             name: set.selected.clone(),

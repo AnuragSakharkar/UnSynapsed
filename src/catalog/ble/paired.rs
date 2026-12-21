@@ -4,7 +4,7 @@
 use super::{transport::Target, *};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     rc::Weak,
     time::{Duration, Instant},
 };
@@ -13,9 +13,9 @@ struct Entry {
     target: Target,
     live: Weak<Connection>,
 }
-thread_local! {static DEVICES:RefCell<BTreeMap<u16,Entry>>=const{RefCell::new(BTreeMap::new())};}
+thread_local! {static DEVICES:RefCell<BTreeMap<Unit,Entry>>=const{RefCell::new(BTreeMap::new())};}
 
-pub(crate) fn connected() -> Vec<u16> {
+pub(crate) fn known_units() -> Vec<Unit> {
     DEVICES.with_borrow_mut(|all| {
         all.retain(|_, d| d.target.active());
         all.keys().copied().collect()
@@ -24,8 +24,9 @@ pub(crate) fn connected() -> Vec<u16> {
 
 pub(super) fn shared(pid: u16) -> Result<Rc<Connection>> {
     DEVICES.with_borrow_mut(|all| {
+        let unit = unique(pid, all.keys())?;
         let entry = all
-            .get_mut(&pid)
+            .get_mut(&unit)
             .context("Scan paired Bluetooth devices first")?;
         ensure!(
             entry.target.active(),
@@ -41,6 +42,22 @@ pub(super) fn shared(pid: u16) -> Result<Rc<Connection>> {
     })
 }
 
+fn identity(pid: u16, key: &str) -> Unit {
+    if pid == crate::catalog::onboard::pod::PID {
+        #[cfg(target_os = "linux")]
+        if let Some(addr) = key.rsplit_once("/dev_").map(|(_, s)| s.replace('_', ":"))
+            && let Ok(id) = pod::InputId::address(&addr)
+        {
+            return id.unit();
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(id) = pod::InputId::serial(key) {
+            return id.unit();
+        }
+    }
+    Unit::paired(pid, key.as_bytes())
+}
+
 pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
     let wanted = target
         .map(|pid| Family::of(pid).context("Unsupported Bluetooth device"))
@@ -51,7 +68,7 @@ pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
         "Too many Bluetooth devices. Connect one at a time."
     );
     let mut found = BTreeMap::new();
-    let mut duplicates = BTreeSet::new();
+
     let mut error = None;
     let deadline = Instant::now() + Duration::from_secs(15);
     for device in candidates {
@@ -59,6 +76,9 @@ pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
             Instant::now() < deadline,
             "Bluetooth scan took too long. Scan again."
         );
+        if units::selected().is_some_and(|u| identity(u.pid, device.key.as_str()) != u) {
+            continue;
+        }
         // Reusing a subscription avoids stealing it from an open editor.
         let current = DEVICES.with_borrow(|all| {
             all.values()
@@ -85,28 +105,22 @@ pub(crate) fn scan_for(target: Option<u16>) -> Result<()> {
             Family::of(pid) == Some(device.family),
             "Inconsistent Bluetooth identity"
         );
-        if found
-            .insert(
-                pid,
-                Entry {
-                    target: device,
-                    live: Rc::downgrade(&io),
-                },
-            )
-            .is_some()
-        {
-            duplicates.insert(pid);
-        }
-    }
-    for id in &duplicates {
-        found.remove(id);
+        let unit = identity(pid, device.key.as_str());
+        ensure!(
+            found
+                .insert(
+                    unit,
+                    Entry {
+                        target: device,
+                        live: Rc::downgrade(&io)
+                    }
+                )
+                .is_none(),
+            "Ambiguous Bluetooth service"
+        );
     }
     let empty = found.is_empty();
     DEVICES.with_borrow_mut(|all| *all = found);
-    ensure!(
-        duplicates.is_empty(),
-        "Multiple Bluetooth devices of the same model. Connect one at a time and scan again."
-    );
     if empty {
         if let Some(e) = error {
             return Err(e.context("No supported paired device responded"));

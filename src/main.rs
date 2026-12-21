@@ -305,7 +305,7 @@ fn main() -> eframe::Result {
         APP_NAME,
         options,
         Box::new(|cc| {
-            let app = ui::App::new(cc, install, rollback, restart);
+            let app = ui::Window::create(|| ui::App::new(cc, install, rollback, restart));
             instance.attach(cc)?;
             Ok(Box::new(app))
         }),

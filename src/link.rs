@@ -63,15 +63,18 @@ pub fn open_interface(
     fallback: Option<(u16, u16)>,
 ) -> Result<Box<dyn Transport>> {
     let api = hidapi::HidApi::new()?;
-    let found = api.device_list().filter(|d| {
-        d.vendor_id() == 0x1532
-            && d.product_id() == pid
-            && (pid != crate::catalog::emote::PID || (d.usage_page(), d.usage()) == (12, 1))
-            && (d.interface_number() == interface
-                || ((cfg!(target_os = "linux") || pid == crate::catalog::emote::PID)
-                    && d.interface_number() < 0
-                    && fallback == Some((d.usage_page(), d.usage()))))
-    });
+    let found = api
+        .device_list()
+        .filter(|d| crate::catalog::units::hid(d))
+        .filter(|d| {
+            d.vendor_id() == 0x1532
+                && d.product_id() == pid
+                && (pid != crate::catalog::emote::PID || (d.usage_page(), d.usage()) == (12, 1))
+                && (d.interface_number() == interface
+                    || ((cfg!(target_os = "linux") || pid == crate::catalog::emote::PID)
+                        && d.interface_number() < 0
+                        && fallback == Some((d.usage_page(), d.usage()))))
+        });
     #[cfg(target_os = "linux")]
     let mut found = found.filter(|d| {
         !crate::catalog::display::supported(pid)
@@ -84,7 +87,7 @@ pub fn open_interface(
         found.all(|other| cfg!(target_os = "linux") && d.path() == other.path()),
         "Multiple matching interfaces. Connect only one receiver of this type"
     );
-    Ok(Box::new(d.open_device(&api).context(
+    Ok(Box::new(crate::catalog::units::open_hid(d, &api).context(
         "Unable to open HID device. Check device permissions",
     )?))
 }
@@ -386,6 +389,7 @@ pub fn connected() -> Result<Vec<u16>> {
     #[cfg(not(target_os = "macos"))]
     let mut pids = api
         .device_list()
+        .filter(|d| crate::catalog::units::hid(d))
         .filter(|d| d.vendor_id() == 0x1532)
         .map(|d| d.product_id())
         .collect::<Vec<_>>();
@@ -423,6 +427,7 @@ pub fn inventory() -> Result<String> {
     #[cfg(not(target_os = "macos"))]
     for d in hidapi::HidApi::new()?
         .device_list()
+        .filter(|d| crate::catalog::units::hid(d))
         .filter(|d| d.vendor_id() == 0x1532)
     {
         out.push_str(&format!(

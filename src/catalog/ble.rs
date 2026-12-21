@@ -1,6 +1,7 @@
 //! Paired-device GATT support. The explicit scan opens only the
 //! services selected by the accessory and input device manifests. A
 //! generic service UUID or a friendly name never authorizes a write.
+use super::units::{self, Unit};
 use super::{Change, Control, Product, Readings, Value};
 use anyhow::{Context, Result, bail, ensure};
 use std::rc::Rc;
@@ -13,12 +14,33 @@ mod transport;
 #[cfg(unix)]
 use paired::shared;
 #[cfg(unix)]
-pub(crate) use paired::{connected, scan_for};
+pub(crate) use paired::{known_units, scan_for};
 use transport::Connection;
 #[cfg(windows)]
 use transport::shared;
 #[cfg(windows)]
-pub(crate) use transport::{connected, scan_for};
+pub(crate) use transport::{known_units, scan_for};
+pub(crate) fn connected() -> Vec<u16> {
+    known_units()
+        .into_iter()
+        .filter(|&u| units::accepts(u.pid, || Some(u)))
+        .map(|u| u.pid)
+        .collect()
+}
+fn unique<'a>(pid: u16, candidates: impl Iterator<Item = &'a Unit>) -> Result<Unit> {
+    let mut selected = candidates
+        .copied()
+        .filter(|&u| u.pid == pid && units::accepts(pid, || Some(u)));
+    let first = selected
+        .next()
+        .context("Scan paired Bluetooth devices first")?;
+    ensure!(
+        selected.next().is_none(),
+        "Choose a specific Bluetooth device from the dashboard"
+    );
+    Ok(first)
+}
+
 mod accessory;
 pub(crate) mod pod;
 

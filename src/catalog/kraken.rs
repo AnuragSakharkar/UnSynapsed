@@ -261,6 +261,7 @@ fn open_reports(pid: u16) -> Result<Box<dyn Reports>> {
     let api = hidapi::HidApi::new()?;
     let mut devices = api
         .device_list()
+        .filter(|d| crate::catalog::units::hid(d))
         .filter(|d| d.vendor_id() == 0x1532 && d.product_id() == pid && d.interface_number() == 3);
     let d = devices
         .next()
@@ -269,7 +270,7 @@ fn open_reports(pid: u16) -> Result<Box<dyn Reports>> {
         devices.all(|other| cfg!(target_os = "linux") && d.path() == other.path()),
         "Multiple matching headset interfaces. Connect only one device of this type"
     );
-    Ok(Box::new(d.open_device(&api)?))
+    Ok(Box::new(crate::catalog::units::open_hid(d, &api)?))
 }
 
 pub const INLINE: u16 = 0x520;

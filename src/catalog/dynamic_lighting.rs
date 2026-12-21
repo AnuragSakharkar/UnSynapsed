@@ -138,6 +138,7 @@ fn lamps() -> Result<Vec<u16>> {
     let api = hidapi::HidApi::new()?;
     Ok(api
         .device_list()
+        .filter(|d| crate::catalog::units::hid(d))
         .filter(|d| {
             d.vendor_id() == 0x1532
                 && matches!(d.bus_type(), hidapi::BusType::Usb)

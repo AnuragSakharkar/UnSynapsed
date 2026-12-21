@@ -69,7 +69,7 @@ fn open(pid: u16, accepts: impl Fn(&[u8]) -> u16) -> Result<Vec<(Device, Vec<u8>
     let api = HidApi::new()?;
     let mut opened = Vec::new();
     let mut visited = std::collections::BTreeSet::new();
-    for d in api.device_list() {
+    for d in api.device_list().filter(|d| crate::catalog::units::hid(d)) {
         let valid = if pid == pod::PID {
             matches!(d.bus_type(), BusType::Bluetooth) && matches!(d.vendor_id(), 0x1532 | 0x068e)
         } else {
@@ -87,7 +87,7 @@ fn open(pid: u16, accepts: impl Fn(&[u8]) -> u16) -> Result<Vec<(Device, Vec<u8>
         ) {
             continue;
         }
-        let Ok(dev) = d.open_device(&api) else {
+        let Ok(dev) = crate::catalog::units::open_hid(d, &api) else {
             continue;
         };
         let mut desc = [0; hidapi::MAX_REPORT_DESCRIPTOR_SIZE];

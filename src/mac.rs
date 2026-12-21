@@ -232,7 +232,17 @@ fn devices() -> Result<Vec<Owned>> {
         if !values.is_empty() {
             CFSetGetValues(set.0, values.as_mut_ptr());
         }
-        Ok(values.into_iter().map(|p| Owned(CFRetain(p))).collect())
+        Ok(values
+            .into_iter()
+            .map(|p| Owned(CFRetain(p)))
+            .filter(|d| {
+                prop(d, c"VendorID") != 0x1532
+                    || prop(d, c"ProductID") == i32::from(crate::catalog::onboard::pod::PID)
+                    || crate::catalog::units::apple(prop(d, c"ProductID") as u16, || {
+                        ports::hid_parent(d)
+                    })
+            })
+            .collect())
     }
 }
 fn prop(d: &Owned, k: &std::ffi::CStr) -> i32 {

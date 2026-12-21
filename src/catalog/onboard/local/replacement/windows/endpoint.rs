@@ -66,7 +66,7 @@ pub(super) fn route(pid: u16, mask: u32) -> Result<Route> {
     let usb = single(
         "USB",
         "Connect the device or its USB receiver and try again.",
-        |id| product(id, |_| true) == Some((pid, false)),
+        |id| product(id, |_| true) == Some((pid, false)) && crate::catalog::units::node(pid, id),
     )?;
     let parent = Node::locate(&usb)?.container()?;
     let hids = nodes("HID")?;
@@ -80,7 +80,9 @@ pub(super) fn route(pid: u16, mask: u32) -> Result<Route> {
             continue;
         }
         ensure!(source.accepts(selected), "Invalid accessory selection");
-        let mut matched = hids.iter().filter(|id| exact(id, "HID", pid, &[port]));
+        let mut matched = hids
+            .iter()
+            .filter(|id| exact(id, "HID", pid, &[port]) && crate::catalog::units::node(pid, id));
         let Some(hid) = matched.next() else {
             ensure!(
                 index == 1,
@@ -132,7 +134,7 @@ pub(super) fn route(pid: u16, mask: u32) -> Result<Route> {
         );
     }
     let control = single("RZCONTROL", MISSING, |id| {
-        exact(id, "RZCONTROL", pid, &["00", "01", "02"])
+        exact(id, "RZCONTROL", pid, &["00", "01", "02"]) && crate::catalog::units::node(pid, id)
     })?;
     let driver = Node::locate(&control)?;
     ensure!(

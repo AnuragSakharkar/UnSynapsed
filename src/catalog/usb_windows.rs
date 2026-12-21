@@ -82,7 +82,7 @@ pub(super) fn physical(known: fn(u16) -> bool) -> Result<Vec<u16>> {
         .iter()
         .filter_map(|id| {
             let (pid, interface) = product(id, known)?;
-            (!interface).then_some(pid)
+            (!interface && super::units::node(pid, id)).then_some(pid)
         })
         .collect())
 }
@@ -93,6 +93,9 @@ pub(super) fn interfaces(class: &GUID, known: fn(u16) -> bool) -> Result<Vec<(u1
         let Some((pid, _)) = product(&id, known) else {
             continue;
         };
+        if !super::units::node(pid, &id) {
+            continue;
+        }
         found.extend(paths_for(class, &id)?.into_iter().map(|path| (pid, path)));
     }
     Ok(found)

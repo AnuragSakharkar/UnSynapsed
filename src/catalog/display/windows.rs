@@ -14,6 +14,46 @@ pub(super) struct Endpoint {
     hdr: bool,
 }
 
+impl Endpoint {
+    // Obtain EDID for this exact active display path. Never associate a
+    // monitor by its ordinal, friendly name, desktop position or GPU.
+    pub(super) fn serial(&self) -> Option<PanelId> {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW,
+        };
+        let id = crate::catalog::devnode::instance_id(&self.path).ok()?;
+        if !id.to_ascii_uppercase().starts_with("DISPLAY\\RZR") {
+            return None;
+        }
+        let path: Vec<u16> = format!(r"SYSTEM\CurrentControlSet\Enum\{id}\Device Parameters")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut data = [0u8; 4096];
+        let mut len = data.len() as u32;
+        // SAFETY: strings are terminated, len is the byte capacity of data.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                path.as_ptr(),
+                windows_sys::w!("EDID"),
+                RRF_RT_REG_BINARY,
+                null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        let block = data.get(..128)?;
+        if status != 0
+            || len < 128
+            || block[..8] != [0, 255, 255, 255, 255, 255, 255, 0]
+            || block.iter().fold(0u8, |v, n| v.wrapping_add(*n)) != 0
+        {
+            return None;
+        }
+        panel_id(block)
+    }
+}
 fn model(path: &str) -> Option<u16> {
     let mut parts = path.split('#');
     if !parts.next()?.eq_ignore_ascii_case(r"\\?\DISPLAY") {

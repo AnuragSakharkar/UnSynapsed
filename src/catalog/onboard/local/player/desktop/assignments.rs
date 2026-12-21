@@ -39,9 +39,8 @@ impl OutputBank {
         let done = Arc::new(AtomicBool::new(false));
         let stop = done.clone();
         let (ready, opened) = mpsc::sync_channel(1);
-        let worker = thread::Builder::new()
-            .name("assigned-keys".into())
-            .spawn(move || {
+        let worker = thread::Builder::new().name("assigned-keys".into()).spawn(
+            crate::catalog::units::scoped(move || {
                 let first = table.0.first().context("Choose an assignment")?;
                 let _ = &muted;
                 let output = desktop_output(first)?;
@@ -80,7 +79,8 @@ impl OutputBank {
                         }
                     }
                 }
-            })?;
+            }),
+        )?;
         if opened.recv().is_err() {
             worker
                 .join()

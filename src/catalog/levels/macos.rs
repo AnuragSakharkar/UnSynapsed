@@ -138,7 +138,9 @@ fn sample(id: u32, pid: u16, flow: Flow) -> Option<Channel> {
         return None;
     }
     let uid = text(id, b"uid ")?;
-    if uid.is_empty() {
+    if uid.is_empty()
+        || !crate::catalog::units::accepts(pid, || crate::mac::ports::audio_parent(&uid))
+    {
         return None;
     }
     let volume = address(b"volm", Some(flow));
@@ -348,6 +350,9 @@ fn microphone_rate(pid: u16) -> Result<(u32, rates::Format)> {
     for id in devices()? {
         if number(id, &address(b"tran", None)) != Some(u32::from_be_bytes(*b"usb "))
             || number(id, &address(b"livn", None)) != Some(1)
+            || !crate::catalog::units::accepts(pid, || {
+                crate::mac::ports::audio_parent(&text(id, b"uid ")?)
+            })
             || !text(id, b"muid").is_some_and(|t| {
                 t.to_ascii_uppercase()
                     .ends_with(&format!(":1532:{pid:04X}"))

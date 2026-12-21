@@ -421,7 +421,9 @@ impl Stream {
         let copy = status.clone();
         let thread = thread::Builder::new()
             .name("game switch travel".into())
-            .spawn(move || run(plan, path.as_deref(), host, copy))?;
+            .spawn(crate::catalog::units::scoped(move || {
+                run(plan, path.as_deref(), host, copy)
+            }))?;
         Ok(Self {
             status,
             names,

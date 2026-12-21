@@ -25,6 +25,18 @@ impl std::fmt::Debug for InputId {
     }
 }
 impl InputId {
+    #[cfg(unix)]
+    pub(crate) fn unit(self) -> crate::catalog::units::Unit {
+        let bytes: &[u8] = match &self {
+            #[cfg(any(target_os = "macos", test))]
+            Self::Container(b) => b,
+            #[cfg(any(target_os = "linux", test))]
+            Self::Address(b) => b,
+            #[cfg(any(target_os = "macos", test))]
+            Self::Serial(b) => b,
+        };
+        crate::catalog::units::Unit::paired(PID, bytes)
+    }
     fn valid(self) -> bool {
         match self {
             #[cfg(any(windows, test, target_os = "macos"))]

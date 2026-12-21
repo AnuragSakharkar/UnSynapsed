@@ -277,7 +277,7 @@ impl Guard {
         let (ping, rx) = mpsc::sync_channel(1);
         let handle = thread::Builder::new()
             .name("game pair keys".into())
-            .spawn(move || owner.run(rx))?;
+            .spawn(crate::catalog::units::scoped(move || owner.run(rx)))?;
         Ok(Self {
             ping: Some(ping),
             thread: Some(handle),

@@ -20,9 +20,9 @@ impl Listener {
         let handle = Arc::downgrade(&state);
         std::thread::Builder::new()
             .name("Controller bumper".into())
-            .spawn(move || {
+            .spawn(crate::catalog::units::scoped(move || {
                 let _ = watch(pid, handle);
-            })
+            }))
             .ok()?;
         Some(Self(state))
     }
@@ -45,19 +45,22 @@ fn watch(pid: u16, handle: Weak<AtomicBool>) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     let device = {
         let api = hidapi::HidApi::new()?;
-        let mut candidates = api.device_list().filter(|d| {
-            d.vendor_id() == 0x1532
-                && d.product_id() == pid
-                && matches!(d.bus_type(), hidapi::BusType::Usb)
-                && d.usage_page() == 1
-                && matches!(d.usage(), 4 | 5)
-        });
+        let mut candidates = api
+            .device_list()
+            .filter(|d| crate::catalog::units::hid(d))
+            .filter(|d| {
+                d.vendor_id() == 0x1532
+                    && d.product_id() == pid
+                    && matches!(d.bus_type(), hidapi::BusType::Usb)
+                    && d.usage_page() == 1
+                    && matches!(d.usage(), 4 | 5)
+            });
         let input = candidates.next().context("No gamepad collection")?;
         ensure!(
             candidates.all(|d| cfg!(target_os = "linux") && d.path() == input.path()),
             "More than one gamepad"
         );
-        input.open_device(&api)?
+        crate::catalog::units::open_hid(input, &api)?
     };
     #[cfg(target_os = "macos")]
     let device = crate::mac::LocalInput::controller(pid)?;

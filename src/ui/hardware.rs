@@ -21,6 +21,7 @@ use crate::product::{Preference, StageOptions, preference_key};
 
 #[derive(Default)]
 pub(super) struct Browser {
+    pub units: Vec<crate::catalog::units::Unit>,
     #[cfg(target_os = "linux")]
     pub raptors: crate::catalog::display::Ports,
     #[cfg(target_os = "linux")]
@@ -200,6 +201,7 @@ impl Browser {
                     }
                     self.raptors = data.raptors;
                 }
+                self.units = data.units;
                 self.radios = data.radios;
                 self.shared_dock = data.shared_dock;
                 self.paired_routes = data.paired_routes;
@@ -427,7 +429,9 @@ impl Browser {
             if !self.family.is_empty() && self.family != p.family {
                 continue;
             }
-            let connected = self.connected.contains(&p.pid) || self.via_dock(p.pid);
+            let connected = self.connected.contains(&p.pid)
+                || self.via_dock(p.pid)
+                || self.units.iter().any(|u| u.pid == p.pid);
             if self.connected_only && !connected {
                 continue;
             }
@@ -563,6 +567,12 @@ impl Browser {
 
 impl App {
     pub(super) fn bluetooth_scan_button(&mut self, ui: &mut Ui) {
+        if self.devices.current.is_some() {
+            if command(ui, "All devices").clicked() {
+                self.change_device(units::Destination::Primary(None));
+            }
+            return;
+        }
         if primary(
             ui,
             "Scan paired Bluetooth",
@@ -697,14 +707,24 @@ impl App {
         if let Some(job) = stop {
             self.send(job);
         }
-        if self.hardware.connected.is_empty() {
+        if self.hardware.connected.is_empty() && self.devices.cards.is_empty() {
             caption(
                 ui,
                 "No devices detected. Browse offline or reconnect a device.",
             );
         }
+        let mut target = None;
         ui.horizontal_wrapped(|ui| {
+            for card in &self.devices.cards {
+                let current = self.devices.current.is_some_and(|(u, _)| u == card.unit);
+                if ui.selectable_label(current, card.title()).clicked() {
+                    target = Some(units::Destination::Device(card.unit, card.pid));
+                }
+            }
             for pid in self.hardware.connected_models() {
+                if self.devices.current.is_some() {
+                    continue;
+                }
                 let name = PRODUCTS.get(&pid).map_or("Unknown", |p| p.name);
                 let dock = self.hardware.dock_route(pid);
                 let id = dock.map_or(pid, |r| r.id);
@@ -735,6 +755,9 @@ impl App {
                 }
             }
         });
+        if let Some(dest) = target {
+            self.change_device(dest);
+        }
         if !self.hardware.message.is_empty() {
             ui.label(&self.hardware.message);
         }
@@ -754,6 +777,18 @@ impl App {
                 .device_symbol(ui, p.family, photo.center(), 54.);
         }
         heading(ui, p.name);
+        if self.devices.current.is_none() && self.devices.cards.iter().any(|c| c.pid == pid) {
+            let mut target = None;
+            for card in self.devices.cards.iter().filter(|c| c.pid == pid) {
+                if command(ui, card.title()).clicked() {
+                    target = Some(card.unit);
+                }
+            }
+            if let Some(unit) = target {
+                self.change_device(units::Destination::Device(unit, pid));
+            }
+            return;
+        }
         if pid == 0x301 {
             self.wifi.hue.launcher(ui);
             return;

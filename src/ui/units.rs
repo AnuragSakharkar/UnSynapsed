@@ -1,0 +1,302 @@
+//! One window and tray. Each duplicate USB device gets its own editor,
+//! worker queue, readback cache and local playback state. There is no mutable
+//! process-wide "currently selected" hardware target.
+use super::*;
+use crate::catalog::{
+    PRODUCTS,
+    units::{Scope, Unit},
+};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Destination {
+    Primary(Option<u16>),
+    Device(Unit, u16),
+}
+
+#[derive(Clone)]
+pub(super) struct Card {
+    pub unit: Unit,
+    pub pid: u16,
+    number: usize,
+    pub status: String,
+    pub charge: Option<(u8, bool)>,
+}
+impl Card {
+    pub fn title(&self) -> String {
+        format!(
+            "{} ({})",
+            PRODUCTS[&self.pid].name.to_uppercase(),
+            self.number
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    pub current: Option<(Unit, usize)>,
+    pub primary: Vec<u16>,
+    pub cards: Vec<Card>,
+    next: Option<Destination>,
+}
+impl Navigation {
+    pub fn card(&self, unit: Unit, pid: u16) -> Option<&Card> {
+        self.cards.iter().find(|c| c.unit == unit && c.pid == pid)
+    }
+}
+
+impl App {
+    pub(super) fn change_device(&mut self, dest: Destination) {
+        if self.defer_assignment(assignment::Leave::Physical(dest)) {
+            return;
+        }
+        if self.game_keys.blocks.is_some()
+            || self.surround.is_some()
+            || self.mixer.session.is_some()
+        {
+            self.info("Stop the active input or audio session before switching devices.");
+            return;
+        }
+        if self.pending.is_some()
+            || self.confirmation.is_some()
+            || self.writes.in_progress()
+            || self.pair.busy()
+            || self.writing_import()
+            || self.studio_writing()
+            || self.exit_after_io
+            || self.wifi.busy()
+            || self.wifi.controlling_room()
+            || self.wifi.hue.streaming()
+        {
+            self.info("Finish the current operation before switching devices.");
+            return;
+        }
+        if self.dirty() || self.studio_dirty() {
+            self.info("Save or discard your changes before switching devices.");
+            return;
+        }
+        if !self.save_profile_edits() {
+            return;
+        }
+        self.product.stop_video();
+        self.devices.next = Some(dest);
+    }
+
+    pub(super) fn run_devices(&mut self, ctx: &Context) {
+        self.poll_games(ctx);
+        self.poll_game_keys(ctx);
+        self.sync_turns();
+        self.poll_switches(ctx);
+        self.poll_controls(ctx);
+        self.poll_panels(ctx);
+        self.poll_playback(ctx);
+    }
+
+    fn secondary(ctx: &Context, artwork: art::Artwork, unit: Unit, number: usize) -> Box<Self> {
+        let mut a = Box::new(Self::with_art(ctx, artwork));
+        a.devices.current = Some((unit, number));
+        a.set_library(Library::load(route(a.pid).model));
+        a.desk.dock = a.live_profile(Target::Dock);
+        a.restore_profiles();
+        a.first_macro();
+        a.start_desktop();
+        a.welcome = None;
+        a.detect_devices();
+        a
+    }
+    fn background(&mut self, ctx: &Context) {
+        self.replies();
+        self.run_devices(ctx);
+    }
+    fn swap_window(&mut self, other: &mut App) {
+        std::mem::swap(&mut self.tray, &mut other.tray);
+        std::mem::swap(&mut self.startup, &mut other.startup);
+        std::mem::swap(&mut self.updates, &mut other.updates);
+    }
+}
+
+pub(crate) struct Window {
+    primary: Scope,
+    main: Box<App>,
+    peers: BTreeMap<Unit, Box<App>>,
+    numbers: BTreeMap<Unit, usize>,
+    active: Option<Unit>,
+}
+
+impl Window {
+    pub(crate) fn create(make: impl FnOnce() -> App) -> Self {
+        let primary = Scope::primary();
+        let main = primary.run(|| Box::new(make()));
+        Self {
+            primary,
+            main,
+            peers: Default::default(),
+            numbers: Default::default(),
+            active: None,
+        }
+    }
+    fn foreground<T>(&mut self, f: impl FnOnce(&mut App) -> T) -> T {
+        if let Some(u) = self.active {
+            Scope::Device(u).run(|| f(self.peers.get_mut(&u).unwrap()))
+        } else {
+            self.primary.run(|| f(&mut self.main))
+        }
+    }
+    fn synchronize(&mut self, ctx: &Context) {
+        let units = &self.main.hardware.units;
+        let active = self.active;
+        self.peers
+            .retain(|unit, _| Some(*unit) == active || units.contains(unit));
+        if units.is_empty() && self.peers.is_empty() {
+            self.main.devices.cards.clear();
+            return;
+        }
+        let mut cards = Vec::new();
+        for &unit in units {
+            let next = 1 + self.numbers.keys().filter(|k| k.pid == unit.pid).count();
+            let number = *self.numbers.entry(unit.persistent()).or_insert(next);
+            let app = self.peers.entry(unit).or_insert_with(|| {
+                Scope::Device(unit)
+                    .run(|| App::secondary(ctx, self.main.artwork.clone(), unit, number))
+            });
+            if Some(unit) != active {
+                Scope::Device(unit).run(|| app.background(ctx));
+            }
+            let mut pids = desktop::device_pids(&app.hardware);
+            if pids.is_empty() && PRODUCTS[&unit.pid].variant != "Shared" {
+                pids.push(unit.pid);
+            }
+            for pid in pids {
+                if !PRODUCTS.contains_key(&pid) {
+                    continue;
+                }
+                cards.push(Card {
+                    unit,
+                    pid,
+                    number,
+                    status: app.card_status(pid).to_owned(),
+                    charge: if Screen::dedicated(pid).is_some() {
+                        app.mouse_charge()
+                    } else {
+                        app.hardware.catalog_charge(pid)
+                    },
+                });
+            }
+        }
+        let primary = desktop::device_pids(&self.main.hardware);
+        if let Some(unit) = active {
+            let app = self.peers.get_mut(&unit).unwrap();
+            app.devices.primary = primary;
+            app.devices.cards.clone_from(&cards);
+        }
+        self.main.devices.cards = cards;
+    }
+    fn navigate(&mut self, dest: Destination) {
+        let (next, pid) = match dest {
+            Destination::Device(unit, pid) => {
+                if self.main.devices.card(unit, pid).is_none() {
+                    return;
+                }
+                (Some(unit), Some(pid))
+            }
+            Destination::Primary(pid) => (None, pid),
+        };
+        if next != self.active {
+            if let Some(old) = self.active {
+                self.main.swap_window(self.peers.get_mut(&old).unwrap());
+            }
+            if let Some(unit) = next {
+                self.main.swap_window(self.peers.get_mut(&unit).unwrap());
+            }
+            self.active = next;
+        }
+        self.foreground(|app| {
+            if let Some(pid) = pid {
+                app.open_product(pid)
+            } else {
+                app.go(Screen::Dashboard)
+            }
+        });
+    }
+}
+impl eframe::App for Window {
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        if self.active.is_some() {
+            self.primary.run(|| self.main.background(ctx));
+        }
+        self.foreground(|a| a.logic(ctx, frame));
+        self.synchronize(ctx);
+    }
+    fn ui(&mut self, root: &mut Ui, frame: &mut eframe::Frame) {
+        let next = self.foreground(|a| {
+            if let Some((unit, _)) = a.devices.current {
+                root.push_id(unit, |ui| a.ui(ui, frame));
+            } else {
+                a.ui(root, frame);
+            }
+            a.devices.next.take()
+        });
+        if let Some(dest) = next {
+            self.navigate(dest);
+            root.ctx().request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_switch_waits_for_an_unsaved_assignment() {
+        let mut app = App::workspace(&Context::default());
+        app.page = Screen::Customize;
+        app.desk.assignment = true;
+        app.desk.changes.note(&app.action, None, true, true);
+        let unit = Unit::new(0xc4, b"right", 1);
+        app.change_device(Destination::Device(unit, unit.pid));
+        assert!(app.assignment_pending() && app.desk.changes.asking());
+        assert!(app.devices.next.is_none());
+    }
+    #[test]
+    fn switching_cards_keeps_two_editors_and_ignores_a_removed_destination() {
+        let ctx = Context::default();
+        let mut window = Window::create(|| App::workspace(&ctx));
+        let pid = 0xc4;
+        let first = Unit::new(pid, b"left", 1);
+        let second = Unit::new(pid, b"right", 2);
+        for (i, unit) in [first, second].into_iter().enumerate() {
+            let mut app = Box::new(App::with_art(&ctx, window.main.artwork.clone()));
+            app.devices.current = Some((unit, i + 1));
+            app.hardware.discovered(Ok(vec![pid]));
+            app.library
+                .products
+                .entry(PRODUCTS[&pid].model)
+                .or_default()
+                .selected = format!("profile {i}");
+            window.peers.insert(unit, app);
+        }
+        window.main.hardware.units = vec![first, second];
+        window.synchronize(&ctx);
+        assert_eq!(window.main.devices.cards.len(), 2);
+        for (unit, profile) in [
+            (first, "profile 0"),
+            (second, "profile 1"),
+            (first, "profile 0"),
+        ] {
+            window.navigate(Destination::Device(unit, pid));
+            window.foreground(|app| {
+                assert_eq!(app.card_status(pid), profile);
+                assert_eq!(crate::catalog::units::selected(), Some(unit));
+                assert!(app.product.opened(pid));
+            });
+        }
+        window.main.hardware.units.pop();
+        window.synchronize(&ctx);
+        window.navigate(Destination::Device(second, pid));
+        assert_eq!(window.active, Some(first));
+        window.navigate(Destination::Primary(None));
+        assert_eq!(window.active, None);
+        assert!(window.main.library.products.is_empty());
+    }
+}

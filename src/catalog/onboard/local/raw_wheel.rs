@@ -68,6 +68,13 @@ impl Wheel {
             .as_mut()
             .context("Missing wheel input pipe")?
             .write_all(START)?;
+        let token = crate::catalog::units::selected().map_or([0; 24], |unit| unit.token());
+        worker
+            .0
+            .stdin
+            .as_mut()
+            .context("Missing wheel input pipe")?
+            .write_all(&token)?;
         let start = Instant::now();
         loop {
             if let Some(byte) = worker
@@ -170,10 +177,10 @@ pub(crate) fn mouse_paths() -> Result<Vec<(HANDLE, String)>> {
     Ok(paths)
 }
 
-fn device(pid: u16) -> Result<HANDLE> {
+fn device(pid: u16, token: [u8; 24]) -> Result<HANDLE> {
     let mut selected = None;
     for (handle, name) in mouse_paths()? {
-        if !matching_path(&name, pid) {
+        if !matching_path(&name, pid) || !crate::catalog::units::matches_input(pid, &name, token) {
             continue;
         }
         ensure!(selected.is_none(), "Ambiguous keyboard wheel");
@@ -182,6 +189,7 @@ fn device(pid: u16) -> Result<HANDLE> {
         let api = hidapi::HidApi::new()?;
         let info = api
             .device_list()
+            .filter(|d| crate::catalog::units::hid(d))
             .find(|d| {
                 d.vendor_id() == 0x1532
                     && d.product_id() == pid
@@ -305,14 +313,16 @@ fn run(pid: u16) -> Result<()> {
     // A manually supplied switch with redirected streams must not leave a
     // hidden process waiting indefinitely for input.
     let deadline = Instant::now() + Duration::from_secs(2);
-    while available(&rx)? < START.len() as u32 {
+    while available(&rx)? < (START.len() + 24) as u32 {
         ensure!(Instant::now() < deadline, "Missing parent handshake");
         thread::sleep(Duration::from_millis(10));
     }
     let mut start = [0; START.len()];
     rx.read_exact(&mut start)?;
     ensure!(&start == START && supported(pid), "Unknown wheel request");
-    let target = device(pid)?;
+    let mut token = [0; 24];
+    rx.read_exact(&mut token)?;
+    let target = device(pid, token)?;
     let receiver = Receiver::new()?;
     tx.write_all(&[READY])?;
     tx.flush()?;

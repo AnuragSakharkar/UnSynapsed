@@ -21,18 +21,21 @@ impl OutputPort {
         #[cfg(not(target_os = "macos"))]
         let device = {
             let hid = hidapi::HidApi::new()?;
-            let mut frames = hid.device_list().filter(|d| {
-                d.vendor_id() == 0x1532
-                    && d.product_id() == pid
-                    && d.interface_number() == 1
-                    && matches!(d.bus_type(), hidapi::BusType::Usb)
-            });
+            let mut frames = hid
+                .device_list()
+                .filter(|d| crate::catalog::units::hid(d))
+                .filter(|d| {
+                    d.vendor_id() == 0x1532
+                        && d.product_id() == pid
+                        && d.interface_number() == 1
+                        && matches!(d.bus_type(), hidapi::BusType::Usb)
+                });
             let one = frames.next().context("Missing the ARGB frame interface")?;
             ensure!(
                 frames.all(|d| d.path() == one.path()),
                 "Multiple ARGB controllers. Connect one at a time."
             );
-            one.open_device(&hid)?
+            crate::catalog::units::open_hid(one, &hid)?
         };
         #[cfg(target_os = "macos")]
         let device = Device::open(pid)?;

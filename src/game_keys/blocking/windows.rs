@@ -74,7 +74,7 @@ impl Guard {
         let (ready, wait) = mpsc::sync_channel(1);
         let h = thread::Builder::new()
             .name("gaming-shortcuts".into())
-            .spawn(move || -> Result<()> {
+            .spawn(crate::catalog::units::scoped(move || -> Result<()> {
                 BLOCK.with(|b| b.borrow_mut().0 = keys);
                 // SAFETY: fixed callback, current executable. Pump and unhook on this thread.
                 let hook = unsafe {
@@ -109,7 +109,7 @@ impl Guard {
                     UnhookWindowsHookEx(hook);
                 }
                 Ok(())
-            })?;
+            }))?;
         let mut guard = Self {
             ping: Some(tx),
             handle: Some(h),

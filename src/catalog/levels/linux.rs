@@ -87,10 +87,11 @@ fn adapter(card: u32) -> Option<(u16, String)> {
             .trim()
             .parse::<u32>()
             .ok()?;
-        return Some((
-            u16::from_str_radix(product.trim(), 16).ok()?,
-            format!("{}:{dev}", parent.display()),
-        ));
+        let pid = u16::from_str_radix(product.trim(), 16).ok()?;
+        if !crate::catalog::units::usb_parent(pid, parent) {
+            return None;
+        }
+        return Some((pid, format!("{}:{dev}", parent.display())));
     }
     None
 }

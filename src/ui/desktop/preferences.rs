@@ -225,7 +225,7 @@ pub(super) struct State {
 }
 
 fn path() -> Result<std::path::PathBuf> {
-    Ok(crate::storage::directory()?.join("desktop.json"))
+    Ok(crate::catalog::units::directory()?.join("desktop.json"))
 }
 
 fn launch(request: Option<bool>) -> Result<bool> {

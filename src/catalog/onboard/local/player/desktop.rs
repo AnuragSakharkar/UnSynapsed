@@ -330,7 +330,7 @@ impl Session {
         let ctx = ctx.clone();
         let join = std::thread::Builder::new()
             .name("shortcut playback".into())
-            .spawn(move || {
+            .spawn(crate::catalog::units::scoped(move || {
                 let result = play(
                     program,
                     running_target,
@@ -342,7 +342,7 @@ impl Session {
                 );
                 ctx.request_repaint();
                 result
-            })?;
+            }))?;
         Ok(Self {
             trigger,
             method,

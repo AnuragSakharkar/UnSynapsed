@@ -1,5 +1,19 @@
 use super::*;
 use std::{cell::RefCell, collections::VecDeque};
+#[test]
+fn paired_service_selection_requires_an_unambiguous_peer() {
+    let first = Unit::paired(0x566, b"service a");
+    let second = Unit::paired(0x566, b"service b");
+    let both = [first, second];
+    assert!(unique(first.pid, both.iter()).is_err());
+    units::Scope::Device(first).run(|| {
+        assert_eq!(unique(first.pid, both.iter()).unwrap(), first);
+        assert!(unique(first.pid, [second].iter()).is_err());
+    });
+    let usb = Unit::new(first.pid, b"service a", 0);
+    units::Scope::Device(usb).run(|| assert!(unique(first.pid, both.iter()).is_err()));
+}
+
 struct Fake(RefCell<VecDeque<(Vec<u8>, Vec<u8>)>>);
 impl Channel for Fake {
     fn send(&self, b: &[u8]) -> Result<()> {

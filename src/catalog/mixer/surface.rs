@@ -62,11 +62,11 @@ impl Reader {
         let canceled = stop.clone();
         thread::Builder::new()
             .name("audio-mixer-faders".into())
-            .spawn(move || {
+            .spawn(crate::catalog::units::scoped(move || {
                 if let Err(e) = listen(&canceled, |s| tx.try_send(Ok(s)).is_ok()) {
                     let _ = tx.try_send(Err(format!("{e:#}")));
                 }
-            })?;
+            }))?;
         Ok(Self { rx, stop })
     }
     pub fn next(&self) -> Result<Option<Snapshot>> {
