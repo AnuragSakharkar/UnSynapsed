@@ -211,17 +211,13 @@ impl Rule {
             let id = fan.id;
             let link = &mut self.link;
             ensure_power(link, self.power, old)?;
-            ensure!(
-                read_mode(link, id)? == (old.code, old.fixed()),
-                "Fan mode changed externally"
-            );
-            if !old.fixed() {
+            if needs_mode(link, id, old, desired)? {
                 if let Err(e) = set_mode(link, id, old.code, true) {
                     restore(link, self.power, old, desired, old.fans[idx])
                         .context("Check automatic fan control after a rejected mode change")?;
                     return Err(e);
                 }
-            } else {
+            } else if old.fixed() {
                 ensure!(
                     read_byte(link, 0x81, id)? == old.fans[idx].target,
                     "Fan speed changed externally"
@@ -230,6 +226,10 @@ impl Rule {
             let written = (|| -> Result<()> {
                 ensure_power(link, self.power, old)?;
                 ensure!(limits(link)? == Some(bounds), "The fan range changed");
+                ensure!(
+                    read_mode(link, id)? == (old.code, true),
+                    "Fan mode changed before setting speed"
+                );
                 set_byte(link, 1, id, fan.target)
             })();
             if let Err(e) = written {

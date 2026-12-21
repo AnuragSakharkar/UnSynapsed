@@ -11,6 +11,10 @@ struct Fans {
     mode: [[u8; 2]; 2],
     speeds: [u8; 2],
     adapter: [u8; 2],
+    negotiating: usize,
+    shared_mode: bool,
+    delayed: Option<(usize, u8)>,
+    slow_speed: bool,
     limits: [u8; 3],
     levels: [u8; 2],
     ids: [u8; 2],
@@ -24,6 +28,10 @@ impl Default for Fans {
             mode: [[0, 0]; 2],
             speeds: [38, 39],
             adapter: [18, 14],
+            negotiating: 0,
+            shared_mode: false,
+            delayed: None,
+            slow_speed: false,
             limits: [29, 40, 51],
             levels: [1, 1],
             ids: [1, 2],
@@ -47,19 +55,34 @@ impl Transport for Ec {
             }
         }
         match (b[6], b[7], b[5]) {
+            (7, 140, 2) if ec.negotiating != 0 => {
+                ec.negotiating -= 1;
+                r[8..10].copy_from_slice(&[0, ec.adapter[1]]);
+            }
             (7, 140, 2) => r[8..10].copy_from_slice(&ec.adapter),
             (13, 128, 80) => {
                 r[8] = 2;
                 r[9..11].copy_from_slice(&ec.ids);
             }
-            (13, 129, 3) => r[10] = ec.speeds[idx],
+            (13, 129, 3) => {
+                r[10] = if let Some((i, v)) = ec.delayed.take() {
+                    assert_eq!(i, idx);
+                    v
+                } else {
+                    ec.speeds[idx]
+                }
+            }
             (13, 130, 4) => r[10..12].copy_from_slice(&ec.mode[idx]),
             (13, 131, 12) => [r[14], r[16], r[18]] = ec.limits,
             (13, 135, 3) => r[10] = ec.levels[idx],
             (13, 136, 3) => r[10] = [32, 37][idx],
+            (13, 2, 4) if ec.shared_mode => ec.mode.fill([b[10], b[11]]),
             (13, 2, 4) => ec.mode[idx].copy_from_slice(&b[10..12]),
             (13, 1, 3) => {
                 assert_eq!(ec.mode[idx][1], 1);
+                if ec.slow_speed {
+                    ec.delayed = Some((idx, ec.speeds[idx]));
+                }
                 ec.speeds[idx] = b[10];
             }
             (13, 7, 3) => ec.levels[idx] = b[10],
@@ -136,6 +159,98 @@ fn fixed_speed_uses_firmware_limits_and_checks_each_fan() {
     change_with(&mut l, ac, v, old).unwrap();
     assert_eq!(read_with(&mut l, ac).unwrap(), old);
 }
+
+#[test]
+fn every_laptop_can_review_saved_fixed_speed_then_return_to_auto() -> Result<()> {
+    for (&pid, modes) in MODES.iter() {
+        let (mut l, ec) = mock();
+        l.pid = pid;
+        let mut tested = 0;
+        for m in modes.iter().filter(|m| m.shown(false) && m.fixed && !m.pad) {
+            let r = m.reference;
+            ec.borrow_mut().limits = [r.min, r.default, r.max];
+            ec.borrow_mut().mode = [[m.code(false), 0]; 2];
+            let auto = read_with(&mut l, ac)?;
+            let mut plan = profile::Plan::new(pid, Some(auto));
+            let t = plan.plugged.settings.entry(m.code(false)).or_default();
+            t.control = profile::Control::Fixed;
+            t.fixed = Some(u16::from(r.default) * 100);
+            plan.validate(pid)?;
+            let requested = plan.next_change(auto)?.unwrap();
+            assert_eq!(requested.target(), Some(r.default));
+            change_with(&mut l, ac, auto, requested)?;
+            let fixed = read_with(&mut l, ac)?;
+            assert_eq!(fixed, requested, "{pid:04X} {}", m.name);
+            assert!(plan.next_change(fixed)?.is_none());
+            plan.plugged
+                .settings
+                .get_mut(&m.code(false))
+                .unwrap()
+                .control = profile::Control::Auto;
+            change_with(&mut l, ac, fixed, plan.next_change(fixed)?.unwrap())?;
+            assert_eq!(read_with(&mut l, ac)?, auto);
+            tested += 1;
+        }
+        assert_ne!(tested, 0, "{pid:04X}");
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_mode_and_delayed_speed_are_verified_without_replaying_writes() -> Result<()> {
+    let (mut l, ec) = mock();
+    ec.borrow_mut().shared_mode = true;
+    ec.borrow_mut().slow_speed = true;
+    ec.borrow_mut().negotiating = 2;
+    let old = read_with(&mut l, ac)?;
+    assert!(old.adequate);
+    let mut new = old;
+    new.set_rpm(44);
+    change_with(&mut l, ac, old, new)?;
+    assert_eq!(
+        ec.borrow().writes,
+        [vec![1, 1, 0, 1], vec![1, 1, 44], vec![1, 2, 44]]
+    );
+    change_with(&mut l, ac, new, old)?;
+    let mut rule = session::Rule::new(l, ac, profile::Plan::default(), "Work".into(), old);
+    rule.simulate_curve([35, 42])?;
+    assert_eq!(ec.borrow().speeds, [35, 42]);
+    rule.stop()?;
+    assert_eq!(ec.borrow().mode, [[0, 0]; 2]);
+    Ok(())
+}
+
+#[test]
+fn a_saved_speed_waits_for_the_new_mode_and_live_bounds() -> Result<()> {
+    let (mut l, ec) = mock();
+    l.pid = 0x02c6;
+    let old = read_with(&mut l, ac)?;
+    let mut plan = profile::Plan::new(l.pid, Some(old));
+    plan.plugged.mode = 5;
+    plan.plugged.settings.insert(
+        5,
+        profile::Tuning {
+            control: profile::Control::Fixed,
+            fixed: Some(2800),
+            ..Default::default()
+        },
+    );
+    plan.validate(l.pid)?;
+    let mode = plan.next_change(old)?.unwrap();
+    assert_eq!(mode.code, 5);
+    assert!(!mode.fixed());
+    change_with(&mut l, ac, old, mode)?;
+    assert!(plan.next_change(read_with(&mut l, ac)?).is_err());
+    ec.borrow_mut().limits = [22, 30, 38];
+    let now = read_with(&mut l, ac)?;
+    assert_eq!(plan.next_change(now)?.unwrap().target(), Some(28));
+    ec.borrow_mut().negotiating = 10;
+    let low = read_with(&mut l, ac)?;
+    assert!(!low.adequate);
+    assert!(plan.next_change(low).is_err());
+    assert_eq!(ec.borrow().writes.len(), 2);
+    Ok(())
+}
 #[test]
 fn rejected_speed_or_mode_restores_fans_individually() {
     for fail in [1, 2, 3, 4] {
@@ -154,6 +269,14 @@ fn rejected_speed_or_mode_restores_fans_individually() {
 #[test]
 fn declines_an_unknown_fan_an_undersized_adapter_or_a_different_power_source() {
     let (mut l, ec) = mock();
+    ec.borrow_mut().mode[0] = [0, 2];
+    assert!(
+        read_with(&mut l, ac)
+            .unwrap_err()
+            .to_string()
+            .contains("forcing automatic")
+    );
+    ec.borrow_mut().mode[0] = [0, 0];
     ec.borrow_mut().ids = [2, 2];
     assert!(read_with(&mut l, ac).is_err());
     ec.borrow_mut().ids = [1, 2];

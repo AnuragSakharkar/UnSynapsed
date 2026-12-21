@@ -180,12 +180,15 @@ fn one(pid: u16, previous: Setting, battery: bool, before: &Plan, after: &Plan) 
         }
         next.set_rpm(target);
     }
-    (next != previous).then_some(Change {
+    (next != previous).then(|| change(pid, previous, next))
+}
+fn change(pid: u16, previous: Setting, next: Setting) -> Change {
+    Change {
         pid,
         control: Control::PerformanceMode,
         previous: Value::PerformanceMode(previous),
         next: Value::PerformanceMode(next),
-    })
+    }
 }
 fn compatible_plan(pid: u16, form: &Form, live: Option<Setting>) -> Plan {
     match form.get(&profile::key()) {
@@ -327,7 +330,65 @@ impl App {
         {
             self.confirmation = Some(Job::Change(change));
         }
+        if controller.is_none()
+            && let Some(v) = live
+            && battery == v.battery
+        {
+            let tune = plan.bank(battery).tuning();
+            if tune.control == Fan::Curve && !full {
+                caption(
+                    ui,
+                    "Start Follow power changes in Performance Modes to run this curve.",
+                );
+            }
+            match plan.next_change(v) {
+                Ok(Some(next)) => {
+                    let speed = next.fixed() != v.fixed() || next.target() != v.target();
+                    let label = if next.code != v.code {
+                        "Review performance mode"
+                    } else if speed {
+                        "Review fan speed"
+                    } else {
+                        "Review CPU or GPU preset"
+                    };
+                    let separate_fan_card = profile::graph(pid) && speed && next.code == v.code;
+                    if full != separate_fan_card {
+                        if next.code != v.code && tune.control == Fan::Fixed {
+                            caption(
+                                ui,
+                                "Switch mode first, then review the saved speed against its new limits.",
+                            );
+                        }
+                        if self.pending.is_none() && command(ui, label).clicked() {
+                            self.confirmation = Some(Job::Change(change(pid, v, next)));
+                        }
+                    }
+                }
+                Err(e) if full || tune.control == Fan::Fixed => caption(ui, e.to_string()),
+                _ => (),
+            }
+        }
         if !full {
+            if controller.is_some() {
+                caption(
+                    ui,
+                    "Stop following power changes before applying new fan settings.",
+                );
+            } else if let Some(v) = live {
+                caption(ui, format!("On device  ·  {}", v.display()));
+                if v.battery != battery {
+                    caption(ui, "Edits are saved for the selected power source.");
+                } else if plan
+                    .bank(battery)
+                    .definition(pid, battery)
+                    .is_ok_and(|m| m.code(battery) != v.code)
+                {
+                    caption(
+                        ui,
+                        "Review the mode in Performance Modes before applying a speed.",
+                    );
+                }
+            }
             return;
         }
         if let Some(s) = controller {

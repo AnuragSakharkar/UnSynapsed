@@ -261,8 +261,18 @@ fn read_mode(link: &mut Link, id: u8) -> Result<(u8, bool)> {
         bail!("Unexpected fan mode reply")
     };
     ensure!(
-        returned == id && manual <= 1,
-        "Unsupported mode for {}",
+        returned == id,
+        "Unexpected fan mode selector for {}",
+        fan_name(id)
+    );
+    ensure!(
+        manual != 2,
+        "The controller is forcing automatic cooling for {}. Check power and refresh.",
+        fan_name(id)
+    );
+    ensure!(
+        manual <= 1,
+        "Unknown control value {manual} for {}",
         fan_name(id)
     );
     Ok((v, manual == 1))
@@ -288,7 +298,16 @@ fn adequate(link: &mut Link, battery: bool) -> Result<bool> {
     if battery || !modes(link.pid).iter().any(|m| m.adapter) {
         return Ok(true);
     }
-    let v = link.request(TX, 7, 0x8c, 2, &[])?;
+    // The EC can report zero during adapter negotiation after reconnect.
+    // Never substitute the catalog rating for an unknown power source.
+    let mut v = link.request(TX, 7, 0x8c, 2, &[])?;
+    for delay in [500, 1000] {
+        if !matches!(v.as_slice(), [0, _] | [_, 0]) {
+            break;
+        }
+        settle(delay);
+        v = link.request(TX, 7, 0x8c, 2, &[])?;
+    }
     let watts = |code: u8| -> Option<u16> {
         Some(
             *[
@@ -372,11 +391,15 @@ fn read_with(link: &mut Link, power: Power) -> Result<Setting> {
     })
 }
 
+fn settle(ms: u64) {
+    if !cfg!(test) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
 fn set_mode(link: &mut Link, id: u8, code: u8, manual: bool) -> Result<()> {
     let r = link.request(TX, THERMAL, 2, 4, &[PROFILE, id, code, u8::from(manual)]);
     // The EC takes up to 200ms to commit the mode even if it replied immediately.
-    #[cfg(not(test))]
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    settle(200);
     r?;
     ensure!(
         read_mode(link, id)? == (code, manual),
@@ -387,6 +410,11 @@ fn set_mode(link: &mut Link, id: u8, code: u8, manual: bool) -> Result<()> {
 }
 fn set_byte(link: &mut Link, op: u8, id: u8, value: u8) -> Result<()> {
     link.request(TX, THERMAL, op, 3, &[PROFILE, id, value])?;
+    if read_byte(link, op | 0x80, id)? == value {
+        return Ok(());
+    }
+    // Acknowledge once. Only repeat the read if the EC is still settling.
+    settle(200);
     ensure!(
         read_byte(link, op | 0x80, id)? == value,
         "{} did not accept the new setting",
@@ -400,7 +428,22 @@ fn ensure_power(link: &mut Link, power: Power, target: Setting) -> Result<()> {
         target.code == 0 && !target.fixed() || adequate(link, target.battery)?,
         "Check the power adapter"
     );
+    ensure!(power()? == target.battery, "Power source changed");
     Ok(())
+}
+
+// A mode command can take effect for the whole cooling assembly. The
+// complete baseline was checked before writing the first fan. A subsequent
+// fan can be at that baseline or at the exact mode we just selected.
+fn needs_mode(link: &mut Link, id: u8, from: Setting, to: Setting) -> Result<bool> {
+    let before = (from.code, from.fixed());
+    let after = (to.code, to.fixed());
+    let current = read_mode(link, id)?;
+    if id != from.fans[0].id && current == after {
+        return Ok(false);
+    }
+    ensure!(current == before, "Fan mode changed externally");
+    Ok(before != after)
 }
 
 // A mode edit selects firmware Auto first. A fixed speed is a separate
@@ -415,17 +458,15 @@ fn set_fan(
 ) -> Result<()> {
     let id = fan.id;
     ensure_power(link, power, to)?;
-    ensure!(
-        read_mode(link, id)? == (from.code, from.fixed()),
-        "Fan mode changed externally"
-    );
-    if from.fixed() {
-        ensure!(
-            read_byte(link, 0x81, id)? == fan.target,
-            "Fan speed changed externally"
-        );
+    let switch = needs_mode(link, id, from, to)?;
+    if from.fixed() && (switch || to.fixed()) {
+        let current = read_byte(link, 0x81, id)?;
+        if !switch && id != from.fans[0].id && Some(current) == to.target() {
+            return Ok(());
+        }
+        ensure!(current == fan.target, "Fan speed changed externally");
     }
-    if from.code != to.code || from.fixed() != to.fixed() {
+    if switch {
         *started = true;
         set_mode(link, id, to.code, to.fixed())?;
     }
@@ -434,6 +475,10 @@ fn set_fan(
         ensure!(
             limits(link)? == from.limits,
             "Fan limits changed. Refresh to see the current range."
+        );
+        ensure!(
+            read_mode(link, id)? == (to.code, true),
+            "Fan mode changed before setting speed"
         );
         *started = true;
         set_byte(link, 1, id, v)?;

@@ -13,6 +13,9 @@ pub enum Reading {
         mode: u8,
         step: u8,
     },
+    // A successful 0D/90 can contain no restorable setpoint. Keep the
+    // exact reply for the pre-write comparison, never as a command.
+    PadUnknown([u8; 3]),
     Core {
         manual: bool,
         low: u16,
@@ -28,6 +31,11 @@ pub enum Reading {
 impl Reading {
     pub fn title(self) -> String {
         match self {
+            Self::PadUnknown([owner, mode, step]) => {
+                format!(
+                    "Power on · fan setting unavailable (0D/90 {owner:02X} {mode:02X} {step:02X})"
+                )
+            }
             Self::Pad { mode: 6, .. } => "Fan off".into(),
             Self::Pad { mode, step, .. } => {
                 let name = ["Low", "Medium", "High", "Quiet", "Balanced", "Performance"]
@@ -78,7 +86,7 @@ impl Reading {
                 plan.levels[0] = u16::from(duty.max(20));
             }
             Self::Pwm { mode, .. } => plan.index = mode.saturating_sub(5).min(2),
-            Self::Core { .. } => (),
+            Self::Core { .. } | Self::PadUnknown(_) => (),
         }
         plan
     }
@@ -124,8 +132,9 @@ impl Reading {
             _ => self == other,
         }
     }
-    pub fn confirmable(self) -> bool {
+    pub fn allows(self, mode: Mode) -> bool {
         match self {
+            Self::PadUnknown(_) => matches!(mode, Mode::Auto | Mode::Fixed | Mode::Off),
             Self::Pad {
                 mode: 0..=2, step, ..
             } => (10..=54).contains(&step),
@@ -141,7 +150,7 @@ impl Reading {
     }
     pub fn target(self, p: &Program, speed: Option<u16>) -> Result<Self> {
         Ok(match self {
-            Self::Pad { .. } => match p.mode {
+            Self::Pad { .. } | Self::PadUnknown(_) => match p.mode {
                 Mode::Off => Self::Pad {
                     software: false,
                     mode: 6,
@@ -219,21 +228,43 @@ pub(in crate::catalog) fn pwm(l: &mut Link, port: u8, list: &[u8]) -> Result<Rea
         duty: level[2],
     })
 }
+fn pad_power(l: &mut Link) -> Result<()> {
+    for (op, message) in [
+        (
+            0xb7,
+            "Connect the cooling pad’s external power supply and refresh.",
+        ),
+        (
+            0xd7,
+            "Turn on the cooling pad with its physical power button and refresh.",
+        ),
+    ] {
+        match l.request(31, 0, op, 1, &[])?.as_slice() {
+            [1] => (),
+            [0] => bail!("{message}"),
+            other => bail!("Invalid cooling pad power status (00/{op:02X} {other:02X?})"),
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::catalog) fn read(l: &mut Link, port: u8) -> Result<Reading> {
     ensure!(ports(l.pid).contains(&port), "Unsupported fan channel");
     match l.pid {
         PAD => {
-            // There is no selector to echo. Byte zero is the current
-            // control owner and can change from firmware to software.
-            let b = l.request(31, CLASS, 0x90, 3, &[])?;
-            ensure!(
-                b.len() == 3 && b[0] <= 1 && b[1] <= 6 && b[2] <= 54,
-                "Unknown cooling pad mode"
-            );
+            pad_power(l)?;
+            let reply = l.request(31, CLASS, 0x90, 3, &[])?;
+            let &[owner, mode, step] = reply.as_slice() else {
+                bail!("Invalid cooling pad response (0D/90 {reply:02X?})")
+            };
+            if owner > 1 || mode > 6 || (mode < 3 && !(10..=54).contains(&step)) {
+                return Ok(Reading::PadUnknown([owner, mode, step]));
+            }
+            // Only fixed modes encode a target in units of 50 RPM.
             Ok(Reading::Pad {
-                software: b[0] == 1,
-                mode: b[1],
-                step: b[2],
+                software: owner == 1,
+                mode,
+                step: if mode < 3 { step } else { 0 },
             })
         }
         CORE => {
@@ -314,10 +345,22 @@ impl Driver {
         Ok(())
     }
     pub fn apply(&mut self, l: &mut Link, p: &Program, n: Option<u16>) -> Result<Reading> {
+        ensure!(self.start.allows(p.mode), "Cannot restore this fan setting");
         let target = self.start.target(p, n)?;
         self.check(l)?;
         self.write(l, target)?;
         Ok(self.current)
+    }
+    // Some controllers acknowledge a command before the new setting
+    // becomes visible. Retry only the read, and only for the old state.
+    fn after_write(&self, l: &mut Link) -> Result<Reading> {
+        let observed = read(l, self.port)?;
+        if self.pending.is_some() && self.current.same(observed) {
+            #[cfg(not(test))]
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            return read(l, self.port);
+        }
+        Ok(observed)
     }
     fn write(&mut self, l: &mut Link, target: Reading) -> Result<()> {
         if self.current.same(target) {
@@ -325,7 +368,7 @@ impl Driver {
         }
         match (self.current, target) {
             (
-                Reading::Pad { .. },
+                Reading::Pad { .. } | Reading::PadUnknown(_),
                 Reading::Pad {
                     software,
                     mode,
@@ -335,7 +378,7 @@ impl Driver {
                 ensure!(mode >= 3 || step >= 10, "Invalid cooling pad target");
                 let payload = [software as u8, mode, if mode < 3 { step } else { 0 }];
                 self.pending = Some(target);
-                self.changed = true;
+                self.changed = !matches!(self.start, Reading::PadUnknown(_));
                 l.request(31, CLASS, 0x10, 3, &payload)?;
             }
             (
@@ -366,7 +409,7 @@ impl Driver {
                         rpm: previous_rpm,
                     });
                     l.request(0, CLASS, 2, 6, &[0, CORE_FAN, u8::from(manual)])?;
-                    let v = read(l, self.port)?;
+                    let v = self.after_write(l)?;
                     ensure!(
                         matches!(
                             v,
@@ -406,7 +449,11 @@ impl Driver {
                         duty: previous_duty,
                     });
                     l.request(port, CLASS, 2, 4, &[1, id, mode, 0])?;
-                    let v = read(l, port)?;
+                    // Allow the mode transition to settle before requesting
+                    // a manual duty cycle on this port.
+                    #[cfg(not(test))]
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let v = self.after_write(l)?;
                     ensure!(
                         matches!(v, Reading::Pwm { mode: m, .. } if m == mode),
                         "The controller did not confirm mode on fan {port}"
@@ -422,11 +469,13 @@ impl Driver {
             }
             _ => bail!("Fan connection changed"),
         }
-        let observed = read(l, self.port)?;
+        let observed = self.after_write(l)?;
         ensure!(
             target.same(observed),
-            "Fan {} did not confirm its setting",
-            self.port
+            "Fan {} did not confirm {}. Device reported {}.",
+            self.port,
+            target.title(),
+            observed.title()
         );
         self.current = observed;
         self.pending = None;

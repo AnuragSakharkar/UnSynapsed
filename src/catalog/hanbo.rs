@@ -271,12 +271,18 @@ impl<T: Wire> Controller<T> {
         }
         Ok(())
     }
-    fn send_preset(&mut self, s: Part, value: Setting) -> Result<()> {
+    fn send_preset(&mut self, s: Part, previous: Setting, value: Setting) -> Result<()> {
         let (op, args) = value.report(s)?;
         let r = self.ask(op, &args)?;
         ensure!(r[2] == 1, "The cooler declined this {} setting", s.label());
+        let mut reported = self.preset(s)?;
+        if reported == previous && previous != value {
+            #[cfg(not(test))]
+            std::thread::sleep(Duration::from_millis(200));
+            reported = self.preset(s)?;
+        }
         ensure!(
-            self.preset(s)? == value,
+            reported == value,
             "Check the current {} setting. The cooler did not confirm the change.",
             s.label()
         );
@@ -304,7 +310,7 @@ impl<T: Wire> Controller<T> {
         if let Some(t) = self.feed.take()
             && self.preset(Part::Fan)? == t.current
         {
-            self.send_preset(Part::Fan, t.saved)?;
+            self.send_preset(Part::Fan, t.current, t.saved)?;
         }
         Ok(())
     }
@@ -362,9 +368,9 @@ impl<T: Wire> Controller<T> {
                 } else {
                     None
                 };
-                if let Err(e) = self.send_preset(part, next) {
+                if let Err(e) = self.send_preset(part, old, next) {
                     if self.healthy && self.preset(part).ok() == Some(next) {
-                        self.send_preset(part, old)
+                        self.send_preset(part, next, old)
                             .context("Check the cooler. Could not restore the prior setting")?
                     }
                     return Err(e);

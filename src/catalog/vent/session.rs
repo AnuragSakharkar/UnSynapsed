@@ -18,7 +18,7 @@ impl Request {
             .any(|p| p.mode == Mode::Curve || pid == PWM && p.mode == Mode::Fixed)
     }
     pub fn confirmation(&self) -> String {
-        let Some((s, _)) = &self.start else {
+        let Some((s, expected)) = &self.start else {
             return "Stop the fan session and restore the previous settings?".into();
         };
         let mut lines = vec![format!("Change fan settings for {}?", self.profile)];
@@ -35,6 +35,12 @@ impl Request {
         }
         if Self::temporary(self.pid, s) {
             lines.push("Keep UnSynapsed running. Stopping restores the previous settings on channels still under its control.".into());
+        }
+        if expected
+            .values()
+            .any(|v| matches!(v, Reading::PadUnknown(_)))
+        {
+            lines.push("The pad did not report its previous fan setting. It cannot be restored if this change fails.".into());
         }
         if self.pid == PWM && s.channels.values().any(|p| p.mode != Mode::Auto) {
             lines.push(
@@ -83,7 +89,7 @@ impl Rule {
         for (&port, p) in &plans.channels {
             let old = *expected.get(&port).context("Check the selected port")?;
             ensure!(
-                allowed.contains(&(Control::Vent(port), Value::Vent(old))) && old.confirmable(),
+                allowed.contains(&(Control::Vent(port), Value::Vent(old))) && old.allows(p.mode),
                 "Refresh the original fan settings first"
             );
             let mut d = Driver::new(port, old);

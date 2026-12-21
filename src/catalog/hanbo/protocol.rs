@@ -3,6 +3,7 @@ struct Sim {
     level: [u8; 2],
     fail: bool,
     modes: [u8; 2],
+    delayed: Option<[u8; 2]>,
     points: [[u8; 9]; 2],
     writes: Vec<Vec<u8>>,
 }
@@ -40,6 +41,11 @@ impl Wire for Sim {
             }
             _ => panic!("unexpected operation {cmd} {args:?}"),
         }
+        if matches!(cmd, 0x12 | 0x20)
+            && let Some(modes) = self.delayed.take()
+        {
+            out[if cmd == 0x12 { 3 } else { 4 }] = modes[usize::from(cmd == 0x20)];
+        }
         Ok(out)
     }
 }
@@ -49,6 +55,7 @@ fn new() -> Controller<Sim> {
         level: [25, 75],
         writes: vec![],
         modes: [2; 2],
+        delayed: None,
         points: [[0; 9]; 2],
     })
 }
@@ -82,7 +89,9 @@ fn setpoints_and_temperature_slots_require_their_own_response() {
     for part in [Part::Pump, Part::Fan] {
         for m in Mode::ALL {
             let n = Setting::new(part, m);
-            s.send_preset(part, n).unwrap();
+            let old = s.preset(part).unwrap();
+            s.device.delayed = Some(s.device.modes);
+            s.send_preset(part, old, n).unwrap();
             assert_eq!(s.preset(part).unwrap(), n);
         }
     }
@@ -100,7 +109,8 @@ fn setpoints_and_temperature_slots_require_their_own_response() {
     assert!(s.preset(Part::Pump).is_err());
     let mut bad = Setting::new(Part::Fan, Mode::Advanced);
     bad.curve[4] = 12;
-    assert!(s.send_preset(Part::Fan, bad).is_err());
+    let old = s.preset(Part::Fan).unwrap();
+    assert!(s.send_preset(Part::Fan, old, bad).is_err());
     assert_eq!(s.device.writes.len(), 8);
 }
 #[test]

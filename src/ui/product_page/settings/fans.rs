@@ -241,13 +241,39 @@ impl App {
             }
             form.set(k.clone(), Preference::Fans(Box::new(plans.clone())));
         }
-        if hardware::completed_edit(ui, channel_key.with("change"), before, plans.clone()).is_some()
-            && !self.save_completed_preferences(p, form, std::slice::from_ref(&k))
+        let mut review = false;
+        if let Some(old) =
+            hardware::completed_edit(ui, channel_key.with("change"), before, plans.clone())
         {
-            return;
+            if !self.save_completed_preferences(p, form, std::slice::from_ref(&k)) {
+                return;
+            }
+            // Changing units, names or curve points is a local edit. Enter
+            // review on a completed single-channel preset or speed edit.
+            review = !plans.linked
+                && program.mode != Mode::Curve
+                && current.is_some_and(|v| {
+                    old.channels
+                        .get(&port)
+                        .map_or_else(|| v.initial(pid) != program, |prior| prior != &program)
+                        && v.allows(program.mode)
+                        && v.target(&program, None).is_ok_and(|next| !v.same(next))
+                });
         }
         if let Some(status) = session {
             caption(ui, format!("Fan control active · {}", status.profile));
+            if profile != status.profile
+                || status
+                    .active
+                    .channels
+                    .get(&port)
+                    .is_some_and(|v| v != &program)
+            {
+                caption(
+                    ui,
+                    "Stop the session and review the saved changes to use them.",
+                );
+            }
             if let Some(t) = status.temperature {
                 caption(ui, format!("Temperature   {:.1} °C", f32::from(t) / 10.));
             }
@@ -264,16 +290,23 @@ impl App {
             return;
         }
         if !connected || live.is_empty() {
-            caption(
-                ui,
-                "Connect the controller and read fan settings to use this profile.",
-            );
+            if !errors.contains_key(&port) {
+                caption(
+                    ui,
+                    "Connect the controller and read fan settings to use this profile.",
+                );
+            }
             return;
         }
-        let mut review = false;
+        if self.pending.is_some() {
+            caption(ui, "Waiting for the device before reviewing fan settings.");
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
-            if current.is_some_and(Reading::confirmable) {
-                review = command(ui, "Review fan settings").clicked();
+            if current.is_some_and(|v| v.allows(program.mode)) {
+                review |= command(ui, "Review fan settings").clicked();
+            } else if matches!(current, Some(Reading::PadUnknown(_))) {
+                caption(ui, "Set a fixed speed or preset first. Curves need a verified fan setting to restore.");
             } else if current.is_some() {
                 caption(ui, "Check the current fan speed before changing it.");
             }
@@ -288,14 +321,19 @@ impl App {
                 saved_all = command(ui, "Review connected fans").clicked();
             }
         });
-        if (review || saved_all) && self.pending.is_none() {
+        if review || saved_all {
             if saved_all {
                 plans.channels.retain(|n, _| live.contains_key(n));
             } else {
                 plans.channels = BTreeMap::from([(port, program)]);
             }
             live.retain(|n, _| plans.channels.contains_key(n));
-            if plans.validate(pid).is_ok() && live.values().all(|s| s.confirmable()) {
+            if plans.validate(pid).is_ok()
+                && plans
+                    .channels
+                    .iter()
+                    .all(|(n, p)| live.get(n).is_some_and(|v| v.allows(p.mode)))
+            {
                 self.confirmation = Some(Job::Fans(Box::new(Request {
                     pid,
                     profile,

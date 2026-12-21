@@ -105,6 +105,54 @@ pub struct Plan {
     pub battery: Bank,
 }
 impl Plan {
+    // A saved bank can differ from the EC after a cancelled confirmation,
+    // a power transition, or an offline edit. Offer one verified change at
+    // a time. A mode switch invalidates the previous mode's RPM limits.
+    pub fn next_change(&self, live: Setting) -> Result<Option<Setting>> {
+        let bank = self.bank(live.battery);
+        let mode = bank.definition(live.pid, live.battery)?;
+        let tune = bank.tuning();
+        let mut next = live;
+        if live.code != mode.code(live.battery) {
+            next.select(mode.code(live.battery));
+        } else {
+            match tune.control {
+                Control::Auto if live.fixed() => next.set_rpm(0),
+                Control::Fixed => {
+                    let rpm = tune.fixed.context("Select a fixed speed first.")?;
+                    let speed = (rpm / 100) as u8;
+                    if live.target() != Some(speed) {
+                        let limits = live
+                            .limits
+                            .context("Refresh to read the fan limits for this mode.")?;
+                        ensure!(
+                            limits.allows(speed),
+                            "Choose a speed within the current fan limits."
+                        );
+                        next.set_rpm(speed);
+                    }
+                }
+                _ => (),
+            }
+            if next == live
+                && let Some(pair) = tune.levels
+            {
+                let mut current = live
+                    .levels
+                    .context("Refresh to read the CPU and GPU presets.")?;
+                if let Some(i) = (0..2).find(|&i| current[i] != pair[i]) {
+                    current[i] = pair[i];
+                    next.levels = Some(current);
+                }
+            }
+        }
+        if next == live {
+            return Ok(None);
+        }
+        live.validate_change(next)?;
+        Ok(Some(next))
+    }
+
     pub fn at(&mut self, battery: bool) -> &mut Bank {
         if battery {
             &mut self.battery
