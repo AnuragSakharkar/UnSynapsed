@@ -16,7 +16,7 @@ Full parity still needs work, particularly physical hardware validation, native 
 - **Tune performance.** Set DPI stages, adjust scrolling, and switch polling rates when a game runs in full screen.
 - **Manage lighting and power.** Choose effects, adjust brightness, and set sleep and low-battery thresholds.
 
-Support varies by device and connection. Open **Devices & Modules** to see what’s available, or [explore lighting, audio and cooling controls](docs/controls.md).
+Search the [device catalog](https://remesis.github.io/UnSynapsed/) by model or USB ID to see what works on your operating system. You can also check **Devices & Modules** in the app or [explore lighting, audio and cooling controls](docs/controls.md).
 
 ## Get started
 

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Find your Razer device by model or USB ID and compare UnSynapsed controls on Windows, macOS and Linux.">
+  <title>Device catalog · UnSynapsed</title>
+  <link rel="icon" href="logo.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="catalog.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .9a11.4 11.4 0 0 0-3.6 22.2c.6.1.8-.25.8-.55v-2.2c-3.2.7-3.9-1.3-3.9-1.3-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.07-.7.07-.7 1.15.07 1.77 1.18 1.77 1.18 1.02 1.75 2.69 1.24 3.35.95.1-.74.41-1.24.74-1.53-2.55-.28-5.23-1.26-5.23-5.64 0-1.25.44-2.27 1.18-3.07-.12-.29-.51-1.45.11-3.04 0 0 .96-.3 3.16 1.17a11 11 0 0 1 5.72 0c2.2-1.47 3.16-1.17 3.16-1.17.62 1.59.23 2.75.11 3.04.74.8 1.18 1.82 1.18 3.07 0 4.39-2.69 5.35-5.24 5.63.42.36.78 1.06.78 2.13v3.18c0 .3.21.66.8.55A11.4 11.4 0 0 0 12 .9Z"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.1"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+  <symbol id="all" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.3"/><rect x="14" y="3" width="7" height="7" rx="1.3"/><rect x="3" y="14" width="7" height="7" rx="1.3"/><rect x="14" y="14" width="7" height="7" rx="1.3"/></symbol>
+  <symbol id="mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2v8M5 10h14"/></symbol>
+  <symbol id="keyboard" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 9h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M5 12h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M8 15.2h8"/></symbol>
+  <symbol id="audio" viewBox="0 0 24 24"><path d="M3 15v-3a9 9 0 0 1 18 0v3"/><rect x="3" y="12" rx="2" width="5" height="9"/><rect x="16" y="12" rx="2" width="5" height="9"/></symbol>
+  <symbol id="laptop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="1.4"/><path d="m4 16-3 3h22l-3-3"/></symbol>
+  <symbol id="pad" viewBox="0 0 24 24"><path d="M6 6h12c3 0 4 7 4 11 0 3-2 3-4 1l-2-2H8l-2 2c-2 2-4 2-4-1 0-4 1-11 4-11ZM6 11h4m-2-2v4m7-1h.1m2-2h.1"/></symbol>
+  <symbol id="box" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/></symbol>
+  <symbol id="usb" viewBox="0 0 24 24"><path d="M9 8V3h6v5M7 8h10v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2ZM12 17v5M10 12h4"/></symbol>
+  <symbol id="radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.8"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4m8.4 0a6 6 0 0 0 0-8.4M5 5a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14"/></symbol>
+  <symbol id="wifi" viewBox="0 0 24 24"><path d="M2 8q10-8 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.1"/></symbol>
+  <symbol id="bt" viewBox="0 0 24 24"><path d="m6 7 11 10-6 5V2l6 5L6 17"/></symbol>
+  <symbol id="display" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="m10 8 4-4a4.25 4.25 0 0 1 6 6l-4 4M8 10l-4 4a4.25 4.25 0 0 0 6 6l4-4m-6 0 8-8"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.1"/></symbol>
+</svg>
+<header><div class="wrap bar">
+  <a class="brand" href="index.html"><img src="logo.svg" alt="" width="36" height="36">UnSynapsed</a>
+  <a href="https://github.com/remesis/UnSynapsed" class="github" aria-label="GitHub repository"><svg aria-hidden="true"><use href="#github"/></svg><span>GitHub</span></a>
+</div></header>
+<main class="wrap">
+  <div class="intro">
+    <div class="intro-text"><h1>Device catalog</h1>
+    <p>Find your Razer device and check which features are supported.</p></div>
+    <div class="search" role="search">
+      <svg aria-hidden="true"><use href="#search"/></svg>
+      <input id="query" aria-label="Search devices" placeholder="Search by device name or USB ID" type="search" autocomplete="off" spellcheck="false" maxlength="96">
+      <kbd>/</kbd>
+      <button id="clear" aria-label="Clear search" hidden><svg><use href="#close"/></svg></button>
+    </div>
+    <div class="hero" aria-hidden="true">
+      <div class="dots"></div>
+      <img class="board" src="images/02A5.png" alt="">
+      <img class="pointer" src="images/00CC.png" alt="">
+      <img class="phones" src="images/0567.png" alt="">
+    </div>
+  </div>
+  <nav class="types" aria-label="Device category" id="types"></nav>
+  <div class="summary">
+    <div id="count" role="status"></div>
+    <button id="reset" aria-label="Reset filters" hidden>Reset<span> filters</span></button>
+    <label class="toggle" title="Show connections with controls on at least one operating system"><input id="writable" type="checkbox" role="switch"><span></span>With controls</label>
+  </div>
+  <div class="table">
+    <div class="head grid"><span>Device</span><span>Connection</span><span>Functions</span></div>
+    <div id="rows"></div>
+  </div>
+  <div id="pager"></div>
+  <aside><svg aria-hidden="true"><use href="#info"/></svg><p>Support varies by firmware and connection. Expand a device for the full list and hardware test notes. <a href="https://github.com/remesis/UnSynapsed/blob/main/docs/catalog-audit.md">How compatibility is measured</a></p></aside>
+  <noscript>Enable JavaScript to search the local catalog.</noscript>
+</main>
+<footer class="wrap"><span>UnSynapsed <span id="version"></span> · Independent project unaffiliated with Razer.</span><a href="https://github.com/remesis/UnSynapsed/issues">Report a device issue</a></footer>
+</body></html>

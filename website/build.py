@@ -1,0 +1,259 @@
+"""Build the static device catalog from signed, native release inventories."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+SYSTEMS = ("windows", "macos", "linux")
+LOCAL_INPUTS = {
+    "pod-gesture": "pod gestures", "mouse-side-button": "side buttons",
+    "cooling-button": "cooling pad buttons", "wheel": "wheel", "special": "special keys",
+    "stick-4": "4-way thumbstick", "stick-8": "8-way thumbstick",
+    "keypad-wheel": "keypad wheel", "keypad-button": "keypad buttons",
+}
+
+
+def pictures(repo, site):
+    data = (repo / "assets/devices/products.art").read_bytes()
+    if data[:8] != b"ORART001":
+        raise ValueError("Unknown artwork format")
+    folder = site / "images"
+    folder.mkdir(exist_ok=True)
+    pos, seen = 8, set()
+    while pos < len(data):
+        model, n = struct.unpack_from("<HI", data, pos)
+        key = f"{model:04X}"
+        pos += 6
+        body = data[pos:pos + n]
+        if key in seen or n != len(body) or not body.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError(f"Invalid artwork record {key}")
+        (folder / f"{key}.png").write_bytes(body)
+        pos += n
+        seen.add(key)
+    return seen
+
+
+def transport(c):
+    address = c["connection"]
+    if address.startswith("Bluetooth"):
+        return "Bluetooth"
+    if c["wifi"] or c["hue_bridge"]:
+        return "Wi-Fi" if c["wifi"] else "Local network"
+    if address.startswith("Display"):
+        return "Display"
+    if address.startswith("Catalog"):
+        return "Unknown"
+    return {"Receiver": "Receiver", "Main": "USB", "PS": "PlayStation",
+            "Monitor": "USB", "Xbox": "Xbox", "USB": "USB"}[c["transport"]]
+
+
+def route(c, model, notes):
+    kind = transport(c)
+    pid = c["pid"]
+    ob = model["onboard"]
+    profile = c["profile_route"]
+    onboard = profile not in ("none", "ble-selection") and not c["requires_paired_id"]
+    ready = c["writable"] or bool(c["separate_actions"])
+    if ready:
+        access = "controls"
+    elif c["hardware"]:
+        access = "read"
+    elif c["reports"] == "Local assignments only":
+        access = "local"
+    else:
+        access = "id"
+    names = list(c["controls"])
+    # Dedicated editors expose no individual generic controls in --audit-catalog.
+    if c["dedicated"]:
+        if c["requires_paired_id"]:
+            names = ["Dock lighting", "Brightness", "Pairing status"]
+        else:
+            names = ["Button assignments", "DPI", "DPI stages", "Independent X/Y", "Polling",
+                     "Smart polling", "Scroll modes", "Smart-Reel", "Scroll acceleration",
+                     "Smart Tracking", "Asymmetric cut-off", "Brightness", "Lighting effects",
+                     "Smart Dimming", "Sleep after inactivity", "Low battery threshold",
+                     "Battery (read only)", "HyperShift"]
+    if c["pairing_receiver"]:
+        names.append("Mouse pairing")
+    if c["wifi"]:
+        names += ["Wi-Fi lighting", "Gamer Room"]
+    if c["hue_bridge"]:
+        names += ["Light selection", "Power", "Brightness on dimmable lights"]
+    if profile == "ble-selection":
+        names.append("Profile switching" if ready else "Profile inventory (read only)")
+    if c["naga_v2_wheel"]:
+        names.append("Scroll wheel settings")
+    if c["automatic_polling"] and c["polling_rates"] and not c["requires_paired_id"]:
+        names.append("Smart polling")
+    if c["keymap_selection"]:
+        names.append("Keymap selection")
+    if onboard and ob["slots"]:
+        names.append("Onboard profiles")
+        if ob["stored_input_ids"]:
+            names.append("Button assignments" if model["family"] != "Keyboard" else "Key assignments")
+        if ob["paired_dial"]:
+            names.append("Command dial presets")
+        names.extend(field.split(" / ")[-1] for field in c["onboard_tuning"])
+        if ob["stored_macros"]:
+            names.append("Onboard macros")
+    if c["local_playback"]:
+        names.append("Local playback")
+    names.extend(c["separate_actions"])
+    if not names and ready:
+        raise ValueError(f"Missing control descriptions on {pid}")
+    functions = [name + (" (read only)" if name in c["read_only"] else "")
+                 for name in dict.fromkeys(names)]
+    result = dict(pid=pid, kind=kind, access=access, features=functions)
+    if c["local_playback"]:
+        result["local"] = sorted({LOCAL_INPUTS[t] for t in c["local_playback"].values()})
+    if onboard and ob["paired_dial"]:
+        result["dial"] = ob["paired_dial"]["presets"]
+    if onboard and ob["slots"]:
+        result["storage"] = True
+    if c["resizable_dpi_stages"] and not c["requires_paired_id"]:
+        result["resize"] = True
+    usb = re.match(r"USB ([0-9A-F]{4}:[0-9A-F]{4})", c["connection"])
+    if usb and usb[1] != "1532:" + pid:
+        result["usb"] = usb[1]
+    if c["requires_paired_id"]:
+        result["paired"] = c["requires_paired_id"]
+    if c["dedicated"] and not c["requires_paired_id"]:
+        result["zones"] = c["dedicated_lighting_zones"]
+    if c["polling_rates"]:
+        result["rates"] = c["polling_rates"]
+    if c["dpi_limit"]:
+        result["dpi"] = c["dpi_limit"]
+    if c["windows_filter_inputs"]:
+        result["driver"] = True
+    if c["acknowledgment_only"]:
+        result["ack"] = c["acknowledgment_only"]
+    if c["import"]:
+        result["imports"] = True
+    if pid in notes:
+        result["tested"] = notes[pid]
+    return result
+
+
+def load(source, platform, records, art, notes):
+    doc = json.loads((source / f"{platform}.json").read_bytes())
+    if doc["platform"] != platform or len(doc["models"]) != doc["products"]:
+        raise ValueError(f"Wrong or incomplete {platform} catalog")
+    models = []
+    for item in doc["models"]:
+        key, memory = item["model"], item["onboard"]
+        paths = [route(c, item, notes) for c in item["connections"]]
+        model = dict(id=key, name=" ".join(item["name"].strip("| ").split()), family=item["family"],
+                     art=key in art, paths=sorted(paths, key=lambda p: p["pid"] != key))
+        if memory["slots"]:
+            model["memory"] = dict(slots=memory["slots"], macros=memory["stored_macros"],
+                                   switch=memory["hardware_switch"], navigation=memory["navigation"] != "-")
+        models.append(model)
+
+    # The dashboard audit deliberately excludes legacy and ambiguous IDs.
+    # Cross-check those records against the release's own CLI descriptions.
+    lines = (source / f"{platform}.txt").read_text(encoding="utf8").splitlines()
+    extras = [(r[0], r[2], r[3], r[-1]) for r in records if r[2] in ("Other", "Shared")]
+    for pid, flavor, family, name in extras:
+        prefix = f"{pid}  {flavor:10} {family:12} {name:44} "
+        matches = [line.split(prefix, 1)[1] for line in lines if prefix in line]
+        if len(matches) != 1:
+            raise ValueError(f"No unique --catalog entry for {pid}")
+        desc = re.sub(r" · \d+ inputs$", "", matches[0])
+        shared = flavor == "Shared"
+        features = [] if shared or desc == "Identification only" else desc.split(" · ")
+        path = dict(pid=pid, kind="Shared ID" if shared else "USB",
+                    features=features, access="controls" if features else "id")
+        models.append(dict(id=pid, name=name, family=family, art=pid in art,
+                           extra="Shared ID" if shared else "Legacy", paths=[path]))
+    pids = [p["pid"] for m in models for p in m["paths"]]
+    if (len(set(pids)) != len(pids) or sorted(pids) != sorted(r[0] for r in records) or len(lines) != len(pids)
+            or not set(notes) <= set(pids)):
+        raise ValueError(f"Connection inventory mismatch for {platform}")
+    by_pid = {p["pid"]: m for m in models for p in m["paths"]}
+    for model in models:
+        for path in model["paths"]:
+            if "paired" in path:
+                partner = by_pid[path["paired"]]
+                path["partner"] = partner["name"]
+                partner.setdefault("docks", []).append(dict(
+                    name=model["name"], pid=path["pid"], rate=max(path.get("rates") or [0])
+                ))
+    print(platform,
+          doc["products"], "products,", len(extras), "additional IDs,", len(pids), "total connections")
+    return models
+
+
+def export(args):
+    """Run the release inventory commands only after offline signature verification."""
+    platform = {"win32": "windows", "darwin": "macos", "linux": "linux"}[sys.platform]
+    binary = args.binary.absolute()
+    if not binary.name.lower().startswith(f"unsynapsed-{platform}-"):
+        raise ValueError(f"Expected a {platform} executable")
+    verify = HERE.parent / "tools/verify-release.py"
+    subprocess.run([sys.executable, str(verify), "--version", args.version, str(binary)], check=True)
+
+    def run(flag):
+        return subprocess.check_output(
+            [str(binary), flag], timeout=90, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+
+    audit, listing = run("--audit-catalog"), run("--catalog")
+    doc = json.loads(audit)
+    if doc["platform"] != platform or not doc["models"] or not listing.strip():
+        raise ValueError("Incomplete or incompatible catalog output")
+    args.data.mkdir(exist_ok=True, parents=True)
+    info = {"version": args.version, "asset": binary.name, "sha256": {}}
+    for suffix, data in (("json", audit), ("txt", listing)):
+        (args.data / f"{platform}.{suffix}").write_bytes(data)
+        info["sha256"][suffix] = hashlib.sha256(data).hexdigest()
+    (args.data / f"{platform}.meta.json").write_text(json.dumps(info) + "\n", encoding="utf8")
+    print(platform, doc["products"], "products,", len(listing.splitlines()), "connections")
+
+
+def build(args):
+    args.output.mkdir(parents=True, exist_ok=True)
+    art = pictures(args.repo, args.output)
+    table = (args.repo / "devices/catalog.tsv").read_text(encoding="utf8")
+    records = [line.split("\t") for line in table.splitlines() if line and not line.startswith("#")]
+    notes = json.loads((HERE / "checks.json").read_bytes())
+    platforms = {}
+    for platform in SYSTEMS:
+        info = json.loads((args.data / f"{platform}.meta.json").read_bytes())
+        if info["version"] != args.version or info.get("method") == "source":
+            raise ValueError(f"Expected native {platform} inventory for {args.version}")
+        for suffix in ("json", "txt"):
+            raw = (args.data / f"{platform}.{suffix}").read_bytes()
+            if hashlib.sha256(raw).hexdigest() != info["sha256"][suffix]:
+                raise ValueError(f"Re-export the changed {platform} catalog")
+        platforms[platform] = load(args.data, platform, records, art, notes.get(platform, {}))
+    data = json.dumps(dict(version=args.version, systems=platforms), separators=(",", ":"), ensure_ascii=False)
+    (args.output / "catalog.js").write_text("const catalog = " + data + ";\n", encoding="utf8")
+    for page in ["index.html", "style.css", "app.js"]:
+        shutil.copyfile(HERE / page, args.output / page)
+    shutil.copyfile(args.repo / "assets/sidewinder.svg", args.output / "logo.svg")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--data", type=Path, required=True)
+    jobs = parser.add_subparsers(required=True)
+    native = jobs.add_parser("export", help="Export the current system's signed catalog")
+    native.add_argument("binary", type=Path)
+    native.set_defaults(job=export)
+    site = jobs.add_parser("build", help="Combine the native inventories and matching release artwork")
+    site.add_argument("--repo", type=Path, required=True)
+    site.add_argument("--output", type=Path, required=True)
+    site.set_defaults(job=build)
+    args = parser.parse_args()
+    args.job(args)
+
+
+if __name__ == "__main__":
+    main()
