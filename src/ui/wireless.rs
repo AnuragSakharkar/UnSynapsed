@@ -1,6 +1,7 @@
 //! Explicit wireless setup. Opening the dashboard never starts discovery.
 use super::*;
 mod hue;
+pub(super) use hue::HueSettings;
 mod lighting;
 mod room;
 use crate::pairing::{Inventory as Radios, KEYBOARDS, Kind, MICE, RECEIVERS, supports};
@@ -680,6 +681,10 @@ impl App {
             let mut hue = std::mem::take(&mut self.wifi.hue);
             hue.show(ctx, self.timelines());
             self.wifi.hue = hue;
+        }
+        if self.wifi.hue.presets_dirty && !ctx.input(|i| i.pointer.primary_down()) {
+            self.wifi.hue.presets_dirty = false;
+            self.wifi.hue.save_failed = !self.save_hue_settings();
         }
     }
 }

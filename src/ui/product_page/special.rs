@@ -118,6 +118,7 @@ impl App {
                         || self.foreground_inputs(*pid)
                         || self.local_approvals().get(pid).is_none_or(|a| a.paused)))
                 || !self.hardware.connected.contains(pid)
+                || self.hardware.radios.contains_key(pid)
             {
                 if let Err(e) = session.stop() {
                     failures.push((*pid, format!("{e:#}")));
@@ -162,6 +163,38 @@ impl App {
         }
         ui.add_space(8.);
         card(ui, |ui| {
+            if let Some(ids) = inputs::volume_wheel(p) {
+                let custom = self.library.products.get(&p.model).is_some_and(|set| {
+                    ids.iter()
+                        .any(|&id| set.entries[&set.selected][0].contains_key(id))
+                });
+                let inspect = crate::catalog::onboard::spec(p.pid).is_some_and(|s| s.slots > 1)
+                    && self.hardware.connected.contains(&p.pid);
+                ui.horizontal_wrapped(|ui| {
+                    overline(ui, "Volume wheel");
+                    if custom {
+                        if ui.add_enabled(self.pending.is_none(), Button::new("Restore volume"))
+                            .on_hover_text("Clear both Standard wheel directions in this profile. Keep the center click and other assignments.")
+                            .clicked()
+                        {
+                            let mut next = self.library.clone();
+                            clear_wheel(next.products.get_mut(&p.model).unwrap(), ids);
+                            if self.update_library(next) {
+                                self.saved_local_inputs(p, &ids);
+                            }
+                        }
+                    } else {
+                        caption(ui, "No local overrides");
+                    }
+                    if inspect && ui.add_enabled(
+                        !self.stopped && self.pending.is_none() && !self.playback.contains_key(&p.pid),
+                        Button::new("Check keyboard mode"),
+                    ).on_hover_text("If the wheel scrolls instead of adjusting volume, close Synapse and check the active onboard profile.").clicked() {
+                        self.open_catalog_memory(p);
+                    }
+                });
+                ui.separator();
+            }
             if let Some(m) = knob::model(p.model) {
                 let mode = self
                     .library
@@ -201,6 +234,16 @@ impl App {
     }
 
     fn playback_panel(&mut self, ui: &mut Ui, p: &Product) {
+        // A shared receiver identifies the child for control requests but
+        // its mouse input collection may belong to an entirely different
+        // device. Never capture it as the keyboard's physical wheel.
+        if self.hardware.radios.contains_key(&p.pid) {
+            caption(
+                ui,
+                "Native controls work through the shared receiver. For local playback, use a USB cable or the device’s original receiver.",
+            );
+            return;
+        }
         let session = self.playback.get(&p.pid);
         if session.is_none_or(|s| s.automatic())
             && !self.foreground_inputs(p.pid)
@@ -620,6 +663,15 @@ fn has_cardinal_stick(p: &Product) -> bool {
         })
 }
 
+fn clear_wheel(set: &mut Profiles, ids: [&str; 2]) {
+    for id in ids {
+        strokes::replace(set, id, None);
+        shortcuts::combined::forget(set, id, false);
+        crate::catalog::turn::Game::save(set, id, false, None);
+        set.entries.get_mut(&set.selected).unwrap()[0].remove(id);
+    }
+}
+
 fn assign_wasd(set: &mut Profiles) {
     inputs::set_stick_preference(set, false);
     for (id, usage) in WASD {
@@ -629,6 +681,29 @@ fn assign_wasd(set: &mut Profiles) {
         let mut assignment = Assignment::default();
         assignment.binding.value = usage;
         set.entries.get_mut(&set.selected).unwrap()[0].insert(id.to_owned(), assignment);
+    }
+}
+
+#[test]
+fn restore_volume_preserves_other_assignments_profiles_and_layers() {
+    for pid in [0x2d7, 0x2d5] {
+        let p = &PRODUCTS[&pid];
+        let ids = inputs::volume_wheel(p).unwrap();
+        let mut set = Profiles::default();
+        let layers = set.entries.get_mut(&set.selected).unwrap();
+        for id in ids {
+            layers[0].insert(id.into(), Assignment::default());
+        }
+        layers[0].insert("KEY_A".into(), Assignment::default());
+        layers[1].insert(ids[0].into(), Assignment::default());
+        let other = layers.clone();
+        set.entries.insert("Other".into(), other.clone());
+        clear_wheel(&mut set, ids);
+        let after = &set.entries[&set.selected];
+        assert_eq!(after[0].len(), 1);
+        assert!(after[0].contains_key("KEY_A"));
+        assert_eq!(after[1], other[1]);
+        assert_eq!(set.entries["Other"], other);
     }
 }
 

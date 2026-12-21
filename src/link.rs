@@ -137,16 +137,13 @@ impl Link {
     pub fn request(&mut self, tx: u8, class: u8, op: u8, len: u8, args: &[u8]) -> Result<Vec<u8>> {
         self.exchange(tx, class, op, len, args, false)
     }
-    /// A single, fixed Freyja zone preview. Like Chroma rows, stream
+    /// A single, fixed seat haptics preview. Like Chroma rows, stream
     /// frames are sent without polling for an acknowledgement or retrying.
     pub(crate) fn freyja_pulse(&mut self, zone: crate::catalog::freyja::Zone) -> Result<()> {
-        ensure!(
-            self.pid == crate::catalog::freyja::PID,
-            "Unexpected haptic device"
-        );
-        let frame = zone.frame();
+        let tx = crate::catalog::freyja::transaction(self.pid)?;
+        let frame = zone.frame(self.pid)?;
         self.io
-            .send(&packet(0, 0x16, 0x0e, frame.len() as u8, &frame)?)?;
+            .send(&packet(tx, 0x16, 0x0e, frame.len() as u8, &frame)?)?;
         thread::sleep(Duration::from_millis(1));
         Ok(())
     }

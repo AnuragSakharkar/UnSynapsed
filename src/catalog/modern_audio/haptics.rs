@@ -41,6 +41,12 @@ impl Model {
             [1, 22, 36, v @ 1..=4, 0] => put(&[140, 36, v]),
             [0, 22, 163, 0, 0] => put(&[140, 163]),
             [1, 22, 35, v @ 20..=200, 0] => put(&[140, 35, 1, 0, v]),
+            // Synapse Billie T1, get/setHapticsPerceptionVolume. The set
+            // addresses the headset (body part 216). Both GETs repeat the selector.
+            [0, 22, 137, 0, 0] => put(&[140, 137, 140, 137, 1]),
+            [1, 22, 9, pct, 0] if crate::catalog::vibration::GAIN.contains(&pct) => {
+                put(&[140, 9, 1, 0, 216, 0, pct])
+            }
             // The published band query repeats the selector in its arguments.
             [0, 22, 140, 0, 0] => put(&[140, 140, 140, 140, 1]),
             [1, 22, 12, v @ 0..=100, 0] => put(&[140, 12, 1, 1, 0, v]),
@@ -87,6 +93,11 @@ impl Model {
                 165 if matches!(&wire[13..15], [0, 0] | [1, 1..=6]) => &wire[13..15],
                 164 if (1..=4).contains(&wire[13]) => &wire[13..14],
                 163 if wire[14] == 0 && (20..=200).contains(&wire[15]) => &wire[15..16],
+                137 if wire[14..17] == [0, 216, 0]
+                    && crate::catalog::vibration::GAIN.contains(&wire[17]) =>
+                {
+                    &wire[17..18]
+                }
                 140 if wire[14] == 1 && wire[15] == 0 && wire[16] <= 100 => &wire[16..17],
                 _ => bail!("Unexpected haptic response"),
             };
@@ -101,6 +112,36 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::super::model;
+    #[test]
+    fn billie_audio_gain_uses_headset_perception_volume_and_checks_the_region() {
+        let mut p = [0; 90];
+        p[1] = 31;
+        for (pid, route) in [(0x567, 0), (0x568, 128)] {
+            let m = model(pid).unwrap();
+            p[5..10].copy_from_slice(&[0, 22, 137, 0, 0]);
+            let sent = m.haptic_frame(&p, 1).unwrap();
+            assert_eq!(sent[9..15], [route, 140, 137, 140, 137, 1]);
+            let mut wire = sent;
+            wire[1] = 2;
+            wire[11] = 1;
+            wire[14..18].copy_from_slice(&[0, 216, 0, 67]);
+            assert_eq!(m.haptic_reply(&p, &sent, &wire).unwrap()[8], 67);
+            for i in [14, 15, 16, 17] {
+                let mut bad = wire;
+                bad[i] = 255;
+                assert!(m.haptic_reply(&p, &sent, &bad).is_err());
+            }
+            for &pct in &crate::catalog::vibration::GAIN {
+                p[5..10].copy_from_slice(&[1, 22, 9, pct, 0]);
+                let sent = m.haptic_frame(&p, 1).unwrap();
+                assert_eq!(sent[9..17], [route, 140, 9, 1, 0, 216, 0, pct]);
+                assert_eq!(sent[10..].iter().copied().fold(0, u8::wrapping_add), 0);
+                assert!(model(0x59f).unwrap().haptic_frame(&p, 1).is_err());
+            }
+            p[8] = 101;
+            assert!(m.haptic_frame(&p, 1).is_err());
+        }
+    }
     #[test]
     fn v4x_haptics_use_sequence_and_checksum_without_a_band_command() {
         let m = model(0x59f).unwrap();

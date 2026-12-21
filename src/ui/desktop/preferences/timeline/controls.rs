@@ -20,6 +20,7 @@ impl Preferences {
     }
     fn remove_timeline(&mut self, name: &str) {
         self.timelines.remove(name);
+        self.hue.retarget(name, None);
         self.global.retain(|link| !link.uses_scene(name));
         for game in self.games.values_mut() {
             game.scenes.retain(|_, s| s != name);
@@ -35,6 +36,7 @@ impl Preferences {
                 self.timelines.remove(old).is_some(),
                 "The original timeline has changed."
             );
+            self.hue.retarget(old, Some(name));
             for link in &mut self.global {
                 link.rename_scene(old, name);
             }
@@ -163,6 +165,9 @@ impl App {
         }
         let p = &mut self.desk.prefs;
         let name = p.studio.name.trim();
+        if let Some(old) = p.studio.loaded.as_deref().filter(|&old| old != name) {
+            self.wifi.hue.retarget_scene(old, Some(name));
+        }
         p.studio.loaded = Some(name.into());
         p.studio.name = name.into();
         true
@@ -191,6 +196,7 @@ impl App {
                 let mut next = p.data.clone();
                 next.remove_timeline(&name);
                 if self.store_preferences(next) {
+                    self.wifi.hue.retarget_scene(&name, None);
                     self.studio_switch(Intent::New(None));
                 }
             }

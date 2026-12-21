@@ -37,6 +37,17 @@ pub(crate) enum Route {
 }
 
 impl Route {
+    // A volume wheel sends consumer usages in standalone mode. Replaying
+    // the same action in software would unnecessarily take it out of that
+    // mode, where some keyboards report both directions as mouse scroll.
+    pub(crate) fn native_volume(self, binding: &crate::bindings::Binding) -> bool {
+        let Self::Volume(increment) = self else {
+            return false;
+        };
+        binding.kind == crate::bindings::ActionKind::Media
+            && binding.value == if increment { 0xe9 } else { 0xea }
+    }
+
     pub(crate) fn description(self) -> &'static str {
         match self {
             Self::Paired => "The command dial stores one preset for both directions.",
@@ -72,6 +83,22 @@ impl Route {
                 | Self::Keypad(super::keypad::UP | super::keypad::DOWN)
         )
     }
+}
+
+/// Exactly one physical wheel with two independently assignable directions.
+pub(crate) fn volume_wheel(p: &Product) -> Option<[&'static str; 2]> {
+    if p.family != "Keyboard" {
+        return None;
+    }
+    let mut directions = [None; 2];
+    for b in &p.layout().buttons {
+        if let Some(Route::Volume(up)) = route(p, b)
+            && directions[usize::from(up)].replace(b.id.as_str()).is_some()
+        {
+            return None;
+        }
+    }
+    Some([directions[0]?, directions[1]?])
 }
 
 // Models with a reversed rotation in the product's button list must still

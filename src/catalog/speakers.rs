@@ -17,8 +17,14 @@ pub(super) fn controls(pid: u16) -> Option<Control> {
     }
 }
 
+// The Leviathan V2 Pro's subwoofer and output selector share bank 1.
+// Its EQ, spatial settings and the other speakers' bass use bank 0.
+fn subwoofer_bank(pid: u16) -> u8 {
+    u8::from(pid == 0x548)
+}
+
 pub(super) fn allowed(pid: u16, b: &[u8; 90]) -> bool {
-    if b[6] != 8 || b[8] != 0 || b[10..88].iter().any(|n| *n != 0) && b[7] != 4 {
+    if b[6] != 8 || b[10..88].iter().any(|n| *n != 0) && b[7] != 4 {
         return false;
     }
     match controls(pid) {
@@ -30,7 +36,10 @@ pub(super) fn allowed(pid: u16, b: &[u8; 90]) -> bool {
             }
             _ => false,
         },
-        Some(Control::Subwoofer) => matches!(b[5..10], [2, 8, 0x87, 0, 0] | [2, 8, 7, 0, 1..=7]),
+        Some(Control::Subwoofer) => {
+            b[8] == subwoofer_bank(pid)
+                && matches!(b[5..10], [2, 8, 0x87, _, 0] | [2, 8, 7, _, 1..=7])
+        }
         _ => false,
     }
 }
@@ -172,8 +181,9 @@ pub(super) fn subwoofer(l: &mut Link) -> Result<Value> {
         controls(l.pid) == Some(Control::Subwoofer),
         "Subwoofer is unavailable"
     );
-    match l.request(TX, 8, 0x87, 2, &[0])?.as_slice() {
-        [0, n @ 1..=7] => Ok(Value::Subwoofer(*n)),
+    let bank = subwoofer_bank(l.pid);
+    match l.request(TX, 8, 0x87, 2, &[bank])?.as_slice() {
+        &[echo, n @ 1..=7] if echo == bank => Ok(Value::Subwoofer(n)),
         _ => bail!("Unknown subwoofer level or profile"),
     }
 }
@@ -182,6 +192,6 @@ pub(super) fn set_subwoofer(l: &mut Link, n: u8) -> Result<()> {
         controls(l.pid) == Some(Control::Subwoofer) && (1..=7).contains(&n),
         "Invalid subwoofer setting"
     );
-    l.request(TX, 8, 7, 2, &[0, n])?;
+    l.request(TX, 8, 7, 2, &[subwoofer_bank(l.pid), n])?;
     Ok(())
 }

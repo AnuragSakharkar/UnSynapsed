@@ -49,13 +49,11 @@ enum Route {
     Reported(u8),
 }
 fn route(p: &Product) -> Option<Route> {
-    if p.bluetooth
-        || p.interface.is_none()
-        || !matches!(p.family, "Keyboard" | "Laptop")
-        || !crate::product::defaults::has_category(p.model, "DEVICE_BRIGHTNESS")
-    {
+    if p.bluetooth || p.interface.is_none() || !matches!(p.family, "Keyboard" | "Laptop") {
         return None;
     }
+    // A global shortcut can target a keyboard even if none of its own
+    // keys can be assigned Device Brightness (notably Blade laptops).
     for c in &p.controls {
         if matches!(
             c,
@@ -63,6 +61,10 @@ fn route(p: &Product) -> Option<Route> {
         ) {
             return Some(Route::Level(*c));
         }
+    }
+    // Only probe dynamically reported zones on known backlight models.
+    if !crate::product::defaults::has_category(p.model, "DEVICE_BRIGHTNESS") {
+        return None;
     }
     p.controls.iter().find_map(|c| match c {
         Control::Chroma(tx) => Some(Route::Reported(*tx)),
@@ -173,6 +175,23 @@ mod tests {
         assert_eq!(Action::Up.target(20, 31, None), 43);
         assert_eq!(Action::Toggle.target(20, 90, None), 0);
         assert_eq!(Action::Toggle.target(20, 0, Some(90)), 90);
+    }
+    #[test]
+    fn desktop_shortcuts_can_target_laptops_without_remappable_brightness_keys() {
+        let mut external_only = 0;
+        for p in PRODUCTS.values().filter(|p| {
+            p.family == "Laptop"
+                && !p.bluetooth
+                && p.interface.is_some()
+                && p.controls.contains(&Control::BladeBrightness)
+        }) {
+            assert!(matches!(route(p), Some(Route::Level(_))), "{:04X}", p.pid);
+            assert!(models().contains(&p.model));
+            if !crate::product::defaults::has_category(p.model, "DEVICE_BRIGHTNESS") {
+                external_only += 1;
+            }
+        }
+        assert!(external_only > 0);
     }
     #[test]
     fn ambiguous_zones_block_a_device_brightness_command() {

@@ -2549,15 +2549,22 @@ impl App {
                 }
             } else if let Some(route) = route {
                 caption(ui, route.description());
+                let native = route.native_volume(&draft.binding);
                 caption(
                     ui,
-                    if preview {
+                    if native {
+                        "Save clears this local override and leaves volume to the keyboard."
+                    } else if preview {
                         "Preview only. Select the active profile before saving to enable local playback."
+                    } else if app.hardware.radios.contains_key(&p.pid) {
+                        "For custom playback, connect the device by USB or use its original receiver."
                     } else {
                         "Save starts local playback for this control while UnSynapsed runs. Release the control before saving."
                     },
                 );
-                special::windows_filter_hint(ui, route, p.pid);
+                if !native && !app.hardware.radios.contains_key(&p.pid) {
+                    special::windows_filter_hint(ui, route, p.pid);
+                }
                 if crate::game_keys::assignments::available(p, input) {
                     caption(
                         ui,
@@ -2583,6 +2590,7 @@ impl App {
             }
         });
         if let Some(set) = save {
+            let set = set && !route.is_some_and(|r| r.native_volume(&self.product.draft.binding));
             let mut next = self.library.clone();
             let profiles = next.products.entry(p.model).or_default();
             if dynamic || ports.iter().any(Option::is_some) {

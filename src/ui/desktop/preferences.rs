@@ -95,6 +95,8 @@ struct Preferences {
     calibrations: matcher::Book,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     room: BTreeMap<String, crate::wifi::room::Options>,
+    #[serde(skip_serializing_if = "crate::ui::wireless::HueSettings::empty")]
+    hue: crate::ui::wireless::HueSettings,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     tested_switches: BTreeMap<String, std::collections::BTreeSet<u8>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -132,6 +134,7 @@ impl Default for Preferences {
             pages: std::array::from_fn(|index| DESTINATIONS[index].0 as usize),
             calibrations: Default::default(),
             room: Default::default(),
+            hue: Default::default(),
             tested_switches: Default::default(),
             local_playback: Default::default(),
             headset_restore: Default::default(),
@@ -460,6 +463,7 @@ impl App {
         match path().and_then(|file| Preferences::read(&file)) {
             Ok(data) => {
                 self.desk.hide_notices = data.hide_notices;
+                self.wifi.hue.presets = data.hue.clone();
                 if data.record.valid() {
                     let mut record = data.record;
                     record.timing = self.editor.record.timing;
@@ -646,6 +650,11 @@ impl App {
         let mut next = self.desk.prefs.data.clone();
         next.tested_switches.insert(k, t.calibrated.clone());
         self.store_preferences(next);
+    }
+    pub(in crate::ui) fn save_hue_settings(&mut self) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.hue = self.wifi.hue.presets.clone();
+        self.store_preferences(next)
     }
     pub(in crate::ui) fn room_options(&self, l: crate::wifi::Light) -> crate::wifi::room::Options {
         self.desk

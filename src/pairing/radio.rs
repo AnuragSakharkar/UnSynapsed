@@ -211,6 +211,7 @@ mod tests {
     struct Device {
         slots: [u8; 7],
         forwarded: Vec<(u8, u8, u8)>,
+        keyboard_mode: u8,
     }
     struct Fake(Rc<RefCell<Device>>, [u8; 90]);
     impl Transport for Fake {
@@ -221,7 +222,18 @@ mod tests {
                 self.1[5] = 7;
                 self.1[8..15].copy_from_slice(&self.0.borrow().slots);
             } else {
-                self.0.borrow_mut().forwarded.push((d[1], d[6], d[7]));
+                let mut dev = self.0.borrow_mut();
+                let command = (d[1], d[6], d[7]);
+                dev.forwarded.push(command);
+                match command {
+                    (MOUSE, 4, 0x85) => self.1[9..13].copy_from_slice(&[10, 40, 10, 40]),
+                    (0x80, 0, 0x84) => self.1[8] = dev.keyboard_mode,
+                    (0x80, 0, 4) => dev.keyboard_mode = d[8],
+                    (0x80, 5, 0x84 | 0x80) => self.1[8] = 1,
+                    (0x80, 5, 0x8a) => self.1[8] = 5,
+                    (0x80, 5, 0x81) => self.1[8..10].copy_from_slice(&[1, 1]),
+                    _ => {}
+                }
             }
             self.1[88] = self.1[2..88].iter().fold(0, |a, b| a ^ b);
             Ok(())
@@ -229,6 +241,57 @@ mod tests {
         fn recv(&mut self) -> Result<[u8; 90]> {
             Ok(self.1)
         }
+    }
+    #[test]
+    fn keyboard_standalone_keeps_its_slot_and_never_targets_the_docked_mouse() -> Result<()> {
+        use crate::catalog::onboard;
+        for (slots, key_index) in [
+            ([2, 1, 0, 0xe8, 1, 2, 0xd5], 4),
+            ([2, 1, 2, 0xd5, 1, 0, 0xe8], 1),
+        ] {
+            let list = Inventory::parse(DOCK, &slots)?;
+            // This mouse uses the dedicated dock route. The keyboard
+            // remains addressable as a separate logical device.
+            assert_eq!(
+                resolve(&[DOCK], [list].into_iter()),
+                Routes::from([(0x2d5, DOCK)])
+            );
+            assert!(resolve(&[DOCK, 0x2d7], [list].into_iter()).is_empty());
+            let device = Rc::new(RefCell::new(Device {
+                slots,
+                keyboard_mode: 3,
+                ..Default::default()
+            }));
+            let make = || Link {
+                pid: DOCK,
+                io: Box::new(Fake(device.clone(), [0; 90])),
+            };
+            let mut mouse = make();
+            let mut keys = Radio::attach(make(), 0x2d5)?;
+            mouse.verify()?;
+            assert!(mouse.check_polling_link(8000).is_err());
+            let before = onboard::inspect(&mut keys)?;
+            assert!(before.driver);
+            let after = before.activate(&mut keys, before.active)?;
+            assert!(!after.driver);
+            assert_eq!(before.active, after.active);
+            assert_eq!(before.slots, after.slots);
+            assert_eq!(
+                device
+                    .borrow()
+                    .forwarded
+                    .iter()
+                    .copied()
+                    .filter(|&(_, _, op)| op < 128)
+                    .collect::<Vec<_>>(),
+                [(0x80, 0, 4)]
+            );
+            device.borrow_mut().slots[key_index] = 0;
+            assert!(keys.request(0x80, 0, 4, 2, &[3, 0]).is_err());
+            assert_eq!(device.borrow().keyboard_mode, 0);
+            mouse.verify()?;
+        }
+        Ok(())
     }
     #[test]
     fn reads_are_class_specific_and_writes_require_the_same_awake_radio() -> Result<()> {

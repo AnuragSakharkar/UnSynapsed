@@ -54,7 +54,7 @@ impl Request {
         let signals = Arc::new(Signals::default());
         (Handle(signals.clone()), Self { pid, mat, signals })
     }
-    pub fn measure(mut self, session: &mut Session) -> Result<Mat> {
+    pub fn measure(self, session: &mut Session) -> Result<Mat> {
         let (mut l, allowed) = session
             .0
             .take()
@@ -78,6 +78,16 @@ impl Request {
         );
         let data = SurfaceInput::open(self.pid, spec.laser())?;
         data.drain(|_| {})?;
+        self.capture(l, &sensor, preset, |consume| data.drain(consume))
+    }
+    fn capture(
+        mut self,
+        mut l: crate::link::Link,
+        sensor: &Sensor,
+        preset: bool,
+        mut drain: impl FnMut(&mut dyn FnMut(SurfaceEvent)) -> Result<()>,
+    ) -> Result<Mat> {
+        let spec = sensor.spec;
         ensure!(
             !sensor.active(&mut l)? && self.signals.input.load(Acquire) == 0,
             "Select Default before calibrating."
@@ -86,7 +96,12 @@ impl Request {
         let kind = u8::from(preset);
         let capture = (|| -> Result<Sample> {
             sensor.set(&mut l, 3, &[1])?;
-            ensure!(sensor.active(&mut l)?, "The sensor is not ready");
+            // PixArt and Philips engines advance on the SET acknowledgement.
+            // Only the Start notification below means collection has begun.
+            ensure!(
+                self.signals.input.load(Acquire) != CANCEL,
+                "Calibration canceled"
+            );
             if spec.laser() {
                 sensor.set(&mut l, 1, &[0, 10, 0, 0, 0, 0])?
             }
@@ -101,7 +116,7 @@ impl Request {
             loop {
                 let input = self.signals.input.load(Acquire);
                 ensure!(input != CANCEL, "Calibration canceled");
-                data.drain(|ev| match ev {
+                drain(&mut |ev| match ev {
                     SurfaceEvent::Status(0) if !collecting => {
                         at = Instant::now();
                         collecting = true;
@@ -144,13 +159,22 @@ impl Request {
                 };
                 laser_sample(coefficients, &readings, preset)
             } else {
+                let ([x, y, .., last], extra) = sensor.configuration(&mut l)?;
+                let quality = extra.unwrap_or(last);
+                if [x, y] != [0, 0] && quality != 0 {
+                    return Ok(Sample::Optical {
+                        shutter: [x, y],
+                        quality,
+                    });
+                }
+                // Older firmware can leave the configuration empty and
+                // supply maxShutter and minSqual in Manual Calibration.
                 let [state, _, a, b, quality] = sensor.get(&mut l, 6)?;
+                let shutter = if [x, y] == [0, 0] { [a, b] } else { [x, y] };
                 ensure!(
-                    state == 134 && quality != 0,
+                    state == 134 && quality != 0 && shutter != [0, 0],
                     "The optical sensor did not return a complete calibration."
                 );
-                let [x, y, ..]: [u8; 8] = sensor.get(&mut l, 5)?;
-                let shutter = if x == 0 && y == 0 { [a, b] } else { [x, y] };
                 Ok(Sample::Optical { shutter, quality })
             }
         })();
@@ -160,10 +184,9 @@ impl Request {
             Ok(())
         };
         let disable = sensor.set(&mut l, 3, &[0]);
-        ensure!(
-            matches!(sensor.active(&mut l), Ok(false)),
-            "Could not verify the return to Default. Read the mouse again."
-        );
+        sensor
+            .confirm_active(&mut l, false)
+            .context("Could not verify the return to Default. Read the mouse again.")?;
         disable?;
         stop?;
         self.mat.sample = Some(capture?);
@@ -171,6 +194,53 @@ impl Request {
         Ok(self.mat)
     }
 }
+#[test]
+fn viper_collects_by_notification_even_when_the_active_bit_stays_clear() -> Result<()> {
+    use super::super::tests::measuring_sensor;
+    for (config, shutter, quality) in [
+        (vec![12, 13, 2, 0, 0, 0, 0, 54], [12, 13], 54),
+        (vec![12, 13, 2, 0, 0, 0, 0, 16, 65], [12, 13], 65),
+        (vec![0; 8], [21, 36], 72),
+        (vec![0; 7], [0, 0], 0),
+    ] {
+        let (mut link, writes) = measuring_sensor(config);
+        let sensor = Sensor::open(&mut link)?;
+        let mat = Mat {
+            key: "Cloth".into(),
+            level: 2,
+            sample: None,
+        };
+        let (handle, request) = Request::new(link.pid, mat);
+        let result = request.capture(link, &sensor, false, |emit| {
+            match handle.phase() {
+                0 => {
+                    emit(SurfaceEvent::Status(0));
+                    handle.finish();
+                }
+                1 => {}
+                3 => emit(SurfaceEvent::Status(1)),
+                _ => unreachable!(),
+            }
+            Ok(())
+        });
+        assert_eq!(
+            writes.borrow().as_slice(),
+            &[(3, vec![1]), (9, vec![0, 0]), (9, vec![0, 1]), (3, vec![0])]
+        );
+        if quality == 0 {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("configuration reply")
+            );
+        } else {
+            assert_eq!(result?.sample, Some(Sample::Optical { shutter, quality }));
+        }
+    }
+    Ok(())
+}
+
 fn laser_sample(base: [u32; 12], readings: &[(u8, u8)], preset: bool) -> Result<Sample> {
     ensure!(
         readings.len() >= 2 && base != [0; 12],

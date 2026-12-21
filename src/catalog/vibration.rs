@@ -1,6 +1,7 @@
 //! One audio band on Kraken V4 Pro. Fixed presets never rewrite the custom
 //! band. The two custom parameters are separate controller operations.
 use super::Link;
+pub(crate) use super::accessory::GAIN;
 use anyhow::{Context, Result, bail, ensure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -86,6 +87,23 @@ pub(super) fn read(l: &mut Link) -> Result<Profile> {
 fn write(l: &mut Link, cmd: u8, v: u8) -> Result<()> {
     l.request(31, 22, cmd, 1, &[v])?;
     Ok(())
+}
+
+// Billie T1 exposes a separate Audio-to-Haptics gain. Selecting a profile
+// or enabling the overall haptic motors leaves this control untouched.
+pub(super) fn gain(l: &mut Link) -> Result<u8> {
+    ensure!(matches!(l.pid, 0x567 | 0x568), "No headset haptic gain");
+    let pct = get(l, 9)?;
+    ensure!(GAIN.contains(&pct), "Unknown audio-to-haptics intensity");
+    Ok(pct)
+}
+
+pub(super) fn set_gain(l: &mut Link, pct: u8) -> Result<()> {
+    ensure!(
+        matches!(l.pid, 0x567 | 0x568) && GAIN.contains(&pct),
+        "Unsupported audio-to-haptics intensity"
+    );
+    write(l, 9, pct)
 }
 /// Select the stored custom band without replacing its cutoff or gain.
 /// An uncertain write can be rolled back only when our requested mode is live.

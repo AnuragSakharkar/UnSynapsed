@@ -1524,6 +1524,31 @@ fn camera_import_separates_fixed_quality_auto_presets_and_view_angles() {
 }
 
 #[test]
+fn soma_regions_follow_their_ids_and_skip_conflicting_or_out_of_range_entries() {
+    let data = json!({"audioHapticIntensity":{"regions":[
+        {"id":126,"isEnabled":false,"percentage":75},
+        {"id":226,"isEnabled":true,"percentage":47},
+        {"id":340,"isEnabled":true,"percentage":110},
+        {"id":325,"isEnabled":false},
+        {"id":325,"isEnabled":true,"percentage":50}
+    ]}});
+    for pid in [0xf66, 0xf6d] {
+        let imported = Settings::read(&PRODUCTS[&pid], &data);
+        let values = &imported.connections[&pid];
+        assert_eq!(values["Left leg intensity"], Setting::Monitor(47));
+        assert_eq!(values["Right leg intensity"], Setting::Monitor(0));
+        assert!(!values.contains_key("Upper back intensity"));
+        assert!(!values.contains_key("Lower back intensity"));
+        assert_eq!(imported.skipped, 2);
+    }
+    assert!(
+        Settings::read(&PRODUCTS[&0xf64], &data)
+            .connections
+            .is_empty()
+    );
+}
+
+#[test]
 fn haptics_import_is_bound_to_the_actual_controller() {
     use crate::catalog::vibration::Profile;
     let data = json!({

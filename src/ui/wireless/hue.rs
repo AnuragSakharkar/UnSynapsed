@@ -5,8 +5,51 @@ use crate::{
     studio::Timeline,
     wifi::hue::{Area, Bridge, Light, Session, discover},
 };
+pub(in crate::ui) use areas::HueSettings;
 use std::collections::BTreeMap;
-use std::{net::Ipv4Addr, sync::mpsc::TryRecvError};
+use std::{net::Ipv4Addr, sync::mpsc::TryRecvError, time::Instant};
+
+// Background reads never hold the UI busy. A manual request drops this
+// receiver so an older snapshot cannot overwrite a confirmed edit.
+#[derive(Default)]
+struct LightRefresh {
+    due: Option<Instant>,
+    pending: Option<Receiver<anyhow::Result<Vec<Light>>>>,
+    problem: Option<String>,
+}
+
+impl LightRefresh {
+    fn poll(&mut self, ctx: &Context, bridge: &Bridge, lights: &mut Vec<Light>) {
+        const INTERVAL: Duration = Duration::from_secs(5);
+        let now = Instant::now();
+        if let Some(rx) = &self.pending {
+            self.problem = match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Some("Hue refresh stopped.".into()),
+                Ok(Err(error)) => Some(format!("Showing the last known light settings. {error}")),
+                Ok(Ok(current)) => {
+                    *lights = current;
+                    None
+                }
+            };
+            self.pending = None;
+            self.due = None;
+        }
+        let due = *self.due.get_or_insert(now + INTERVAL);
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        let (send, rx) = std::sync::mpsc::channel();
+        self.pending = Some(rx);
+        let ctx = ctx.clone();
+        let bridge = bridge.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(bridge.lights());
+            ctx.request_repaint();
+        });
+    }
+}
 
 enum Reply {
     Found(Vec<Ipv4Addr>),
@@ -24,9 +67,13 @@ pub(in crate::ui) struct HueDialog {
     address: String,
     found: Vec<Ipv4Addr>,
     entertainment: areas::Entertainment,
+    pub(in crate::ui) presets: HueSettings,
+    pub(super) presets_dirty: bool,
+    pub(super) save_failed: bool,
     streaming_tab: bool,
     bridge: Option<Bridge>,
     lights: Vec<Light>,
+    refresh: LightRefresh,
     preview: Option<(String, Change)>,
     message: String,
     pending: Option<Receiver<Result<Reply, String>>>,
@@ -84,6 +131,7 @@ impl HueDialog {
             return;
         }
         let (send, rx) = std::sync::mpsc::channel();
+        self.refresh = LightRefresh::default();
         self.pending = Some(rx);
         self.message.clear();
         self.preview = None;
@@ -123,7 +171,11 @@ impl HueDialog {
                     self.address = self.found[0].to_string();
                 }
             }
-            Ok(Reply::Areas(list)) => self.entertainment.update(list),
+            Ok(Reply::Areas(list)) => {
+                if let Some(b) = &self.bridge {
+                    self.entertainment.update(list, b.id(), &self.presets);
+                }
+            }
             Ok(Reply::Connected(b)) => {
                 self.entertainment = areas::Entertainment::default();
                 self.streaming_tab = false;
@@ -135,9 +187,6 @@ impl HueDialog {
             Ok(Reply::Lights(list)) => {
                 self.preview = None;
                 self.lights = list;
-                if self.lights.is_empty() {
-                    self.message = "This bridge has no lights.".into();
-                }
             }
             Ok(Reply::Changed(light)) => {
                 self.preview = None;
@@ -199,6 +248,14 @@ impl HueDialog {
 
     fn controls(&mut self, ui: &mut Ui, b: Bridge, saved: &BTreeMap<String, Timeline>) {
         ui.label(format!("Bridge {}  ·  {}", b.id(), b.ip()));
+        if self.save_failed {
+            ui.horizontal_wrapped(|ui| {
+                caption(ui, "Hue settings are only in memory.");
+                if command(ui, "Retry save").clicked() {
+                    self.presets_dirty = true;
+                }
+            });
+        }
         ui.add_enabled_ui(!self.streaming(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -238,6 +295,7 @@ impl HueDialog {
                 });
                 }
                 if command(ui, "Disconnect").clicked() {
+                    self.refresh = LightRefresh::default();
                     self.bridge = None;
                     self.lights.clear();
                     self.preview = None;
@@ -250,12 +308,26 @@ impl HueDialog {
         }
         if self.streaming_tab {
             ui.separator();
-            if let Err(e) = self.entertainment.show(ui, &b, saved) {
+            if let Err(e) =
+                self.entertainment
+                    .show(ui, &b, saved, &mut self.presets, &mut self.presets_dirty)
+            {
                 self.message = e.to_string();
             } else if self.streaming() {
                 self.message.clear();
             }
             return;
+        }
+        if self.preview.is_none()
+            && ui.input(|i| i.focused && !i.pointer.any_released())
+            && super::lighting::ready(ui)
+        {
+            self.refresh.poll(ui.ctx(), &b, &mut self.lights);
+        }
+        if let Some(problem) = &self.refresh.problem {
+            caption(ui, problem);
+        } else if self.lights.is_empty() && self.message.is_empty() {
+            caption(ui, "This bridge has no lights.");
         }
         for i in 0..self.lights.len() {
             let l = &self.lights[i];
@@ -298,6 +370,7 @@ impl HueDialog {
         });
         if modal.should_close() || modal.inner {
             self.open = false;
+            self.refresh = LightRefresh::default();
             self.preview = None;
         }
     }

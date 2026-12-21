@@ -180,15 +180,7 @@ impl Settings {
                     ("Mic", "/micVolume/value"),
                 ],
             ),
-            "Chair" => self.copy_fields(
-                d,
-                "Haptics",
-                "Haptic Intensity",
-                &[
-                    ("Enabled", "/audioHapticIntensity/isEnabled"),
-                    ("Haptic Intensity", "/audioHapticIntensity/value"),
-                ],
-            ),
+            "Chair" => self.seat_haptics(d),
             "Microphone" => {
                 self.copy_fields(
                     d,
@@ -545,6 +537,48 @@ impl Settings {
             "Wired Polling Rate",
             &[("Polling Rate", "/pollingRate")],
         );
+    }
+
+    fn seat_haptics(&mut self, d: &Value) {
+        self.copy_fields(
+            d,
+            "Haptics",
+            "Haptic Intensity",
+            &[
+                ("Enabled", "/audioHapticIntensity/isEnabled"),
+                ("Haptic Intensity", "/audioHapticIntensity/value"),
+            ],
+        );
+        // Soma stores individual regions in each profile. Match the region
+        // ID since the saved leg order differs from the editor's order.
+        let Some(rows) = d["audioHapticIntensity"]["regions"].as_array() else {
+            return;
+        };
+        for &control in &PRODUCTS[&self.model].controls {
+            let Control::HapticZone(zone) = control else {
+                continue;
+            };
+            let mut matches = rows.iter().filter(|row| row["id"] == zone.region_id());
+            let Some(row) = matches.next() else {
+                continue;
+            };
+            let gain = match (
+                row["isEnabled"].as_bool(),
+                row["percentage"].as_u64(),
+                matches.next(),
+            ) {
+                (Some(false), _, None) => 0,
+                (Some(true), Some(n @ 0..=100), None) => n as u8,
+                _ => {
+                    self.skipped += 1;
+                    continue;
+                }
+            };
+            self.connections
+                .entry(self.model)
+                .or_default()
+                .insert(control.label().into(), Setting::Monitor(gain));
+        }
     }
 
     fn controller(&mut self, d: &Value) {

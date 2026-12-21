@@ -67,21 +67,40 @@ type Log = Rc<RefCell<Vec<(u8, Vec<u8>)>>>;
 struct Sim {
     target: [u8; 2],
     active: bool,
+    delay_active: bool,
+    pending_active: Option<bool>,
+    measuring: bool,
     values: BTreeMap<u8, Vec<u8>>,
     ack: [u8; 90],
     fail: Option<u8>,
     writes: Log,
 }
 fn sensor(pid: u16, target: [u8; 2], fail: Option<u8>) -> (Link, Log) {
+    mock_sensor(pid, target, fail, None, false)
+}
+pub(super) fn measuring_sensor(config: Vec<u8>) -> (Link, Log) {
+    mock_sensor(0x78, [0, 4], None, Some(config), false)
+}
+fn mock_sensor(
+    pid: u16,
+    target: [u8; 2],
+    fail: Option<u8>,
+    config: Option<Vec<u8>>,
+    delay_active: bool,
+) -> (Link, Log) {
     let writes = Log::default();
     let s = Sim {
         target,
         active: false,
+        delay_active,
+        pending_active: None,
+        measuring: config.is_some(),
         ack: [0; 90],
         fail,
         writes: writes.clone(),
         values: BTreeMap::from([
-            (5, vec![0; 8]),
+            (5, config.unwrap_or_else(|| vec![0; 8])),
+            (6, vec![134, 0, 21, 36, 72]),
             (11, vec![1, 1]),
             (8, 40000u32.to_be_bytes().repeat(12)),
             (2, vec![0; 6]),
@@ -110,7 +129,11 @@ impl Transport for Sim {
                 let v = b[bytes].to_vec();
                 self.writes.borrow_mut().push((op, v.clone()));
                 if op == 3 {
-                    self.active = v == [1]
+                    if self.delay_active {
+                        self.pending_active = Some(v == [1]);
+                    } else {
+                        self.active = v == [1];
+                    }
                 } else {
                     self.values.insert(op, v);
                 }
@@ -119,9 +142,18 @@ impl Transport for Sim {
                     anyhow::bail!("Lost acknowledgement");
                 }
             } else if op == 131 {
-                self.ack[10] = u8::from(self.active)
+                self.ack[10] = u8::from(self.active && !self.measuring);
+                if let Some(next) = self.pending_active.take() {
+                    self.active = next;
+                }
             } else {
-                self.ack[bytes].copy_from_slice(&self.values[&(op & 127)]);
+                let value = &self.values[&(op & 127)];
+                if self.measuring && op == 0x85 {
+                    assert_eq!(b[5], 10);
+                    self.ack[5] = (2 + value.len()) as u8;
+                }
+                let end = 8 + usize::from(self.ack[5]);
+                self.ack[10..end].copy_from_slice(value);
             }
         }
         self.ack[88] = self.ack[2..88].iter().fold(0, |a, b| a ^ b);
@@ -130,6 +162,17 @@ impl Transport for Sim {
     fn recv(&mut self) -> anyhow::Result<[u8; 90]> {
         Ok(self.ack)
     }
+}
+#[test]
+fn rollback_waits_for_both_delayed_activation_and_deactivation() {
+    let (mut l, log) = mock_sensor(92, [0, 4], Some(5), None, true);
+    let next = choice(92, "invictaspeed", 3);
+    let err = change(&mut l, Setting::Automatic, next).unwrap_err();
+    assert_eq!(err.to_string(), "Lost acknowledgement");
+    let writes = log.borrow();
+    assert_eq!(writes.last(), Some(&(3, vec![0])));
+    assert_eq!(writes.iter().filter(|p| p.0 == 3).count(), 2);
+    assert_eq!(read(&mut l).unwrap(), Setting::Automatic);
 }
 #[test]
 fn restores_registers_after_a_lost_acknowledgement() {

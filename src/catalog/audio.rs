@@ -64,7 +64,7 @@ pub(super) fn layout(pid: u16) -> Option<Layout> {
     let (interface, id, size, checksum_start) = match pid {
         0x532 => (2, 8, 65, 2),                         // Leviathan V2, Noa
         0x548 => (4, 8, 65, 2),                         // Leviathan V2 Pro
-        0x5a3 => (0, 8, 65, 2),                         // Leviathan V2, Noa T2 ECR
+        0x5a3 => (0, 8, 64, 2),                         // Noa T2 ECR overrides Noa's 65 bytes
         0x54a | 0x55a | 0x55c | 0x55e => (0, 7, 91, 2), // Noa T3, Nommo V2
         0xf66 => (2, 16, 91, 2),                        // Soma Pro (Marci)
         0x56f | 0x58e | 0x5a6 => (3, 7, 65, 0),         // Seiren V3
@@ -140,7 +140,8 @@ impl Layout {
                 _ => false,
             };
         let allowed = speaker_power
-            || (matches!(self.protocol, Protocol::Marci) && chair_lighting(packet))
+            || (matches!(self.protocol, Protocol::Marci)
+                && (chair_lighting(packet) || super::freyja::chair_report(packet)))
             || super::seiren::allowed(self.pid, packet)
             || super::dsp::allowed(self.pid, packet)
             || super::speakers::allowed(self.pid, packet)
@@ -222,15 +223,64 @@ impl Layout {
         Ok(wire)
     }
 
+    fn speaker_report(self) -> bool {
+        matches!(
+            self.pid,
+            0x532 | 0x548 | 0x5a3 | 0x54a | 0x55a | 0x55c | 0x55e
+        )
+    }
+
+    fn receive(self, mut read: impl FnMut(&mut [u8]) -> Result<usize>) -> Result<[u8; 90]> {
+        // Noa polls the input up to ten times at 5 ms intervals. Only an
+        // empty response is pending here. Never send a second SET or treat
+        // partial data as an acknowledgement.
+        let mut remaining = 9;
+        loop {
+            let mut wire = [0; 91];
+            wire[0] = self.id;
+            let bytes = &mut wire[..self.size];
+            let n = read(bytes)?;
+            ensure!(n <= bytes.len(), "Oversized audio response ({n} bytes)");
+            let reply = &bytes[..n];
+            if remaining == 0 || !self.speaker_report() || !(reply.is_empty() || reply == [self.id])
+            {
+                return self.decode(reply);
+            }
+            remaining -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     fn decode(self, wire: &[u8]) -> Result<[u8; 90]> {
+        // Noa's transport requests the numbered report, then parses a body
+        // starting at status. Some backends return one fewer byte. Accept
+        // either the full body or a numbered report up through its checksum.
+        // Never substitute zeros for missing data, including the checksum.
+        let short = wire.len() == self.size - 1 && self.speaker_report();
         ensure!(
-            wire.len() == self.size && wire[0] == self.id,
-            "Wrong audio report"
+            wire.len() == self.size || short,
+            "Incomplete audio response for {:04X} (report {}, got {} bytes, expected {})",
+            self.pid,
+            self.id,
+            wire.len(),
+            self.size
         );
-        let body = &wire[1..];
+        let body = if wire[0] == self.id {
+            &wire[1..]
+        } else {
+            ensure!(
+                short && matches!(wire, [1..=5, 0x1f, 0, 0, 0, .., 0]),
+                "Wrong audio report"
+            );
+            wire
+        };
         let end = self.size - 3;
+        let checksum = xor(&body[self.checksum_start..end]);
+        // Nommo V2 Pro firmware can include the transaction byte in
+        // replies only. Outgoing reports always start the XOR at byte 2.
+        let includes_tx = self.pid == 0x55a && body[1] == 0x1f && body[end] == (checksum ^ body[1]);
         ensure!(
-            8 + usize::from(body[5]) <= end && body[end] == xor(&body[self.checksum_start..end]),
+            8 + usize::from(body[5]) <= end && (body[end] == checksum || includes_tx),
             "Invalid audio report size or checksum"
         );
         // Normalize only after checking the original wire checksum.
@@ -323,15 +373,13 @@ impl Transport for Feature {
         self.transmit(&wire)
     }
     fn recv(&mut self) -> Result<[u8; 90]> {
-        let mut wire = [0; 91];
-        wire[0] = self.layout.id;
-        let bytes = &mut wire[..self.layout.size];
-        #[cfg(target_os = "macos")]
-        let n = self.device.recv(bytes)?;
-        #[cfg(not(target_os = "macos"))]
-        let n = self.device.get_feature_report(bytes)?;
-        ensure!(n == self.layout.size, "Incomplete audio response");
-        self.layout.decode(bytes)
+        self.layout.receive(|bytes| {
+            #[cfg(target_os = "macos")]
+            let n = self.device.recv_feature(bytes)?;
+            #[cfg(not(target_os = "macos"))]
+            let n = self.device.get_feature_report(bytes)?;
+            Ok(n)
+        })
     }
 }
 
@@ -376,6 +424,36 @@ mod tests {
         }
     }
     #[test]
+    fn marci_accepts_only_its_own_haptic_previews_and_regions() {
+        use crate::catalog::freyja::Zone;
+        let soma = layout(0xf66).unwrap();
+        let other = layout(0x55e).unwrap();
+        let mut p = [0; 90];
+        p[1] = 31;
+        p[5..8].copy_from_slice(&[51, 22, 14]);
+        for zone in Zone::ALL {
+            p[8..59].copy_from_slice(&zone.frame(0xf66).unwrap());
+            assert!(soma.encode(&p).is_ok());
+            assert!(other.encode(&p).is_err());
+            p[52] = 1;
+            assert!(soma.encode(&p).is_err());
+            p[8..59].copy_from_slice(&zone.frame(0xf45).unwrap());
+            assert!(soma.encode(&p).is_err());
+        }
+        p[8..].fill(0);
+        for (data, allowed) in [
+            ([3, 22, 137, 0, 1, 84, 0, 0], true),
+            ([5, 22, 9, 0, 0, 126, 0, 35], true),
+            ([5, 22, 9, 0, 0, 127, 0, 35], false),
+            ([5, 22, 9, 0, 0, 126, 0, 101], false),
+            ([3, 22, 137, 0, 1, 84, 0, 1], false),
+        ] {
+            p[5..13].copy_from_slice(&data);
+            assert_eq!(soma.encode(&p).is_ok(), allowed);
+            assert!(other.encode(&p).is_err());
+        }
+    }
+    #[test]
     fn speaker_frames_require_the_exact_protocol_and_selector() {
         let packet = |data: &[u8]| {
             let mut p = [0; 90];
@@ -398,7 +476,8 @@ mod tests {
                     matches!(pid, 0x570 | 0x5a2 | 0xf66)
                 );
             }
-            for frame in [[2, 8, 0x87, 0, 0], [2, 8, 7, 0, 7]] {
+            let bank = u8::from(pid == 0x548);
+            for frame in [[2, 8, 0x87, bank, 0], [2, 8, 7, bank, 7]] {
                 assert_eq!(
                     l.encode(&packet(&frame)).is_ok(),
                     matches!(pid, 0x532 | 0x548 | 0x55a | 0x55c | 0x5a3)
@@ -420,8 +499,9 @@ mod tests {
                 [11, 8, 4, 0, 195],
                 [11, 8, 0x84, 1, 0],
                 [2, 8, 2, 0, 4],
-                [2, 8, 7, 0, 8],
-                [2, 8, 7, 1, 1],
+                [2, 8, 7, bank, 8],
+                [2, 8, 7, 1 - bank, 1],
+                [2, 8, 0x87, 1 - bank, 0],
             ] {
                 assert!(l.encode(&packet(&bad)).is_err());
             }
@@ -632,6 +712,7 @@ mod tests {
         for (pid, id, size, checksum) in [
             (0x532, 8, 65, 0x4f),
             (0x548, 8, 65, 0x4f),
+            (0x5a3, 8, 64, 0x4f),
             (0x54a, 7, 91, 0x4f),
             (0x55c, 7, 91, 0x4f),
             (0x56f, 7, 65, 0x50),
@@ -655,6 +736,87 @@ mod tests {
             bytes[0] = 0;
             assert!(l.decode(bytes).is_err());
         }
+    }
+
+    #[test]
+    fn speaker_polls_only_empty_reads_and_never_pads_partial_data() {
+        let l = layout(0x548).unwrap();
+        let mut calls = 0;
+        let response = l.receive(|bytes| {
+            calls += 1;
+            assert_eq!(bytes[0], 8);
+            if calls == 1 {
+                bytes.fill(0xff);
+                return Ok(0);
+            }
+            bytes[1..11].copy_from_slice(&[2, 31, 0, 0, 0, 2, 8, 0x91, 1, 1]);
+            bytes[63] = 2 ^ 8 ^ 0x91;
+            Ok(64)
+        });
+        assert_eq!(response.unwrap()[9], 1);
+        assert_eq!(calls, 2);
+        for size in [9, 63, 66] {
+            let mut calls = 0;
+            assert!(
+                l.receive(|_| {
+                    calls += 1;
+                    Ok(size)
+                })
+                .is_err()
+            );
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn leviathan_controls_accept_complete_bodies_and_require_the_wire_checksum() {
+        let l = layout(0x548).unwrap();
+        for (op, bank, value) in [
+            (0x87, 1, 4), // Subwoofer
+            (0x91, 1, 1), // Output
+            (0x8a, 0, 4), // Input
+            (0x90, 0, 3), // Spatial mode
+            (0x92, 0, 1), // Night mode
+        ] {
+            let mut wire = [0; 65];
+            wire[..11].copy_from_slice(&[8, 2, 31, 0, 0, 0, 2, 8, op, bank, value]);
+            wire[63] = 2 ^ 8 ^ op ^ bank ^ value;
+            let full = l.decode(&wire).unwrap();
+            assert_eq!(&full[8..10], &[bank, value]);
+            assert_eq!(l.decode(&wire[1..]).unwrap(), full);
+            assert_eq!(l.decode(&wire[..64]).unwrap(), full);
+            assert!(l.decode(&wire[..63]).is_err());
+            assert!(l.decode(&wire[1..64]).is_err());
+            wire[0] = 7;
+            assert!(l.decode(&wire[..64]).is_err());
+            wire[0] = 8;
+            wire[10] ^= 1;
+            assert!(l.decode(&wire[1..]).is_err());
+            assert!(l.decode(&wire[..64]).is_err());
+            wire[10] ^= 1;
+            wire[2] = 0;
+            assert!(l.decode(&wire[1..]).is_err());
+        }
+    }
+
+    #[test]
+    fn nommo_pro_can_include_the_transaction_byte_in_replies_only() {
+        let l = layout(0x55a).unwrap();
+        let mut query = [0; 90];
+        query[..8].copy_from_slice(&[0, 31, 0, 0, 0, 2, 8, 0x87]);
+        let mut wire = l.encode(&query).unwrap();
+        assert_eq!(wire[89], 2 ^ 8 ^ 0x87);
+        wire[1] = 2;
+        wire[10] = 4;
+        wire[89] ^= 4;
+        let canonical = l.decode(&wire).unwrap();
+        assert_eq!(canonical[88], 2 ^ 8 ^ 0x87 ^ 4);
+        wire[89] ^= 31;
+        assert_eq!(l.decode(&wire).unwrap(), canonical);
+        assert_eq!(l.decode(&wire[1..]).unwrap(), canonical);
+        assert!(layout(0x54a).unwrap().decode(&wire).is_err());
+        wire[10] ^= 1;
+        assert!(l.decode(&wire).is_err());
     }
 
     #[test]

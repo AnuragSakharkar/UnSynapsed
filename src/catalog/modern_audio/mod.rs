@@ -102,7 +102,11 @@ pub(in crate::catalog) fn headset_controls(pid: u16, variant: &str) -> Result<Ve
             .map(Control::Headset),
     );
     if m.kind == BilliePro {
-        controls.extend([Control::Haptics, Control::HapticProfile]);
+        controls.extend([
+            Control::Haptics,
+            Control::HapticGain,
+            Control::HapticProfile,
+        ]);
     }
     if matches!(m.kind, BilliePro | Billie | Mabel | Bastet) {
         controls.push(Control::Brightness {

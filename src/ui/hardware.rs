@@ -1356,7 +1356,7 @@ impl App {
             }
         }
         if let Some(change) = write {
-            if pid == crate::catalog::freyja::PID
+            if crate::catalog::freyja::supported(pid)
                 && matches!(change.next, Value::Haptics { enabled: false, .. })
             {
                 self.freyja.stop();
@@ -1379,14 +1379,14 @@ impl App {
                 self.send(Job::Change(change));
             }
         }
-        if pid == crate::catalog::freyja::PID
+        if crate::catalog::freyja::supported(pid)
             && filter.is_none_or(|(_, group)| group == control_group(Control::Haptics))
         {
-            self.freyja_controls(ui, ready && !preview && self.pending.is_none());
+            self.freyja_controls(ui, pid, ready && !preview && self.pending.is_none());
         }
     }
 
-    fn freyja_controls(&mut self, ui: &mut Ui, ready: bool) {
+    fn freyja_controls(&mut self, ui: &mut Ui, pid: u16, ready: bool) {
         use crate::catalog::freyja::Zone;
 
         ui.add_space(12.);
@@ -1409,7 +1409,7 @@ impl App {
         if !enabled {
             caption(
                 ui,
-                "Connect the USB receiver and enable haptic intensity to test the zones.",
+                "Connect via USB and enable haptic intensity to test the zones.",
             );
         }
         ui.add_enabled_ui(ready && enabled, |ui| {
@@ -1417,8 +1417,14 @@ impl App {
             ui.add_enabled_ui(self.freyja.ready(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for zone in Zone::ALL {
-                        if command(ui, zone.name()).clicked() {
-                            let request = self.freyja.request(Some(zone));
+                        let muted = self.hardware.readings.iter().any(|(c, value, _)| {
+                            *c == Control::HapticZone(zone) && matches!(value, Ok(Value::Monitor(0)))
+                        });
+                        let button = ui.add_enabled(!muted, Button::new(zone.name()));
+                        if muted {
+                            button.on_disabled_hover_text("Raise this region’s intensity to test it.");
+                        } else if button.clicked() {
+                            let request = self.freyja.request(pid, Some(zone));
                             self.send(Job::Freyja(request));
                         }
                     }
@@ -1427,7 +1433,7 @@ impl App {
             ui.add_space(12.);
             caption(ui, "Bass hits on your default audio output trigger short pulses across the four zones, one at a time. Audio stays local. Hiding the window stops playback.");
             if primary(ui, "Start audio pulses", true) {
-                let request = self.freyja.request(None);
+                let request = self.freyja.request(pid, None);
                 self.send(Job::Freyja(request));
             }
         });
@@ -1854,6 +1860,7 @@ pub(crate) fn control_group(c: Control) -> &'static str {
         Control::Display(f) => f.group(),
         Control::Camera(p) => p.group(),
         Control::Gamepad(s) => s.group(),
+        Control::HapticZone(_) => "Haptic zones",
         Control::Valkyrie(s) => s.group(),
         Control::Sidetone(_) => crate::catalog::valkyrie::SIDE,
         Control::GameChat => "Volume",
@@ -2161,6 +2168,21 @@ fn value_editor(
         }
         (Control::NxpLight, Value::NxpLight(fx)) => super::preset::headset(ui, fx),
         (Control::HapticProfile, Value::HapticProfile(v)) => vibration::editor(ui, pid, v),
+        (Control::HapticGain, Value::Monitor(pct)) => {
+            caption(
+                ui,
+                "Set how strongly playback drives the headset’s haptics. Off mutes audio-driven feedback without changing the selected profile.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(pct, 0, "Off");
+                for &gain in &crate::catalog::vibration::GAIN[1..] {
+                    ui.selectable_value(pct, gain, format!("{gain}%"));
+                }
+            });
+        }
+        (Control::HapticZone(_), Value::Monitor(value)) => {
+            amount(ui, "perception", value, 0..=100, 1, "%", true);
+        }
         (Control::Haptics, Value::Haptics { enabled, level }) => {
             if field_switch(ui, enabled, "Enabled").changed()
                 && matches!(pid, 0xf45 | 0x567 | 0x568 | 0x59f)
@@ -2300,28 +2322,32 @@ fn value_editor(
                 };
             }
             if enabled {
-                if steps.iter().any(|&n| n != steps[0]) {
+                let mixed = steps.iter().any(|&n| n != steps[0]);
+                if mixed {
                     caption(
                         ui,
                         "Motors are set individually. Moving the slider sets all four.",
                     );
                 }
                 let mut level = steps[0].max(1);
-                let before = level;
-                let (b, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
-                slider(
-                    ui,
-                    b.min,
-                    b.width(),
-                    "motor-strength",
-                    &mut level,
-                    1..=6,
-                    true,
-                );
-                if level != before {
+                if amount(ui, "motor-strength", &mut level, 1..=6, 1, "", true)
+                    || (mixed && command(ui, format!("Set all four to {level}")).clicked())
+                {
                     *steps = [level; 4];
                 }
+                ui.collapsing("Individual motors", |ui| {
+                    caption(
+                        ui,
+                        "Set a motor to 0 to mute it. The main slider adjusts all four together.",
+                    );
+                    for (index, label) in ["Right high", "Left high", "Right low", "Left low"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        ui.label(label);
+                        amount(ui, label, &mut steps[index], 0..=6, 1, "", true);
+                    }
+                });
             }
         }
         (Control::Gamepad(_), Value::Deadzone(n)) => {
@@ -3114,12 +3140,25 @@ mod tests {
     #[test]
     fn catalog_live_baselines_never_change_while_rendering() {
         let ctx = Context::default();
+        let motors = PRODUCTS[&0xa4c]
+            .controls
+            .iter()
+            .copied()
+            .find(|c| matches!(c, Control::Gamepad(s) if s.group() == "Haptic Intensity"))
+            .unwrap();
         let mut dpi = [[700; 2]; 5];
         dpi[0] = [800; 2];
         crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
             for (pid, c, old) in [
                 (0x570, Control::SilenceTimeout, Value::Sleep(915)),
                 (0x46, Control::Threshold(31), Value::Threshold(7)),
+                (0xa4c, motors, Value::Motors([0, 2, 5, 6])),
+                (0x567, Control::HapticGain, Value::Monitor(0)),
+                (
+                    0xf45,
+                    Control::HapticZone(crate::catalog::freyja::Zone::LeftLeg),
+                    Value::Monitor(7),
+                ),
                 (
                     0xa7,
                     Control::Stages { tx: 31, max: 30000 },

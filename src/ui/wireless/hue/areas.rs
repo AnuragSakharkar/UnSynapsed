@@ -1,17 +1,25 @@
 use super::*;
 use crate::studio::{Kind, Layer};
+use serde::{Deserialize, Serialize};
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq, Eq, Clone, Serialize, Deserialize)]
 enum Scene {
     Effect(Kind),
     Studio(String),
+    Unavailable,
 }
 
 impl Scene {
+    fn retarget(&mut self, old: &str, new: Option<&str>) {
+        if matches!(self, Self::Studio(name) if name == old) {
+            *self = new.map_or(Self::Unavailable, |name| Self::Studio(name.to_owned()));
+        }
+    }
     fn label(&self) -> &str {
         match self {
             Self::Effect(kind) => kind.label(),
             Self::Studio(name) => name,
+            Self::Unavailable => "Choose an effect",
         }
     }
     fn timeline(
@@ -20,6 +28,7 @@ impl Scene {
         saved: &BTreeMap<String, Timeline>,
     ) -> anyhow::Result<Timeline> {
         match self {
+            Self::Unavailable => anyhow::bail!("Choose an available effect."),
             Self::Effect(kind) => {
                 let mut layer = Layer::new(*kind, 4000);
                 if *kind == Kind::Static {
@@ -42,41 +51,113 @@ impl Scene {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Preset {
+    level: u8,
+    color: [u8; 3],
+    scene: Scene,
+}
+impl Default for Preset {
+    fn default() -> Self {
+        Self {
+            level: 50,
+            color: [63, 232, 30],
+            scene: Scene::Effect(Kind::Wave),
+        }
+    }
+}
+
+// Store only user choices. Bridge addresses, authorizations, channel
+// layouts, ownership and running sessions must never be restored here.
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BridgeChoices {
+    selected: String,
+    areas: BTreeMap<String, Preset>,
+}
+#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::ui) struct HueSettings(BTreeMap<String, BridgeChoices>);
+impl HueSettings {
+    pub(in crate::ui) fn retarget(&mut self, old: &str, new: Option<&str>) {
+        for bridge in self.0.values_mut() {
+            for preset in bridge.areas.values_mut() {
+                preset.scene.retarget(old, new);
+            }
+        }
+    }
+    pub(in crate::ui) fn empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    fn preset(&self, bridge: &str, area: &str) -> Preset {
+        self.0
+            .get(bridge)
+            .and_then(|b| b.areas.get(area))
+            .filter(|p| p.level <= 100 && p.scene != Scene::Effect(Kind::Battery))
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn save(&mut self, bridge: &str, area: &str, preset: &Preset) {
+        let entry = self.0.entry(bridge.to_owned()).or_default();
+        entry.selected = area.to_owned();
+        entry.areas.insert(area.to_owned(), preset.clone());
+    }
+    fn selection<'a>(
+        &self,
+        bridge: &str,
+        current: Option<&str>,
+        available: impl Iterator<Item = &'a str> + Clone,
+    ) -> Option<String> {
+        let saved = self.0.get(bridge).map(|b| b.selected.as_str());
+        let mut ids = available.clone();
+        let first = ids.next();
+        current
+            .into_iter()
+            .chain(saved)
+            .find(|&id| available.clone().any(|a| a == id))
+            .or_else(|| first.filter(|_| ids.next().is_none()))
+            .map(str::to_owned)
+    }
+}
+
+impl HueDialog {
+    pub(in crate::ui) fn retarget_scene(&mut self, old: &str, new: Option<&str>) {
+        self.presets.retarget(old, new);
+        self.entertainment.preset.scene.retarget(old, new);
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Entertainment {
     areas: Vec<Area>,
     selected: Option<String>,
     loaded: bool,
-    level: u8,
-    color: [u8; 3],
-    scene: Scene,
+    preset: Preset,
     pub session: Option<Session>,
 }
-
-impl Default for Entertainment {
-    fn default() -> Self {
-        Self {
-            areas: vec![],
-            selected: None,
-            loaded: false,
-            level: 50,
-            color: [63, 232, 30],
-            scene: Scene::Effect(Kind::Wave),
-            session: None,
-        }
-    }
-}
 impl Entertainment {
-    pub fn update(&mut self, areas: Vec<Area>) {
-        if !areas.iter().any(|a| Some(&a.id) == self.selected.as_ref()) {
-            self.selected = None;
-        }
-        if self.selected.is_none() && areas.len() == 1 {
-            self.selected = Some(areas[0].id.clone());
+    pub fn update(&mut self, areas: Vec<Area>, bridge: &str, book: &HueSettings) {
+        let selected = book.selection(
+            bridge,
+            self.selected.as_deref(),
+            areas.iter().map(|a| a.id.as_str()),
+        );
+        if self.selected != selected {
+            self.preset = selected
+                .as_ref()
+                .map(|id| book.preset(bridge, id))
+                .unwrap_or_default();
+            self.selected = selected;
         }
         self.areas = areas;
         self.loaded = true;
     }
-    fn choose(&mut self, ui: &mut Ui, saved: &BTreeMap<String, Timeline>) -> bool {
+}
+impl Preset {
+    fn choose(
+        &mut self,
+        ui: &mut Ui,
+        saved: &BTreeMap<String, Timeline>,
+        session: Option<&Session>,
+    ) -> bool {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Effect");
@@ -112,7 +193,7 @@ impl Entertainment {
                 changed |= ui.color_edit_button_srgb(&mut self.color).changed();
             }
         });
-        if let Some(s) = &self.session
+        if let Some(s) = session
             && changed
         {
             match self
@@ -128,12 +209,14 @@ impl Entertainment {
         }
         ui.label("Global brightness");
         if amount(ui, "stream-level", &mut self.level, 0..=100, 1, "%", true)
-            && let Some(s) = &self.session
+            && let Some(s) = session
         {
             s.level(self.level);
         }
         let valid = match &self.scene {
+            Scene::Unavailable => false,
             Scene::Studio(name) => saved.get(name).is_some_and(Area::supports),
+            Scene::Effect(Kind::Audio) => crate::meter::AVAILABLE,
             _ => true,
         };
         if !valid {
@@ -144,11 +227,15 @@ impl Entertainment {
         }
         valid
     }
+}
+impl Entertainment {
     pub fn show(
         &mut self,
         ui: &mut Ui,
         bridge: &Bridge,
         saved: &BTreeMap<String, Timeline>,
+        book: &mut HueSettings,
+        dirty: &mut bool,
     ) -> anyhow::Result<()> {
         if !bridge.can_stream() {
             caption(
@@ -163,6 +250,7 @@ impl Entertainment {
             }
             return Ok(());
         }
+        let previous = self.selected.clone();
         let name = self
             .areas
             .iter()
@@ -191,6 +279,10 @@ impl Entertainment {
         else {
             return Ok(());
         };
+        let switched = previous != self.selected;
+        if switched {
+            self.preset = book.preset(bridge.id(), &area.id);
+        }
         if area.busy {
             caption(
                 ui,
@@ -207,9 +299,16 @@ impl Entertainment {
         }
         let size = area.points.len();
         let stopping = self.session.as_ref().is_some_and(Session::stopping);
+        let before = self.preset.clone();
         let valid = ui
-            .add_enabled_ui(!stopping, |ui| self.choose(ui, saved))
+            .add_enabled_ui(!stopping, |ui| {
+                self.preset.choose(ui, saved, self.session.as_ref())
+            })
             .inner;
+        if switched || before != self.preset {
+            book.save(bridge.id(), &area.id, &self.preset);
+            *dirty = true;
+        }
         ui.add_space(6.);
         if let Some(s) = &self.session {
             if stopping {
@@ -248,11 +347,107 @@ impl Entertainment {
                 self.session = Some(Session::begin(
                     bridge.clone(),
                     area.clone(),
-                    self.scene.timeline(self.color, saved)?,
-                    self.level,
+                    self.preset.scene.timeline(self.preset.color, saved)?,
+                    self.preset.level,
                 )?);
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_restores_choices_only_for_the_same_bridge_and_current_areas() {
+        let mut settings = HueSettings::default();
+        let static_red = Preset {
+            level: 17,
+            color: [255, 0, 0],
+            scene: Scene::Effect(Kind::Static),
+        };
+        let studio = Preset {
+            level: 88,
+            scene: Scene::Studio("Dusk".into()),
+            ..Preset::default()
+        };
+        settings.save("first", "desk", &static_red);
+        settings.save("first", "sofa", &studio);
+        settings.save("second", "desk", &studio);
+        let restored: HueSettings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(restored.preset("first", "desk") == static_red);
+        assert!(restored.preset("second", "desk") == studio);
+        assert!(restored.preset("second", "sofa") == Preset::default());
+        let ids = ["desk", "sofa"].into_iter();
+        assert_eq!(
+            restored.selection("first", None, ids.clone()).as_deref(),
+            Some("sofa")
+        );
+        assert_eq!(
+            restored
+                .selection("first", Some("desk"), ids.clone())
+                .as_deref(),
+            Some("desk")
+        );
+        assert_eq!(restored.selection("new", None, ids), None);
+        assert_eq!(
+            restored.selection("first", None, ["a", "b"].into_iter()),
+            None
+        );
+        assert_eq!(
+            restored
+                .selection("first", None, ["desk"].into_iter())
+                .as_deref(),
+            Some("desk")
+        );
+        assert!(
+            studio
+                .scene
+                .timeline(studio.color, &BTreeMap::new())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn studio_renames_follow_the_live_area_and_deleted_names_are_not_reused() {
+        let mut hue = HueDialog::default();
+        let area = Preset {
+            scene: Scene::Studio("Dusk".into()),
+            level: 31,
+            ..Preset::default()
+        };
+        hue.presets.save("bridge", "one", &area);
+        hue.presets.save("bridge", "two", &area);
+        hue.entertainment.preset = area;
+        hue.retarget_scene("Dusk", Some("Night"));
+        assert_eq!(hue.entertainment.preset.scene.label(), "Night");
+        assert_eq!(hue.presets.preset("bridge", "one").scene.label(), "Night");
+        hue.retarget_scene("Night", None);
+        let saved = BTreeMap::from([("Night".to_owned(), Timeline::default())]);
+        let loaded = hue.presets.preset("bridge", "two");
+        assert_eq!(loaded.level, 31);
+        assert!(loaded.scene.timeline(loaded.color, &saved).is_err());
+        assert!(hue.entertainment.preset.scene == Scene::Unavailable);
+    }
+
+    #[test]
+    fn invalid_presets_do_not_reach_streaming_controls() {
+        let mut settings = HueSettings::default();
+        for p in [
+            Preset {
+                level: 101,
+                ..Default::default()
+            },
+            Preset {
+                scene: Scene::Effect(Kind::Battery),
+                ..Default::default()
+            },
+        ] {
+            settings.save("bridge", "room", &p);
+            assert!(settings.preset("bridge", "room") == Preset::default());
+        }
     }
 }

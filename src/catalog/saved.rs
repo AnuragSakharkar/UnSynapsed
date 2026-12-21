@@ -32,6 +32,8 @@ pub(crate) fn starting_value(pid: u16, c: Control) -> Option<Value> {
             level: if pid == 0x51a { 50 } else { 2 },
         },
         Control::HapticProfile => Value::HapticProfile(super::vibration::Profile::Controlled),
+        Control::HapticZone(_) if super::freyja::supported(pid) => Value::Monitor(100),
+        Control::HapticGain if matches!(pid, 0x567 | 0x568) => Value::Monitor(67),
         Control::Haptics => Value::Haptics {
             enabled: true,
             level: 4,
@@ -197,6 +199,12 @@ pub(crate) fn compatible(pid: u16, saved: Value, base: Value, c: Control) -> boo
             _ => false,
         },
         (Value::HapticProfile(v), Value::HapticProfile(_), Control::HapticProfile) => v.valid(pid),
+        (Value::Monitor(n), Value::Monitor(_), Control::HapticZone(_)) => {
+            super::freyja::supported(pid) && n <= 100
+        }
+        (Value::Monitor(n), Value::Monitor(_), Control::HapticGain) => {
+            matches!(pid, 0x567 | 0x568) && super::accessory::GAIN.contains(&n)
+        }
         (Value::Haptics { enabled, level }, Value::Haptics { .. }, Control::Haptics) => {
             if !enabled && matches!(pid, 0xf45 | 0x567 | 0x568 | 0x59f) {
                 level == 0

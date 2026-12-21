@@ -51,6 +51,10 @@ The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct conne
 
 If the slot you need is occupied, **Unpair…** asks you to confirm removal. Have a spare input device or cable ready. **Stop waiting** cannot undo a command already sent. Check the receiver again after an interruption. The controls available through a receiver can differ from those available over USB.
 
+The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
+
+If the keyboard wheel scrolls, close Synapse and open **Customize → Volume wheel**. **Restore volume** clears both local Standard wheel overrides for that profile. If **Check keyboard mode** shows the keyboard is in software mode, review the active slot before choosing **Activate standalone**. For custom wheel playback, connect the keyboard directly or use its own receiver. A shared receiver can report both wheels as the same input.
+
 ### Add WiFi Device
 
 Use **Dashboard → Add WiFi Device** or **Gamer Room**. Open the dialog explicitly and select **Search** to browse the local lighting service for five seconds. **Add by IP** accepts a numeric, directly connected private or link-local IPv4 address. A search result alone never saves a device. Select **Verify and add** to check the product number and hardware address. **Identify**, **Read settings** and **Apply** reconnect and check the identity again. After a DHCP address change, add the light again to update its address. **Forget locally** removes the saved record without resetting the light.
@@ -63,9 +67,11 @@ These paths are experimental. The Windows hardware check read the actual V3 pair
 
 ### Philips Hue
 
-Choose **Gamer Room → Philips Hue** or **Add WiFi Device → Philips Hue**. Enter a Hue Bridge v2 address on the same local subnet. Press the physical link button and choose **Pair**. Select a light to turn it on or off. For dimmable lights that are on, choose a brightness and select **Apply**. Refresh reloads all lights and discards pending edits.
+Choose **Gamer Room → Philips Hue** or **Add WiFi Device → Philips Hue**. Enter a Hue Bridge v2 address on the same local subnet. Press the physical link button and choose **Pair**. Turn lights on or off, then adjust brightness, white temperature or color where available. Changes are sent when you release the control. The focused **Lights** tab checks for changes from other apps about every five seconds while you’re idle.
 
 For a room effect, create an Entertainment area in the Philips Hue app first. Open **Entertainment areas**, select the area and an effect or compatible saved Studio scene, then choose **Start streaming**. If the bridge needs a new streaming key, disconnect and pair again using its link button. The effect keeps running when you close the panel. Choose **Stop** or exit UnSynapsed to end it.
+
+UnSynapsed remembers the last area on each bridge and each area’s effect, static color and brightness. When you reconnect, review those choices and start streaming when ready. If you delete a scene, choose another effect for the area.
 
 Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and bridge ID and pins the paired certificate. On Windows, **Remember bridge** stores the key in Windows Credential Manager. Enter the same IP and choose **Use saved key** to reconnect. **Disconnect** ends the session. **Forget saved key** removes the local copy only. Other platforms keep the key in memory for the session. See [Hue v2](https://developers.meethue.com/new-hue-api/) and [individual light resources](https://www.openhue.io/api/openhue-api/light).
 
@@ -100,7 +106,10 @@ A failed read after submission can still mean a change took effect. Check the de
 ### Audio and haptics
 
 - On Linux, headset volume and mute can use `pactl` or native PipeWire with `pw-dump` and `wpctl`. Uneven channel levels use `pw-cli` to preserve your balance. The app checks which USB device owns the output or microphone before adjusting it.
-- For a **Freyja** on its USB receiver, enable **Customize → Haptic Intensity** and test one zone at a time. **Start audio pulses** responds to bass hits on the default output, alternating between four zones. Hiding the window stops the pulses. On Linux, the audio monitor requires `pipewire-pulse` or PulseAudio. Game-specific Sensa effects are unavailable.
+- **Leviathan V2 Pro** supports subwoofer level, soundbar or headset output, input source and audio modes over USB. If a read fails, include the full error and connection ID in your report.
+- On supported **Wolverine** PC connections, open **Individual motors** to adjust or mute each motor. The main strength slider changes all four together.
+- On the **Kraken V4 Pro**, choose an **Audio-to-Haptics** preset and adjust its intensity separately from the main haptic settings.
+- For **Freyja** on its USB receiver, **Soma Pro** and **Soma Sensa HD Haptics**, enable haptics and check each zone’s strength before testing. **Start audio pulses** responds to bass hits on the default output. Hiding the window stops the pulses. On Linux the audio monitor requires `pipewire-pulse` or PulseAudio. Game-specific Sensa effects are unavailable.
 
 ## First launch
 
@@ -369,6 +378,8 @@ Automatic polling requires UnSynapsed to keep running. On Windows it continues i
 
 ### Lighting and calibration
 
+On mice with custom surface calibration, choose your own mat under **Calibration** and name it. Click **Start**, move in a zigzag without lifting the mouse, then click **Finish** if prompted. Wait for the sensor to finish before choosing **Save**. Models that offer only tracking distance use the distance controls instead.
+
 Automatic edits require a known lighting zone. To replace an unknown effect, use **… → Replace mouse lighting** or apply the dock lighting profile and confirm the replacement. Failed reads, malformed data and mismatched zones block that write. Full-profile writes and temporary live effects require a recognized effect. Static settings for Off, Spectrum and Wave accept complete unused color entries. Temporary effects require a restorable live scene. Animation leaves 75–100 ms after a frame for other work and skips missed frames. It checks the active profile and reads the zone before each change. Other device commands invalidate cached identity checks.
 
 - **Gamer Room** saves named lighting scenes. Load a scene into the editor. Confirm **Replace mouse lighting** for the mouse or **Apply full profile** on the dock page.
@@ -385,13 +396,15 @@ Use **Settings → UnSynapsed** for sign-in launch, tray startup and notices. Si
 
 **App Shortcuts** assigns Ctrl+1 through Ctrl+9 (Command on macOS) to pages. These shortcuts work in the focused window outside menus, text fields and recordings. Alt+Left and Alt+Right navigate history. Global shortcuts are configured separately and can run while the window is hidden. Back up `desktop.json` with your library to keep preferences, shortcuts and lighting scenes.
 
+To switch a profile or lighting from a laptop keyboard or a Stream Deck, open **App Shortcuts → Global shortcuts → Add shortcut**. Choose an unused combination such as Ctrl+Shift+F10 and select an available onboard profile, lighting scene or brightness action. For a profile, **Switch lighting** lets the same shortcut change the scene too. Save it, then set a Stream Deck **Hotkey** to that same combination. Keep UnSynapsed running.
+
 ### Launching a program from a button
 
 Choose **Launch Program → Browse…**, select the application, then choose **Use target**. On Windows you can select a local `.exe` or a `.lnk` shortcut to one without arguments. Review the executable path before saving. Changing the shortcut later does not change the approved target.
 
 Keep UnSynapsed running. If you see **Save locally**, the physical button stays unchanged. Select the active profile and read the button to enable **Save**, or review the trigger assignment under **Onboard profiles**. If the application binary changes, approve it again. Imported launch actions never run automatically.
 
-Global launch shortcuts work on Windows, macOS and Linux with X11. On Wayland, global shortcuts are limited to approved macros.
+Global launch shortcuts work on Windows, macOS and Linux with X11. On Wayland, approve profile, lighting and brightness combinations through the desktop’s Global Shortcuts portal. Macro playback also requires the Remote Desktop portal and a function key without modifiers.
 
 ## Privacy and files
 

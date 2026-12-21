@@ -5,6 +5,30 @@ use super::*;
 
 impl App {
     pub(in crate::ui) fn saved_local_inputs(&mut self, p: &Product, ids: &[&str]) {
+        // A local profile is shared by the cable and receiver. Clearing
+        // its wheel must retire both approvals, even for a disconnected
+        // transport, without arming any unrelated controls.
+        if let Some(wheel) = inputs::volume_wheel(p)
+            && let Some(set) = self.library.products.get(&p.model)
+            && !ids.is_empty()
+            && ids
+                .iter()
+                .all(|id| wheel.contains(id) && !set.entries[&set.selected][0].contains_key(*id))
+        {
+            let name = set.selected.clone();
+            let active = self
+                .playback
+                .keys()
+                .copied()
+                .filter(|pid| PRODUCTS[pid].model == p.model)
+                .collect::<Vec<_>>();
+            for pid in active {
+                self.stop_playback(pid);
+            }
+            self.edit_local_approvals(p.model, |plan| plan.forget(&name, ids));
+            self.hardware.message = "Local wheel override cleared.".into();
+            return;
+        }
         let mut plan = self
             .local_approvals()
             .get(&p.pid)
@@ -32,6 +56,8 @@ impl App {
             "Preview saved. This edit is inactive."
         } else if !approved {
             "Local assignment cleared."
+        } else if self.hardware.radios.contains_key(&p.pid) {
+            "Saved. Local playback needs a USB cable or the device’s original receiver."
         } else if !self.hardware.connected.contains(&p.pid) {
             "Saved. Local playback will start when the device connects."
         } else if self.foreground_inputs(p.pid) {
@@ -74,6 +100,7 @@ impl App {
                 if a.paused
                     || self.playback.contains_key(&pid)
                     || !self.hardware.connected.contains(&pid)
+                    || self.hardware.radios.contains_key(&pid)
                     || !local::supported(pid)
                     || self.foreground_inputs(pid)
                     || self.catalog_inactive(pid, false)

@@ -472,6 +472,11 @@ impl Audio {
         Ok(())
     }
     pub(crate) fn recv(&self, bytes: &mut [u8]) -> Result<usize> {
+        let n = self.recv_feature(bytes)?;
+        ensure!(n == bytes.len(), "Incomplete IOHID audio feature response");
+        Ok(n)
+    }
+    pub(crate) fn recv_feature(&self, bytes: &mut [u8]) -> Result<usize> {
         ensure!(
             matches!(bytes.len(), 17 | 64 | 65 | 91),
             "Invalid audio reply size"
@@ -481,7 +486,7 @@ impl Audio {
         // SAFETY: the in/out count is initialized to the full buffer size.
         ensure!(
             unsafe { IOHIDDeviceGetReport(self.0.0.0, 2, id, bytes.as_mut_ptr(), &mut n) } == 0
-                && n == bytes.len() as isize,
+                && (0..=bytes.len() as isize).contains(&n),
             "Invalid IOHID audio feature response"
         );
         Ok(n as usize)

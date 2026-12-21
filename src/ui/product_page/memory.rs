@@ -60,7 +60,7 @@ impl App {
             Job::Boss(_) => crate::product::boss::MODEL,
             Job::Button(target, Some(_)) => target.pid,
             Job::Emote(Some(_)) => crate::catalog::emote::PID,
-            Job::Freyja(_) => crate::catalog::freyja::PID,
+            Job::Freyja(request) => request.pid,
             Job::Oled(r) if r.edit.is_some() => r.pid,
             Job::Controller(pid, _) => *pid,
             Job::SampleSurface(r) => r.pid,
@@ -436,6 +436,16 @@ impl Dialog {
         }
         if inv.driver {
             ui.label("Saving or activating a profile switches this device to standalone mode. Close other device software first.");
+        }
+        if inv.capacity > 1 && !wireless && inputs::volume_wheel(p).is_some() {
+            if inv.driver {
+                caption(
+                    ui,
+                    "Keyboard in driver mode. If the wheel scrolls, close Synapse and choose Activate standalone on the active slot. This keeps the same profile.",
+                );
+            } else {
+                caption(ui, "Keyboard in standalone mode.");
+            }
         }
         if storage::spec(p.pid).is_some_and(|s| s.controller()) {
             caption(

@@ -1,7 +1,6 @@
-//! Freyja USB receiver only. Synapse product 3909 middleware
-//! main.8fa89726bde463da34f0.js, module 69427 (zone previews) and
-//! setInterhapticsStreamFrame. The frame length overrides the command's
-//! default. Each preview ends by itself. Never switch modes or write gain.
+//! USB seat haptics. Synapse products 3909 and 3949 (module 69427)
+//! and 3942 (chunks 2812/1133) share region IDs. Soma has its own
+//! 51-byte previews. A preview ends by itself and never changes gain.
 use super::{Link, PRODUCTS, Value, accessory, levels::surround::spectrum::Meter};
 use anyhow::{Result, ensure};
 use std::{
@@ -10,6 +9,15 @@ use std::{
 };
 
 pub const PID: u16 = 0x0f45;
+const SOMA: u16 = 0x0f6d;
+const PRO: u16 = 0x0f66;
+pub fn supported(pid: u16) -> bool {
+    matches!(pid, PID | SOMA | PRO)
+}
+pub(crate) fn transaction(pid: u16) -> Result<u8> {
+    ensure!(supported(pid), "Unsupported seat haptics connection");
+    Ok(if pid == PRO { 31 } else { 0 })
+}
 const SAMPLE: Duration = Duration::from_millis(40);
 const GAP: Duration = Duration::from_millis(500);
 
@@ -35,28 +43,99 @@ impl Zone {
             Self::RightLeg => "Right leg",
         }
     }
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::UpperBack => "Upper back intensity",
+            Self::LowerBack => "Lower back intensity",
+            Self::LeftLeg => "Left leg intensity",
+            Self::RightLeg => "Right leg intensity",
+        }
+    }
+    pub(crate) fn region_id(self) -> u16 {
+        match self {
+            Self::UpperBack => 340,
+            Self::LowerBack => 325,
+            Self::LeftLeg => 226,
+            Self::RightLeg => 126,
+        }
+    }
+    // A region uses perception volume, not the global gain command.
+    // Require the complete selector and echoed region before allowing edits.
+    pub(super) fn read(self, link: &mut Link) -> Result<u8> {
+        let [hi, lo] = self.region_id().to_be_bytes();
+        let data = link.request(transaction(link.pid)?, 22, 0x89, 3, &[0, hi, lo])?;
+        ensure!(
+            data.len() == 5 && data[..4] == [0, hi, lo, 0] && data[4] <= 100,
+            "Unexpected haptic region or intensity"
+        );
+        Ok(data[4])
+    }
+    pub(super) fn write(self, link: &mut Link, pct: u8) -> Result<()> {
+        ensure!(pct <= 100, "Invalid region intensity");
+        let [hi, lo] = self.region_id().to_be_bytes();
+        link.request(transaction(link.pid)?, 22, 9, 5, &[0, hi, lo, 0, pct])?;
+        Ok(())
+    }
 
     // The four Synapse preview frames share a zero tail.
     // Keep them fixed. In particular, these are not raw PCM samples.
-    pub(crate) fn frame(self) -> [u8; 51] {
+    pub(crate) fn frame(self, pid: u16) -> Result<[u8; 51]> {
+        ensure!(supported(pid), "Unknown haptic preview");
         let mut frame = [0; 51];
-        frame[..24].copy_from_slice(match self {
-            Self::UpperBack => &[
+        frame[..24].copy_from_slice(match (pid == PID, self) {
+            (true, Self::UpperBack) => &[
                 1, 61, 255, 255, 255, 207, 255, 255, 254, 64, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 128,
                 0, 0, 0,
             ],
-            Self::LowerBack => &[
+            (true, Self::LowerBack) => &[
                 1, 61, 0, 0, 0, 8, 0, 0, 0, 127, 255, 255, 243, 255, 255, 255, 144, 0, 0, 0, 128,
                 0, 0, 0,
             ],
-            Self::LeftLeg => &[
+            (true, Self::LeftLeg) => &[
                 1, 61, 0, 0, 0, 8, 0, 0, 0, 64, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 255, 255, 255, 28,
             ],
-            Self::RightLeg => &[
+            (true, Self::RightLeg) => &[
                 1, 61, 0, 0, 0, 8, 0, 0, 0, 64, 0, 0, 2, 0, 0, 0, 31, 255, 255, 252, 128, 0, 0, 0,
             ],
+            (false, Self::UpperBack) => &[
+                1, 251, 252, 151, 228, 143, 228, 191, 36, 64, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 128,
+                0, 0, 0,
+            ],
+            (false, Self::LowerBack) => &[
+                1, 251, 0, 0, 0, 8, 0, 0, 0, 127, 37, 249, 35, 249, 47, 201, 16, 0, 0, 0, 128, 0,
+                0, 0,
+            ],
+            (false, Self::LeftLeg) => &[
+                1, 251, 0, 0, 0, 8, 0, 0, 0, 64, 0, 0, 2, 0, 0, 0, 16, 0, 0, 0, 254, 75, 242, 64,
+            ],
+            (false, Self::RightLeg) => &[
+                1, 251, 0, 0, 0, 8, 0, 0, 0, 64, 0, 0, 2, 0, 0, 0, 31, 201, 126, 72, 128, 0, 0, 0,
+            ],
         });
-        frame
+        Ok(frame)
+    }
+}
+
+// The numbered Soma Pro interface also carries audio and RGB commands.
+// Accept only the exact haptic requests this module generates.
+pub(super) fn chair_report(p: &[u8; 90]) -> bool {
+    match p[5..8] {
+        [3, 22, 0x89] | [5, 22, 9] => {
+            p[8] == 0
+                && Zone::ALL
+                    .iter()
+                    .any(|z| p[9..11] == z.region_id().to_be_bytes())
+                && p[11] == 0
+                && p[12] <= if p[7] == 9 { 100 } else { 0 }
+                && p[13..88].iter().all(|&v| v == 0)
+        }
+        [51, 22, 14] => {
+            Zone::ALL
+                .iter()
+                .any(|z| z.frame(PRO).is_ok_and(|f| p[8..59] == f))
+                && p[59..88].iter().all(|&v| v == 0)
+        }
+        _ => false,
     }
 }
 
@@ -68,14 +147,16 @@ pub struct Playback {
     test: Option<Instant>,
 }
 pub struct Request {
+    pub pid: u16,
     permit: Weak<()>,
     zone: Option<Zone>,
     created: Instant,
 }
 impl Playback {
-    pub fn request(&mut self, zone: Option<Zone>) -> Request {
+    pub fn request(&mut self, pid: u16, zone: Option<Zone>) -> Request {
         let permit = Arc::new(());
         let request = Request {
+            pid,
             permit: Arc::downgrade(&permit),
             zone,
             created: Instant::now(),
@@ -134,7 +215,7 @@ pub struct Player {
 }
 
 fn enabled(link: &mut Link) -> Result<()> {
-    ensure!(link.pid == PID, "Freyja USB receiver required");
+    ensure!(supported(link.pid), "USB seat haptics required");
     ensure!(
         matches!(accessory::read(link)?, Value::Haptics { enabled: true, .. }),
         "Haptic intensity is off. Enable it on the device first."
@@ -142,15 +223,26 @@ fn enabled(link: &mut Link) -> Result<()> {
     Ok(())
 }
 
-fn pulse(link: &mut Link, zone: Zone, permit: &Weak<()>, last: &mut Option<Instant>) -> Result<()> {
+fn pulse(
+    link: &mut Link,
+    zone: Zone,
+    permit: &Weak<()>,
+    last: &mut Option<Instant>,
+) -> Result<bool> {
     ensure!(
         last.is_none_or(|t| t.elapsed() >= GAP),
         "Wait a moment before testing again."
     );
     enabled(link)?;
+    let muted = zone.read(link)? == 0;
     ensure!(permit.strong_count() != 0, "Haptic request cancelled.");
+    // A muted beat still uses the cooldown. Never retry it in another zone.
     *last = Some(Instant::now());
-    link.freyja_pulse(zone)
+    if muted {
+        return Ok(false);
+    }
+    link.freyja_pulse(zone)?;
+    Ok(true)
 }
 
 impl Player {
@@ -161,9 +253,13 @@ impl Player {
                 && request.created.elapsed() < Duration::from_secs(2),
             "Haptic request expired."
         );
-        let mut link = PRODUCTS[&PID].open_controls()?;
+        ensure!(supported(request.pid), "USB seat haptics required");
+        let mut link = PRODUCTS[&request.pid].open_controls()?;
         if let Some(zone) = request.zone {
-            pulse(&mut link, zone, &request.permit, &mut self.last)?;
+            ensure!(
+                pulse(&mut link, zone, &request.permit, &mut self.last)?,
+                "Raise this region’s intensity to test it."
+            );
             return Ok("Sent one haptic test pulse.");
         }
         enabled(&mut link)?;
@@ -193,7 +289,10 @@ impl Player {
             return Ok(());
         }
         ensure!(!pairing, "Receiver pairing started.");
-        ensure!(usb.contains(&PID), "Freyja disconnected.");
+        ensure!(
+            usb.contains(&monitor.link.pid),
+            "Haptic device disconnected."
+        );
         let now = Instant::now();
         if now >= monitor.next {
             monitor.next = now + SAMPLE;
@@ -220,16 +319,21 @@ mod tests {
     #[derive(Default)]
     struct Receiver {
         gain: u8,
-        waiting: bool,
+        regional: u8,
+        waiting: Option<[u8; 90]>,
         frames: Rc<RefCell<Vec<[u8; 90]>>>,
     }
     impl Transport for Receiver {
         fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
-            assert!(!self.waiting);
+            assert!(self.waiting.is_none());
             match packet[7] {
                 0x88 => {
                     assert_eq!(&packet[5..11], &[3, 22, 136, 0, 0, 0]);
-                    self.waiting = true;
+                    self.waiting = Some(*packet);
+                }
+                0x89 => {
+                    assert!(chair_report(packet));
+                    self.waiting = Some(*packet);
                 }
                 0x0e => self.frames.borrow_mut().push(*packet),
                 _ => panic!("Unexpected control write"),
@@ -237,15 +341,15 @@ mod tests {
             Ok(())
         }
         fn recv(&mut self) -> Result<[u8; 90]> {
-            assert!(
-                std::mem::take(&mut self.waiting),
-                "Stream frames have no reply"
-            );
-            let mut response = [0; 90];
+            let mut response = self.waiting.take().expect("Stream frames have no reply");
             response[0] = 2;
-            response[5..8].copy_from_slice(&[5, 22, 136]);
-            response[12] = self.gain;
-            response[88] = 5 ^ 22 ^ 136 ^ self.gain;
+            response[5] = 5;
+            response[12] = if response[7] == 0x88 {
+                self.gain
+            } else {
+                self.regional
+            };
+            response[88] = response[2..88].iter().fold(0, |crc, byte| crc ^ byte);
             Ok(response)
         }
     }
@@ -253,6 +357,7 @@ mod tests {
     fn fixed_reports_are_single_shot_and_never_change_gain() -> Result<()> {
         let receiver = Receiver {
             gain: 67,
+            regional: 100,
             ..Default::default()
         };
         let frames = receiver.frames.clone();
@@ -262,7 +367,7 @@ mod tests {
         };
         let mut ui = Playback::default();
         for zone in Zone::ALL {
-            let request = ui.request(Some(zone));
+            let request = ui.request(PID, Some(zone));
             let mut last = None;
             pulse(&mut link, zone, &request.permit, &mut last)?;
             assert!(pulse(&mut link, zone, &request.permit, &mut last).is_err());
@@ -277,9 +382,57 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn muted_region_skips_the_beat_without_bypassing_the_cooldown() -> Result<()> {
+        let receiver = Receiver {
+            gain: 67,
+            regional: 0,
+            ..Default::default()
+        };
+        let frames = receiver.frames.clone();
+        let mut link = Link {
+            pid: PID,
+            io: Box::new(receiver),
+        };
+        let mut ui = Playback::default();
+        let request = ui.request(PID, None);
+        let mut last = None;
+        assert!(!pulse(
+            &mut link,
+            Zone::LeftLeg,
+            &request.permit,
+            &mut last
+        )?);
+        assert!(last.is_some());
+        assert!(frames.borrow().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn soma_previews_use_separate_transports_and_fixed_model_frames() -> Result<()> {
+        for (pid, tx) in [(SOMA, 0), (PRO, 31)] {
+            let receiver = Receiver::default();
+            let frames = receiver.frames.clone();
+            let mut link = Link {
+                pid,
+                io: Box::new(receiver),
+            };
+            for zone in Zone::ALL {
+                link.freyja_pulse(zone)?;
+            }
+            let reports = frames.borrow();
+            assert_eq!(reports.len(), 4);
+            for (p, checksum) in reports.iter().zip([0x7c, 0xd6, 0x8c, 0xfb]) {
+                assert_eq!(&p[..10], &[0, tx, 0, 0, 0, 51, 22, 14, 1, 251]);
+                assert!(chair_report(p));
+                assert_eq!(&p[88..], &[checksum, 0]);
+            }
+        }
+        assert!(Zone::LeftLeg.frame(0xf6e).is_err());
+        Ok(())
+    }
+    #[test]
     fn off_unknown_bluetooth_and_cancelled_requests_cannot_pulse() {
         let mut ui = Playback::default();
-        let request = ui.request(None);
+        let request = ui.request(PID, None);
         assert!(ui.active());
         for (pid, gain) in [(PID, 0), (PID, 5), (0x0f46, 100), (PID, 100)] {
             if pid == PID && gain == 100 {

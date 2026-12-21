@@ -1,6 +1,6 @@
 //! Inter-device bindings are ordinary function keys on the device. The
 //! matching action lives in this computer's shortcut library. Only Save
-//! persists it. Wayland also asks for permission when choosing Use macro.
+//! persists it. On Wayland a proposed shortcut needs desktop approval first.
 use super::*;
 use crate::ui::assignment::Extra;
 
@@ -626,7 +626,7 @@ impl App {
             ui.colored_label(GREEN, self.shortcut_title(&l.action));
             #[cfg(target_os = "linux")]
             if crate::hotkeys::wayland::session()
-                && matches!(l.action, Destination::Macro { .. })
+                && l.action.portal_kind().is_some()
                 && let Some(e) = self.shortcuts.registry.errors.get(&l.chord)
             {
                 if e == crate::hotkeys::wayland::PENDING {
@@ -904,6 +904,14 @@ impl App {
         }
         if !Link::valid(&links) || self.free_chord(&link.action) != Some(link.chord) {
             self.info("The shortcut list changed. Choose the action again.");
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if crate::hotkeys::wayland::session()
+            && let Some(kind) = link.action.portal_kind()
+            && !self.shortcuts.registry.approved(link.chord, kind)
+        {
+            self.info("Approve the suggested Wayland shortcut before saving.");
             return false;
         }
         if let Destination::Macro { name, revision, .. } = &link.action

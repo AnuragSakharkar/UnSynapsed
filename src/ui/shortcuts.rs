@@ -27,7 +27,7 @@ use crate::{
     hotkeys::{Chord, Registry},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Destination {
@@ -202,6 +202,7 @@ pub(super) struct State {
     button6: Option<playback::Session>,
     device_step: Option<(RequestId, playback::controls::Request)>,
     queue: play::Queue,
+    waiting: VecDeque<Waiting>,
     levels: brightness::Pending,
     pub(super) speakers:
         Option<Result<std::sync::Arc<crate::catalog::levels::outputs::List>, String>>,
@@ -225,8 +226,8 @@ impl State {
         #[cfg(target_os = "linux")]
         if crate::hotkeys::wayland::session()
             && let Some(l) = &self.inline.link
-            && matches!(l.action, Destination::Macro { .. })
-            && self.registry.portal(l.chord).is_none()
+            && let Some(kind) = l.action.portal_kind()
+            && !self.registry.approved(l.chord, kind)
         {
             return true;
         }
@@ -721,6 +722,7 @@ impl App {
         self.poll_button6(ctx);
         self.poll_shortcut_playback(ctx);
         if let Some(take) = &mut self.editor.game_take {
+            self.shortcuts.waiting.clear();
             self.shortcuts.registry.set(ctx, BTreeSet::from([take.key]));
             if self.shortcuts.registry.poll() == Some(take.key) {
                 take.trigger(crate::foreground::target());
@@ -740,29 +742,27 @@ impl App {
             // The desktop must approve a proposed trigger before Save can
             // write it. Only a saved, enabled link can dispatch that trigger.
             let mut keys = keys;
-            let mut macros: BTreeSet<_> = self
+            let mut routes: BTreeSet<_> = self
                 .global_links()
                 .iter()
-                .filter(|l| {
-                    keys.contains(&l.chord) && matches!(l.action, Destination::Macro { .. })
-                })
-                .map(|l| l.chord)
+                .filter(|l| l.enabled && keys.contains(&l.chord))
+                .filter_map(|l| Some((l.chord, l.action.portal_kind()?)))
                 .collect();
             if let Some(l) = &self.shortcuts.inline.link
-                && matches!(l.action, Destination::Macro { .. })
+                && let Some(kind) = l.action.portal_kind()
             {
                 keys.insert(l.chord);
-                macros.insert(l.chord);
+                routes.retain(|(key, _)| *key != l.chord);
+                routes.insert((l.chord, kind));
             }
-            self.shortcuts.registry.prepare_portal(ctx, macros);
+            self.shortcuts.registry.prepare_portal(ctx, routes);
             keys
         } else {
             keys
         };
         let mouse = Link::mouse_triggers(self.global_links());
         self.shortcuts.registry.set_with_mouse(ctx, keys, mouse);
-        let blocked = own_window
-            || self.recorder.is_some()
+        let blocked = self.recorder.is_some()
             || self.product.calibrating_switch()
             || self.macro_update_open()
             || self.welcome.is_some()
@@ -774,22 +774,67 @@ impl App {
             || (self.page == Screen::Product && self.product.assigning())
             || (self.page == Screen::Shortcuts && self.shortcuts.editing.is_some())
             || keyboard::listening(ctx);
-        self.poll_speakers(ctx, blocked);
-        self.poll_stand(ctx, blocked);
+        self.poll_speakers(ctx, blocked || own_window);
+        self.poll_stand(ctx, blocked || own_window);
         if blocked {
+            self.shortcuts.waiting.clear();
             self.shortcuts.levels.clear();
             while self.shortcuts.registry.poll().is_some() {}
             return;
         }
+        // Only device commands wait for the hardware worker. A macro or
+        // mouse action must not sit behind a device read and then run in
+        // a different foreground app.
+        let mut device_dispatched = false;
+        while let Some(waiting) = self.shortcuts.waiting.pop_front() {
+            if !waiting.current(self) {
+                continue;
+            }
+            if !self.scene_ready() {
+                self.shortcuts.waiting.push_front(waiting);
+                break;
+            }
+            self.run_shortcut(ctx, waiting.link.chord, waiting.link.action);
+            device_dispatched = true;
+            ctx.request_repaint();
+            break;
+        }
         // Coalesce consecutive detents while a prior adjustment is in
         // flight. Other commands still run at most once per frame.
-        while let Some(key) = self.shortcuts.registry.poll() {
+        while let Some((key, at)) = self.shortcuts.registry.poll_timed() {
             if let Some(link) = self
                 .global_links()
                 .iter()
                 .find(|l| l.enabled && l.conflicts(key, false))
             {
+                if own_window && matches!(link.action, Destination::Macro { .. }) {
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                if portal
+                    && !link
+                        .action
+                        .portal_kind()
+                        .is_some_and(|kind| self.shortcuts.registry.approved(key, kind))
+                {
+                    continue;
+                }
                 let is_dial = matches!(link.action, Destination::GlobalBrightness(_));
+                if link.action.must_wait(
+                    device_dispatched || !self.shortcuts.waiting.is_empty(),
+                    self.scene_ready(),
+                    self.shortcuts.levels.running,
+                ) {
+                    if self.shortcuts.waiting.len() < 16 {
+                        let waiting = Waiting {
+                            at,
+                            link: link.clone(),
+                            targets: Targets::capture(self),
+                        };
+                        self.shortcuts.waiting.push_back(waiting);
+                    }
+                    continue;
+                }
                 if Self::dispatch_ready(
                     &link.action,
                     self.pending.is_some(),
@@ -803,11 +848,27 @@ impl App {
                 }
             }
         }
+        if !self.shortcuts.waiting.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(15));
+        }
         self.flush_brightness();
     }
     pub(super) fn global_shortcuts(&mut self, ui: &mut Ui) {
         let mut next = self.global_links().to_vec();
         let actions = self.destinations();
+        #[cfg(target_os = "linux")]
+        let portal = crate::hotkeys::wayland::session();
+        #[cfg(not(target_os = "linux"))]
+        let portal = false;
+        #[cfg(target_os = "linux")]
+        let actions = if portal {
+            actions
+                .into_iter()
+                .filter(|(a, _)| a.portal_kind().is_some())
+                .collect()
+        } else {
+            actions
+        };
         let mixer = self.mixer_presets().clone();
         let available = |a: &Destination| {
             actions
@@ -876,7 +937,7 @@ impl App {
         card(ui, |ui| {
             heading(ui, "Global shortcuts");
             #[cfg(target_os = "linux")]
-            if crate::hotkeys::wayland::session() {
+            if portal {
                 caption(ui, crate::hotkeys::wayland::NOTICE);
                 if self
                     .shortcuts
@@ -891,10 +952,12 @@ impl App {
                         .prepare_portal(ui.ctx(), BTreeSet::new());
                 }
             }
-            caption(
-                ui,
-                "Choose a device action, macro, app or website. Shortcuts run while UnSynapsed is open.",
-            );
+            if !portal {
+                caption(
+                    ui,
+                    "Use a keyboard shortcut or the same Hotkey on a Stream Deck. Keep UnSynapsed running, even in the tray.",
+                );
+            }
             for (i, l) in next.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -969,7 +1032,7 @@ impl App {
                                 .map_or_else(|| "Choose a device action".into(), &available),
                         )
                         .show_ui(ui, |ui| {
-                            if ui.button("Text Function").clicked() {
+                            if !portal && ui.button("Text Function").clicked() {
                                 d.action = Some(Destination::Text(Default::default()));
                                 d.picker = None;
                                 ui.close();
@@ -982,7 +1045,7 @@ impl App {
                 if let Some(Destination::Profile { scene, .. }) = &mut d.action {
                     assignments::with_lighting(ui, scene, &actions);
                 }
-                if let Some(action) = launch::choose(ui, &mut d.picker) {
+                if !portal && let Some(action) = launch::choose(ui, &mut d.picker) {
                     d.action = Some(Destination::Launch(action));
                 }
                 if let Some(Destination::Launch(action)) = &d.action {
@@ -1098,6 +1161,13 @@ impl App {
                 if !d.key.valid() {
                     ui.label("Use Ctrl, Alt or Super with letters and numbers.");
                 }
+                #[cfg(target_os = "linux")]
+                let approved = approved
+                    && (!portal
+                        || d.action
+                            .as_ref()
+                            .and_then(Destination::portal_kind)
+                            .is_some_and(|kind| kind.accepts(d.key)));
                 ui.horizontal_wrapped(|ui| {
                     close = command(ui, "Cancel").clicked();
                     if primary(
@@ -1153,9 +1223,117 @@ impl App {
         }
     }
 }
+impl Destination {
+    fn must_wait(&self, queued: bool, ready: bool, dimming: bool) -> bool {
+        self.device_shortcut()
+            && (queued || !(ready || (dimming && matches!(self, Self::GlobalBrightness(_)))))
+    }
+
+    fn device_shortcut(&self) -> bool {
+        matches!(
+            self,
+            Self::Profile { .. }
+                | Self::Cycle { .. }
+                | Self::Lighting { .. }
+                | Self::Room(_)
+                | Self::Backlight { .. }
+                | Self::GlobalBrightness(_)
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn portal_kind(&self) -> Option<crate::hotkeys::wayland::Kind> {
+        use crate::hotkeys::wayland::Kind;
+        match self {
+            Self::Macro { .. } => Some(Kind::Macro),
+            Self::Profile { .. } | Self::Cycle { .. } => Some(Kind::Profile),
+            Self::Lighting { .. }
+            | Self::Room(_)
+            | Self::Backlight { .. }
+            | Self::GlobalBrightness(_) => Some(Kind::Lighting),
+            _ => None,
+        }
+    }
+}
+
+struct Waiting {
+    at: std::time::Instant,
+    link: Link,
+    targets: Targets,
+}
+
+#[derive(PartialEq, Eq)]
+struct Targets {
+    units: Vec<crate::catalog::units::Unit>,
+    current: Option<crate::catalog::units::Unit>,
+    radios: crate::pairing::radio::Routes,
+    slots: BTreeMap<u16, Option<u8>>,
+    identities: BTreeMap<u16, Slot>,
+    mouse: Option<(u16, u8, Option<Slot>)>,
+}
+impl Targets {
+    fn capture(app: &App) -> Self {
+        Self {
+            units: app.hardware.units.clone(),
+            current: app.devices.current.map(|(id, _)| id),
+            radios: app.hardware.radios.clone(),
+            slots: app
+                .hardware
+                .connected
+                .iter()
+                .map(|&pid| (pid, app.active_catalog_slot(pid)))
+                .collect(),
+            identities: app.switching.identities.clone(),
+            mouse: app
+                .online
+                .then(|| (app.pid, app.snap.slot, app.current_mouse_slot())),
+        }
+    }
+}
+impl Waiting {
+    fn current(&self, app: &App) -> bool {
+        #[cfg(target_os = "linux")]
+        if crate::hotkeys::wayland::session()
+            && !self
+                .link
+                .action
+                .portal_kind()
+                .is_some_and(|kind| app.shortcuts.registry.approved(self.link.chord, kind))
+        {
+            return false;
+        }
+        self.at.elapsed() < crate::hotkeys::TRIGGER_LIFETIME
+            && app.shortcuts.registry.registered(self.link.chord)
+            && app.global_links().contains(&self.link)
+            && self.targets == Targets::capture(app)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_device_shortcuts_exclude_launch_text_mouse_and_other_controls() {
+        use crate::hotkeys::wayland::Kind;
+        let cycle = Destination::Cycle {
+            model: 0xcc,
+            backward: false,
+        };
+        let brightness = Destination::GlobalBrightness(backlight::Action::Down);
+        assert_eq!(cycle.portal_kind(), Some(Kind::Profile));
+        assert_eq!(brightness.portal_kind(), Some(Kind::Lighting));
+        for action in [
+            Destination::Launch(Launch::Program {
+                file: "viewer".into(),
+                revision: [1; 32],
+            }),
+            Destination::Text(Default::default()),
+            Destination::MouseButton6 { model: 0xcc },
+            Destination::Mixer(1),
+        ] {
+            assert_eq!(action.portal_kind(), None);
+        }
+    }
     #[test]
     fn launch_hotkeys_survive_an_unrelated_device_request() {
         let launch = Destination::Launch(Launch::Program {
@@ -1167,8 +1345,41 @@ mod tests {
             backward: false,
         };
         assert!(App::dispatch_ready(&launch, true, false));
+        assert!(!launch.device_shortcut());
+        assert!(cycle.device_shortcut());
+        for independent in [
+            launch,
+            Destination::MouseButton6 { model: 0xcc },
+            Destination::Macro {
+                name: "Tap".into(),
+                revision: [1; 32],
+                method: Playback::Once,
+            },
+        ] {
+            assert!(!independent.must_wait(true, false, false));
+            assert!(App::dispatch_ready(&independent, true, false));
+        }
+        assert!(cycle.must_wait(true, true, false));
+        assert!(cycle.must_wait(false, false, false));
+        assert!(!cycle.must_wait(false, true, false));
         assert!(!App::dispatch_ready(&cycle, true, false));
         assert!(App::dispatch_ready(&cycle, false, false));
+    }
+    #[test]
+    fn deferred_device_keys_do_not_follow_a_reconnect_or_changed_slot() {
+        use crate::catalog::units::Unit;
+        let mut app = App::workspace(&Context::default());
+        let pid = 0x0205;
+        app.hardware.connected = vec![pid];
+        app.hardware.units = vec![Unit::new(pid, b"unit", 1)];
+        app.switching.observed.insert(pid, 1);
+        let before = Targets::capture(&app);
+        assert!(before == Targets::capture(&app));
+        app.hardware.units[0] = Unit::new(pid, b"unit", 2);
+        assert!(before != Targets::capture(&app));
+        app.hardware.units[0] = Unit::new(pid, b"unit", 1);
+        app.switching.observed.insert(pid, 2);
+        assert!(before != Targets::capture(&app));
     }
     #[test]
     fn lighting_shortcuts_follow_only_the_selected_scene() {

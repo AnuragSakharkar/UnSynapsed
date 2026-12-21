@@ -64,6 +64,37 @@ impl Sensor {
             _ => bail!("Unknown calibration mode"),
         }
     }
+    // The enable bit describes the applied configuration. It can lag a
+    // successful SET and is not a readiness signal during measurement.
+    fn wait_active(&self, l: &mut Link, expected: bool) -> Result<bool> {
+        for attempt in 0..5 {
+            if attempt != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            if self.active(l)? == expected {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    fn confirm_active(&self, l: &mut Link, expected: bool) -> Result<()> {
+        ensure!(
+            self.wait_active(l, expected)?,
+            "The mouse did not confirm the calibration setting. Read controls again."
+        );
+        Ok(())
+    }
+    fn configuration(&self, l: &mut Link) -> Result<([u8; 8], Option<u8>)> {
+        let reply = l.request(self.tx, CLASS, 0x85, 10, &self.address)?;
+        // The configuration has eight writable bytes. Synapse's PixArt
+        // decoder also reads parm8 for the measured surface quality.
+        ensure!(
+            (reply.len() == 10 || (reply.len() == 11 && self.spec.engine == Engine::Pixart))
+                && reply[..2] == self.address,
+            "Unexpected surface configuration reply"
+        );
+        Ok((reply[2..10].try_into()?, reply.get(10).copied()))
+    }
     fn mode(&self, l: &mut Link) -> Result<Option<[u8; 2]>> {
         if self.spec.engine != Engine::Smart {
             return Ok(None);
@@ -77,7 +108,7 @@ impl Sensor {
     }
     fn stored(&self, l: &mut Link) -> Result<Setting> {
         if !self.spec.laser() {
-            return Ok(Setting::Optical(self.get(l, 5)?));
+            return Ok(Setting::Optical(self.configuration(l)?.0));
         }
         let data: [u8; 48] = self.get(l, 8)?;
         let coefficients =
@@ -191,7 +222,7 @@ fn exact(s: &Sensor, l: &mut Link, op: u8) -> Result<Vec<u8>> {
     Ok(match op {
         2 => s.get::<6>(l, op)?.to_vec(),
         3 => s.get::<1>(l, op)?.to_vec(),
-        5 => s.get::<8>(l, op)?.to_vec(),
+        5 => s.configuration(l)?.0.to_vec(),
         8 => s.get::<48>(l, op)?.to_vec(),
         11 => s.get::<2>(l, op)?.to_vec(),
         _ => bail!("Unexpected calibration command"),
@@ -224,11 +255,17 @@ pub fn change(l: &mut Link, old: Setting, new: Setting) -> Result<()> {
             );
             attempted.push((*op, a, b));
             sensor.set(l, *op, b)?;
+            if *op == 3 {
+                // The active flag can stay clear until the mat data has
+                // been supplied. Verify the complete selection below.
+                continue;
+            }
             ensure!(
                 exact(&sensor, l, *op)? == *b,
                 "Surface calibration readback mismatch ({op:02X})"
             );
         }
+        sensor.confirm_active(l, end.active)?;
         ensure!(sensor.read(l)? == new, "Mouse mat readback mismatch");
         Ok(())
     })();
@@ -237,6 +274,15 @@ pub fn change(l: &mut Link, old: Setting, new: Setting) -> Result<()> {
         // bytes we actually sent and only while each register still agrees.
         let rollback = (|| -> Result<()> {
             for (op, a, b) in attempted.into_iter().rev() {
+                if op == 3 {
+                    // A stale first read can still show the original state.
+                    // Only compensate if we observe the attempted transition.
+                    if sensor.wait_active(l, end.active)? {
+                        sensor.set(l, op, a)?;
+                        sensor.confirm_active(l, start.active)?;
+                    }
+                    continue;
+                }
                 let value = exact(&sensor, l, op)?;
                 if value == *a {
                     continue;

@@ -3,6 +3,56 @@ use crate::bindings::{ActionKind, Binding, Step};
 use std::cell::RefCell;
 
 #[test]
+fn volume_defaults_never_request_driver_mode_but_custom_rotation_still_plays() -> Result<()> {
+    let mut models = std::collections::BTreeSet::new();
+    for p in PRODUCTS.values().filter(|p| supported(p.pid)) {
+        let Some(ids) = inputs::volume_wheel(p) else {
+            continue;
+        };
+        let mut lib = Library::default();
+        let set = lib.products.entry(p.model).or_default();
+        let rows = &mut set.entries.get_mut(&set.selected).unwrap()[0];
+        for (id, value) in ids.into_iter().zip([0xea, 0xe9]) {
+            if let Some(binding) = crate::product::defaults::binding(p.model, id, false) {
+                assert_eq!(binding.value, value, "{:04x} {id}", p.pid);
+            }
+            let a = Assignment {
+                binding: Binding {
+                    value,
+                    ..Binding::new(ActionKind::Media)
+                },
+                name: None,
+            };
+            rows.insert(id.into(), a);
+        }
+        let mut plan = Automatic::default();
+        plan.record(p, &lib, false, &ids)?;
+        assert!(plan.empty());
+        let (native, warnings) = rules(p, &lib, false);
+        assert!(native.is_empty() && warnings.is_empty());
+        let set = lib.products.get_mut(&p.model).unwrap();
+        set.entries.get_mut(&set.selected).unwrap()[0]
+            .get_mut(ids[0])
+            .unwrap()
+            .binding
+            .value = 0xe9;
+        let (custom, warnings) = rules(p, &lib, false);
+        assert!(warnings.is_empty());
+        assert_eq!(custom.len(), 1);
+        assert!(matches!(
+            custom[0].trigger,
+            Trigger::Volume {
+                increment: false,
+                ..
+            }
+        ));
+        models.insert(p.model);
+    }
+    assert!(models.contains(&0x2d7));
+    Ok(())
+}
+
+#[test]
 fn every_local_input_matches_its_model_and_direction() {
     let mut count = 0;
     for p in PRODUCTS

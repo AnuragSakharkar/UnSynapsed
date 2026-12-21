@@ -124,11 +124,11 @@ impl Wheel {
         let mut modes = if self.roller {
             if p.model == 0x02d7 {
                 vec![
-                    Zoom, Magnifier, Brightness, Vertical, Horizontal, Microphone, Switch,
+                    Volume, Zoom, Magnifier, Brightness, Vertical, Horizontal, Microphone, Switch,
                 ]
             } else {
                 vec![
-                    Microphone, Vertical, Horizontal, Switch, Magnifier, Zoom, Brightness,
+                    Volume, Microphone, Vertical, Horizontal, Switch, Magnifier, Zoom, Brightness,
                 ]
             }
         } else {
@@ -299,7 +299,8 @@ impl App {
                 if let Some(a) = current {
                     a.binding == *expected && a.name.is_none()
                 } else {
-                    defaults::binding(p.model, &b.id, false).as_ref() == Some(expected)
+                    inputs::route(p, b).is_some_and(|r| r.native_volume(expected))
+                        || defaults::binding(p.model, &b.id, false).as_ref() == Some(expected)
                 }
             })
     }
@@ -334,9 +335,10 @@ impl App {
             if inputs::route(p, input).is_some_and(inputs::Route::local) {
                 local.push(input.id.as_str());
             }
-            if inputs::route(p, input).is_some()
-                && defaults::binding(p.model, &input.id, false).as_ref() == Some(&binding)
-            {
+            if inputs::route(p, input).is_some_and(|r| {
+                r.native_volume(&binding)
+                    || defaults::binding(p.model, &input.id, false).as_ref() == Some(&binding)
+            }) {
                 layer.remove(&input.id);
             } else {
                 layer.insert(
@@ -467,7 +469,17 @@ impl App {
             if plan.links.len() > self.global_links().len() {
                 caption(ui, "Save registers these shortcuts.");
             }
-            if plan.local && mode != Mode::Volume {
+            if plan.local && mode == Mode::Volume && inputs::volume_wheel(p).is_some() {
+                caption(
+                    ui,
+                    "Use the keyboard’s native volume controls without local wheel playback.",
+                );
+            } else if plan.local && self.hardware.radios.contains_key(&p.pid) {
+                caption(
+                    ui,
+                    "For custom playback, connect the device by USB or use its original receiver.",
+                );
+            } else if plan.local && mode != Mode::Volume {
                 caption(
                     ui,
                     "Save starts local playback. If prompted, turn the wheel once to identify its input.",
@@ -542,6 +554,10 @@ mod tests {
                     continue;
                 };
                 total[usize::from(w.roller)] += 1;
+                if w.roller {
+                    assert!(w.modes(p).contains(&Mode::Volume));
+                    assert_eq!(app.wheel_mode(p, w), Mode::Volume);
+                }
                 for mode in w.modes(p) {
                     if let Err(e) = app.wheel_preview(p, w, mode) {
                         invalid.insert((p.model, mode.name(), format!("{e:#}")));

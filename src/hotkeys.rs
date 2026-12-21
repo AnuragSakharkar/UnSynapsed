@@ -100,9 +100,14 @@ pub(crate) struct Registry {
     input: Option<mpsc::Receiver<(Chord, Instant)>>,
     pub errors: Errors,
 }
+pub(crate) const TRIGGER_LIFETIME: Duration = Duration::from_millis(250);
 impl Registry {
     #[cfg(target_os = "linux")]
-    pub fn prepare_portal(&mut self, ctx: &Context, keys: BTreeSet<Chord>) {
+    pub fn prepare_portal(&mut self, ctx: &Context, routes: BTreeSet<(Chord, wayland::Kind)>) {
+        let keys = routes
+            .into_iter()
+            .filter(|(key, kind)| kind.accepts(*key))
+            .collect::<BTreeMap<_, _>>();
         if self.portal.as_ref().is_some_and(|p| p.keys == keys) {
             return;
         }
@@ -124,6 +129,14 @@ impl Registry {
     pub fn portal(&self, chord: Chord) -> Option<wayland::Access> {
         self.portal.as_ref()?.access(chord)
     }
+    #[cfg(target_os = "linux")]
+    pub fn approved(&self, chord: Chord, kind: wayland::Kind) -> bool {
+        self.portal.as_ref().is_some_and(|listener| {
+            listener.keys.get(&chord) == Some(&kind)
+                && listener.error(chord).is_none()
+                && (kind != wayland::Kind::Macro || listener.access(chord).is_some())
+        })
+    }
     pub fn set(&mut self, ctx: &Context, keys: BTreeSet<Chord>) {
         self.set_with_mouse(ctx, keys, BTreeSet::new());
     }
@@ -140,14 +153,11 @@ impl Registry {
                 .iter()
                 .filter_map(|&c| {
                     if let Some(p) = &self.portal
-                        && p.keys.contains(&c)
+                        && p.keys.contains_key(&c)
                     {
                         return p.error(c).map(|e| (c, e));
                     }
-                    Some((
-                        c,
-                        "Only reviewed macro shortcuts can run on Wayland.".to_owned(),
-                    ))
+                    Some((c, wayland::REQUIREMENTS.to_owned()))
                 })
                 .collect();
             self.requested = keys;
@@ -202,15 +212,21 @@ impl Registry {
         }
     }
     pub fn poll(&mut self) -> Option<Chord> {
+        self.poll_timed().map(|(key, _)| key)
+    }
+    pub fn registered(&self, key: Chord) -> bool {
+        self.requested.contains(&key) && !self.errors.contains_key(&key)
+    }
+    pub fn poll_timed(&mut self) -> Option<(Chord, Instant)> {
         // Key-repeat suppression belongs to the desktop listener, where
         // releases and repeats can be distinguished. Never replay a backlog
         // into a new foreground application after a suspended UI.
         let rx = self.input.as_ref()?;
         while let Ok((key, at)) = rx.try_recv() {
-            if at.elapsed() < Duration::from_millis(250) {
+            if at.elapsed() < TRIGGER_LIFETIME {
                 // Keep the registered modifier bits through dispatch. A user
                 // can release Shift before the desktop click worker starts.
-                return Some(key);
+                return Some((key, at));
             }
         }
         None
@@ -260,6 +276,12 @@ mod tests {
             ..Default::default()
         };
         let key = Chord { usage: 62, mods: 0 };
+        assert!(!registry.registered(key));
+        registry.requested.insert(key);
+        assert!(registry.registered(key));
+        registry.errors.insert(key, "No longer approved".into());
+        assert!(!registry.registered(key));
+        registry.errors.clear();
         for t in [
             Instant::now() - Duration::from_secs(1),
             Instant::now(),

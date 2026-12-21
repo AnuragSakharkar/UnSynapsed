@@ -34,6 +34,7 @@ pub(crate) fn eligible(c: Control) -> bool {
                 | S::Timeout
                 | S::DoNotDisturb
         ) | Control::Haptics
+            | Control::HapticGain
             | Control::HapticProfile
             | Control::PlaybackEq
             | Control::MicEq

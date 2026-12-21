@@ -118,6 +118,8 @@ pub enum Control {
     MicrophoneMute,
     MicrophoneVolume,
     Haptics,
+    HapticZone(freyja::Zone),
+    HapticGain,
     HapticProfile,
     Dpi {
         tx: u8,
@@ -520,7 +522,7 @@ impl Product {
             || crate::pairing::RECEIVERS.iter().any(|r| r.0 == self.pid)
     }
     pub(crate) fn separate_actions(&self) -> &'static [&'static str] {
-        if self.pid == freyja::PID {
+        if freyja::supported(self.pid) {
             &["Test haptic zones", "Audio-reactive pulses"]
         } else if self.controls.contains(&Control::PodBattery) {
             &["Start Bluetooth pairing", "Switch to Audio mode"]
@@ -1060,6 +1062,9 @@ fn table() -> Result<BTreeMap<u16, Product>> {
         } else if pid == 0x59f {
             controls.extend([Control::Haptics, Control::HapticProfile]);
         }
+        if freyja::supported(pid) {
+            controls.extend(freyja::Zone::ALL.map(Control::HapticZone));
+        }
         controls.extend(speakers::controls(pid));
         if pid == speakers::nommo::PID {
             controls.extend([Control::BassBoost, Control::AudioEnhancement]);
@@ -1232,8 +1237,8 @@ impl Control {
             Self::Mixer(_) | Self::Pad(_) => "Lighting",
             Self::MixerEffect(mixer::Effect::Gate | mixer::Effect::Compressor) => "Mic",
             Self::MixerEffect(_) => "Effects",
-            Self::Haptics | Self::SwitchOptimization => "Customize",
-            Self::HapticProfile => "Haptics",
+            Self::Haptics | Self::HapticZone(_) | Self::SwitchOptimization => "Customize",
+            Self::HapticProfile | Self::HapticGain => "Haptics",
             Self::MicMute | Self::MicrophoneMute | Self::MicrophoneVolume => "Mic",
             Self::Gamepad(s) => s.tab(),
             Self::MicEq => "Mic",
@@ -1333,7 +1338,9 @@ impl Control {
         if matches!(self, Self::MicrophoneMute | Self::MicrophoneVolume) && pid == 0xf1b {
             return "Sound";
         }
-        if self == Self::Haptics && matches!(pid, 0xf66 | 0xf6d | 0x567 | 0x568 | 0x59f) {
+        if matches!(self, Self::Haptics | Self::HapticZone(_))
+            && matches!(pid, 0xf66 | 0xf6d | 0x567 | 0x568 | 0x59f)
+        {
             return "Haptics";
         }
         if matches!(self, Self::Camera(_)) && matches!(pid, 0xe03 | 0xe05 | 0xe06) {
@@ -1420,6 +1427,8 @@ impl Control {
             Self::Seiren(s) => s.label(),
             Self::MixerEffect(s) => s.name(),
             Self::Haptics => "Haptic Intensity",
+            Self::HapticZone(zone) => zone.label(),
+            Self::HapticGain => "Audio-to-Haptics Intensity",
             Self::HapticProfile => "Audio-to-Haptics Profile",
             Self::MicMute | Self::MicrophoneMute => "Mute microphone",
             Self::MicrophoneVolume => "Microphone Volume",
@@ -1578,6 +1587,8 @@ impl Control {
             Self::Seiren(s) => s.read(l)?,
             Self::MixerEffect(s) => s.read(l)?,
             Self::Haptics => accessory::read(l)?,
+            Self::HapticZone(zone) => Value::Monitor(zone.read(l)?),
+            Self::HapticGain => Value::Monitor(vibration::gain(l)?),
             Self::HapticProfile => Value::HapticProfile(vibration::read(l)?),
             Self::Gamepad(s) => s.read(l)?,
             Self::PlaybackEq if bands::order::supports(l.pid) => {
@@ -1936,6 +1947,8 @@ impl Control {
             }
             (Self::Mixer(zone), value) => mixer::write(l, zone, value)?,
             (Self::Haptics, value) => accessory::write(l, value)?,
+            (Self::HapticZone(zone), Value::Monitor(value)) => zone.write(l, value)?,
+            (Self::HapticGain, Value::Monitor(value)) => vibration::set_gain(l, value)?,
             (Self::Gamepad(s), value) => s.write(l, value)?,
             (Self::Valkyrie(s), value) => s.write(l, value)?,
             (Self::Cancellation, value) => noise::write(l, value)?,
@@ -2507,6 +2520,7 @@ mod tests {
     fn key(b: &[u8; 90]) -> (u8, u8, u8, u8) {
         let (class, op) = (b[6], b[7] & 127);
         let (store, zone) = match (class, op) {
+            (22, 9) if b[5] >= 3 => (b[9], b[10]),
             (13, 1 | 2 | 13) | (3, 0 | 2 | 3 | 33) | (15, 2 | 4) | (24, 3 | 16) => (b[8], b[9]),
             (0, 0x0e | 0x40) | (24, 28) | (2, 0x22 | 0x23 | 0x30) | (21, 11) => (b[8], 0),
             _ => (0, 0),
@@ -2530,7 +2544,7 @@ mod tests {
                     | (0, 5 | 8 | 0x0e | 0x33 | 0x40 | 0x55)
                     | (2, 2 | 6 | 0x14..=0x17 | 0x22 | 0x23 | 0x28 | 0x30)
                     | (21, 11)
-                    | (22, 12 | 35..=37)
+                    | (22, 9 | 12 | 35..=37)
                     | (3, 0 | 2 | 3 | 33)
                     | (15, 2 | 4 | 8)
                     | (14, 4)
@@ -2658,6 +2672,8 @@ mod tests {
                             (2, 0x22 | 0x23, 0) => vec![b[8], 2],
                             (2, 0x30, 0) => vec![b[8], 0],
                             (21, 11, 0) => vec![b[8], 7],
+                            (22, 9, 0) if b[5] == 0 => vec![67],
+                            (22, 9, _) if b[5] == 3 => vec![0, b[9], b[10], 0, 80],
                             (22, 37, 0) => vec![1, 4],
                             (22, 36, 0) => vec![1],
                             (22, 35, 0) => vec![110],
@@ -2668,7 +2684,7 @@ mod tests {
                             (8, 2, 0) => vec![0, 1],
                             (8, 4, 0) => vec![0; usize::from(b[5])],
                             (8, 12, 0) => vec![0; 11],
-                            (8, 7, 0) => vec![0, 4],
+                            (8, 7, 0) => vec![b[8], 4],
                             (8, 16..=18, 0) if b[5] == 2 => vec![b[8], 0],
                             (8, 10, _) => vec![b[8], 4],
                             (7, 0, 0) => vec![0, 255],

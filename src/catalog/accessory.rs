@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 // Freyja represents off and six gain steps with one global 16-bit gain.
 // Soma selects useFWHapticIntensity and retains a level while disabled.
-const GAIN: [u8; 7] = [0, 17, 33, 50, 67, 83, 100];
+pub(crate) const GAIN: [u8; 7] = [0, 17, 33, 50, 67, 83, 100];
 
 pub(super) fn read(link: &mut Link) -> Result<Value> {
     let (enabled, level) = match link.pid {
@@ -111,6 +111,10 @@ pub(super) mod tests {
     type Step = (&'static [u8], &'static [u8]);
     const GAIN_4: Step = (&[3, 0x16, 0x88, 0, 0, 0], &[0, 0, 0, 0, 67]);
     const SOMA_4: Step = (&[0, 0x16, 0xa5], &[1, 4]);
+    const TOP: Step = (&[3, 22, 137, 0, 1, 84], &[0, 1, 84, 0, 92]);
+    const LOW: Step = (&[3, 22, 137, 0, 1, 69], &[0, 1, 69, 0, 75]);
+    const LEFT: Step = (&[3, 22, 137, 0, 0, 226], &[0, 0, 226, 0, 30]);
+    const RIGHT: Step = (&[3, 22, 137, 0, 0, 126], &[0, 0, 126, 0, 0]);
     const LIGHTS: Step = (&[80, 3, 0x89], &[2, 4, 5]);
     const LOGO: Step = (&[3, 3, 0x83, 1, 4, 0], &[1, 4, 128]);
     const BACKLIGHT: Step = (&[3, 3, 0x83, 1, 5, 0], &[1, 5, 128]);
@@ -201,13 +205,17 @@ pub(super) mod tests {
 
     pub(in crate::catalog) fn check_route(product: &Product) {
         let mut link = match product.pid {
-            0xf45 => script(product.pid, &[GAIN_4]),
+            0xf45 => script(product.pid, &[GAIN_4, TOP, LOW, LEFT, RIGHT]),
             0xf6d => script(
                 product.pid,
                 &[
                     SOMA_4,
                     (&[2, 7, 0x88, 0, 0], &[0, 1]),
                     (&[2, 7, 0x83, 0, 0], &[4, 176]),
+                    TOP,
+                    LOW,
+                    LEFT,
+                    RIGHT,
                 ],
             ),
             0xf51 => script(
@@ -225,6 +233,61 @@ pub(super) mod tests {
         };
         let rows = read_controls(product, &mut link);
         assert!(!rows.is_empty() && rows.iter().all(|(_, v)| v.is_ok()));
+    }
+
+    #[test]
+    fn seat_regions_are_independent_and_an_echo_mismatch_blocks_the_write() -> Result<()> {
+        use crate::catalog::freyja::Zone;
+        let c = Control::HapticZone(Zone::UpperBack);
+        for pid in [0xf45, 0xf66, 0xf6d] {
+            let mut link = script(
+                pid,
+                &[
+                    TOP,
+                    (&[5, 22, 9, 0, 1, 84, 0, 33], &[]),
+                    (TOP.0, &[0, 1, 84, 0, 33]),
+                    // Link retries a mismatched selector four times in total.
+                    (TOP.0, LOW.1),
+                    (TOP.0, LOW.1),
+                    (TOP.0, LOW.1),
+                    (TOP.0, LOW.1),
+                    (TOP.0, &[0, 1, 84, 0, 101]),
+                ],
+            );
+            c.change(&mut link, Value::Monitor(92), Value::Monitor(33))?;
+            assert!(
+                c.change(&mut link, Value::Monitor(75), Value::Monitor(0))
+                    .is_err()
+            );
+            assert!(c.read(&mut link).is_err());
+            assert!(Zone::UpperBack.write(&mut link, 101).is_err());
+        }
+        for pid in [0xf46, 0xf6e, 0x567] {
+            assert!(c.read(&mut script(pid, &[])).is_err());
+            assert!(Zone::LowerBack.write(&mut script(pid, &[]), 0).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn headset_audio_gain_is_independent_of_haptic_intensity_and_preset() -> Result<()> {
+        for pid in [0x567, 0x568] {
+            let mut link = script(
+                pid,
+                &[
+                    (&[0, 22, 137], &[0]),
+                    (&[1, 22, 9, 67], &[]),
+                    (&[0, 22, 137], &[67]),
+                    (&[0, 22, 137], &[19]),
+                ],
+            );
+            Control::HapticGain.change(&mut link, Value::Monitor(0), Value::Monitor(67))?;
+            assert!(Control::HapticGain.read(&mut link).is_err());
+        }
+        for pid in [0x59f, 0x572, 0xf45] {
+            assert!(Control::HapticGain.read(&mut script(pid, &[])).is_err());
+        }
+        Ok(())
     }
 
     #[test]

@@ -184,6 +184,11 @@ fn rules_for(
             let Some(a) = set.entries[name][0].get(&b.id) else {
                 continue;
             };
+            // Older profiles and imports can contain explicit copies of
+            // the keyboard's own volume actions. Keep those native too.
+            if a.name.is_none() && route.native_volume(&a.binding) {
+                continue;
+            }
             match compile(route, a, macros) {
                 Ok(program) => push(Rule {
                     label: format!("{} → {}", b.label, a.label()),
