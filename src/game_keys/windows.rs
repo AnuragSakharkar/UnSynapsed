@@ -1,8 +1,8 @@
 //! Optional desktop key priority, limited to the selected foreground game.
 //! The low-level callback runs on the owner thread. It rejects injected
 //! events and all unrelated switches before consulting the state machine.
-use super::pointer::Button;
 use super::*;
+use super::{blocking::Held, pointer::Button};
 use crate::catalog::onboard::output::{Output, code};
 use crate::product::Preferences;
 use anyhow::{Context, bail};
@@ -55,7 +55,7 @@ impl Block {
         }
         Self(mask)
     }
-    fn stops(self, held: &mut u8, vk: u16, down: bool, alt: bool) -> bool {
+    fn stops(self, held: &mut Held, vk: u16, down: bool, alt: bool) -> bool {
         let mask = match vk {
             VK_LWIN => 1,
             VK_RWIN => 2,
@@ -65,16 +65,7 @@ impl Block {
             VK_SPACE => 32,
             _ => return false,
         };
-        let blocked = *held & mask != 0;
-        if !down {
-            *held &= !mask;
-            return blocked;
-        }
-        if blocked || self.0 & mask != 0 && (mask < 8 || alt) {
-            *held |= mask;
-            return true;
-        }
-        false
+        self.0 & mask != 0 && held.stop(mask, down, mask < 8 || alt)
     }
 }
 struct Filter {
@@ -83,7 +74,7 @@ struct Filter {
     codes: Vec<(u16, u8)>,
     keys: State,
     block: Block,
-    stopped: u8,
+    stopped: Held,
     failed: bool,
 }
 fn owner(window: u64) -> u32 {
@@ -219,6 +210,15 @@ pub(super) struct Guard {
     ping: Option<mpsc::SyncSender<()>>,
     join: Option<thread::JoinHandle<Result<()>>>,
 }
+fn finish_keys(keys: &mut State, mut release: impl FnMut(u8) -> Result<()>) -> Result<()> {
+    // One declined release must not skip the other pairs or the playback worker.
+    let mut result = Ok(());
+    for key in keys.held() {
+        let up = release(key).or_else(|_| release(key));
+        result = result.and(up);
+    }
+    result.and(keys.routing.finish())
+}
 impl Guard {
     pub(super) fn start(target: &Target, config: &Config) -> Result<Self> {
         let mouse = config.sources().any(|&k| Button::source(k));
@@ -239,7 +239,7 @@ impl Guard {
             codes,
             keys: State::open(config, target)?,
             block: config.block,
-            stopped: 0,
+            stopped: Held::default(),
             failed: false,
         };
         let (start, wait) = mpsc::sync_channel(1);
@@ -331,10 +331,7 @@ impl Guard {
                 }
                 if let Some(mut f) = FILTER.with(|s| s.take()) {
                     let mut out = Output::open(false, false)?;
-                    for key in f.keys.held() {
-                        out.key(key, false)?;
-                    }
-                    f.keys.routing.finish()?;
+                    finish_keys(&mut f.keys, |key| out.key(key, false))?;
                     if f.failed {
                         bail!("Windows declined the key change. Local key playback stopped.");
                     }
@@ -411,14 +408,46 @@ mod tests {
     use super::*;
     #[test]
     fn blocks_only_requested_combinations_and_their_matching_release() {
-        let mut held = 0;
+        let mut held = Held::default();
         let rule = Block(8 | 16);
         assert!(!rule.stops(&mut held, VK_TAB, true, false));
         assert!(rule.stops(&mut held, VK_F4, true, true));
         assert!(rule.stops(&mut held, VK_F4, false, false));
         assert!(!rule.stops(&mut held, VK_LWIN, true, false));
         assert!(!rule.stops(&mut held, VK_TAB, false, true));
-        assert_eq!(held, 0);
+        assert_eq!(held, Held::default());
+    }
+    #[test]
+    fn alt_during_repeat_does_not_strand_a_game_key() {
+        let rule = Block(8 | 16 | 32);
+        let mut held = Held::default();
+        for key in [VK_TAB, VK_F4, VK_SPACE] {
+            assert!(!rule.stops(&mut held, key, true, false));
+            assert!(rule.stops(&mut held, key, true, true));
+            assert!(!rule.stops(&mut held, key, false, false));
+            assert!(rule.stops(&mut held, key, true, true));
+            assert!(rule.stops(&mut held, key, true, false));
+            assert!(rule.stops(&mut held, key, false, false));
+        }
+        assert_eq!(held, Held::default());
+    }
+    #[test]
+    fn cleanup_attempts_every_active_pair_after_a_declined_release() {
+        let mut keys = State::new(&Config {
+            pairs: vec![[4, 7], [26, 22]],
+            ..Default::default()
+        });
+        keys.change(4, true);
+        keys.change(7, true);
+        keys.change(26, true);
+        let mut attempts = Vec::new();
+        let result = finish_keys(&mut keys, |key| {
+            attempts.push(key);
+            ensure!(key != 7, "declined release");
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(attempts, [7, 7, 26]);
     }
 }
 

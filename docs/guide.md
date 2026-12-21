@@ -5,10 +5,12 @@
 - **Setup** · [Build and permissions](#building) · [First launch](#first-launch) · [System tray](#opening-the-app-and-using-the-tray)
 - **Devices** · [Support](#device-support) · [Pairing](#pairing-a-mouse-or-keyboard) · [Wi-Fi](#add-wifi-device) · [Catalog controls](#editing-a-catalog-device) · [Dedicated controls](#dedicated-mouse-and-dock-controls)
 - **Profiles and macros** · [Linked Games](#linked-games) · [Import profiles](#moving-device-profiles-from-synapse-4) · [Import macros](#moving-macros-from-synapse) · [Record and edit](#editing-and-recording-macros) · [Recovery](#importing-and-recovering-local-data)
-- **App** · [Privacy and storage](#privacy-and-files) · [Verify a download](#verify-a-download) · [Updates](#manual-updates) · [Diagnostics](#diagnostics)
+- **App** · [Privacy and storage](#privacy-and-files) · [Verify a download](#verify-a-download) · [Firmware](#device-firmware) · [Updates](#manual-updates) · [Diagnostics](#diagnostics)
 - **Development** · [Testing and limitations](#validation-and-limits) · [Contributing](../CONTRIBUTING.md) · [References](#references)
 
 ## Device support
+
+Hover over a tab and click **×**, or middle-click it to close it. The dashboard stays open. Closing a tab keeps the device connected and the app remembers your choice. Reopen a device or module from the dashboard, use the gear for Settings, or choose **Settings → Device controls → Restore closed tabs**.
 
 Open **UnSynapsed → Devices & Modules**, search for a product or connection ID and choose **Open device page**. **Connected** filters by the latest hardware scan. A verified mouse connected through a supported dock appears alongside the dock. **Via dock** identifies the receiver. **With controls** filters by registered hardware support. The **Overview** tab lists controls for the selected connection. Settings marked local only stay on this computer.
 
@@ -77,7 +79,7 @@ Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and b
 
 ### Other device families
 
-- **BlackShark V3 X HyperSpeed**, including the PlayStation and Xbox editions, has a separate 64-byte USB report path. It supports charge status, Do Not Disturb, power saving and 15, 30, 45 or 60 minute timeouts. The receiver must report a connected headset. Bluetooth and Xbox console mode are excluded.
+- **BlackShark V3 X HyperSpeed**, including the PlayStation and Xbox editions, reports battery percentage and charging status over a USB cable or HyperSpeed receiver. A dash means the app could not read the charge. Wake the headset, check its connection to the receiver and select **Refresh**. Bluetooth and Xbox console mode are excluded. USB controls also include Do Not Disturb, power saving and 15, 30, 45 or 60 minute timeouts.
 - Selected **Leviathan V2, Nommo V2 and Seiren V3** connections use numbered lighting reports. **Clio, Clio X, Kraken Kitty V3 BT and Barracuda V2 X** have battery, power saving after silence and timeout controls on specific USB connections. Other connections can have different controls.
 - **Laptop fans** have separate plugged-in and battery settings. Check **On device** for the active mode and target speed. A mode change starts in Auto. Once the laptop reports its new limits, use **Review fan speed** to apply a saved target. **Follow power changes** runs the saved settings and curves while UnSynapsed is open. On Windows and Linux, check **Display** or **Performance** for the refresh rates the operating system reports for the built-in panel.
 - **Max fan** overrides normal fan speeds on some laptops. If it’s active, plug in the laptop and review **Turn off Max fan** in Custom mode. If the override status is unavailable, refresh before changing modes or fan speeds.
@@ -389,6 +391,13 @@ Automatic polling requires UnSynapsed to keep running. On Windows it continues i
 
 On a 2024 Blade 16 (USB ID `02B7`), link the keyboard zones, select **Static** under **Quick Effect** and confirm the color. The app sends a temporary color to the whole keyboard. The keyboard acknowledges the commands but cannot report that color back. Sleep or reconnect can reset it.
 
+To adjust **lift-off distance (LOD)** on the wired Cobra or original Viper Mini, choose **Read controls** and open **Calibration**. These experimental settings use relative levels from 1 to 10. Lower levels stop tracking sooner when you lift the mouse. The actual distance depends on the surface. Neither model offers a separate landing adjustment.
+
+- On the **wired Cobra** (`00A3`), release the **Lift-off range** slider to apply a new level directly. Click **Use this level** to apply the displayed value without moving the slider. You can also save different levels for named mats.
+- On the **original Viper Mini** (`008A`), choose **Add a Surface**, pick a mat preset, set **Lift-off range** and click **Add**. The preset determines which sensor thresholds correspond to levels 1–10. Select a saved mat to adjust its level again.
+
+**Default** turns off calibration and keeps your saved mats. Changes made without a successful sensor read stay in the local profile. Search the device catalog for **LOD** to find other supported connections. The Cobra Pro, Cobra HyperSpeed and Viper Mini Signature Edition use separate Smart Tracking controls.
+
 On mice with custom surface calibration, choose your own mat under **Calibration** and name it. Click **Start**, move in a zigzag without lifting the mouse, then click **Finish** if prompted. Wait for the sensor to finish before choosing **Save**. Models that offer only tracking distance use the distance controls instead.
 
 Automatic edits require a known lighting zone. To replace an unknown effect, use **… → Replace mouse lighting** or apply the dock lighting profile and confirm the replacement. Failed reads, malformed data and mismatched zones block that write. Full-profile writes and temporary live effects require a recognized effect. Static settings for Off, Spectrum and Wave accept complete unused color entries. Temporary effects require a restorable live scene. Animation leaves 75–100 ms after a frame for other work and skips missed frames. It checks the active profile and reads the zone before each change. Other device commands invalidate cached identity checks.
@@ -423,7 +432,7 @@ Global launch shortcuts work on Windows, macOS and Linux with X11. On Wayland, a
 
 ## Privacy and files
 
-UnSynapsed has no telemetry, account, automatic update checks, cloud sync, web view or HTTP server. It uses local system fonts with a bundled fallback and local HID interfaces. Only manual update checks and approved downloads contact GitHub. All device configuration works without an internet connection.
+UnSynapsed has no telemetry, account, automatic update checks, cloud sync, web view or HTTP server. It uses local system fonts with a bundled fallback and local HID interfaces. Manual app update checks and approved downloads contact GitHub. Manual firmware checks contact Razer. Device configuration works offline.
 
 Bluetooth and LAN discovery require an explicit action. Hue uses an authenticated local bridge session on TCP port 443. Entertainment streaming also uses DTLS on UDP port 2100. The Wi-Fi dialog has no automatic discovery or reconnection. Explicit discovery uses mDNS for `_wled._tcp.local.` and commands use TCP port 10003. The Key Light's isolated setup address `128.168.1.1` is only used with a matching /24 setup interface, a bound socket and a one-hop limit. Device identifiers are self-reported. The passphrase field clears its undo history and the app clears its passphrase buffer. This cannot guarantee erasure of temporary OS or input-method copies. The local `lights.json` contains the product number, hardware address and IPv4 address of each added light. Building from source normally downloads Rust dependencies once. A built executable needs no internet connection. The app does not configure the operating system firewall.
 
@@ -498,7 +507,7 @@ Opening another copy with the same local data directory brings back the existing
 
 On Windows, **X** and **Alt+F4** hide the window when the tray icon is available. Click the icon or right-click and choose **Show Window** to return. Right-click and choose **Exit** to stop UnSynapsed. Closing the window during a recording stops capture and keeps the draft open. Exiting prompts you to save unsaved macro changes.
 
-On native Wayland with a tray icon, **X** and the taskbar’s **Close** command minimize the window. If **Show Window** only highlights it, select it in the taskbar or app switcher. Choose **Exit** in the tray to quit.
+On native Wayland with a tray icon, **X**, **Alt+F4** and the taskbar’s **Close** command remove the window from the taskbar. UnSynapsed keeps running with your drafts open. Choose **Show Window** in the tray or launch UnSynapsed again to return. **Minimize** keeps a taskbar entry. Choose **Exit** in the tray to quit. If the tray disappears, the window reopens. Without a tray, closing the window quits after any prompts for unsaved work.
 
 Exit the desktop app to run `--status`, `--probe`, `--check-device` or `--read-controls`. Inventory, catalog queries and offline draft checks can run while the app is open.
 
@@ -518,6 +527,16 @@ python tools/verify-release.py --version 0.1.0 ../downloads/UnSynapsed-Windows-x
 The verifier checks both Ed25519 signatures and matches the file name, size and SHA-256 checksum to the signed release. It also accepts standalone executables with their signatures. Stop if any check fails. Extract a verified archive before running it. For a standalone executable, rename it to `UnSynapsed.exe` on Windows or `UnSynapsed` on Linux and macOS. On Unix, use `chmod +x UnSynapsed` if needed.
 
 These are project signatures. Windows Authenticode and Apple Developer ID signing and notarization are separate, and those credentials are not included. Your OS may display a publisher warning.
+
+### Device firmware
+
+Open **Settings → UnSynapsed → Device firmware**, choose the connected device and click **Check firmware**. For a second unit of the same model, open its numbered card first. The check reads the installed version where supported and compares it with Razer’s published Synapse listing. A receiver can have its own version. Check a shared dock separately.
+
+Some audio receivers report just one component at a time. The check leaves the current connection mode alone. A receiver version only describes the USB receiver. Supported cameras on Windows and Linux can report firmware without starting a video stream.
+
+The lookup sends the public model ID to `apps.razer.com` and may resolve an updater guide through `rzr.to`. Serial numbers, installed versions and profile data stay local. Opening Settings alone makes no firmware request.
+
+If Razer lists an updater guide, confirm the exact model and connection on that page before downloading anything. Some listings are incomplete or older than Razer Support. Use **Razer Support** to check missing versions, BIOS or embedded controller updates. UnSynapsed never installs or flashes firmware.
 
 ### Manual updates
 
@@ -567,7 +586,7 @@ The Windows hardware pass used a Naga V3 Pro connected through a Mouse Dock V2 P
 
 A separate test with that mouse and dock changed, read back and restored polling, live DPI, brightness on four zones, sleep timeout, low-battery threshold, Smart Dimming, wheel settings and Smart-Reel. The wheel acknowledged Free-Spin while charging but stayed in Tactile. With the mouse awake off the pad, Free-Spin and restoration to Tactile both succeeded. An unassigned, delay-only test macro was uploaded, verified and deleted. This test did not play any macros or change button assignments, saved DPI stages, calibration or pairing.
 
-A simulated HID device exercises profile writes, multi-page macro creation, deletion, remapping and rollback. Live lighting tests count simulated transfers and model frame timing. They do not measure wireless battery drain. On Windows, the wired V3 and its stock receiver exposed their control reports on USB interface 3. Read-only checks verified DPI, polling, all 66 active assignments, all three stored mouse lighting zones and the cross-profile macro scan on both connections. Stock receiver writes and physical devices on macOS and Linux still need testing. Bluetooth support uses BlueZ on Linux and Core Bluetooth on macOS. Firmware updates, full Chroma Studio scenes, Synapse cloud profiles and arbitrary command lines are outside this build.
+A simulated HID device exercises profile writes, multi-page macro creation, deletion, remapping and rollback. Live lighting tests count simulated transfers and model frame timing. They do not measure wireless battery drain. On Windows, the wired V3 and its stock receiver exposed their control reports on USB interface 3. Read-only checks verified DPI, polling, all 66 active assignments, all three stored mouse lighting zones and the cross-profile macro scan on both connections. Stock receiver writes and physical devices on macOS and Linux still need testing. Bluetooth support uses BlueZ on Linux and Core Bluetooth on macOS. Automatic firmware updates, firmware installation, full Chroma Studio scenes, Synapse cloud profiles and arbitrary command lines are outside this build.
 
 ## References
 

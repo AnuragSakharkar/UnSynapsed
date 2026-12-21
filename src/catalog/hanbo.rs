@@ -74,7 +74,7 @@ impl Wire for Hanbo {
         ensure!(
             matches!(
                 (cmd, args),
-                (0x12 | 0x20 | 0x72 | 0x16 | 0x82, [])
+                (1 | 0x12 | 0x20 | 0x72 | 0x16 | 0x82, [])
                     | (0x80, [0..=1, 0..=1, 0])
                     | (0xc6, [0, 0])
                     | (0x70, [0..=1, 0..=100])
@@ -142,6 +142,21 @@ impl Hanbo {
         anyhow::bail!("No matching Hanbo response")
     }
 }
+pub(super) fn firmware() -> Result<[u8; 4]> {
+    device_version(&mut Pipe::open()?)
+}
+
+// Elsa getExtendedFirmwareVersion reads Device Info, not the separate
+// pump MCU or Intretech reports. Split the packed minor and internal fields.
+fn device_version(pipe: &mut impl Wire) -> Result<[u8; 4]> {
+    let reply = pipe.exchange(1, &[])?;
+    ensure!(
+        reply[..2] == [2, 2] && reply[29..31] != [255, 255],
+        "Invalid cooler firmware response"
+    );
+    Ok([reply[29], reply[30] >> 4, reply[30] & 15, 0])
+}
+
 fn parse(cmd: u8, reply: &[u8; 64]) -> Result<Value> {
     ensure!(
         matches!(cmd, 0x12 | 0x72) && reply[..2] == [cmd + 1, 2],
@@ -403,6 +418,24 @@ mod protocol;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cooler_version_comes_from_device_info_only() {
+        struct Info([u8; 64]);
+        impl Wire for Info {
+            fn exchange(&mut self, cmd: u8, args: &[u8]) -> Result<[u8; 64]> {
+                assert_eq!(cmd, 1);
+                assert!(args.is_empty());
+                Ok(self.0)
+            }
+        }
+        let mut info = Info([0; 64]);
+        info.0[..2].copy_from_slice(&[2, 2]);
+        info.0[29..31].copy_from_slice(&[1, 0x23]);
+        assert_eq!(device_version(&mut info).unwrap(), [1, 2, 3, 0]);
+        info.0[0] = 8;
+        assert!(device_version(&mut info).is_err());
+    }
+
     #[test]
     fn interrupt_headers_and_measurements_are_checked() {
         let mut reply = [0; 64];

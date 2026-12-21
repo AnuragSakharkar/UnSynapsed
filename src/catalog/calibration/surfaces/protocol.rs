@@ -121,6 +121,17 @@ impl Sensor {
             threshold: u16::from_be_bytes([a, b]),
         })
     }
+    fn check_stored(&self, value: Setting, active: bool) -> Result<()> {
+        // A preset-only mouse can retain a configuration while disabled.
+        // Never replace unfamiliar parameters with a level or a mat preset.
+        if self.spec.direct_lift() || (self.spec.engine == Engine::Pixart && !self.spec.custom) {
+            ensure!(
+                (!active && value == Setting::Optical([0; 8])) || self.spec.valid(value),
+                "Unrecognized lift-off data. Read controls again."
+            );
+        }
+        Ok(())
+    }
     fn read(&self, l: &mut Link) -> Result<Setting> {
         if !self.active(l)? {
             return Ok(Setting::Automatic);
@@ -129,7 +140,9 @@ impl Sensor {
             self.mode(l)?.is_none_or(|m| m == [3, 0]),
             "Non-preset tracking is active"
         );
-        self.stored(l)
+        let value = self.stored(l)?;
+        self.check_stored(value, true)?;
+        Ok(value)
     }
     fn snapshot(&self, l: &mut Link) -> Result<Snapshot> {
         Ok(Snapshot {
@@ -235,6 +248,7 @@ pub fn change(l: &mut Link, old: Setting, new: Setting) -> Result<()> {
     );
     let sensor = Sensor::open(l)?;
     let start = sensor.snapshot(l)?;
+    sensor.check_stored(start.data, start.active)?;
     ensure!(
         start.selection() == old,
         "Surface calibration changed. Read controls again."

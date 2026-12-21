@@ -10,6 +10,179 @@ fn packet(cmd: [u8; 6]) -> [u8; 90] {
 }
 
 #[test]
+fn hammerhead_compares_one_usb_receiver_version_for_all_four_models() -> Result<()> {
+    use crate::catalog::audio::firmware;
+    use crate::link::{Link, ReadOnly, Transport};
+
+    struct Receiver {
+        model: Model,
+        reply: Option<[u8; 90]>,
+        forwarded: bool,
+    }
+    impl Transport for Receiver {
+        fn paired_receiver(&self) -> Option<(u16, bool)> {
+            self.forwarded.then_some((0xf1, false))
+        }
+        fn send(&mut self, p: &[u8; 90]) -> Result<()> {
+            assert!(!self.forwarded);
+            self.reply = Some(self.model.earbud_firmware(p, &mut 0, |sent| {
+                assert_eq!(sent[..9], [2, 0, 0xe1, 0, 0, 0, 4, 0, 0x93]);
+                assert!(sent[9..62].iter().all(|&b| b == 0));
+                assert_eq!(sent[62..], [0x97, 0]);
+                let mut wire = *sent;
+                wire[1] = 2;
+                wire[9..13].copy_from_slice(&[1, 4, 6, 0]);
+                wire[62] = xor(&wire[3..62]);
+                Ok(wire)
+            })?);
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            self.reply.take().context("Missing receiver reply")
+        }
+    }
+    for (pid, interface) in [(0xa61, 3), (0xa64, 0), (0xa68, 0), (0xa6c, 0)] {
+        let model = model(pid).unwrap();
+        assert!(model.feature() && model.interface == interface);
+        assert!(firmware::receiver_listing(pid) && firmware::supported(pid));
+        assert!(!firmware::dongle_supported(pid));
+        let link = |forwarded| Link {
+            pid,
+            io: Box::new(ReadOnly(Box::new(Receiver {
+                model,
+                reply: None,
+                forwarded,
+            }))),
+        };
+        assert_eq!(firmware::read(&mut link(false))?, [1, 4, 6, 0]);
+        assert!(firmware::read(&mut link(true)).is_err());
+        assert!(firmware::read_dongle(&mut link(false)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn hammerhead_alternate_get_requires_a_verified_unsupported_reply() -> Result<()> {
+    let m = model(0xa64).unwrap();
+    let p = packet([4, 0, 0x93, 0, 0, 0]);
+    let mut seq = 30;
+    let result = m.earbud_firmware(&p, &mut seq, |sent| {
+        let mut wire = *sent;
+        if sent[8] == 0x93 {
+            assert_eq!(sent[2], 0xff);
+            wire[1] = 5;
+            wire[6] = 0;
+        } else {
+            assert_eq!(sent[..9], [2, 0, 0xe1, 0, 0, 0, 0, 0, 0x87]);
+            assert_eq!(sent[62], 0x87);
+            wire[1] = 2;
+            wire[6] = 4;
+            wire[9..13].copy_from_slice(&[1, 3, 2, 1]);
+        }
+        wire[62] = xor(&wire[3..62]);
+        Ok(wire)
+    })?;
+    assert_eq!(seq, 1);
+    assert_eq!(result[5..12], [4, 0, 0x93, 1, 3, 2, 1]);
+    assert_eq!(result[88], xor(&result[2..88]));
+    for status in [2, 5] {
+        for index in [0, 2, 3, 4, 5, 6, 7, 8, 62] {
+            let result = m.earbud_firmware(&p, &mut 0, |sent| {
+                assert_eq!(sent[8], 0x93);
+                let mut wire = *sent;
+                wire[1] = status;
+                wire[9] = 2;
+                wire[index] ^= 1;
+                if index != 62 {
+                    wire[62] = xor(&wire[3..62]);
+                }
+                Ok(wire)
+            });
+            assert!(result.is_err());
+        }
+    }
+    for (status, fill) in [(0, 1), (1, 1), (2, 0), (2, 255), (3, 1), (4, 1)] {
+        let result = m.earbud_firmware(&p, &mut 0, |sent| {
+            assert_eq!(sent[8], 0x93);
+            let mut wire = *sent;
+            wire[1] = status;
+            wire[9..13].fill(fill);
+            wire[62] = xor(&wire[3..62]);
+            Ok(wire)
+        });
+        assert!(result.is_err());
+    }
+    for (pid, invalid) in [
+        (0xa81, p),
+        (0xa64, packet([0, 0, 0x93, 0, 0, 0])),
+        (0xa64, packet([4, 0, 0x87, 0, 0, 0])),
+        (0xa64, packet([4, 0, 0x13, 0, 0, 0])),
+        (0xa64, packet([4, 0, 0x93, 1, 0, 0])),
+    ] {
+        assert!(
+            model(pid)
+                .unwrap()
+                .earbud_firmware(&invalid, &mut 0, |_| panic!("Unexpected USB request"))
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn firmware_uses_the_local_usb_target_and_highest_component() {
+    use crate::catalog::audio::firmware;
+    let mut wire = [0; 64];
+    wire[..13].copy_from_slice(&[2, 2, 96, 0, 0, 0, 28, 0, 0, 0, 2, 1, 24]);
+    wire[13..21].copy_from_slice(&[1, 9, 255, 0, 1, 10, 0, 0]);
+    wire[33..37].copy_from_slice(&[1, 10, 0, 2]);
+    wire[62] = xor(&wire[..62]);
+    for pid in [
+        0x567, 0x568, 0x576, 0x577, 0x579, 0x57a, 0xa4e, 0xa51, 0xa55, 0xa58, 0x101b, 0x101c,
+        0x101e,
+    ] {
+        let m = model(pid).unwrap();
+        let receiver = matches!(pid, 0x568 | 0x577 | 0x57a | 0xa55 | 0xa58 | 0x101b | 0x101e);
+        assert_eq!(firmware::supported(pid), !receiver);
+        assert_eq!(firmware::dongle_supported(pid), receiver);
+        let op = if receiver { 0x93 } else { 0x87 };
+        let request = packet([4, 0, op, 0, 0, 0]);
+        let reply = m
+            .local_firmware(&request, |sent| {
+                assert_eq!(sent[..13], [2, 0, 96, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0]);
+                assert!(sent[13..62].iter().all(|&b| b == 0));
+                assert_eq!(sent[62..], [100, 0]);
+                Ok(wire)
+            })
+            .unwrap();
+        assert_eq!(reply[5..12], [4, 0, op, 1, 10, 0, 2]);
+        assert_eq!(reply[88], xor(&reply[2..88]));
+        for wrong in [0x87, 0x93, 0x07, 0x13].into_iter().filter(|&n| n != op) {
+            let other = packet([4, 0, wrong, 0, 0, 0]);
+            assert!(
+                m.local_firmware(&other, |_| panic!("unexpected transfer"))
+                    .is_err()
+            );
+        }
+    }
+    let m = model(0x577).unwrap();
+    let request = packet([4, 0, 0x93, 0, 0, 0]);
+    for i in (0..13).chain([62]) {
+        let mut bad = wire;
+        bad[i] ^= 1;
+        if i != 62 {
+            bad[62] = xor(&bad[..62]);
+        }
+        assert!(m.local_firmware(&request, |_| Ok(bad)).is_err());
+    }
+    for fill in [0, 255] {
+        wire[13..37].fill(fill);
+        wire[62] = xor(&wire[..62]);
+        assert!(m.local_firmware(&request, |_| Ok(wire)).is_err());
+    }
+}
+
+#[test]
 fn audio_valkyrie_uses_full_report_xor_and_zero_based_indicators() {
     let m = model(0x577).unwrap();
     let sent = m.frame(Indicator, None, 5);

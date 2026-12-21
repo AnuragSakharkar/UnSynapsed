@@ -93,7 +93,7 @@ impl App {
                     ui.spinner();
                     caption(ui, "Checking GitHub…");
                 } else if update::enabled() {
-                    ui.hyperlink_to("View releases", update::RELEASES);
+                    self.website_link(ui, "View releases", update::RELEASES.into());
                 }
             });
             if !self.updates.status.is_empty() {

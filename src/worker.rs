@@ -64,6 +64,7 @@ pub enum Job {
     Polling(Rule),
     StopRate(u16, u8),
     Discover,
+    Firmware(crate::catalog::firmware::Target),
     ScanBluetooth,
     Pod(crate::catalog::ble::pod::Destination, std::time::Instant),
     Inspect(u16),
@@ -247,6 +248,10 @@ pub enum Reply {
     Polling(u16, Vec<Status>, String),
     Acknowledged,
     Products(Result<Inventory, String>, bool),
+    Firmware(
+        crate::catalog::firmware::Target,
+        Result<crate::catalog::firmware::Installed, String>,
+    ),
     Boss(Result<usize, String>),
     Button(
         crate::catalog::buttons::Target,
@@ -976,6 +981,7 @@ fn aborted(job: Job, reason: String) -> Reply {
         #[cfg(target_os = "linux")]
         Job::SelectRaptor(_) => Reply::Raptor(Err(reason)),
         Job::Discover => Reply::Products(Err(reason), true),
+        Job::Firmware(target) => Reply::Firmware(target, Err(reason)),
         Job::Sensitivity(_) => Reply::Sensitivity(Err(reason)),
         Job::LiveButtons(_) => Reply::LiveButtons(Err(reason)),
         Job::CalibrateKeys(r) => Reply::CalibrateKeys(r.pid, Err(reason)),
@@ -1422,6 +1428,14 @@ impl Session {
                 return Ok(Reply::Products(
                     self.inventory().map_err(|e| e.to_string()),
                     true,
+                ));
+            }
+            Job::Firmware(target) => {
+                return Ok(Reply::Firmware(
+                    target,
+                    target
+                        .read(&self.usb, &self.radios)
+                        .map_err(|e| format!("{e:#}")),
                 ));
             }
             Job::Discover => {

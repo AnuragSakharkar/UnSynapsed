@@ -1,6 +1,6 @@
 //! Windows Kernel Streaming filter properties (ksmedia.h). Use the camera
 //! interface class so a Kiyo microphone cannot be the target of an edit.
-use super::{Dial, Driver, Property, Unit, known};
+use super::{Dial, Driver, Property, Unit, extension::Extension, known};
 use anyhow::{Context, Result, ensure};
 use std::{fs::File, io, os::windows::io::AsRawHandle, ptr};
 use windows_sys::Win32::{Media::KernelStreaming::*, System::IO::DeviceIoControl};
@@ -10,28 +10,34 @@ pub(super) fn devices() -> Result<Vec<(u16, String)>> {
 }
 
 pub(super) fn open(path: String) -> Result<impl Driver> {
-    Ok(Camera(File::options().read(true).write(true).open(path)?))
+    Camera::open(path)
+}
+
+pub(super) fn firmware(path: String, xu: Extension, query: [u8; 8]) -> Result<[u8; 8]> {
+    Camera::open(path)?.exchange_xu(xu, query)
 }
 
 struct Camera(File);
 
 // Only accept a single UVC extension node with the declared GUID and both
 // selector directions. No driver installation, filter graph or video stream.
-const XU: windows_sys::core::GUID =
-    windows_sys::core::GUID::from_u128(0x23e49ed0_1178_4f31_ae52_d2fb8a8d3b48);
-fn node(id: u32, selector: u32, flags: u32) -> KSNODEPROPERTY {
+fn node(xu: Extension, id: u32, selector: u8, flags: u32) -> KSNODEPROPERTY {
     let mut req = KSNODEPROPERTY {
         NodeId: id,
         ..Default::default()
     };
     req.Property.Anonymous.Anonymous = KSIDENTIFIER_0_0 {
-        Set: XU,
-        Id: selector,
+        Set: windows_sys::core::GUID::from_u128(xu.guid()),
+        Id: selector.into(),
         Flags: KSPROPERTY_TYPE_TOPOLOGY | flags,
     };
     req
 }
 impl Camera {
+    fn open(path: String) -> Result<Self> {
+        Ok(Self(File::options().read(true).write(true).open(path)?))
+    }
+
     fn request_data<T>(&self, request: &T, buf: &mut [u8]) -> Result<usize> {
         let mut used = 0;
         // SAFETY: only KSIDENTIFIER and KSNODEPROPERTY with the SDK layout
@@ -57,7 +63,8 @@ impl Camera {
         );
         Ok(used as usize)
     }
-    fn extension_id(&self) -> Result<u32> {
+    fn extension_id(&self, xu: Extension) -> Result<u32> {
+        let (set, get) = xu.selectors();
         let mut request = KSIDENTIFIER::default();
         request.Anonymous.Anonymous = KSIDENTIFIER_0_0 {
             Set: KSPROPSETID_Topology,
@@ -85,25 +92,38 @@ impl Camera {
             }
             let id = idx as u32;
             let mut info = [0u8; 128];
-            let Ok(n) = self.request_data(&node(id, 0, KSPROPERTY_TYPE_GET), &mut info) else {
+            let Ok(n) = self.request_data(&node(xu, id, 0, KSPROPERTY_TYPE_GET), &mut info) else {
                 continue;
             };
-            if n < 18 || info[..16] != super::isp::EXTENSION || info[16] < 2 {
+            if n < 18 || info[..16] != xu.bytes() || info[16] < set.max(get) {
                 continue;
             }
             let supported = |sel, kind| {
                 let mut flags = [0; 4];
-                self.request_data(&node(id, sel, KSPROPERTY_TYPE_BASICSUPPORT), &mut flags)
+                self.request_data(&node(xu, id, sel, KSPROPERTY_TYPE_BASICSUPPORT), &mut flags)
                     .ok()
                     == Some(4)
                     && u32::from_le_bytes(flags) & kind != 0
             };
-            if supported(1, KSPROPERTY_TYPE_SET) && supported(2, KSPROPERTY_TYPE_GET) {
+            if supported(set, KSPROPERTY_TYPE_SET) && supported(get, KSPROPERTY_TYPE_GET) {
                 ensure!(found.is_none(), "Ambiguous camera extension");
                 found = Some(id);
             }
         }
-        found.context("Camera does not expose the expected image controls")
+        found.context("Camera does not expose the expected extension")
+    }
+
+    fn exchange_xu(&self, xu: Extension, mut packet: [u8; 8]) -> Result<[u8; 8]> {
+        let id = self.extension_id(xu)?;
+        let (set, get) = xu.selectors();
+        self.request_data(&node(xu, id, set, KSPROPERTY_TYPE_SET), &mut packet)?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut reply = [0xff; 8];
+        ensure!(
+            self.request_data(&node(xu, id, get, KSPROPERTY_TYPE_GET), &mut reply)? == 8,
+            "Incomplete camera response"
+        );
+        Ok(reply)
     }
 }
 
@@ -270,16 +290,8 @@ fn value(
 }
 
 impl Driver for Camera {
-    fn exchange(&self, mut packet: [u8; 8]) -> Result<[u8; 8]> {
-        let id = self.extension_id()?;
-        self.request_data(&node(id, 1, KSPROPERTY_TYPE_SET), &mut packet)?;
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        let mut reply = [0xff; 8];
-        ensure!(
-            self.request_data(&node(id, 2, KSPROPERTY_TYPE_GET), &mut reply)? == 8,
-            "Incomplete camera response"
-        );
-        Ok(reply)
+    fn exchange(&self, packet: [u8; 8]) -> Result<[u8; 8]> {
+        self.exchange_xu(Extension::Image, packet)
     }
 
     fn read(&self, property: Property) -> Result<Dial> {
@@ -311,6 +323,24 @@ impl Driver for Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_properties_preserve_guid_node_and_direction() {
+        for (xu, set, get) in [(Extension::Image, 1, 2), (Extension::V2XVersion, 5, 5)] {
+            for (sel, flags) in [(set, KSPROPERTY_TYPE_SET), (get, KSPROPERTY_TYPE_GET)] {
+                let request = node(xu, 12, sel, flags);
+                assert_eq!(request.NodeId, 12);
+                // SAFETY: node initializes this exact union field.
+                let property = unsafe { request.Property.Anonymous.Anonymous };
+                assert_eq!(property.Id, u32::from(sel));
+                assert_eq!(property.Flags, KSPROPERTY_TYPE_TOPOLOGY | flags);
+                assert_eq!(property.Set.data1.to_le_bytes(), xu.bytes()[..4]);
+                assert_eq!(property.Set.data2.to_le_bytes(), xu.bytes()[4..6]);
+                assert_eq!(property.Set.data3.to_le_bytes(), xu.bytes()[6..8]);
+                assert_eq!(property.Set.data4, xu.bytes()[8..]);
+            }
+        }
+    }
 
     #[test]
     fn checks_live_range_access_and_manual_flags() {

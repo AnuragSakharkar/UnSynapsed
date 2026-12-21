@@ -18,7 +18,7 @@ pub(super) enum Destination {
 pub(super) struct Card {
     pub unit: Unit,
     pub pid: u16,
-    number: usize,
+    pub(super) number: usize,
     pub status: String,
     pub charge: Option<(u8, bool)>,
 }
@@ -41,6 +41,10 @@ pub(super) struct Navigation {
     next: Option<Destination>,
 }
 impl Navigation {
+    pub(super) fn returning_home(&self) -> bool {
+        self.next == Some(Destination::Primary(None))
+    }
+
     pub fn card(&self, unit: Unit, pid: u16) -> Option<&Card> {
         self.cards.iter().find(|c| c.unit == unit && c.pid == pid)
     }
@@ -82,6 +86,7 @@ impl App {
             || self.writing_import()
             || self.studio_writing()
             || self.exit_after_io
+            || self.close_after_edits
             || self.wifi.busy()
             || self.wifi.controlling_room()
             || self.wifi.hue.streaming()
@@ -131,6 +136,7 @@ impl App {
         std::mem::swap(&mut self.tray, &mut other.tray);
         std::mem::swap(&mut self.startup, &mut other.startup);
         std::mem::swap(&mut self.updates, &mut other.updates);
+        std::mem::swap(&mut self.desk.tabs, &mut other.desk.tabs);
     }
 }
 
@@ -238,24 +244,45 @@ impl Window {
             }
         });
     }
-}
-impl eframe::App for Window {
-    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    // The Wayland tray can own this session without a native window or GL frame.
+    pub(crate) fn tick(&mut self, ctx: &Context) -> bool {
         if self.active.is_some() {
             self.primary.run(|| self.main.background(ctx));
         }
-        self.foreground(|a| a.logic(ctx, frame));
+        let closing = self.foreground(|a| {
+            a.tick(ctx);
+            a.closing
+        });
         self.synchronize(ctx);
+        closing
+    }
+}
+impl eframe::App for Window {
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.tick(ctx);
     }
     fn ui(&mut self, root: &mut Ui, frame: &mut eframe::Frame) {
-        let (next, lighting) = self.foreground(|a| {
+        let (next, lighting, tabs) = self.foreground(|a| {
             if let Some((unit, _)) = a.devices.current {
                 root.push_id(unit, |ui| a.ui(ui, frame));
             } else {
                 a.ui(root, frame);
             }
-            (a.devices.next.take(), a.devices.lighting_request.take())
+            (
+                a.devices.next.take(),
+                a.devices.lighting_request.take(),
+                a.desk.tabs.take_changes(),
+            )
         });
+        if let Some(closed) = tabs {
+            if !self.primary.run(|| self.main.save_tab_visibility(closed)) && self.active.is_some()
+            {
+                self.foreground(|app| {
+                    app.info("Could not save tab visibility for the next launch.")
+                });
+            }
+            root.ctx().request_repaint();
+        }
         // All independent device windows share the primary preference. Never
         // write it to a secondary device's isolated desktop settings file.
         if let Some(enabled) = lighting {

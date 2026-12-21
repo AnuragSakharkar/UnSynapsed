@@ -63,6 +63,118 @@ fn each_mat_and_level_is_specific_to_the_sensor() {
             .valid(Setting::Optical([3, 0, 0, 0, 0, 0, 0, 0]))
     );
 }
+
+#[test]
+fn manual_lift_is_exclusive_to_the_height_engine_and_preserves_mat_profiles() -> Result<()> {
+    let mut bank: Bank =
+        serde_json::from_str(r#"{"mats":[{"key":"gigantus","level":9}],"selected":null}"#)?;
+    let cobra = spec(0xa3).unwrap();
+    assert_eq!(bank.setting(cobra)?, Setting::Automatic);
+    for level in [0, 1, 3, 10, 11, u8::MAX] {
+        bank.manual = Some(level);
+        for &model in DB.models.keys() {
+            assert_eq!(
+                bank.validate(model).is_ok(),
+                model == 0xa3 && (1..=10).contains(&level),
+                "model {model} level {level}"
+            );
+        }
+    }
+    bank.manual = Some(2);
+    let mut restored: Bank = serde_json::from_slice(&serde_json::to_vec(&bank)?)?;
+    assert_eq!(cobra.lift_level(restored.setting(cobra)?), Some(2));
+    restored.selected = Some(0);
+    assert!(restored.validate(0xa3).is_err());
+    restored.select(Some(0));
+    assert_eq!(cobra.lift_level(restored.setting(cobra)?), Some(9));
+    restored.select(None);
+    assert_eq!(restored.setting(cobra)?, Setting::Automatic);
+    assert_eq!(restored.mats, bank.mats);
+    Ok(())
+}
+
+#[test]
+fn lift_off_search_follows_supported_connections() {
+    use crate::catalog::Control;
+    for p in PRODUCTS.values() {
+        if p.controls.iter().any(|c| {
+            matches!(
+                c,
+                Control::Surface | Control::SurfaceTracking | Control::Tracking
+            )
+        }) {
+            for term in ["lod", "lift-off", "lift off distance", "liftoff"] {
+                assert!(p.matches_setting(term), "{:04X}: {term}", p.pid);
+            }
+            assert!(p.tabs().contains(&"Calibration"));
+        }
+    }
+    for id in [0xe7, 0xe8] {
+        assert!(PRODUCTS[&id].matches_setting("lod"));
+    }
+    for id in [0xb1, 0xba, 0xd3, 0xd4, 0xd5, 0xdc, 0xe9, 0xf1] {
+        assert!(!PRODUCTS[&id].matches_setting("lod"));
+    }
+}
+
+#[test]
+fn cobra_and_viper_mini_use_distinct_lift_off_reports_and_restore_default() -> Result<()> {
+    let cobra = spec(0xa3).unwrap();
+    let mini = spec(0x8a).unwrap();
+    let (mut a, a_log) = sensor(0xa3, [1, 4], None);
+    let (mut b, b_log) = sensor(0x8a, [0, 4], None);
+    // Goliathus Speed preset, indexed from level 1 on the original Viper Mini.
+    for (level, threshold) in (1..=10).zip([28, 25, 22, 18, 17, 15, 14, 13, 12, 10]) {
+        let direct = Bank {
+            manual: Some(level),
+            ..Bank::default()
+        }
+        .setting(cobra)?;
+        let preset = choice(0x8a, "goliathusspeed", level);
+        assert_eq!(direct, choice(0xa3, "gigantus", level));
+        assert!(!direct.accepts(0x8a) && !preset.accepts(0xa3));
+        assert_eq!(mini.lift_level(preset), None);
+        for (link, log, next, expected) in [
+            (&mut a, &a_log, direct, [level, 0, 0, 0, 0, 0, 0, 0]),
+            (&mut b, &b_log, preset, [0, 0, 0, 0, 0, 0, 0, threshold]),
+        ] {
+            let was = read(link)?;
+            change(link, was, next)?;
+            assert_eq!(read(link)?, next);
+            let mut writes = log.borrow_mut();
+            if level == 1 {
+                assert_eq!(writes.remove(0), (3, vec![1]));
+            }
+            assert_eq!(writes.as_slice(), &[(5, expected.to_vec())]);
+            writes.clear();
+        }
+    }
+    for (link, log) in [(&mut a, &a_log), (&mut b, &b_log)] {
+        let previous = read(link)?;
+        assert!(change(link, Setting::Automatic, previous).is_err());
+        assert!(log.borrow().is_empty());
+        change(link, previous, Setting::Automatic)?;
+        assert_eq!(read(link)?, Setting::Automatic);
+        assert_eq!(log.borrow().as_slice(), &[(3, vec![0])]);
+    }
+    Ok(())
+}
+
+#[test]
+fn unrecognized_inactive_lift_off_data_is_never_overwritten() {
+    for (pid, target, data) in [
+        (0xa3, [1, 4], [11, 0, 0, 0, 0, 0, 0, 0]),
+        (0xa3, [1, 4], [3, 0, 0, 0, 0, 0, 0, 25]),
+        (0x8a, [0, 4], [0, 0, 0, 0, 0, 0, 0, 255]),
+        (0x8a, [0, 4], [2, 0, 0, 0, 0, 0, 0, 0]),
+    ] {
+        let (mut link, writes) = mock_sensor(pid, target, None, Some(data.to_vec()), false);
+        let next = choice(pid, "gigantus", 5);
+        assert!(change(&mut link, Setting::Automatic, next).is_err());
+        assert!(writes.borrow().is_empty());
+    }
+}
+
 type Log = Rc<RefCell<Vec<(u8, Vec<u8>)>>>;
 struct Sim {
     target: [u8; 2],

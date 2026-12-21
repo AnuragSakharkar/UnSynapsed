@@ -4,11 +4,6 @@
 use super::{Dial, Driver, Property, Unit};
 use anyhow::{Result, bail, ensure};
 
-#[cfg(any(target_os = "linux", windows))]
-pub(super) const EXTENSION: [u8; 16] = [
-    0xd0, 0x9e, 0xe4, 0x23, 0x78, 0x11, 0x31, 0x4f, 0xae, 0x52, 0xd2, 0xfb, 0x8a, 0x8d, 0x3b, 0x48,
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Hdr,

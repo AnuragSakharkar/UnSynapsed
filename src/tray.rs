@@ -19,3 +19,18 @@ mod macos;
 pub(crate) use desktop::{Tray, WindowMode};
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use wayland::wait_for_show;
+#[cfg(target_os = "linux")]
+pub(crate) use wayland::{releasing_window, run_native};
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn run_native(
+    name: &str,
+    options: eframe::NativeOptions,
+    create: impl FnOnce(&eframe::CreationContext<'_>) -> anyhow::Result<crate::ui::Window>,
+) -> eframe::Result {
+    eframe::run_native(name, options, Box::new(move |cc| Ok(Box::new(create(cc)?))))
+}

@@ -5,6 +5,7 @@
 //! Keep all framing here. Link still validates the transaction, status,
 //! command, response echo and length before any value reaches the editor.
 use crate::link::Transport;
+pub(super) mod firmware;
 #[path = "modern_audio/mod.rs"]
 mod modern;
 #[cfg(not(target_os = "macos"))]
@@ -38,6 +39,10 @@ enum Protocol {
 
 // BlackShark V3 X HyperSpeed. Synapse product manifests 1404, 2644 and
 // 4130 all select the same Valkyrie T3 protocol. No BLE or Xbox-mode ID.
+fn blackshark_v3_x(pid: u16) -> bool {
+    matches!(pid, 0x57c | 0x57d | 0xa54 | 0xa5b | 0x1021 | 0x1022)
+}
+
 pub(super) fn headset_receiver(pid: u16) -> bool {
     matches!(pid, 0x57d | 0xa5b | 0x1021 | 0x5b2)
 }
@@ -45,7 +50,7 @@ pub(super) fn headset_receiver(pid: u16) -> bool {
 /// Barracuda V2 X and Kraken Kitty V3 BT USB use the same 64-byte
 /// Valkyrie T3 reports. Neither exposes the BlackShark DND setting.
 pub(super) fn valkyrie(pid: u16) -> bool {
-    matches!(pid, 0x57c | 0xa54 | 0x1022 | 0x5b3 | 0x5a4) || headset_receiver(pid)
+    blackshark_v3_x(pid) || matches!(pid, 0x5b2 | 0x5b3 | 0x5a4)
 }
 
 pub(super) fn layout(pid: u16) -> Option<Layout> {
@@ -140,6 +145,7 @@ impl Layout {
                 _ => false,
             };
         let allowed = speaker_power
+            || firmware::allowed(self.pid, packet)
             || (matches!(self.protocol, Protocol::Marci)
                 && (chair_lighting(packet) || super::freyja::chair_report(packet)))
             || super::seiren::allowed(self.pid, packet)
@@ -300,6 +306,19 @@ struct Feature {
 }
 
 #[cfg(not(target_os = "macos"))]
+fn control_collection(pid: u16, usage: (u16, u16)) -> bool {
+    match pid {
+        // Marci's other collection accepts lighting frames only.
+        0xf66 => usage == (12, 1),
+        // Windows enumerates four collections on interface 0. Only FF82:1
+        // has feature report 07 (openrazer/openrazer#2844). Linux exposes
+        // the whole interface through a single hidraw path.
+        _ if cfg!(windows) && blackshark_v3_x(pid) => usage == (0xff82, 1),
+        _ => true,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
     let api = hidapi::HidApi::new()?;
     let mut choices = api
@@ -307,12 +326,10 @@ pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
         .filter(|d| crate::catalog::units::hid(d))
         .filter(|d| {
             d.vendor_id() == 0x1532
-            && d.product_id() == pid
-            && d.interface_number() == interface
-            // The other Marci collection on interface 2 accepts lighting
-            // frames. Power settings use Consumer Control exclusively.
-            && (pid!=0xf66 || (d.usage_page(),d.usage())==(12,1))
-            && matches!(d.bus_type(), hidapi::BusType::Usb)
+                && d.product_id() == pid
+                && d.interface_number() == interface
+                && control_collection(pid, (d.usage_page(), d.usage()))
+                && matches!(d.bus_type(), hidapi::BusType::Usb)
         });
     let d = choices.next().context("Missing USB control interface")?;
     ensure!(
@@ -346,18 +363,27 @@ impl Feature {
         self.device.send_feature_report(bytes)?;
         if matches!(self.layout.protocol, Protocol::Marci) {
             std::thread::sleep(std::time::Duration::from_millis(40));
+        } else if blackshark_v3_x(self.layout.pid) && matches!(wire[7..9], [7, 0x80 | 0x84]) {
+            // Early battery reads can still contain the previous value or
+            // 0xff with BUSY. Give the receiver time to fetch the new one.
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
         Ok(())
     }
 }
 
 fn marci_active(reply: &[u8; 90]) -> bool {
+    reply[..5] == [2, 31, 0, 0, 0]
+        && reply[6..8] == [0, 0xbf]
+        && reply[8..88]
+            .get(..usize::from(reply[5]))
+            .is_some_and(single_chair)
+}
+
+fn single_chair(payload: &[u8]) -> bool {
     // getMultipleDeviceWirelessConnectionStatusV2 returns a count,
     // then triples of connection state and big-endian product ID.
-    reply[..5] == [2, 31, 0, 0, 0]
-        && (4..=80).contains(&reply[5])
-        && reply[6..10] == [0, 0xbf, 1, 1]
-        && reply[10..12] != [0, 0]
+    matches!(payload, [1, 1, hi, lo, ..] if (*hi, *lo) != (0, 0))
 }
 
 impl Transport for Feature {
@@ -386,6 +412,84 @@ impl Transport for Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn blackshark_selects_the_feature_collection_on_each_usb_route() {
+        let usages = [(12, 1), (11, 1), (0xff90, 1), (0xff82, 1)];
+        for pid in [0x57c, 0x57d, 0xa54, 0xa5b, 0x1021, 0x1022] {
+            let matching = usages.into_iter().filter(|&u| control_collection(pid, u));
+            assert!(matching.eq([(0xff82, 1)]));
+            assert!(!control_collection(pid, (0xff82, 2)));
+        }
+        assert!(control_collection(0x577, (0xff90, 1)));
+        assert!(control_collection(0x5b2, (12, 1)));
+        assert!(control_collection(0xf66, (12, 1)));
+        assert!(!control_collection(0xf66, (0xff82, 1)));
+    }
+
+    #[test]
+    fn blackshark_inventory_waits_for_live_power_and_keeps_zero_distinct_from_offline() {
+        use crate::{catalog::Session, link::Link};
+
+        struct Receiver {
+            wire: [u8; 91],
+            online: bool,
+            level: u8,
+            charge: Option<u8>,
+        }
+        impl Transport for Receiver {
+            fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+                self.wire = layout(0x57d).unwrap().encode(packet)?;
+                assert_eq!(&self.wire[..6], &[7, 0, 31, 0, 0, 0]);
+                self.wire[1] = 2;
+                match self.wire[6..11] {
+                    [1, 0, 0xb8, 0, 0] => self.wire[9] = u8::from(self.online),
+                    [2, 7, 0x80, 0, 0] if self.online => {
+                        // A busy frame may contain stale data from the previous query.
+                        self.wire[1] = 1;
+                        self.wire[10] = 99;
+                    }
+                    [2, 7, 0x84, 0, 0] if self.online => {
+                        self.wire[10] = self
+                            .charge
+                            .ok_or_else(|| anyhow::anyhow!("No charging reply"))?;
+                    }
+                    _ => panic!("Unexpected headset request"),
+                }
+                Ok(())
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                self.wire[62] = xor(&self.wire[3..=60]);
+                let reply = layout(0x57d).unwrap().decode(&self.wire[..64])?;
+                if self.wire[1] == 1 {
+                    self.wire[1] = 2;
+                    self.wire[10] = self.level;
+                }
+                Ok(reply)
+            }
+        }
+        let read = |online, level, charge| {
+            let link = Link {
+                pid: 0x57d,
+                io: Box::new(Receiver {
+                    wire: [0; 91],
+                    online,
+                    level,
+                    charge,
+                }),
+            };
+            let mut session = Session(Some((link, vec![])), None, None);
+            session.battery(0x57d, &Default::default())
+        };
+        assert_eq!(read(true, 0, Some(1)).unwrap(), (0, true));
+        assert_eq!(read(true, 100, Some(5)).unwrap(), (100, true));
+        for charge in [None, Some(0), Some(255)] {
+            assert_eq!(read(true, 74, charge).unwrap(), (74, false));
+        }
+        assert!(read(true, 255, Some(1)).is_err());
+        assert!(read(false, 85, None).is_err());
+    }
 
     #[test]
     fn headset_frames_reject_other_groups_gain_encodings_and_unused_selectors() {

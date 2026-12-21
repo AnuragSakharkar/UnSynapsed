@@ -70,6 +70,59 @@ impl Drop for Script {
 }
 
 #[test]
+fn firmware_uses_the_current_target_without_sending_a_mode_change() {
+    use crate::catalog::firmware::Component;
+    for headset in [true, false] {
+        for wrong in [false, true] {
+            let mut script = Script::default();
+            script.expect(&[2, 128, 6, 0, 0, 80, 65, 14, 0, 1, 224], 64);
+            script.respond(&[2, b'O'], 64);
+            script.respond(
+                &[2, 12, 80, 73, 14, 0, 0, 0, 0, 0, 2, 0, 224, headset as u8],
+                64,
+            );
+            let (prefix, expected) = if headset {
+                script.expect(&[2, 128, 8, 0, 0, 80, 65, 8, 0, 3, 2, 0, 0], 64);
+                ([2, 1, 24], Component::Device([2, 2, 0, 0]))
+            } else {
+                script.expect(
+                    &[2, 128, 11, 0, 0, 80, 65, 8, 0, 6, 1, 194, 3, 248, 95, 4],
+                    64,
+                );
+                ([1, 194, 4], Component::Receiver([2, 2, 0, 0]))
+            };
+            script.respond(&[2, b'O'], 64);
+            let mut report = vec![
+                2,
+                13 + prefix[2],
+                80,
+                73,
+                8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                3 + prefix[2],
+                0,
+            ];
+            report.extend(prefix);
+            report.extend([2, 2, 0, 0]);
+            if wrong {
+                report[12] ^= 1;
+            }
+            script.respond(&report, 64);
+            let got = current_firmware(&mut script);
+            if wrong {
+                assert!(got.is_err());
+            } else {
+                assert_eq!(got.unwrap(), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn kraken_targets_one_region_and_requires_matching_confirmation() {
     for actual in [62, 63] {
         let mut io = Script::default();

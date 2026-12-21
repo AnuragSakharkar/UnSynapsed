@@ -63,7 +63,8 @@ pub(super) fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91
                 && matches!(route.model, 0xa74 | 0xa7c)
                 && packet[8] <= if op == 0xd3 { 0 } else { 2 }
         }
-        [4, 0, 0x93] => route.model == 0xa4c,
+        [4, 0, 0x87] => route.firmware_endpoint() && *packet == version_request(0x87),
+        [4, 0, 0x93] => route.model == 0xa4c && *packet == version_request(0x93),
         [80, 5, 0x81] | [1, 5, 0x80 | 0x84] => spec.controller(),
         [1, 5, 4] => spec.controller() && slot,
         [69, 5, 0x88] | [21, 5, 0x88] => {
@@ -150,15 +151,20 @@ fn decode(report: u8, tx: u8, data: &[u8]) -> Result<[u8; 90]> {
     Ok(body)
 }
 
+fn version_request(op: u8) -> [u8; 90] {
+    let mut packet = [0; 90];
+    packet[5..8].copy_from_slice(&[4, 0, op]);
+    packet[88] = 4 ^ op;
+    packet
+}
+
 // 0A4C is shared with a 250 Hz receiver. Synapse identifies the receiver
-// by a successful dock firmware query. For polling require a definite
+// by a successful dock firmware query. Require a definite
 // "unsupported" reply instead of treating any I/O failure as a cable.
 // Link::request turns all negative status codes into untyped errors, so
 // inspect this one read-only probe directly on the same checked transport.
 pub(super) fn require_wired_v3_pro(io: &mut dyn Transport) -> Result<()> {
-    let mut probe = [0; 90];
-    probe[5..8].copy_from_slice(&[4, 0, 0x93]);
-    probe[88] = 4 ^ 0x93;
+    let probe = version_request(0x93);
     io.send(&probe)?;
     let response = io.recv()?;
     ensure!(
@@ -196,6 +202,30 @@ impl Transport for Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmware_gets_only_accept_the_exact_read_packet_and_matching_endpoint() {
+        for (pid, report, op) in [(0xa4c, 4, 0x93), (0x1013, 4, 0x87), (0xa75, 10, 0x87)] {
+            let route = layout(pid).unwrap();
+            let request = version_request(op);
+            let wire = encode(route, 17, &request).unwrap();
+            assert_eq!(&wire[..9], &[report, 0, 17, 0, 0, 0, 4, 0, op]);
+            assert_eq!(wire[89], 4 ^ op);
+            for index in [0, 1, 2, 3, 4, 5, 6, 8, 87, 88, 89] {
+                let mut wrong = request;
+                wrong[index] ^= 1;
+                assert!(encode(route, 17, &wrong).is_err());
+            }
+            assert!(encode(route, 17, &version_request(op & 0x7f)).is_err());
+        }
+        for pid in [0xa59, 0xa78, 0xa79, 0x1027, 0x1032] {
+            let route = layout(pid).unwrap();
+            for op in [0x87, 0x93] {
+                assert!(encode(route, 0, &version_request(op)).is_err());
+            }
+        }
+        assert!(encode(layout(0xa57).unwrap(), 0, &version_request(0x93)).is_err());
+    }
 
     #[test]
     fn preset_reports_use_the_controller_layout_on_usb_and_receiver() {

@@ -2,6 +2,39 @@
 //! reached through a paired receiver. Keep an offline editor reachable
 //! while it is open. Overflow never competes with the window buttons.
 use super::*;
+use std::collections::BTreeSet;
+
+// Closing a window tab never disconnects a device or clears its editor.
+// This state travels with the window, including while a second unit is active.
+#[derive(Default)]
+pub(in crate::ui) struct Visibility {
+    pub(super) closed: BTreeSet<String>,
+    changed: bool,
+}
+
+impl Visibility {
+    pub(super) fn restore_all(&mut self) {
+        self.changed |= !self.closed.is_empty();
+        self.closed.clear();
+    }
+
+    pub(in crate::ui) fn take_changes(&mut self) -> Option<BTreeSet<String>> {
+        std::mem::take(&mut self.changed).then(|| self.closed.clone())
+    }
+    fn close(&mut self, key: String) {
+        self.changed |= self.closed.insert(key);
+    }
+    fn visible(&mut self, item: &Item) -> bool {
+        let Some(key) = &item.key else { return true };
+        if item.selected {
+            // Opening from the dashboard, a shortcut, or history restores the tab.
+            self.changed |= self.closed.remove(key);
+            true
+        } else {
+            !self.closed.contains(key)
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Open {
@@ -13,6 +46,7 @@ enum Open {
 }
 struct Item {
     destination: Open,
+    key: Option<String>,
     text: String,
     icon: &'static str,
     selected: bool,
@@ -22,6 +56,7 @@ impl Item {
     fn module(page: Screen, name: &str, icon: &'static str, width: f32, selected: bool) -> Self {
         Self {
             destination: Open::Module(page),
+            key: (page != Screen::Dashboard).then(|| format!("module-{}", page as usize)),
             text: name.into(),
             icon,
             selected,
@@ -40,44 +75,84 @@ impl Item {
         let p = &PRODUCTS[&pid];
         Self {
             destination: Open::Device(pid),
+            key: Some(format!("device-{:04x}", p.model)),
             text: p.name.to_uppercase(),
             icon: p.family,
             selected,
             width: 0.,
         }
     }
+    fn physical(unit: crate::catalog::units::Unit, pid: u16, text: String, selected: bool) -> Self {
+        let mut item = Self::device(pid, selected);
+        item.destination = Open::Physical(units::Destination::Device(unit, pid));
+        item.key = Some(format!(
+            "unit-{}-{:04x}",
+            unit.folder(),
+            PRODUCTS[&pid].model
+        ));
+        item.text = text;
+        item
+    }
+    #[cfg(target_os = "linux")]
+    fn stand(usb: &crate::catalog::display::Target, selected: bool) -> Self {
+        let mut item = Self::device(crate::catalog::display::FAST, selected);
+        item.key = Some(format!("stand-{}", usb.usb));
+        item
+    }
 }
 
-fn split(mut items: Vec<Item>, available: f32) -> (Vec<Item>, Vec<Item>) {
+fn split(items: Vec<Item>, available: f32) -> (Vec<Item>, Vec<Item>) {
     const MORE: f32 = 42.;
-    let total = items.iter().map(|t| t.width + 3.).sum::<f32>();
-    if total <= available {
-        return (items, vec![]);
-    }
-    let room = (available - MORE).max(0.);
-    let mut left = room;
+    const COMPACT: f32 = 250.;
+    let total = items.iter().map(|t| t.width.min(COMPACT) + 3.).sum::<f32>();
+    let room = if total > available {
+        (available - MORE).max(0.)
+    } else {
+        available
+    };
+    let limit = COMPACT.min((room - 3.).max(1.));
     // Reserve a visible place for the selected tab wherever it sits.
-    for item in items.iter_mut().filter(|t| t.selected) {
-        item.width = item.width.min((room - 3.).max(1.));
-        left -= item.width + 3.;
-    }
+    let mut left = room
+        - items
+            .iter()
+            .filter(|t| t.selected)
+            .map(|t| t.width.min(limit) + 3.)
+            .sum::<f32>();
     let mut visible = vec![];
     let mut hidden = vec![];
     for item in items {
-        if item.selected || item.width + 3. <= left {
+        let needed = item.width.min(limit) + 3.;
+        if item.selected || needed <= left {
             if !item.selected {
-                left -= item.width + 3.;
+                left -= needed;
             }
             visible.push(item);
         } else {
             hidden.push(item);
         }
     }
+    // Spend spare space on complete device names, without pushing a
+    // second tab into overflow to make room for a long title.
+    for item in &mut visible {
+        let compact = item.width.min(limit);
+        item.width = item.width.min(compact + left.max(0.));
+        left -= item.width - compact;
+    }
     (visible, hidden)
 }
 
 impl App {
-    fn window_items(&self) -> Vec<Item> {
+    pub(in crate::ui) fn close_active_tab(&mut self, key: String) {
+        if self.defer_assignment(assignment::Leave::CloseTab(key.clone())) {
+            return;
+        }
+        self.go(Screen::Dashboard);
+        if self.page == Screen::Dashboard || self.devices.returning_home() {
+            self.desk.tabs.close(key);
+        }
+    }
+
+    fn window_items(&mut self) -> Vec<Item> {
         let group = self.page.group();
         let mut items = vec![
             Item::module(
@@ -118,10 +193,7 @@ impl App {
             let selected = self.devices.current.is_some_and(|(u, _)| u == card.unit)
                 && (active == Some(card.pid)
                     || Screen::dedicated(card.pid).is_some_and(|screen| screen.group() == group));
-            let mut item = Item::device(card.pid, selected);
-            item.destination = Open::Physical(units::Destination::Device(card.unit, card.pid));
-            item.text = card.title();
-            items.push(item);
+            items.push(Item::physical(card.unit, card.pid, card.title(), selected));
         }
         let tiles = if self.devices.current.is_some() {
             self.devices
@@ -140,7 +212,7 @@ impl App {
                     let usb = &self.hardware.raptors.usb[index];
                     let selected =
                         active == Some(pid) && self.hardware.raptor.as_ref() == Some(usb);
-                    let mut item = Item::device(pid, selected);
+                    let mut item = Item::stand(usb, selected);
                     item.destination = Open::Raptor(index);
                     item.text = raptor_title(index);
                     items.push(item);
@@ -154,6 +226,9 @@ impl App {
             };
             if self.devices.current.is_some() {
                 let mut item = Item::device(pid, false);
+                if let Some(screen) = Screen::dedicated(pid) {
+                    item.key = Some(format!("module-{}", screen as usize));
+                }
                 item.destination = Open::Physical(units::Destination::Primary(Some(pid)));
                 items.push(item);
             } else if let Some(screen) = Screen::dedicated(pid) {
@@ -162,12 +237,36 @@ impl App {
                 let target = active
                     .filter(|id| PRODUCTS[id].model == p.model)
                     .unwrap_or(pid);
+                #[cfg(target_os = "linux")]
+                if target == crate::catalog::display::FAST
+                    && let [usb] = self.hardware.raptors.usb.as_slice()
+                {
+                    items.push(Item::stand(usb, active == Some(target)));
+                    continue;
+                }
                 items.push(Item::device(target, active == Some(target)));
             }
         }
         // Retain a tab for a disconnected device only while its editor is open.
         if !items.iter().any(|item| item.selected) {
-            if let Some(id) = active {
+            if let Some((unit, number)) = self.devices.current {
+                // A disconnected unit loses its card but keeps its editor.
+                // Never reopen or close the primary tab on its behalf.
+                let pid = active
+                    .or_else(|| {
+                        (group == Workspace::Mouse)
+                            .then(|| route(self.pid).model.cable())
+                            .flatten()
+                            .map(|c| c.pid)
+                    })
+                    .unwrap_or(unit.pid);
+                let text = format!("{} ({number})", PRODUCTS[&pid].name.to_uppercase());
+                // Keep the editor for the old connection until the user opens
+                // the reconnected unit from the dashboard.
+                let offline = Item::physical(unit, pid, text, true);
+                items.retain(|item| item.key != offline.key);
+                items.push(offline);
+            } else if let Some(id) = active {
                 items.push(Item::device(id, true));
             } else if group == Workspace::Dock {
                 items.push(Item::dedicated(
@@ -183,6 +282,7 @@ impl App {
                 ));
             }
         }
+        items.retain(|item| self.desk.tabs.visible(item));
         items
     }
 
@@ -195,21 +295,33 @@ impl App {
                 .layout_no_wrap(item.text.clone(), font.clone(), INK)
                 .size()
                 .x;
-            item.width = item.width.max((width.ceil() + 55.).min(232.));
+            let padding = if item.key.is_some() { 74. } else { 55. };
+            item.width = item.width.max(width.ceil() + padding);
         }
         let mut x = 7.;
         let (visible, hidden) = split(items, (w - x - 182.).max(0.));
         let mut action = None;
+        let mut closing = None;
         for item in visible {
             let b = rect(o, x, 6., item.width, 35.);
-            let response = hit(ui, b, ("tab", item.destination));
+            let mut body = b;
+            let close = item.key.as_ref().map(|_| {
+                body.max.x = (b.right() - 26.).max(b.left());
+                hit(
+                    ui,
+                    Rect::from_min_max(body.right_top(), b.right_bottom()),
+                    ("close-tab", item.destination),
+                )
+            });
+            let response = hit(ui, body, ("tab", item.destination));
+            let hovering = response.hovered() || close.as_ref().is_some_and(Response::hovered);
             if item.selected {
                 ui.painter().rect_filled(b, 5, GREEN);
                 ui.painter()
                     .rect_filled(b.shrink2(vec2(0.7, 1.2)).translate(vec2(0., 0.3)), 5, BG);
                 ui.painter()
                     .rect_filled(rect(o, x, 34., b.width(), 8.), 0, BG);
-            } else if response.hovered() {
+            } else if hovering {
                 ui.painter().rect_filled(b, 5, PANEL);
             }
             let c = o + vec2(x + 23., 23.);
@@ -222,9 +334,28 @@ impl App {
                 Open::Module(_) => self.artwork.symbol(ui, item.icon, c, 21.),
             }
             let color = if response.hovered() { GREEN } else { INK };
-            let title = input_line(ui, &item.text, 12., (b.width() - 51.).max(1.), color);
+            let title = input_line(ui, &item.text, 12., (body.width() - 47.).max(1.), color);
             let at = o + vec2(x + 43., 23. - title.size().y / 2.);
-            ui.painter().with_clip_rect(b).galley(at, title, color);
+            ui.painter().with_clip_rect(body).galley(at, title, color);
+            if let Some(close) = close {
+                if hovering || close.has_focus() {
+                    let c = close.rect.center() - vec2(1.5, 0.);
+                    let color = if close.hovered() || close.has_focus() {
+                        GREEN
+                    } else {
+                        SOFT
+                    };
+                    for y in [-4., 4.] {
+                        let d = vec2(4., y);
+                        ui.painter()
+                            .line_segment([c - d, c + d], Stroke::new(1.35, color));
+                    }
+                }
+                if close.clicked() || close.middle_clicked() || response.middle_clicked() {
+                    closing = item.key.map(|key| (key, item.selected));
+                }
+                close.on_hover_text(format!("Close {}", item.text));
+            }
             if response.clicked() {
                 action = Some(item.destination);
             }
@@ -241,16 +372,38 @@ impl App {
                 ui.set_max_width(420.);
                 ScrollArea::vertical().max_height(396.).show(ui, |ui| {
                     for item in hidden {
-                        if ui.selectable_label(false, item.text).clicked() {
-                            action = Some(item.destination);
-                            ui.close();
-                        }
+                        ui.horizontal(|ui| {
+                            let row = ui.selectable_label(false, &item.text);
+                            if row.clicked() {
+                                action = Some(item.destination);
+                                ui.close();
+                            }
+                            if let Some(key) = item.key
+                                && (ui
+                                    .small_button("×")
+                                    .on_hover_text(format!("Close {}", item.text))
+                                    .clicked()
+                                    || row.middle_clicked())
+                            {
+                                closing = Some((key, false));
+                                ui.close();
+                            }
+                        });
                     }
                 });
             })
             .response
             .on_hover_text("More tabs");
             x += 42.;
+        }
+        if let Some((key, selected)) = closing {
+            if selected {
+                self.close_active_tab(key);
+            } else {
+                self.desk.tabs.close(key);
+            }
+            ui.ctx().request_repaint();
+            return x;
         }
         match action {
             #[cfg(target_os = "linux")]
@@ -275,6 +428,143 @@ mod tests {
         let ctx = Context::default();
         App::workspace(&ctx)
     }
+    #[test]
+    fn clicking_the_cross_hides_only_that_tab_and_reopening_it_is_remembered() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let mut frame = |events| {
+            let mut close = Pos2::ZERO;
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 600.)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.workspace_tabs(ui, Pos2::ZERO, 1280.);
+                    let id = |page| ui.id().with(("close-tab", Open::Module(page)));
+                    assert!(ctx.read_response(id(Screen::Dashboard)).is_none());
+                    if let Some(r) = ctx.read_response(id(Screen::Macro)) {
+                        close = r.rect.center();
+                    }
+                },
+            );
+            close
+        };
+        let pos = frame(vec![]);
+        assert_ne!(pos, Pos2::ZERO);
+        frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(app.page, Screen::Dashboard);
+        let closed = app.desk.tabs.take_changes().unwrap();
+        let mut restored = workspace();
+        restored.desk.tabs.closed = closed;
+        assert_eq!(restored.window_items().len(), 3);
+        assert!(restored.desk.tabs.take_changes().is_none());
+        restored.go(Screen::Macro);
+        assert_eq!(restored.window_items().len(), 4);
+        assert!(restored.desk.tabs.take_changes().unwrap().is_empty());
+        restored.go(Screen::Dashboard);
+        assert_eq!(restored.window_items().len(), 4);
+    }
+
+    #[test]
+    fn closing_a_device_keeps_the_card_and_follows_the_model_across_transports() {
+        let mut app = workspace();
+        app.hardware.discovered(Ok(vec![0xc0]));
+        app.open_product(0xc0);
+        let active = app.window_items().into_iter().find(|i| i.selected).unwrap();
+        app.close_active_tab(active.key.unwrap());
+        assert_eq!(app.page, Screen::Dashboard);
+        assert_eq!(device_pids(&app.hardware), [0xc0]);
+        assert_eq!(app.window_items().len(), 4);
+        app.hardware.discovered(Ok(vec![0xc1]));
+        assert_eq!(app.window_items().len(), 4);
+        app.open_product(0xc1);
+        assert_eq!(app.window_items().len(), 5);
+        assert!(app.desk.tabs.closed.is_empty());
+    }
+
+    #[test]
+    fn closing_a_disconnected_unit_leaves_the_primary_tab_and_other_unit_alone() {
+        let mut app = workspace();
+        let pid = 0xc4;
+        let second = crate::catalog::units::Unit::new(pid, b"second", 2);
+        app.devices.current = Some((second, 2));
+        app.devices.primary = vec![pid];
+        app.open_product(pid);
+        let primary = Item::device(pid, false).key.unwrap();
+        app.desk.tabs.close(primary.clone());
+        let selected = app.window_items().into_iter().find(|i| i.selected).unwrap();
+        assert_eq!(
+            selected.destination,
+            Open::Physical(units::Destination::Device(second, pid))
+        );
+        assert!(selected.text.ends_with(" (2)"));
+        let offline_key = selected.key.unwrap();
+        assert_ne!(offline_key, primary);
+        assert!(app.desk.tabs.closed.contains(&primary));
+        let returned = crate::catalog::units::Unit::new(pid, b"second", 3);
+        assert_eq!(
+            Item::physical(returned, pid, String::new(), false)
+                .key
+                .as_ref(),
+            Some(&offline_key)
+        );
+        app.devices.cards.push(units::Card {
+            unit: returned,
+            pid,
+            number: 2,
+            status: String::new(),
+            charge: None,
+        });
+        let tabs = app.window_items();
+        let mut same_unit = tabs.iter().filter(|i| i.key.as_ref() == Some(&offline_key));
+        assert_eq!(same_unit.next().unwrap().destination, selected.destination);
+        assert!(same_unit.next().is_none());
+        app.close_active_tab(offline_key.clone());
+        assert_eq!(app.desk.tabs.closed, BTreeSet::from([offline_key, primary]));
+        assert!(app.devices.returning_home());
+    }
+
+    #[test]
+    fn closing_a_tab_respects_the_unsaved_assignment_prompt() {
+        let mut app = workspace();
+        app.page = Screen::Customize;
+        app.desk.assignment = true;
+        app.desk.changes.note(&app.action, None, true, true);
+        let active = app.window_items().into_iter().find(|i| i.selected).unwrap();
+        app.close_active_tab(active.key.unwrap());
+        assert_eq!(app.page, Screen::Customize);
+        assert!(app.desk.changes.asking());
+        assert!(app.desk.tabs.take_changes().is_none());
+    }
+
+    #[test]
+    fn long_titles_use_spare_room_without_hiding_another_tab() {
+        for (available, width, more) in [(546., 290., 0), (506., 250., 0), (505., 290., 1)] {
+            let mut a = Item::device(0x271, true);
+            let mut b = Item::device(0x57d, false);
+            a.width = 290.;
+            b.width = 250.;
+            let (visible, hidden) = split(vec![a, b], available);
+            assert_eq!(visible[0].width, width);
+            assert_eq!(hidden.len(), more);
+            assert!(
+                visible.iter().map(|i| i.width + 3.).sum::<f32>() + if more > 0 { 42. } else { 0. }
+                    <= available
+            );
+        }
+    }
+
     #[test]
     fn header_reaches_each_connected_model_without_duplicate_transports() {
         let mut app = workspace();
@@ -333,4 +623,11 @@ fn separate_raptor_cards_and_tabs_follow_the_physical_stand() {
     assert_eq!(list[5].text, "RAPTOR 27 (165HZ) (2)");
     app.hardware.raptors.usb.remove(0);
     assert_eq!(device_tiles(&app.hardware).len(), 1);
+    assert_eq!(app.window_items()[4].key, list[5].key);
+    app.desk.tabs.close(list[5].key.clone().unwrap());
+    assert_eq!(app.window_items().len(), 4);
+    app.hardware.raptors.usb.push("1-3".into());
+    let tabs = app.window_items();
+    assert_eq!(tabs.len(), 5);
+    assert_eq!(tabs[4].key.as_deref(), Some("stand-1-3"));
 }

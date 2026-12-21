@@ -36,13 +36,13 @@ unsafe extern "system" fn shortcut(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let keys = state.0;
                 let alt = k.flags & LLKHF_ALTDOWN != 0;
                 let (mask, on) = match k.vkCode as u16 {
-                    VK_LWIN => (1, keys.meta),
-                    VK_RWIN => (2, keys.meta),
-                    VK_APPS => (4, keys.menu),
-                    VK_TAB => (8, alt && keys.tab),
-                    VK_F4 => (16, alt && keys.close),
-                    VK_SPACE => (32, alt && keys.space),
-                    VK_SLEEP => (128, keys.sleep),
+                    VK_LWIN if keys.meta => (1, true),
+                    VK_RWIN if keys.meta => (2, true),
+                    VK_APPS if keys.menu => (4, true),
+                    VK_TAB if keys.tab => (8, alt),
+                    VK_F4 if keys.close => (16, alt),
+                    VK_SPACE if keys.space => (32, alt),
+                    VK_SLEEP if keys.sleep => (128, true),
                     VK_F23 if keys.copilot => {
                         // SAFETY: only test the modifier flags for the Copilot chord.
                         let modifier =
@@ -50,7 +50,9 @@ unsafe extern "system" fn shortcut(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         (
                             64,
                             modifier(VK_SHIFT)
-                                && (state.1.0 & 3 != 0 || modifier(VK_LWIN) || modifier(VK_RWIN)),
+                                && (state.1.blocked & 3 != 0
+                                    || modifier(VK_LWIN)
+                                    || modifier(VK_RWIN)),
                         )
                     }
                     _ => return false,

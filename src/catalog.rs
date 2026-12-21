@@ -24,6 +24,7 @@ pub(crate) mod dsp;
 #[cfg(any(windows, test))]
 pub(crate) mod dynamic_lighting;
 pub(crate) mod emote;
+pub(crate) mod firmware;
 pub(crate) mod freyja;
 pub(crate) mod game_audio;
 pub mod gamepad;
@@ -1798,11 +1799,13 @@ impl Control {
                 let &[0, level @ 0..=100] = l.request(tx, 7, 0x80, 2, &[0])?.as_slice() else {
                     bail!("Invalid headset battery percentage");
                 };
-                let charging = match l.request(tx, 7, 0x84, 2, &[0])?.as_slice() {
-                    [0, 0] => false,
-                    [0, 1 | 4 | 5] => true,
-                    _ => bail!("Unknown headset charging status"),
-                };
+                // The percentage and charging indicator are independent.
+                // Show a bolt only for a confirmed charging state. A failed
+                // second GET must not discard the valid level we just read.
+                let charging = matches!(
+                    l.request(tx, 7, 0x84, 2, &[0]).as_deref(),
+                    Ok([0, 1 | 4 | 5])
+                );
                 Value::Battery(level, charging)
             }
             Self::Battery(tx) => {
@@ -3306,16 +3309,19 @@ mod tests {
             } else if let Some(s) = PRODUCTS
                 .get(&pid)
                 .and_then(|p| calibration::surfaces::spec(p.model))
-                .filter(|s| s.smart() || s.laser())
             {
+                // An unused surface register is empty. The generic proximity
+                // fixture contains an active Orca asymmetric configuration.
+                let class = u8::from(s.direct_lift());
                 let id = if s.laser() { 5 } else { 4 };
                 let mut sim = Simulated::default();
                 sim.values.insert((11, 0, 0, 0), vec![1, id]);
-                sim.values.insert((11, 3, 0, 0), vec![0, id, 0]);
-                sim
-            } else if pid == 0x62 {
-                let mut sim = Simulated::default();
-                sim.values.insert((7, 1, 0, 0), vec![13]);
+                sim.values.insert((11, 3, 0, 0), vec![class, id, 0]);
+                sim.values
+                    .insert((11, 5, 0, 0), vec![class, id, 0, 0, 0, 0, 0, 0, 0, 0]);
+                if pid == 0x62 {
+                    sim.values.insert((7, 1, 0, 0), vec![13]);
+                }
                 sim
             } else {
                 Simulated::default()
@@ -3626,6 +3632,32 @@ mod tests {
         assert!(effect(0x3f, 1 << 3).read(&mut link).is_err());
         link.pid = display::FAST;
         assert!(spectrum.read(&mut link).is_err());
+    }
+
+    #[test]
+    fn thunderbolt_5_can_change_the_startup_effect_to_static() -> Result<()> {
+        let mut sim = Simulated::default();
+        let writes = sim.writes.clone();
+        sim.values.insert((15, 0, 0, 0), vec![5, 1, 1, 1, 18]);
+        sim.values
+            .insert((15, 2, 0, 5), vec![0, 5, 3, 0, 4, 1, 255, 0, 0]);
+        let mut link = Link {
+            pid: 0xf52,
+            io: Box::new(sim),
+        };
+        let allowed: Vec<_> = read_controls(&PRODUCTS[&0xf52], &mut link)
+            .into_iter()
+            .filter_map(|(c, v)| v.ok().map(|v| (c, v)))
+            .collect();
+        let plan =
+            quick_lighting::Plan::build(0xf52, &allowed, None, Some(Value::Effect(1, [1, 2, 3])))?;
+        let mut session = Session(Some((link, allowed)), None, None);
+        session.apply_quick_lighting(plan)?;
+        assert_eq!(
+            *writes.borrow(),
+            [vec![0x1f, 15, 2, 0, 5, 1, 0, 0, 1, 1, 2, 3]]
+        );
+        Ok(())
     }
 
     #[test]

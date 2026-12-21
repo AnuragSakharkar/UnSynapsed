@@ -12,21 +12,19 @@ use std::sync::{Arc, Mutex};
 pub(crate) enum WindowMode {
     Hide,
     #[cfg(target_os = "linux")]
-    Minimize,
+    Wayland,
 }
 impl WindowMode {
     pub(crate) fn for_window(_cc: &eframe::CreationContext<'_>) -> Self {
         #[cfg(target_os = "linux")]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            // XWayland supports ordinary hide/show even in a Wayland session.
-            // winit ignores set_visible on native Wayland. Keep a taskbar
-            // entry if we can't identify a hideable window.
-            if !matches!(
+            // An XWayland window still supports ordinary X11 hide/show.
+            if matches!(
                 _cc.window_handle().map(|h| h.as_raw()),
-                Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+                Ok(RawWindowHandle::Wayland(_))
             ) {
-                return Self::Minimize;
+                return Self::Wayland;
             }
         }
         Self::Hide
@@ -42,15 +40,8 @@ impl WindowMode {
                     ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
                 }
             }
-            // The compositor decides whether to activate the surface or
-            // highlight it. Wayland clients cannot force an unminimize.
             #[cfg(target_os = "linux")]
-            Self::Minimize => ctx.send_viewport_cmd_to(
-                ViewportId::ROOT,
-                ViewportCommand::RequestUserAttention(
-                    eframe::egui::UserAttentionType::Informational,
-                ),
-            ),
+            Self::Wayland => super::wayland::show(ctx),
         }
         ctx.request_repaint();
     }
@@ -130,20 +121,16 @@ impl Tray {
         if !state.available || state.exit {
             return false;
         }
-        state.hidden = true;
-        let command = match self.actions.window {
-            WindowMode::Hide => ViewportCommand::Visible(false),
+        let ctx = &self.actions.ctx;
+        match self.actions.window {
+            WindowMode::Hide => {
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
+            }
             #[cfg(target_os = "linux")]
-            WindowMode::Minimize => ViewportCommand::Minimized(true),
-        };
-        self.actions
-            .ctx
-            .send_viewport_cmd_to(ViewportId::ROOT, command);
+            WindowMode::Wayland => super::wayland::hide(ctx),
+        }
+        state.hidden = true;
         true
-    }
-    #[cfg(target_os = "linux")]
-    pub(crate) fn uses_taskbar(&self) -> bool {
-        self.actions.window == WindowMode::Minimize
     }
     pub(crate) fn notify(&self, title: &str, message: &str) {
         if let Some(p) = &self.platform {
@@ -158,6 +145,10 @@ impl Tray {
     }
     pub(crate) fn take_exit(&self) -> bool {
         std::mem::take(&mut self.actions.state().exit)
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn mock_exit(&self) {
+        self.actions.exit();
     }
     pub(crate) fn take_item(&self) -> Option<Item> {
         self.actions.state().chosen.take()
@@ -182,6 +173,10 @@ impl Tray {
         exit: bool,
         window: WindowMode,
     ) -> Self {
+        #[cfg(target_os = "linux")]
+        if window == WindowMode::Wayland {
+            super::wayland::install(ctx);
+        }
         let actions = Signals::new(ctx, window);
         actions.available(available);
         actions.state().exit = exit;
@@ -206,27 +201,34 @@ mod tests {
     }
     #[cfg(target_os = "linux")]
     #[test]
-    fn wayland_show_and_exit_request_compositor_activation() {
-        use eframe::egui::UserAttentionType;
+    fn wayland_show_and_exit_reopen_even_during_the_native_close() {
+        use super::super::wayland;
         let ctx = Context::default();
-        let tray = Tray::mock_window(&ctx, true, false, WindowMode::Minimize);
-        for exit in [false, true] {
-            let _ = ctx.run_logic(&Default::default(), |_| assert!(tray.hide()));
-            let out = ctx.run_logic(&Default::default(), |_| {
-                if exit {
-                    tray.actions.exit()
-                } else {
-                    tray.actions.show()
-                }
-            });
+        let tray = Tray::mock_window(&ctx, true, false, WindowMode::Wayland);
+        for action in ["show", "exit", "second launch", "lost host"] {
+            let out = ctx.run_logic(&Default::default(), |_| assert!(tray.hide()));
             assert_eq!(
                 out.viewport_commands[&ViewportId::ROOT],
-                [ViewportCommand::RequestUserAttention(
-                    UserAttentionType::Informational
-                )]
+                [ViewportCommand::Close]
             );
-            assert_eq!(tray.take_exit(), exit);
-            assert!(!tray.actions.state().hidden);
+            assert!(wayland::releasing_window(&ctx));
+            let out = ctx.run_logic(&Default::default(), |_| match action {
+                "show" => tray.actions.show(),
+                "exit" => tray.actions.exit(),
+                "second launch" => WindowMode::Wayland.show(&ctx),
+                _ => tray.actions.available(false),
+            });
+            assert!(out.viewport_commands.is_empty());
+            assert_eq!(tray.take_exit(), action == "exit");
+            let mut ticks = 0;
+            assert!(wayland::wait_for_show(&ctx, |ctx| {
+                ticks += 1;
+                assert_eq!(ticks, 1);
+                ctx.request_repaint();
+                false
+            }));
+            assert!(!wayland::releasing_window(&ctx));
         }
+        assert!(!tray.hide());
     }
 }

@@ -82,6 +82,8 @@ struct Preferences {
     extensions: BTreeMap<String, serde_json::Value>,
     welcome_complete: bool,
     manage_lighting: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    closed_tabs: std::collections::BTreeSet<String>,
     #[serde(skip_serializing_if = "macros::RecordSettings::is_default")]
     record: macros::RecordSettings,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -126,6 +128,7 @@ impl Default for Preferences {
             extensions: Default::default(),
             welcome_complete: false,
             manage_lighting: true,
+            closed_tabs: Default::default(),
             record: Default::default(),
             tutorials: Vec::new(),
             start_in_tray: false,
@@ -466,6 +469,7 @@ impl App {
             Ok(data) => {
                 if self.devices.current.is_none() {
                     self.set_lighting_management(data.manage_lighting);
+                    self.desk.tabs.closed.clone_from(&data.closed_tabs);
                 }
                 self.desk.hide_notices = data.hide_notices;
                 self.wifi.hue.presets = data.hue.clone();
@@ -485,6 +489,18 @@ impl App {
                 self.info(format!("Could not load desktop preferences. {e:#}"));
             }
         }
+    }
+
+    pub(in crate::ui) fn save_tab_visibility(
+        &mut self,
+        closed: std::collections::BTreeSet<String>,
+    ) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.closed_tabs = closed;
+        let previous = std::mem::take(&mut self.msg);
+        let saved = self.store_preferences(next);
+        self.msg = previous;
+        saved
     }
 
     pub(in crate::ui) fn save_lighting_management(&mut self, enabled: bool) -> bool {
@@ -883,24 +899,10 @@ impl App {
             }
             caption(ui, "Turn off sign-in launch before moving the executable.");
             let mut tray = self.start_in_tray();
-            #[cfg(target_os = "linux")]
-            let taskbar = self
-                .tray
-                .as_ref()
-                .is_some_and(crate::tray::Tray::uses_taskbar);
-            #[cfg(not(target_os = "linux"))]
-            let taskbar = false;
             if ui
                 .add_enabled(
                     self.tray.is_some() || tray,
-                    Checkbox::new(
-                        &mut tray,
-                        if taskbar {
-                            "Start minimized"
-                        } else {
-                            "Minimize to the system tray on startup"
-                        },
-                    ),
+                    Checkbox::new(&mut tray, "Start in the system tray"),
                 )
                 .changed()
             {
@@ -910,11 +912,7 @@ impl App {
             }
             caption(
                 ui,
-                if taskbar {
-                    "On Wayland, closing the window minimizes it while the tray is available. Reopen it from the taskbar or app switcher. Choose Exit in the tray to quit."
-                } else {
-                    "Open the app again or choose Show Window in the tray. If the tray is unavailable the window stays open."
-                },
+                "Open the app again or choose Show Window in the tray. If the tray is unavailable the window stays open.",
             );
         });
         card(left, |ui| {
@@ -960,6 +958,7 @@ impl App {
             );
         });
         self.update_card(left);
+        self.firmware_card(left);
         card(left, |ui| {
             heading(ui, "Device controls");
             ui.horizontal_wrapped(|ui| {
@@ -974,6 +973,9 @@ impl App {
                 }
                 if command(ui, "Gamer Room").clicked() {
                     self.go(Screen::GamerRoom);
+                }
+                if !self.desk.tabs.closed.is_empty() && command(ui, "Restore closed tabs").clicked() {
+                    self.desk.tabs.restore_all();
                 }
             });
             if self.has_profile_target(Target::Mouse)
@@ -1523,6 +1525,22 @@ mod tests {
         disabled.games.get_mut("demo.exe").unwrap().local_approval = None;
         disabled.save(&file, &paused)?;
         assert!(!restart(&mut app)?);
+        Ok(())
+    }
+
+    #[test]
+    fn closed_tabs_survive_a_preferences_round_trip_and_old_preferences_show_all() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("desktop.json");
+        let original = Preferences::decode(Some(br#"{"schema_version":1,"future_flag":true}"#))?;
+        assert!(original.closed_tabs.is_empty());
+        let mut next = original.clone();
+        next.closed_tabs.insert("device-1234".into());
+        std::fs::write(&file, serde_json::to_vec(&original)?)?;
+        next.save(&file, &original)?;
+        let loaded = Preferences::read(&file)?;
+        assert_eq!(loaded.closed_tabs, next.closed_tabs);
+        assert_eq!(loaded.extensions, original.extensions);
         Ok(())
     }
 

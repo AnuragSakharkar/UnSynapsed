@@ -806,7 +806,111 @@ impl Model {
     }
 }
 
+fn firmware_reply(p: &[u8; 90], version: &[u8]) -> Result<[u8; 90]> {
+    ensure!(
+        version.len() == 4 && version != [0; 4] && version != [0xff; 4],
+        "Missing local firmware version"
+    );
+    let mut reply = *p;
+    reply[0] = 2;
+    reply[8..12].copy_from_slice(version);
+    reply[88] = xor(&reply[2..88]);
+    Ok(reply)
+}
+
 impl Model {
+    pub(super) fn receiver_listing(self) -> bool {
+        self.kind == Kind::Earbuds
+    }
+
+    // For these rzDevice40 products, productId and dongleId coincide.
+    // Both GETs address DockDongle (7), never AudioHeadsetSpeakerMic (3).
+    fn earbud_firmware(
+        self,
+        p: &[u8; 90],
+        seq: &mut u8,
+        mut transfer: impl FnMut(&Frame) -> Result<Frame>,
+    ) -> Result<[u8; 90]> {
+        ensure!(
+            self.receiver_listing()
+                && p[..8] == [0, 31, 0, 0, 0, 4, 0, 0x93]
+                && p[8..88].iter().all(|&b| b == 0)
+                && p[88..] == [4 ^ 0x93, 0],
+            "Invalid receiver firmware query"
+        );
+        let mut get = |length, op| -> Result<Frame> {
+            *seq = *seq % 31 + 1;
+            let mut sent = [0; 64];
+            sent[0] = self.report_id();
+            sent[2] = 0xe0 | *seq;
+            sent[6] = length;
+            sent[8] = op;
+            sent[62] = xor(&sent[3..62]);
+            let wire = transfer(&sent)?;
+            ensure!(
+                wire[0] == sent[0]
+                    && wire[2..6] == sent[2..6]
+                    && wire[7..9] == sent[7..9]
+                    && matches!(wire[6], 0 | 4)
+                    && wire[62] == xor(&wire[3..62]),
+                "Invalid receiver firmware reply"
+            );
+            Ok(wire)
+        };
+        let mut wire = get(4, 0x93)?;
+        // Only a verified unsupported-command status permits the alternate
+        // GET. Its request is empty even though the reply has four bytes.
+        if wire[1] == 5 {
+            wire = get(0, 0x87)?;
+        }
+        ensure!(
+            wire[1] == 2 && wire[6] == 4,
+            "Receiver firmware unavailable"
+        );
+        firmware_reply(p, &wire[9..13])
+    }
+
+    // Synapse AudioBillieT1 and AudioValkyrie read the local endpoint
+    // only. A receiver reports itself, even when a headset is attached.
+    pub(super) fn firmware_command(self) -> Option<u8> {
+        matches!(self.kind, Kind::BilliePro | Kind::Valkyrie).then_some(if self.receiver {
+            0x93
+        } else {
+            0x87
+        })
+    }
+
+    fn local_firmware(
+        self,
+        p: &[u8; 90],
+        transfer: impl FnOnce(&Frame) -> Result<Frame>,
+    ) -> Result<[u8; 90]> {
+        let op = self
+            .firmware_command()
+            .context("No local firmware command")?;
+        ensure!(
+            p[..8] == [0, 31, 0, 0, 0, 4, 0, op] && p[8..88].iter().all(|&b| b == 0),
+            "Invalid local firmware query"
+        );
+        // protocolAudio GET [2, 0, 0], with the radio forwarding bit clear.
+        let mut sent = [0; 64];
+        sent[0] = self.report_id();
+        sent[2] = 96;
+        sent[6] = 4;
+        sent[10] = 2;
+        sent[62] = xor(&sent[..62]);
+        let wire = transfer(&sent)?;
+        ensure!(
+            wire[..13] == [sent[0], 2, 96, 0, 0, 0, 28, 0, 0, 0, 2, 1, 24]
+                && wire[62] == xor(&wire[..62]),
+            "Invalid local firmware reply"
+        );
+        // Synapse findMaxVersion compares each component's four numeric
+        // parts in order. Never substitute a default for an empty list.
+        let version = wire[13..37].chunks_exact(4).max().unwrap();
+        firmware_reply(p, version)
+    }
+
     fn eq_inner(self, p: &[u8; 90]) -> Result<(u8, Vec<u8>, usize)> {
         if bands::order::supports(self.pid) && matches!(p[7] & 127, 21 | 96 | 97 | 107) {
             bands::order::inner(self.pid, p)
@@ -911,6 +1015,19 @@ impl Model {
 impl Transport for Headset {
     fn send(&mut self, p: &[u8; 90]) -> Result<()> {
         ensure!(self.reply.is_none(), "Pending audio response");
+        if matches!(p[6..8], [0, 0x87 | 0x93]) {
+            self.reply = Some(if self.model.receiver_listing() {
+                let mut seq = self.seq;
+                let result = self
+                    .model
+                    .earbud_firmware(p, &mut seq, |sent| self.transfer(sent));
+                self.seq = seq;
+                result?
+            } else {
+                self.model.local_firmware(p, |sent| self.transfer(sent))?
+            });
+            return Ok(());
+        }
         if p[6] == 22 {
             self.seq = self.seq % 31 + 1;
             let sent = self.model.haptic_frame(p, self.seq)?;

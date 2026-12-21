@@ -114,11 +114,28 @@ impl Product {
     /// Build the lowercase text once per connection. Do not deserialize or allocate
     /// hundreds of setting lists on every search frame.
     pub fn matches_setting(&self, query: &str) -> bool {
+        use crate::catalog::Control;
         static INDEX: LazyLock<BTreeMap<u16, String>> = LazyLock::new(|| {
             crate::catalog::PRODUCTS
                 .values()
                 .map(|p| {
                     let mut names = Vec::new();
+                    if (p.dedicated() && p.family == "Mouse")
+                        || p.controls.iter().any(|c| {
+                            matches!(
+                                c,
+                                Control::Surface | Control::SurfaceTracking | Control::Tracking
+                            )
+                        })
+                    {
+                        names.extend([
+                            "LOD",
+                            "lift-off distance",
+                            "lift off distance",
+                            "liftoff distance",
+                            "lift-off range",
+                        ]);
+                    }
                     if crate::catalog::system::screen::laptop_rate(p.pid).is_some() {
                         names.push(crate::catalog::system::screen::RATE);
                     }

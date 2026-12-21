@@ -10,6 +10,8 @@ mod platform;
 #[path = "camera/windows.rs"]
 mod platform;
 
+#[cfg(any(windows, target_os = "linux", test))]
+mod extension;
 pub mod framing;
 pub use framing::{Framing, Views};
 mod isp;
@@ -187,6 +189,23 @@ pub(super) fn known(pid: u16) -> bool {
 
 pub(super) fn supported(pid: u16) -> bool {
     cfg!(any(windows, target_os = "linux")) && known(pid)
+}
+
+pub(super) fn firmware_supported(pid: u16) -> bool {
+    supported(pid) && matches!(pid, 0x0e08 | 0x0e0b | 0x0e0c)
+}
+
+// A manual version check only. Never enumerate image settings, open a
+// capture session or infer the installed version from USB bcdDevice.
+pub(super) fn firmware(pid: u16) -> Result<[u8; 4]> {
+    ensure!(firmware_supported(pid), "Camera firmware check unavailable");
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let device = unique(pid, platform::devices()?)?;
+        extension::firmware(pid, |xu, query| platform::firmware(device, xu, query))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    bail!("Camera firmware checks require Windows or Linux")
 }
 
 // Discovery only reads interface metadata. Do not open video devices during

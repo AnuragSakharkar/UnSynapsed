@@ -4,24 +4,26 @@ use crate::ui::style::*;
 use eframe::egui::*;
 use std::time::Duration;
 
+const INITIAL_LEVEL: u8 = 3;
+
 #[derive(Default)]
 pub(super) struct Editor {
     photos: Option<photos::Photos>,
     picker: Option<Picker>,
-    drag: Option<(u64, usize, u8)>,
+    drag: Option<(u64, Option<usize>, u8)>,
     remove: Option<usize>,
     closed: bool,
     calibrating: Option<Calibration>,
 }
-#[derive(Default)]
 struct Picker {
     selected: Option<usize>,
     custom: String,
+    level: u8,
 }
-pub(super) enum Decision {
+enum Decision {
     Select(Option<usize>),
     Remove(usize),
-    Add(String),
+    Add(String, u8),
     Lift(u8),
 }
 
@@ -138,7 +140,7 @@ fn tile(
     }
     response.on_hover_text(name)
 }
-fn banner(ui: &mut Ui) -> bool {
+fn banner(ui: &mut Ui, direct: bool) -> bool {
     let w = ui.available_width().min(754.);
     let x = (ui.available_width() - w) * 0.5;
     let (area, _) = ui.allocate_exact_size(
@@ -162,10 +164,12 @@ fn banner(ui: &mut Ui) -> bool {
     );
     hint.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 0.;
-        ui.label("Choose a surface to fine-tune how the sensor tracks your mouse mat.");
-        ui.label(
-            "Use the lift-off range to set how high the mouse can rise before tracking stops.",
-        );
+        ui.label(if direct {
+            "Adjust lift-off range (LOD) directly or save a level for each mat."
+        } else {
+            "Choose Add a Surface or select a saved mat to adjust lift-off range (LOD)."
+        });
+        ui.label("Levels 1–10 are relative. The actual distance depends on your surface.");
     });
     let close = hit(
         ui,
@@ -182,48 +186,46 @@ fn banner(ui: &mut Ui) -> bool {
     );
     close.clicked()
 }
-fn lift(ui: &mut Ui, r: Rect, level: &mut u8) {
+fn lift(ui: &mut Ui, r: Rect, level: &mut u8, direct: bool) -> bool {
     let mut details = child(ui, r.shrink(20.), "surface-lift");
-    overline(&mut details, "LIFT-OFF RANGE");
+    overline(&mut details, "LIFT-OFF RANGE (LOD)");
     details.add_space(10.);
-    details
-        .label("Increase the lift-off range if tracking stops too soon when you move your mouse.");
-    let top = details.cursor().top() + 7.;
-    let w = details.available_width();
-    slider(
-        &mut details,
-        pos2(r.left() + 20., top),
-        w,
-        "mat-level",
-        level,
-        1..=10,
-        true,
-    );
-    details.advance_cursor_after_rect(rect(r.min, 20., top - r.top(), w, 73.));
+    details.label("Lower the level to stop tracking sooner as you lift the mouse.");
+    details.add_space(7.);
+    amount(&mut details, "mat-level", level, 1..=10, 1, "", true);
     details.add_space(6.);
-    details.label("RESET");
-    details.label("Choose Default to disable surface calibration. This keeps your saved mats and lift-off settings.");
+    let apply = direct && command(&mut details, "Use this level").clicked();
+    details.label("Choose Default to turn off calibration and keep your saved mats.");
+    apply
 }
 fn bounds(ui: &Ui) -> usize {
     (((ui.available_width() + 20.) / 310.).floor() as usize).clamp(1, 4)
 }
 impl Editor {
-    pub(super) fn page(&mut self, ui: &mut Ui, bank: &Bank, detected: bool) -> Option<Decision> {
+    fn page(
+        &mut self,
+        ui: &mut Ui,
+        bank: &Bank,
+        detected: bool,
+        direct_level: Option<u8>,
+    ) -> Option<Decision> {
         let photos = self.photos.get_or_insert_with(photos::Photos::surfaces);
         let mut action = None;
         ui.add_space(10.);
         if !self.closed {
-            self.closed = banner(ui);
+            self.closed = banner(ui, direct_level.is_some());
             ui.add_space(14.);
         }
-        if detected {
+        if detected && direct_level.is_none() {
             caption(
                 ui,
                 "An existing calibration is active on this mouse. Choose a surface to replace it.",
             )
         }
         let cols = bounds(ui);
-        let show_lift = bank.current().is_some();
+        let saved_level = bank.current().map(|m| m.level).or(bank.manual);
+        let level = saved_level.or(direct_level);
+        let show_lift = level.is_some();
         let side = show_lift && cols >= 2;
         let grid = cols - usize::from(side);
         let w = ((ui.available_width() - 20. * (cols as f32 - 1.)) / cols as f32).min(306.);
@@ -255,7 +257,7 @@ impl Editor {
             photos,
             card(0),
             Tile::Default,
-            !detected && !show_lift,
+            !detected && saved_level.is_none(),
             false,
         )
         .clicked()
@@ -315,9 +317,14 @@ impl Editor {
         )
         .clicked()
         {
-            self.picker = Some(Picker::default())
+            self.picker = Some(Picker {
+                selected: None,
+                custom: String::new(),
+                level: bank.manual.or(direct_level).unwrap_or(INITIAL_LEVEL),
+            })
         }
-        if let (Some(i), Some(mat)) = (bank.selected, bank.current()) {
+        if let Some(level) = level {
+            let i = bank.selected;
             let frame = ui.ctx().cumulative_frame_nr();
             let r = if side {
                 rect(start, grid as f32 * (w + 20.), 0., w, 332.)
@@ -329,12 +336,14 @@ impl Editor {
                 .drag
                 .take()
                 .filter(|&(n, j, _)| n + 1 >= frame && i == j)
-                .map_or(mat.level, |d| d.2);
+                .map_or(level, |d| d.2);
             let before = v;
-            lift(ui, r, &mut v);
-            if hardware::completed_edit(ui, ui.id().with(("mat-lift", i)), before, v).is_some() {
+            let apply = lift(ui, r, &mut v, i.is_none());
+            if hardware::completed_edit(ui, ui.id().with(("mat-lift", i)), before, v).is_some()
+                || apply
+            {
                 action = Some(Decision::Lift(v));
-            } else if ui.input(|s| s.pointer.primary_down() && s.focused) && v != mat.level {
+            } else if ui.input(|s| s.pointer.primary_down() && s.focused) && v != level {
                 self.drag = Some((frame, i, v));
             }
         }
@@ -369,7 +378,7 @@ impl Editor {
     }
 }
 impl Editor {
-    pub(super) fn pick(&mut self, ctx: &Context, spec: &Spec, bank: &Bank) -> Option<Decision> {
+    fn pick(&mut self, ctx: &Context, spec: &Spec, bank: &Bank) -> Option<Decision> {
         let opts = self.picker.as_mut()?;
         let mut pick = None;
         let photos = self.photos.get_or_insert_with(photos::Photos::surfaces);
@@ -398,7 +407,7 @@ impl Editor {
                 ui.add_space(7.);
                 ScrollArea::vertical()
                     .id_salt("mat-list")
-                    .max_height((ctx.content_rect().height() - 226.).max(114.))
+                    .max_height((ctx.content_rect().height() - 326.).max(114.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let cols =
@@ -452,9 +461,11 @@ impl Editor {
                 if used {
                     caption(ui, "This surface is already in your profile.")
                 }
+                overline(ui, "LIFT-OFF RANGE (LOD)");
+                amount(ui, "new-mat-level", &mut opts.level, 1..=10, 1, "", true);
                 ui.horizontal(|ui| {
                     if primary(ui, "ADD", next.is_some() && !used && bank.mats.len() < 64) {
-                        pick = next.map(Decision::Add);
+                        pick = next.map(|key| Decision::Add(key, opts.level));
                         ui.close()
                     }
                     if command(ui, "CANCEL").clicked() {
@@ -492,23 +503,25 @@ impl App {
             Some(Ok(Value::Mat(v))) => Some(*v),
             _ => None,
         };
-        let mut bank = self
+        let (mut bank, stored) = self
             .library
             .products
             .get(&p.model)
             .and_then(|ps| ps.preferences.get(&ps.selected))
             .and_then(|s| s.get(surfaces::KEY))
             .and_then(|v| match v {
-                Preference::Surfaces(b) if b.validate(p.model).is_ok() => Some((**b).clone()),
+                Preference::Surfaces(b) => Some(((**b).clone(), b.validate(p.model).ok()?)),
                 _ => None,
             })
-            .unwrap_or_default();
-        let stored = bank
-            .current()
-            .and_then(|m| spec.setting(m).ok())
-            .unwrap_or(Setting::Automatic);
+            .unwrap_or_else(|| (Bank::default(), Setting::Automatic));
+        let live_level = previous.and_then(|value| spec.lift_level(value));
+        let direct_level = spec
+            .direct_lift()
+            .then_some(live_level.unwrap_or(INITIAL_LEVEL));
         let detected = previous.is_some_and(|v| {
-            v != Setting::Automatic && stored == Setting::Automatic && bank.mats.is_empty()
+            v != Setting::Automatic
+                && stored == Setting::Automatic
+                && (bank.mats.is_empty() || spec.direct_lift())
         });
         match self.product.surfaces.dialog(
             ui.ctx(),
@@ -525,7 +538,7 @@ impl App {
                 return;
             }
             Some(Step::Accept(mat)) => {
-                bank.selected = Some(bank.mats.len());
+                bank.select(Some(bank.mats.len()));
                 bank.mats.push(mat);
                 self.save_surface(p, bank, true, previous);
                 return;
@@ -549,13 +562,28 @@ impl App {
                                 "Sensor unavailable. Changes stay in the local profile. {error}"
                             ),
                         )
+                    } else if previous.is_none() {
+                        caption(
+                            ui,
+                            "Changes stay in this profile until you read the mouse controls.",
+                        )
+                    } else if spec.direct_lift() {
+                        caption(
+                            ui,
+                            live_level.map_or_else(
+                                || "The mouse is using automatic tracking.".to_owned(),
+                                |n| format!("The mouse is using lift-off level {n}/10."),
+                            ),
+                        )
                     } else if previous.is_some_and(|v| v != stored) && !detected {
                         caption(
                             ui,
                             "The saved surface differs from the mouse. Select a card to apply it.",
                         );
                     }
-                    ui.add_enabled_ui(!busy, |ui| action = editing.page(ui, &bank, detected));
+                    ui.add_enabled_ui(!busy, |ui| {
+                        action = editing.page(ui, &bank, detected, direct_level)
+                    });
                 });
         });
         if let Some(a) = editing.pick(ui.ctx(), spec, &bank) {
@@ -566,7 +594,7 @@ impl App {
         };
         let mut apply = true;
         match action {
-            Decision::Select(i) => bank.selected = i,
+            Decision::Select(i) => bank.select(i),
             Decision::Remove(i) => {
                 apply = bank.selected == Some(i);
                 bank.remove(i)
@@ -574,9 +602,11 @@ impl App {
             Decision::Lift(level) => {
                 if let Some(i) = bank.selected {
                     bank.mats[i].level = level
+                } else if spec.direct_lift() {
+                    bank.manual = Some(level);
                 }
             }
-            Decision::Add(key) => {
+            Decision::Add(key, level) => {
                 let sample = if spec.laser() {
                     bank.mats
                         .iter()
@@ -585,11 +615,7 @@ impl App {
                 } else {
                     None
                 };
-                let mat = Mat {
-                    key,
-                    level: 3,
-                    sample,
-                };
+                let mat = Mat { key, level, sample };
                 if surfaces::art(&mat.key).is_none() || spec.laser() && mat.sample.is_none() {
                     if offline || previous.is_none() {
                         self.info(
@@ -600,21 +626,20 @@ impl App {
                     self.request_sample(mat, previous.unwrap());
                     return;
                 }
-                bank.selected = Some(bank.mats.len());
+                bank.select(Some(bank.mats.len()));
                 bank.mats.push(mat);
             }
         }
         self.save_surface(p, bank, apply, previous);
     }
     fn save_surface(&mut self, p: &Product, bank: Bank, apply: bool, previous: Option<Setting>) {
-        if let Err(e) = bank.validate(p.model) {
-            self.msg = e.to_string();
-            return;
-        }
-        let next = bank
-            .current()
-            .and_then(|m| surfaces::spec(p.model)?.setting(m).ok())
-            .unwrap_or(Setting::Automatic);
+        let next = match bank.validate(p.model) {
+            Ok(setting) => setting,
+            Err(e) => {
+                self.msg = e.to_string();
+                return;
+            }
+        };
         let mut lib = self.library.clone();
         let ps = lib.products.entry(p.model).or_default();
         ps.preferences
@@ -772,6 +797,82 @@ impl App {
         match result {
             Ok(mat) => self.product.surfaces.calibrating = Some(Calibration::Result(mat)),
             Err(error) => self.info(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(frame: &FullOutput, text: &str) -> Option<Pos2> {
+        frame.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn lift_off_is_direct_on_cobra_and_staged_in_the_viper_mini_picker() {
+        for model in [0xa3, 0x8a] {
+            let ctx = Context::default();
+            let spec = surfaces::spec(model).unwrap();
+            let bank = Bank::default();
+            let mut editor = Editor::default();
+            let mut draw = |events| {
+                let mut action = None;
+                let output = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        events,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1030., 700.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let level = spec.direct_lift().then_some(INITIAL_LEVEL);
+                        action = editor.page(ui, &bank, false, level);
+                        if let Some(a) = editor.pick(ui.ctx(), spec, &bank) {
+                            action = Some(a);
+                        }
+                    },
+                );
+                (output, action)
+            };
+            let (initial, opening) = draw(vec![]);
+            assert!(opening.is_none());
+            assert_eq!(label(&initial, "Use this level").is_some(), model == 0xa3);
+            let mut click = |pos| {
+                let button = |pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                assert!(
+                    draw(vec![Event::PointerMoved(pos), button(true)])
+                        .1
+                        .is_none()
+                );
+                let (_, decision) = draw(vec![button(false)]);
+                (draw(vec![]).0, decision)
+            };
+            let frame = if model == 0x8a {
+                let (picker, added) = click(label(&initial, "ADD A SURFACE").unwrap());
+                assert!(added.is_none());
+                let (selected, chosen) = click(label(&picker, "RAZER ACARI").unwrap());
+                assert!(chosen.is_none());
+                selected
+            } else {
+                initial
+            };
+            let (edited, change) = click(label(&frame, "10").unwrap() - vec2(0., 21.));
+            if model == 0xa3 {
+                assert!(matches!(change, Some(Decision::Lift(10))));
+            } else {
+                assert!(change.is_none());
+                let (_, added) = click(label(&edited, "ADD").unwrap());
+                assert!(matches!(added, Some(Decision::Add(key, 10)) if key == "acari"));
+            }
         }
     }
 }

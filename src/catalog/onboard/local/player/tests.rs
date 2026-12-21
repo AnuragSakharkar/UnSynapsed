@@ -57,6 +57,48 @@ fn desktop_button6_holds_until_release_and_cleans_up_on_cancellation() -> Result
 }
 
 #[test]
+fn cancellation_retries_only_declined_releases_and_continues() -> Result<()> {
+    #[derive(Default)]
+    struct Interrupted {
+        trace: Vec<(Key, bool)>,
+        retry: bool,
+    }
+    impl Sink for &mut Interrupted {
+        fn send(&mut self, key: Key, down: bool) -> Result<()> {
+            self.trace.push((key, down));
+            if !down && key == Mouse(1) && !std::mem::replace(&mut self.retry, true) {
+                anyhow::bail!("transient failure");
+            }
+            ensure!(down || key != Keyboard(4), "persistent failure");
+            Ok(())
+        }
+    }
+
+    let mut sink = Interrupted::default();
+    let mut p = Player::new(&mut sink, 2);
+    for voice in 0..2 {
+        p.change(voice, Keyboard(225), true)?;
+        p.change(voice, Keyboard(4), true)?;
+        p.change(voice, Mouse(1), true)?;
+    }
+    drop(p);
+    assert_eq!(
+        sink.trace,
+        [
+            (Keyboard(225), true),
+            (Keyboard(4), true),
+            (Mouse(1), true),
+            (Mouse(1), false),
+            (Mouse(1), false),
+            (Keyboard(4), false),
+            (Keyboard(4), false),
+            (Keyboard(225), false),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn diagonal_holds_both_cardinals_and_releases_only_the_axis_that_changed() -> Result<()> {
     let direction = |ch| {
         let usage = crate::bindings::key_id(ch).unwrap();

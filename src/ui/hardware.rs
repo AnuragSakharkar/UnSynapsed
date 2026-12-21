@@ -132,7 +132,7 @@ impl Browser {
         }
         self.batteries.get(&id).copied()
     }
-    fn dock_route(&self, pid: u16) -> Option<&'static Route> {
+    pub(super) fn dock_route(&self, pid: u16) -> Option<&'static Route> {
         self.paired_routes.iter().map(|&id| route(id)).find(|r| {
             r.model.cable().is_some_and(|wired| wired.pid == pid)
                 && self.connected.contains(&r.pid)
@@ -255,9 +255,12 @@ impl Browser {
         if self.connected.contains(&pid)
             && let Ok(readings) = &result
         {
-            for (_, value) in readings {
+            for (control, value) in readings {
                 if let Ok(Value::Battery(n, charging)) = value {
                     self.batteries.insert(pid, (*n, *charging));
+                } else if matches!(control, Control::Battery(_)) {
+                    // A receiver can stay plugged in after its headset turns off.
+                    self.batteries.remove(&pid);
                 }
             }
         }
@@ -3455,6 +3458,28 @@ mod tests {
         browser
             .profile_connection(model)
             .and_then(|pid| browser.catalog_charge(pid))
+    }
+
+    #[test]
+    fn blackshark_battery_refresh_clears_only_the_failed_connection() {
+        let mut browser = Browser::default();
+        let (cable, receiver) = (0x57c, 0x57d);
+        let battery = Control::Battery(31);
+        browser.refresh(
+            Ok(crate::worker::Inventory {
+                usb: vec![cable, receiver],
+                battery: [(cable, (80, true)), (receiver, (79, false))].into(),
+                ..Default::default()
+            }),
+            true,
+        );
+        browser.select(receiver);
+        assert_eq!(profile_charge(&browser, cable), Some((79, false)));
+        browser.received(receiver, Ok(vec![(battery, Err("Headset asleep".into()))]));
+        assert_eq!(profile_charge(&browser, cable), None);
+        assert_eq!(browser.catalog_charge(cable), Some((80, true)));
+        browser.received(receiver, Ok(vec![(battery, Ok(Value::Battery(0, true)))]));
+        assert_eq!(profile_charge(&browser, cable), Some((0, true)));
     }
 
     #[test]

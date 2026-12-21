@@ -107,6 +107,13 @@ impl App {
 
     // Custom X on the title bar.
     pub(super) fn close_window(&mut self, ctx: &Context) {
+        // Queued edits are committed by the visible editor. Wait for it to
+        // drain the queue before giving up the native surface.
+        if self.writes.in_progress() {
+            self.close_after_edits = true;
+            ctx.request_repaint();
+            return;
+        }
         if !self.hide_to_tray() {
             self.request_exit(ctx);
         }
@@ -117,9 +124,24 @@ impl App {
         if self.closing || !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if self.hide_to_tray() {
+        // A native Wayland close releases the surface. The tray keeps this
+        // editor alive across the return from eframe, even for a dirty draft.
+        #[cfg(target_os = "linux")]
+        if crate::tray::releasing_window(ctx) {
+            return;
+        }
+        if self.writes.in_progress() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.close_window(ctx);
+        } else if self.hide_to_tray() {
+            #[cfg(target_os = "linux")]
+            if crate::tray::releasing_window(ctx) {
+                return;
+            }
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         } else if self.dirty()
+            || self.assignment_pending()
+            || self.pending.is_some()
             || self.recorder.is_some()
             || self.wifi.hue.streaming()
             || self.wifi.controlling_room()
@@ -137,10 +159,25 @@ impl App {
         if self.tray.as_ref().is_some_and(crate::tray::Tray::take_exit) {
             self.exit_after_io = true;
         }
+        if self.close_after_edits {
+            if self.exit_after_io || self.desk.message.is_some() || self.confirmation.is_some() {
+                self.close_after_edits = false;
+            } else if !self.writes.in_progress() && self.pending.is_none() {
+                self.close_after_edits = false;
+                self.close_window(ctx);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
         if !self.exit_after_io || self.closing {
             return;
         }
-        if self.writing_import() || self.wifi.busy() || self.studio_writing() {
+        if self.writing_import()
+            || self.wifi.busy()
+            || self.studio_writing()
+            || self.writes.in_progress()
+            || self.pending.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
@@ -151,8 +188,14 @@ impl App {
 
     pub(super) fn request_exit(&mut self, ctx: &Context) {
         self.end_capture();
-        if self.studio_writing() {
+        if self.assignment_pending() {
+            self.defer_assignment(assignment::Leave::Exit);
+            ctx.request_repaint();
+            return;
+        }
+        if self.studio_writing() || self.writes.in_progress() || self.pending.is_some() {
             self.exit_after_io = true;
+            ctx.request_repaint_after(Duration::from_millis(100));
             return;
         }
         if self.dirty() {
@@ -227,6 +270,56 @@ mod tests {
     }
 
     #[test]
+    fn close_and_tray_exit_both_protect_unsaved_assignments() {
+        for tray in [false, true] {
+            let ctx = Context::default();
+            let mut app = App::workspace(&ctx);
+            app.page = Screen::Customize;
+            app.desk.assignment = true;
+            app.desk.changes.note(&app.action, None, true, true);
+            if tray {
+                app.tray = Some(crate::tray::Tray::mock(&ctx, true, true));
+                let _ = ctx.run_logic(&RawInput::default(), |ctx| app.poll_tray(ctx));
+            } else {
+                let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
+                assert!(
+                    out.viewport_commands[&ViewportId::ROOT]
+                        .contains(&ViewportCommand::CancelClose)
+                );
+            }
+            assert!(!app.closing);
+            assert!(app.desk.changes.asking());
+            assert!(app.assignment_pending());
+        }
+    }
+
+    #[test]
+    fn close_waits_for_edits_before_hiding_the_surface() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.tray = Some(crate::tray::Tray::mock(&ctx, true, false));
+        app.online = true;
+        app.snap.slot = 1;
+        app.show_device_settings();
+        let before = app.p.clone();
+        app.p.options.dim = !before.options.dim;
+        app.queue_edit(Section::Lights, before);
+        assert!(app.writes.in_progress());
+        let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
+        assert_eq!(
+            out.viewport_commands[&ViewportId::ROOT],
+            [ViewportCommand::CancelClose]
+        );
+        assert!(app.close_after_edits);
+        app.writes = Default::default();
+        let out = ctx.run_logic(&RawInput::default(), |ctx| app.poll_tray(ctx));
+        assert!(
+            out.viewport_commands[&ViewportId::ROOT].contains(&ViewportCommand::Visible(false))
+        );
+        assert!(!app.close_after_edits && !app.closing);
+    }
+
+    #[test]
     fn start_in_tray_waits_for_a_host_and_never_hides_errors_or_setup() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
@@ -292,39 +385,79 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn wayland_minimizes_for_both_close_paths_only_with_a_tray_host() {
+    fn wayland_releases_the_window_and_keeps_dirty_drafts() {
+        use crate::tray::{Tray, WindowMode};
+        for path in ["startup", "X", "taskbar"] {
+            let ctx = Context::default();
+            let mut app = App::workspace(&ctx);
+            app.tray = Some(Tray::mock_window(&ctx, true, false, WindowMode::Wayland));
+            app.seq.steps.push(Step::Delay(100));
+            if path != "taskbar" {
+                let out = ctx.run_logic(&RawInput::default(), |ctx| {
+                    if path == "startup" {
+                        app.startup = Startup::ToTray(Some(std::time::Instant::now()));
+                        app.try_start_in_tray(ctx);
+                    } else {
+                        app.close_window(ctx);
+                    }
+                });
+                assert_eq!(
+                    out.viewport_commands[&ViewportId::ROOT],
+                    [ViewportCommand::Close]
+                );
+            }
+            let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
+            assert!(out.viewport_commands.is_empty(), "{path}");
+            assert!(crate::tray::releasing_window(&ctx));
+            assert!(app.dirty() && !app.closing);
+            assert_eq!(app.seq.steps, [Step::Delay(100)]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_tray_exit_reopens_only_for_an_unsaved_draft() {
+        use crate::tray::{Tray, WindowMode};
+        for dirty in [false, true] {
+            let ctx = Context::default();
+            let mut app = App::workspace(&ctx);
+            app.tray = Some(Tray::mock_window(&ctx, true, false, WindowMode::Wayland));
+            if dirty {
+                app.seq.steps.push(Step::Delay(100));
+            }
+            let _ = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
+            assert!(crate::tray::releasing_window(&ctx));
+            app.tray.as_ref().unwrap().mock_exit();
+            let reopen = crate::tray::wait_for_show(&ctx, |ctx| {
+                app.poll_tray(ctx);
+                app.closing
+            });
+            assert_eq!(reopen, dirty);
+            assert_eq!(app.closing, !dirty);
+            if dirty {
+                ctx.run_ui(RawInput::default(), |ui| app.macro_dialog(ui.ctx()))
+                    .drop_without_applying_deltas();
+                assert!(ctx.memory(|m| m.top_modal_layer().is_some()));
+                assert_eq!(app.seq.steps, [Step::Delay(100)]);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_without_a_host_keeps_normal_exit_and_unsaved_prompts() {
         use crate::tray::{Tray, WindowMode};
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
-        app.tray = Some(Tray::mock_window(&ctx, true, false, WindowMode::Minimize));
-        app.startup = Startup::ToTray(Some(std::time::Instant::now()));
-        let out = ctx.run_logic(&RawInput::default(), |ctx| app.try_start_in_tray(ctx));
-        assert_eq!(
-            out.viewport_commands[&ViewportId::ROOT],
-            [ViewportCommand::Minimized(true)]
-        );
         app.seq.steps.push(Step::Delay(100));
-        let out = ctx.run_logic(&RawInput::default(), |ctx| app.close_window(ctx));
-        assert_eq!(
-            out.viewport_commands[&ViewportId::ROOT],
-            [ViewportCommand::Minimized(true)]
-        );
-        let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
-        assert_eq!(
-            out.viewport_commands[&ViewportId::ROOT],
-            [
-                ViewportCommand::Minimized(true),
-                ViewportCommand::CancelClose
-            ]
-        );
-        assert!(app.dirty() && !app.closing);
-        app.tray = Some(Tray::mock_window(&ctx, false, false, WindowMode::Minimize));
+        app.tray = Some(Tray::mock_window(&ctx, false, false, WindowMode::Wayland));
         let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
         assert_eq!(
             out.viewport_commands[&ViewportId::ROOT],
             [ViewportCommand::CancelClose]
         );
         assert!(app.dirty() && !app.closing);
+        assert!(!crate::tray::releasing_window(&ctx));
         app.seq.steps.clear();
         let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
         assert!(out.viewport_commands.is_empty());

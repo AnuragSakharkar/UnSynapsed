@@ -51,6 +51,7 @@ mod switching;
 mod sync;
 mod units;
 pub(crate) use units::Window;
+mod firmware;
 mod updates;
 mod welcome;
 mod window;
@@ -119,9 +120,11 @@ pub struct App {
     tray: Option<crate::tray::Tray>,
     notices: notifications::State,
     exit_after_io: bool,
+    close_after_edits: bool,
     closing: bool,
     startup: window::Startup,
     updates: updates::State,
+    firmware: firmware::State,
     // Stop local input and restore temporary wheel modes before Worker::drop.
     game_keys: game_keys::State,
     turns: Vec<crate::catalog::turn::Rule>,
@@ -227,9 +230,11 @@ impl App {
             tray: None,
             notices: Default::default(),
             exit_after_io: false,
+            close_after_edits: false,
             closing: false,
             startup: window::Startup::Normal,
             updates: Default::default(),
+            firmware: Default::default(),
             worker: Worker::start(ctx.clone()),
             writes: Default::default(),
             switching: Default::default(),
@@ -531,6 +536,7 @@ impl App {
         self.online = false;
         self.editor.loading = false;
         let reason = "Device worker stopped. Reopen UnSynapsed to reconnect.";
+        self.firmware.stopped(reason);
         self.pair.checked(Err(reason.into()));
         self.pair.finished(Err(reason.into()));
         self.msg = reason.into();
@@ -693,6 +699,9 @@ impl App {
                     Err(error) => self.msg = error,
                 },
                 Reply::Acknowledged => {}
+                Reply::Firmware(target, version) => {
+                    self.firmware.installed(event.completed, target, version)
+                }
                 Reply::OnboardExport(slot, snapshot, warnings) => {
                     if completed {
                         self.onboard_exported(slot, *snapshot, warnings);
@@ -902,6 +911,7 @@ impl App {
                                 }))
                     });
                     self.hardware.refresh(result, detect);
+                    self.retain_firmware_target();
                     if let Some(pid) = reconnect {
                         self.hardware.queue_read(pid);
                     }
@@ -1647,8 +1657,8 @@ fn macro_menu(
             }
         });
 }
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+impl App {
+    fn tick(&mut self, ctx: &Context) {
         self.replies();
         self.try_start_in_tray(ctx);
         self.wifi.poll(ctx);
@@ -1669,6 +1679,12 @@ impl eframe::App for App {
         self.poll_shortcuts(ctx);
         self.run_devices(ctx);
         self.poll_update(ctx);
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.tick(ctx);
     }
 
     fn ui(&mut self, root: &mut Ui, _: &mut eframe::Frame) {

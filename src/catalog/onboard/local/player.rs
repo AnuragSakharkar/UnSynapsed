@@ -727,7 +727,11 @@ impl<S: Sink> Drop for Player<S> {
         // one release fails, so a failing button cannot strand a modifier.
         for voice in &self.voices {
             for key in voice.held.iter().rev() {
-                if self.owners.remove(key).is_some() {
+                if self.owners.remove(key).is_some()
+                    && self.sink.send(*key, false).is_err()
+                    && !matches!(key, Key::Pad(_))
+                {
+                    // Cancellation has no later tick to retry a declined key-up.
                     let _ = self.sink.send(*key, false);
                 }
             }

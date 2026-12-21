@@ -1,6 +1,6 @@
 //! Linux UVC controls via the V4L2 UAPI. These ioctls never allocate buffers
 //! for video frames or start capture.
-use super::{Dial, Driver, Property, Unit, known};
+use super::{Dial, Driver, Property, Unit, extension::Extension, known};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
@@ -63,7 +63,9 @@ pub(super) fn devices() -> Result<Vec<(u16, Device)>> {
 
 // The unit ID depends on the USB descriptor graph. Never assume a fixed
 // number or use a property belonging to a second extension unit.
-fn extension(descriptors: &[u8], interface: u8) -> Option<u8> {
+fn extension(descriptors: &[u8], interface: u8, xu: Extension) -> Option<u8> {
+    let (set, get) = xu.selectors();
+    let required = (1u8 << (set - 1)) | (1u8 << (get - 1));
     let mut in_vc = false;
     let mut found = None;
     let mut data = descriptors;
@@ -77,15 +79,15 @@ fn extension(descriptors: &[u8], interface: u8) -> Option<u8> {
         if d[1] == 4 {
             in_vc = n >= 9 && d[2] == interface && d[3] == 0 && d[5..7] == [14, 1];
         }
-        if in_vc && n >= 25 && d[1..3] == [0x24, 6] && d[4..20] == super::isp::EXTENSION {
+        if in_vc && n >= 25 && d[1..3] == [0x24, 6] && d[4..20] == xu.bytes() {
             let size = 22 + usize::from(d[21]);
             let bytes = usize::from(*d.get(size)?);
             if found.is_some()
                 || d[3] == 0
-                || d[20] < 2
+                || d[20] < set.max(get)
                 || bytes == 0
                 || size + bytes + 2 > n
-                || d[size + 1] & 3 != 3
+                || d[size + 1] & required != required
             {
                 return None;
             }
@@ -94,11 +96,11 @@ fn extension(descriptors: &[u8], interface: u8) -> Option<u8> {
     }
     if data.is_empty() { found } else { None }
 }
-fn extension_id(device: &Device) -> Option<u8> {
+fn extension_id(device: &Device, xu: Extension) -> Option<u8> {
     let interface = device.sysfs.join("device").canonicalize().ok()?;
     let index = fs::read_to_string(interface.join("bInterfaceNumber")).ok()?;
     let records = fs::read(interface.parent()?.join("descriptors")).ok()?;
-    extension(&records, u8::from_str_radix(index.trim(), 16).ok()?)
+    extension(&records, u8::from_str_radix(index.trim(), 16).ok()?, xu)
 }
 #[repr(C)]
 struct XuQuery {
@@ -140,7 +142,14 @@ impl Camera {
 struct Camera(File, Option<u8>);
 
 pub(super) fn open(device: Device) -> Result<impl Driver> {
-    Ok(Camera(verified_file(&device)?, extension_id(&device)))
+    Ok(Camera(
+        verified_file(&device)?,
+        extension_id(&device, Extension::Image),
+    ))
+}
+
+pub(super) fn firmware(device: Device, xu: Extension, query: [u8; 8]) -> Result<[u8; 8]> {
+    Camera(verified_file(&device)?, extension_id(&device, xu)).exchange_xu(xu, query)
 }
 
 pub(super) fn verified_file(device: &Device) -> Result<File> {
@@ -333,9 +342,10 @@ struct Switch {
     manual: i32,
     auto: i32,
 }
-impl Driver for Camera {
-    fn exchange(&self, mut packet: [u8; 8]) -> Result<[u8; 8]> {
-        for (selector, access) in [(1, 2), (2, 1)] {
+impl Camera {
+    fn exchange_xu(&self, xu: Extension, mut packet: [u8; 8]) -> Result<[u8; 8]> {
+        let (set, get) = xu.selectors();
+        for (selector, access) in [(set, 2), (get, 1)] {
             let mut len = [0; 2];
             let mut info = [0];
             self.xu_query(selector, 0x85, &mut len)?;
@@ -345,11 +355,17 @@ impl Driver for Camera {
                 "Unexpected camera extension type"
             );
         }
-        self.xu_query(1, 1, &mut packet)?;
+        self.xu_query(set, 1, &mut packet)?;
         std::thread::sleep(std::time::Duration::from_millis(10));
         let mut reply = [0xff; 8];
-        self.xu_query(2, 0x81, &mut reply)?;
+        self.xu_query(get, 0x81, &mut reply)?;
         Ok(reply)
+    }
+}
+
+impl Driver for Camera {
+    fn exchange(&self, packet: [u8; 8]) -> Result<[u8; 8]> {
+        self.exchange_xu(Extension::Image, packet)
     }
 
     fn read(&self, p: Property) -> Result<Dial> {
@@ -436,17 +452,36 @@ mod tests {
 #[test]
 fn extension_requires_one_matching_control_interface_and_both_selectors() {
     let mut d = vec![9, 4, 2, 0, 1, 14, 1, 0, 0, 26, 0x24, 6, 11];
-    d.extend_from_slice(&super::isp::EXTENSION);
+    let xu = Extension::Image;
+    d.extend_from_slice(&xu.bytes());
     d.extend_from_slice(&[2, 1, 4, 1, 3, 0]);
-    assert_eq!(extension(&d, 2), Some(11));
-    assert_eq!(extension(&d, 3), None);
-    assert_eq!(extension(&d[..d.len() - 1], 2), None);
+    assert_eq!(extension(&d, 2, xu), Some(11));
+    assert_eq!(extension(&d, 3, xu), None);
+    assert_eq!(extension(&d[..d.len() - 1], 2, xu), None);
     let mut dupe = d.clone();
     dupe.extend_from_slice(&d[9..]);
-    assert_eq!(extension(&dupe, 2), None);
+    assert_eq!(extension(&dupe, 2, xu), None);
     d[33] = 1;
-    assert_eq!(extension(&d, 2), None);
+    assert_eq!(extension(&d, 2, xu), None);
     d[33] = 3;
     d[13] ^= 1;
-    assert_eq!(extension(&d, 2), None);
+    assert_eq!(extension(&d, 2, xu), None);
+}
+
+#[test]
+fn v2x_version_requires_its_own_extension_and_selector_five() {
+    let xu = Extension::V2XVersion;
+    let mut d = vec![9, 4, 2, 0, 1, 14, 1, 0, 0, 26, 0x24, 6, 9];
+    d.extend_from_slice(&xu.bytes());
+    d.extend_from_slice(&[5, 1, 4, 1, 0x10, 0]);
+    assert_eq!(extension(&d, 2, xu), Some(9));
+    assert_eq!(extension(&d, 2, Extension::Image), None);
+    d[33] = 3;
+    assert_eq!(extension(&d, 2, xu), None);
+    d[33] = 0x10;
+    d[29] = 4;
+    assert_eq!(extension(&d, 2, xu), None);
+    d[29] = 5;
+    d[13..29].copy_from_slice(&Extension::Image.bytes());
+    assert_eq!(extension(&d, 2, xu), None);
 }

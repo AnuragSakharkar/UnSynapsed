@@ -129,6 +129,9 @@ pub(super) fn layout(pid: u16) -> Option<Layout> {
 }
 
 impl Layout {
+    fn firmware_endpoint(self) -> bool {
+        matches!(self.variant, "Main" | "USB")
+    }
     fn has_motors(self) -> bool {
         matches!(self.model, 0xa45 | 0xa4c | 0xa74 | 0xa7c)
     }
@@ -237,6 +240,32 @@ pub struct Setting {
     // The non-active trigger bank from this read. A mode switch can
     // restore it without silently resetting the user's actuation point.
     alternate: Option<Trigger>,
+}
+
+pub(super) fn firmware_supported(pid: u16) -> bool {
+    layout(pid).is_some_and(Layout::firmware_endpoint)
+}
+
+// Both Sage transports inherit the controller's four-byte extended version
+// GET. A receiver's own version must never be compared to a controller build.
+pub(super) fn firmware(link: &mut Link) -> Result<[u8; 4]> {
+    ensure!(
+        firmware_supported(link.pid) && link.io.paired_receiver().is_none(),
+        "Connect the controller directly by USB to read its firmware"
+    );
+    if link.pid == 0xa4c {
+        wire::require_wired_v3_pro(link.io.as_mut())?;
+    }
+    let version: [u8; 4] = link
+        .request(0, 0, 0x87, 4, &[])?
+        .try_into()
+        .ok()
+        .context("Invalid controller firmware reply")?;
+    ensure!(
+        version != [0; 4] && version != [0xff; 4],
+        "Missing controller firmware version"
+    );
+    Ok(version)
 }
 
 // The receiver remains present when its controller disconnects or changes.

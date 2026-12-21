@@ -6,11 +6,13 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::ui) enum Leave {
     Close,
+    Exit,
     MouseButton(u8),
     MouseView(usize, bool),
     Input(usize),
     View(usize, usize),
     Page(Screen),
+    CloseTab(String),
     ConfigureMacro(Option<String>),
     Device(u16),
     Physical(super::super::units::Destination),
@@ -209,7 +211,9 @@ impl App {
         self.close_binding();
         match to {
             Leave::Close => {}
+            Leave::Exit => self.exit_after_io = true,
             Leave::Page(page) => self.go(page),
+            Leave::CloseTab(key) => self.close_active_tab(key),
             Leave::ConfigureMacro(name) => self.configure_macro(name),
             Leave::Device(pid) => self.open_product(pid),
             Leave::Physical(target) => self.change_device(target),

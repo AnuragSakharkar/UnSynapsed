@@ -85,11 +85,13 @@ unsafe extern "C-unwind" fn filter(
         0x31 => (32, keys.space),
         _ => return event,
     };
-    if state.held.stop(
-        bit,
-        kind == CGEventType::KeyDown,
-        on && flags.contains(CGEventFlags::MaskAlternate),
-    ) {
+    if on
+        && state.held.stop(
+            bit,
+            kind == CGEventType::KeyDown,
+            flags.contains(CGEventFlags::MaskAlternate),
+        )
+    {
         null_mut()
     } else {
         event

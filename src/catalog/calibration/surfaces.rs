@@ -64,6 +64,9 @@ pub enum Setting {
     },
 }
 impl Setting {
+    fn height(n: u8) -> Self {
+        Self::Optical([n, 0, 0, 0, 0, 0, 0, 0])
+    }
     pub fn accepts(self, pid: u16) -> bool {
         PRODUCTS
             .get(&pid)
@@ -100,10 +103,26 @@ pub struct Mat {
 pub struct Bank {
     pub mats: Vec<Mat>,
     pub selected: Option<usize>,
+    /// PixArt 3349 can use a lift-off level without a named surface.
+    /// Neither a selection nor a manual level means Default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<u8>,
 }
 impl Bank {
     pub fn current(&self) -> Option<&Mat> {
         self.mats.get(self.selected?)
+    }
+    pub fn select(&mut self, index: Option<usize>) {
+        self.selected = index;
+        self.manual = None;
+    }
+    fn setting(&self, s: &Spec) -> Result<Setting> {
+        match (self.selected, self.manual) {
+            (None, None) => Ok(Setting::Automatic),
+            (None, Some(n @ 1..=10)) if s.direct_lift() => Ok(Setting::height(n)),
+            (Some(_), None) => s.setting(self.current().context("Invalid surface selection")?),
+            _ => anyhow::bail!("Invalid lift-off setting for this mouse"),
+        }
     }
     pub fn remove(&mut self, i: usize) {
         if i >= self.mats.len() {
@@ -114,19 +133,27 @@ impl Bank {
             .selected
             .and_then(|n| (n != i).then(|| n - usize::from(n > i)));
     }
-    pub fn validate(&self, model: u16) -> Result<()> {
+    pub fn validate(&self, model: u16) -> Result<Setting> {
         let s = spec(model).context("No mat sensor on this model")?;
-        ensure!(
-            self.mats.len() <= 64 && self.selected.is_none_or(|i| i < self.mats.len()),
-            "Invalid surface selection"
-        );
+        ensure!(self.mats.len() <= 64, "Too many saved surfaces");
         for mat in &self.mats {
             s.setting(mat)?;
         }
-        Ok(())
+        self.setting(s)
     }
 }
 impl Spec {
+    // The 3349 engine sends only liftOff in parameter 0. On the Viper Mini
+    // the preset and level select a threshold in parameter 7 instead.
+    pub fn direct_lift(&self) -> bool {
+        self.engine == Engine::Height
+    }
+    pub fn lift_level(&self, setting: Setting) -> Option<u8> {
+        match setting {
+            Setting::Optical([n @ 1..=10, 0, 0, 0, 0, 0, 0, 0]) if self.direct_lift() => Some(n),
+            _ => None,
+        }
+    }
     pub fn smart(&self) -> bool {
         self.engine == Engine::Smart
     }
@@ -148,7 +175,7 @@ impl Spec {
         match self.engine {
             Engine::Philips => false,
             Engine::Smart => DB.smart.contains(&v),
-            Engine::Height => matches!(v, [1..=10, 0, 0, 0, 0, 0, 0, 0]),
+            Engine::Height => self.lift_level(setting).is_some(),
             Engine::Pixart => {
                 let Some(table) = self.table.and_then(|i| DB.tables.get(i)) else {
                     return false;
@@ -188,7 +215,7 @@ impl Spec {
         );
         let value = match (self.engine, *sample) {
             (Engine::Smart, None) => DB.smart[row],
-            (Engine::Height, None) => [*level, 0, 0, 0, 0, 0, 0, 0],
+            (Engine::Height, None) => return Ok(Setting::height(*level)),
             (Engine::Pixart, None) => {
                 let t = self
                     .table

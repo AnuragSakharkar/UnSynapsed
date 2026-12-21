@@ -301,16 +301,12 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let (install, staged) = std::sync::mpsc::channel();
-    eframe::run_native(
-        APP_NAME,
-        options,
-        Box::new(|cc| {
-            let app = ui::Window::create(|| ui::App::new(cc, install, rollback, restart));
-            instance.attach(cc)?;
-            Ok(Box::new(app))
-        }),
-    )?;
-    // Let eframe drop the tray and join the device worker before reopening.
+    tray::run_native(APP_NAME, options, |cc| {
+        let app = ui::Window::create(|| ui::App::new(cc, install, rollback, restart));
+        instance.attach(cc)?;
+        Ok(app)
+    })?;
+    // Drop the tray and join the device worker before reopening.
     if let Ok(update) = staged.try_recv() {
         let _handoff = instance.handoff().map_err(app_error)?;
         update.restart().map_err(app_error)?;

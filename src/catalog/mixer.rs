@@ -9,7 +9,7 @@ use anyhow::{Result, bail, ensure};
 pub use effects::Effect;
 use std::{thread, time::Duration};
 
-const PID: u16 = 0x53e;
+pub(super) const PID: u16 = 0x53e;
 const REPORT_ID: u8 = 7;
 const SIZE: usize = 64;
 const ZONES: [u8; 6] = [4, 5, 10, 16, 32, 33];
@@ -71,15 +71,34 @@ fn valid_level(zone: u8, level: u8) -> bool {
 
 // AudioMixer.createDataSend pads the header to 64 bytes including
 // the report ID. There is no protocol-2.5 XOR byte on this transport.
-fn encode(packet: &[u8; 90]) -> Result<[u8; SIZE]> {
+// Product 1342, getExtendedFirmwareVersion. The mixer uses a zero
+// transaction ID for device information, unlike the lighting commands.
+const FIRMWARE: [u8; 8] = [0, 0, 0, 0, 0, 4, 0, 0x87];
+
+pub(super) fn firmware(link: &mut Link) -> Result<[u8; 4]> {
+    ensure!(link.pid == PID, "Wrong mixer device");
+    let mut packet = [0; 90];
+    packet[..8].copy_from_slice(&FIRMWARE);
+    link.io.send(&packet)?;
+    let reply = link.io.recv()?;
     ensure!(
-        packet[..7] == [0, 31, 0, 0, 0, 3, 15]
-            && matches!(packet[7], 4 | 0x84)
-            && packet[8] == 0
-            && valid_level(packet[9], packet[10])
-            && (packet[7] == 4 || packet[10] == 0)
-            && packet[11..].iter().all(|&v| v == 0),
-        "Invalid mixer lighting command"
+        reply[0] == 2 && reply[1..8] == FIRMWARE[1..],
+        "Unexpected mixer firmware response"
+    );
+    Ok(reply[8..12].try_into()?)
+}
+
+fn encode(packet: &[u8; 90]) -> Result<[u8; SIZE]> {
+    let firmware = packet[..8] == FIRMWARE && packet[8..].iter().all(|&v| v == 0);
+    ensure!(
+        firmware
+            || packet[..7] == [0, 31, 0, 0, 0, 3, 15]
+                && matches!(packet[7], 4 | 0x84)
+                && packet[8] == 0
+                && valid_level(packet[9], packet[10])
+                && (packet[7] == 4 || packet[10] == 0)
+                && packet[11..].iter().all(|&v| v == 0),
+        "Invalid mixer feature command"
     );
     let mut report = [0; SIZE];
     report[0] = REPORT_ID;
@@ -256,6 +275,37 @@ pub(super) mod tests {
             assert_eq!(result.unwrap(), expected);
         }
         assert!(state.borrow().writes.is_empty());
+    }
+
+    #[test]
+    fn firmware_only_allows_the_zero_payload_info_request() {
+        struct VersionReport(u8);
+        impl Transport for VersionReport {
+            fn send(&mut self, data: &[u8; 90]) -> Result<()> {
+                let request = encode(data)?;
+                assert_eq!(&request[..9], &[7, 0, 0, 0, 0, 0, 4, 0, 135]);
+                assert!(request[9..].iter().all(|b| *b == 0));
+                for pos in [1, 5, 7, 8, 89] {
+                    let mut other = *data;
+                    other[pos] ^= 1;
+                    assert!(encode(&other).is_err());
+                }
+                Ok(())
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                let mut wire = [0; 64];
+                wire[..13].copy_from_slice(&[7, 2, 0, 0, 0, 0, 4, 0, self.0, 1, 2, 0, 106]);
+                decode(&wire)
+            }
+        }
+        let test = |cmd| {
+            firmware(&mut Link {
+                pid: PID,
+                io: Box::new(crate::link::ReadOnly(Box::new(VersionReport(cmd)))),
+            })
+        };
+        assert_eq!(test(0x87).unwrap(), [1, 2, 0, 106]);
+        assert!(test(0x81).is_err());
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod tabs;
 
 #[derive(Default)]
 pub(super) struct Desktop {
+    pub(super) tabs: tabs::Visibility,
     #[cfg(target_os = "linux")]
     pub(super) raptor_jump: Option<bool>,
     back: Vec<Location>,
@@ -659,19 +660,17 @@ impl App {
         }
     }
 
-    pub(super) fn draw_charge(ui: &Ui, at: Pos2, power: Option<(u8, bool)>) {
+    pub(super) fn draw_charge(ui: &Ui, at: Pos2, power: Option<(u8, bool)>) -> Rect {
         let (level, charging) = power.map_or((None, false), |(n, c)| (Some(n), c));
         let n = level.map_or_else(|| "—".to_owned(), |n| format!("{n}%"));
-        text(ui, at - vec2(14., 0.), Align2::RIGHT_CENTER, n, 14., INK);
+        let label = text(ui, at - vec2(14., 0.), Align2::RIGHT_CENTER, n, 14., INK);
         let color = if level.is_some() { GREEN } else { EDGE };
         let p = ui.painter();
         let center = at.round_to_pixels(ui.pixels_per_point());
-        p.rect_filled(
-            Rect::from_center_size(center - vec2(0., 9.), vec2(4., 4.)),
-            0.6,
-            color,
-        );
-        p.rect_filled(Rect::from_center_size(center, vec2(10., 18.)), 1.4, color);
+        let tip = Rect::from_center_size(center - vec2(0., 9.), vec2(4., 4.));
+        let body = Rect::from_center_size(center, vec2(10., 18.));
+        p.rect_filled(tip, 0.6, color);
+        p.rect_filled(body, 1.4, color);
         if level.is_some() && charging {
             // The bolt is concave. Overlap the two halves at the waist to
             // avoid a seam, and keep the tips inside the battery at any DPI.
@@ -684,6 +683,7 @@ impl App {
                 ));
             }
         }
+        label.union(tip).union(body)
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
@@ -753,7 +753,6 @@ impl App {
                 if response.hovered() {
                     border(ui, r, 5, GREEN);
                 }
-                let center = r.center_top() + vec2(0., 76.);
                 let peer = match item {
                     Tile::Unit(unit, pid) => self.devices.card(unit, pid),
                     _ => None,
@@ -773,13 +772,13 @@ impl App {
                         })
                     });
                     let charge_at = r.right_top() + vec2(-23., 24.);
-                    match Screen::dedicated(pid) {
-                        Some(Screen::Pairing) => {}
-                        Some(_) => Self::draw_charge(
+                    let charge = match Screen::dedicated(pid) {
+                        Some(Screen::Pairing) => None,
+                        Some(_) => Some(Self::draw_charge(
                             ui,
                             charge_at,
                             peer.map_or_else(|| self.mouse_charge(), |p| p.charge),
-                        ),
+                        )),
                         None if light.is_none() => {
                             let power = if let Some(peer) = peer {
                                 peer.charge
@@ -788,66 +787,25 @@ impl App {
                             } else {
                                 self.hardware.catalog_charge(pid)
                             };
-                            if power.is_some()
-                                || product.is_some_and(|p| p.battery_control().is_some())
-                            {
-                                Self::draw_charge(ui, charge_at, power);
-                            }
+                            (power.is_some()
+                                || product.is_some_and(|p| p.battery_control().is_some()))
+                            .then(|| Self::draw_charge(ui, charge_at, power))
                         }
-                        None => {}
-                    }
-                    if let Some(&(model, key, size)) = art {
-                        self.artwork
-                            .draw(ui, key, Rect::from_center_size(center, size));
-                        text(
-                            ui,
-                            center + vec2(0., 82.),
-                            Align2::CENTER_CENTER,
-                            peer.map_or_else(
-                                || device_title(PRODUCTS[&model].name),
-                                |c| device_title(&c.title()),
-                            ),
-                            14.,
-                            INK,
-                        );
+                        None => None,
+                    };
+                    let title = if let Some(&(model, ..)) = art {
+                        peer.map_or_else(
+                            || device_title(PRODUCTS[&model].name),
+                            |c| device_title(&c.title()),
+                        )
                     } else {
-                        let name = if let Some(p) = product {
-                            if !self.photos.draw(
-                                ui,
-                                p.model,
-                                Rect::from_center_size(center, vec2(tile - 48., 108.)),
-                            ) {
-                                self.artwork.device_symbol(ui, p.family, center, 64.);
-                            }
-                            p.name
-                        } else {
-                            ui.painter().circle(center, 44., BG, Stroke::new(1., EDGE));
-                            text(
-                                ui,
-                                center,
-                                Align2::CENTER_CENTER,
-                                format!("{pid:04X}"),
-                                20.,
-                                GREEN,
-                            );
-                            "Unknown device"
-                        };
-                        let galley = ui.painter().layout(
-                            match items[slot] {
-                                #[cfg(target_os = "linux")]
-                                Tile::Raptor(index) => raptor_title(index),
-                                _ => peer.map_or_else(|| name.to_uppercase(), |c| c.title()),
-                            },
-                            FontId::proportional(14.),
-                            INK,
-                            tile - 20.,
-                        );
-                        ui.painter().galley(
-                            center + vec2(-galley.size().x / 2., 61. - galley.size().y / 2.),
-                            galley,
-                            INK,
-                        );
-                    }
+                        let name = product.map_or("Unknown device", |p| p.name);
+                        match items[slot] {
+                            #[cfg(target_os = "linux")]
+                            Tile::Raptor(index) => raptor_title(index),
+                            _ => peer.map_or_else(|| name.to_uppercase(), |c| c.title()),
+                        }
+                    };
                     let status = light.map_or_else(
                         || {
                             peer.map_or_else(
@@ -857,13 +815,33 @@ impl App {
                         },
                         |l| format!("Saved Wi-Fi light · {}", l.suffix()),
                     );
-                    card_profile(
+                    let image = card_content(
                         ui,
                         &response,
-                        r,
+                        title,
                         &status,
-                        if art.is_some() { 12. } else { 13. },
+                        charge,
+                        art.map(|&(_, _, size)| size),
                     );
+                    if let Some(&(_, key, _)) = art {
+                        self.artwork.draw(ui, key, image);
+                    } else if let Some(p) = product {
+                        if !self.photos.draw(ui, p.model, image) {
+                            self.artwork
+                                .device_symbol(ui, p.family, image.center(), 64.);
+                        }
+                    } else {
+                        let center = image.center();
+                        ui.painter().circle(center, 44., BG, Stroke::new(1., EDGE));
+                        text(
+                            ui,
+                            center,
+                            Align2::CENTER_CENTER,
+                            format!("{pid:04X}"),
+                            20.,
+                            GREEN,
+                        );
+                    }
                     if response.clicked() {
                         match items[slot] {
                             #[cfg(target_os = "linux")]
@@ -881,6 +859,7 @@ impl App {
                         }
                     }
                 } else if let Tile::Module(i) = item {
+                    let center = r.center_top() + vec2(0., 76.);
                     let (icon, page) = [
                         ("wifi", Screen::GamerRoom),
                         ("profiles", Screen::Profiles),
@@ -1092,13 +1071,50 @@ fn stop_session(ui: &mut Ui, center: Pos2, wide: bool, label: &str, hint: &str) 
         .rect_filled(Rect::from_center_size(center, Vec2::splat(8.)), 1, color);
     button.clicked()
 }
-fn card_profile(ui: &Ui, response: &Response, r: Rect, status: &str, size: f32) {
-    let row = input_line(ui, status, size, r.width() - 24., GREEN);
-    if row.elided {
+/// Lay out the caption first so a wrapped name leaves room for the profile.
+/// Return the remaining space for the device picture.
+fn card_content(
+    ui: &Ui,
+    response: &Response,
+    title: String,
+    status: &str,
+    charge: Option<Rect>,
+    artwork: Option<Vec2>,
+) -> Rect {
+    let r = response.rect;
+    let width = (r.width() - 24.).max(1.);
+    let mut job = text::LayoutJob::simple(title, FontId::proportional(14.), INK, width);
+    job.halign = Align::Center;
+    job.wrap.max_rows = 2;
+    let name = ui.painter().layout_job(job);
+    let size = if artwork.is_some() { 12. } else { 13. };
+    let row = input_line(ui, status, size, width, GREEN);
+    if name.elided {
+        response
+            .clone()
+            .on_hover_text(format!("{}\n{status}", name.text()));
+    } else if row.elided {
         response.clone().on_hover_text(status);
     }
-    let at = r.center_top() + vec2(-row.size().x / 2., 175. - row.size().y / 2.);
-    ui.painter().galley(at, row, GREEN);
+    let profile = r.center_bottom() - vec2(0., 27.) - row.size() * 0.5;
+    let at = pos2(r.center().x, profile.y - 5. - name.size().y);
+    ui.painter().galley(at, name, INK);
+    ui.painter().galley(profile, row, GREEN);
+
+    // Narrow mouse artwork can sit beside the battery. Wide photos need
+    // the full width below both the percentage and the icon.
+    let margin = artwork.map_or(24., |s| ((r.width() - s.x) * 0.5).max(24.));
+    let mut area = r.shrink2(vec2(margin, 14.)).with_max_y(at.y - 10.);
+    if let Some(badge) = charge
+        && area.intersects(badge.expand(9.))
+    {
+        area.min.y = badge.bottom() + 9.;
+    }
+    if let Some(native) = artwork {
+        photos::fit(area, native)
+    } else {
+        Rect::from_center_size(area.center(), vec2(area.width(), area.height().min(108.)))
+    }
 }
 
 pub(super) fn tab(ui: &mut Ui, b: Rect, t: &str, current: bool) -> bool {
@@ -1343,6 +1359,102 @@ mod tests {
         }
         assert_eq!(app.hardware.selected, Some(0xa7));
         assert!(app.library.products.contains_key(&0xa7));
+    }
+
+    #[test]
+    fn dashboard_pictures_clear_the_battery_name_and_profile_at_display_scales() {
+        let ctx = Context::default();
+        style::configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        app.desk.collapsed[1] = true;
+        let profile = "A long selected profile that cannot fit on a single dashboard card";
+        // Exercise every catalog picture plus the BlackWidow V3 Mini and
+        // BlackShark V3 X receiver routes, which use their wired models' art.
+        for product in PRODUCTS
+            .values()
+            .filter(|p| p.variant == "Main" || matches!(p.pid, 0x271 | 0x57d))
+        {
+            let pid = product.pid;
+            app.library
+                .products
+                .entry(product.model)
+                .or_default()
+                .selected = profile.into();
+            for (width, scale, power) in [
+                (920., 0.71875, Some((100, true))),
+                (1280., 1., Some((100, false))),
+                (1280., 1.25, None),
+                (1280., 1.5, Some((0, true))),
+                (1280., 2., Some((100, true))),
+            ] {
+                let meter = product.battery_control().is_some() || pid == WIRED;
+                app.online = true;
+                app.snap.battery = power.map(|(level, _)| level);
+                app.snap.charging = power.is_some_and(|(_, charging)| charging);
+                app.hardware.refresh(
+                    Ok(Inventory {
+                        usb: vec![pid],
+                        battery: power
+                            .filter(|_| meter)
+                            .map(|p| (pid, p))
+                            .into_iter()
+                            .collect(),
+                        ..Default::default()
+                    }),
+                    true,
+                );
+                let mut input = RawInput {
+                    screen_rect: Some(rect(Pos2::ZERO, 0., 0., width, 630.)),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let frame = offscreen_frame(&ctx, input, |ui| app.overview(ui));
+                let card = frame
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Rect(r) if r.fill == PANEL && r.rect.height() == 220. => {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let mut image = Rect::NOTHING;
+                let mut charge = Rect::NOTHING;
+                let mut labels = vec![];
+                for s in &frame.shapes {
+                    let bounds = s.shape.visual_bounding_rect();
+                    if !card.contains(bounds.center()) {
+                        continue;
+                    }
+                    match &s.shape {
+                        Shape::Mesh(_) => image = image.union(bounds),
+                        Shape::Text(t) if matches!(t.galley.text(), "100%" | "0%" | "—") => {
+                            charge = charge.union(bounds)
+                        }
+                        Shape::Rect(r) if matches!(r.fill, GREEN | EDGE) => {
+                            charge = charge.union(bounds)
+                        }
+                        Shape::Text(t) => labels.push(t.galley.rect.translate(t.pos.to_vec2())),
+                        _ => {}
+                    }
+                }
+                assert_eq!(charge.is_positive(), meter, "{pid:04X} at {scale}");
+                assert!(
+                    image.is_positive() && card.contains_rect(image),
+                    "{pid:04X} at {scale}"
+                );
+                assert!(!image.expand(6.).intersects(charge), "{pid:04X} at {scale}");
+                assert_eq!(labels.len(), 2, "{pid:04X} at {scale}");
+                assert!(labels.iter().all(|label| card.contains_rect(*label)));
+                assert!(image.bottom() + 6. <= labels[0].top());
+                assert!(labels[0].bottom() + 3. <= labels[1].top());
+            }
+        }
     }
 
     #[test]

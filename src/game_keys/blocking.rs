@@ -94,24 +94,28 @@ impl Session {
         Ok(())
     }
 }
-// A paired release stays suppressed even if Alt was released first.
+// The first press owns the matching release. Alt can change during
+// autorepeat, but swallowing a repeat must not strand a forwarded press.
 #[cfg(any(windows, target_os = "macos", test))]
-#[derive(Default)]
-struct Held(u8);
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Held {
+    pressed: u8,
+    blocked: u8,
+}
 #[cfg(any(windows, target_os = "macos", test))]
 impl Held {
-    fn stop(&mut self, mask: u8, down: bool, block: bool) -> bool {
-        let held = self.0 & mask != 0;
+    pub(super) fn stop(&mut self, mask: u8, down: bool, block: bool) -> bool {
+        let blocked = self.blocked & mask != 0;
         if !down {
-            self.0 &= !mask;
-            return held;
+            self.pressed &= !mask;
+            self.blocked &= !mask;
+            return blocked;
         }
-        if held || block {
-            self.0 |= mask;
-            true
-        } else {
-            false
+        if self.pressed & mask == 0 && block {
+            self.blocked |= mask;
         }
+        self.pressed |= mask;
+        blocked || block
     }
 }
 #[cfg(test)]
@@ -126,6 +130,19 @@ mod tests {
         assert!(!held.stop(8, false, false));
         assert!(!held.stop(4, true, false));
         assert!(!held.stop(4, false, true));
+    }
+    #[test]
+    fn blocked_repeats_leave_a_forwarded_press_its_release() {
+        let mut held = Held::default();
+        for bit in [8, 16, 32, 64] {
+            assert!(!held.stop(bit, true, false));
+            assert!(held.stop(bit, true, true));
+            assert!(!held.stop(bit, false, true));
+            assert!(held.stop(bit, true, true));
+            assert!(held.stop(bit, true, false));
+            assert!(held.stop(bit, false, false));
+            assert_eq!(held, Held::default());
+        }
     }
     #[test]
     fn idle_game_does_not_arm_an_input_filter() {

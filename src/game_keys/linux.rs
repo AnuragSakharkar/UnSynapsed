@@ -248,8 +248,68 @@ impl WindowKeys {
         self.pairs.routing.finish()
     }
 }
+// A secondary button can be forwarded while another button owns the grab.
+// If focus changes mid-chord, the real release may go to a different window.
+fn pending_button_releases(
+    chord: &BTreeMap<u8, bool>,
+    window: Window,
+    pointer: QueryPointerReply,
+) -> impl Iterator<Item = ButtonReleaseEvent> {
+    // X11 reports state immediately before each release. The physical
+    // buttons may already be up by the time we query the pointer.
+    let bit = |detail: u8| match detail {
+        1..=5 => u16::from(KeyButMask::BUTTON1) << (detail - 1),
+        _ => 0, // Extended buttons have no bit in the core protocol.
+    };
+    let mut mask = u16::from(pointer.mask);
+    for (&detail, &consumed) in chord {
+        if consumed {
+            mask &= !bit(detail);
+        } else {
+            mask |= bit(detail);
+        }
+    }
+    chord.iter().filter_map(move |(&detail, &consumed)| {
+        if consumed {
+            return None;
+        }
+        let state = KeyButMask::from(mask);
+        mask &= !bit(detail);
+        Some(ButtonReleaseEvent {
+            response_type: BUTTON_RELEASE_EVENT,
+            detail,
+            root: pointer.root,
+            event: window,
+            same_screen: pointer.same_screen,
+            state,
+            root_x: pointer.root_x,
+            root_y: pointer.root_y,
+            event_x: pointer.win_x,
+            event_y: pointer.win_y,
+            ..Default::default()
+        })
+    })
+}
 impl Drop for WindowKeys {
     fn drop(&mut self) {
+        let root = self.conn.setup().roots[0].root;
+        if self.chord.values().any(|&consumed| !consumed) {
+            let pointer = self
+                .conn
+                .query_pointer(self.window)
+                .ok()
+                .and_then(|request| request.reply().ok())
+                .unwrap_or(QueryPointerReply {
+                    root,
+                    same_screen: true,
+                    ..Default::default()
+                });
+            for event in pending_button_releases(&self.chord, self.window, pointer) {
+                let _ = self
+                    .conn
+                    .send_event(false, self.window, EventMask::BUTTON_RELEASE, event);
+            }
+        }
         let _ = self.conn.ungrab_keyboard(0u32);
         if !self.buttons.is_empty() {
             let _ = self.conn.ungrab_pointer(0u32);
@@ -260,7 +320,6 @@ impl Drop for WindowKeys {
         for &k in self.switches.keys() {
             let _ = self.conn.ungrab_key(k, self.window, ModMask::ANY);
         }
-        let root = self.conn.setup().roots[0].root;
         for usage in self.pairs.held() {
             let _ = self.edge(
                 KeyPressEvent {
@@ -326,4 +385,33 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+
+#[test]
+fn cancellation_releases_only_outstanding_forwarded_buttons_to_the_game() {
+    let mut chord = BTreeMap::from([(4, true), (1, false), (2, false), (3, false), (8, false)]);
+    chord.remove(&2);
+    let modifiers = KeyButMask::SHIFT | KeyButMask::CONTROL;
+    let pointer = QueryPointerReply {
+        root: 9,
+        win_x: 43,
+        win_y: 72,
+        mask: modifiers | KeyButMask::BUTTON1 | KeyButMask::BUTTON4,
+        ..Default::default()
+    };
+    let events = pending_button_releases(&chord, 42, pointer)
+        .map(|e| {
+            assert_eq!(e.response_type, BUTTON_RELEASE_EVENT);
+            assert_eq!((e.root, e.event, e.event_x, e.event_y), (9, 42, 43, 72));
+            (e.detail, e.state)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events,
+        [
+            (1, modifiers | KeyButMask::BUTTON1 | KeyButMask::BUTTON3),
+            (3, modifiers | KeyButMask::BUTTON3),
+            (8, modifiers),
+        ]
+    );
 }

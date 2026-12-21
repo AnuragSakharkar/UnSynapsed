@@ -7,7 +7,8 @@ struct State {
     active: u8,
     serial: u8,
     replace_after: Option<usize>,
-    dock: bool,
+    dock_status: Option<u8>,
+    firmware: Option<Vec<u8>>,
     writes: Vec<Vec<u8>>,
     bad_readback: bool,
     drop_right_reply: bool,
@@ -65,6 +66,7 @@ impl Transport for Device {
         let slot = state.active;
         if reply[7] >= 0x80 {
             let body = match reply[5..11] {
+                [4, 0, 0x87, 0, 0, 0] => state.firmware.clone().expect("Unexpected firmware read"),
                 [4, 0, 0x93, 0, 0, 0] if self.pid == 0xa4c => vec![1, 0, 0, 0],
                 [2, 7, 0x84, 0, 0, 0] => vec![0, 1],
                 [2, 7, 0x80, 0, 0, 0] => vec![0, 128],
@@ -122,8 +124,8 @@ impl Transport for Device {
             reply[5] = body.len() as u8;
             reply[8..8 + body.len()].copy_from_slice(body);
         }
-        reply[0] = if reply[6..8] == [0, 0x93] && !state.dock {
-            5
+        reply[0] = if reply[6..8] == [0, 0x93] {
+            state.dock_status.unwrap_or(5)
         } else {
             2
         };
@@ -144,6 +146,43 @@ fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {
         last: [0; 90],
     });
     (Link { pid, io }, state)
+}
+
+#[test]
+fn reads_controller_firmware_only_over_direct_usb() -> Result<()> {
+    for pid in [
+        0xa45, 0xa4c, 0xa57, 0xa5a, 0xa74, 0xa75, 0xa7c, 0xa7d, 0x1013, 0x1025, 0x1030,
+    ] {
+        let (mut link, state) = device(pid);
+        link.io = Box::new(crate::link::ReadOnly(link.io));
+        state.borrow_mut().firmware = Some(vec![2, 0, 15, 0]);
+        assert!(firmware_supported(pid));
+        assert_eq!(firmware(&mut link)?, [2, 0, 15, 0]);
+        assert!(state.borrow().writes.is_empty());
+    }
+    for pid in [0xa59, 0xa78, 0xa79, 0x1027, 0x1032, 0x1012, 0xa43, 0x1028] {
+        assert!(!firmware_supported(pid));
+        assert!(firmware(&mut device(pid).0).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn ambiguous_wolverine_connections_and_invalid_versions_fail_closed() {
+    let (mut link, state) = device(0xa4c);
+    link.io = Box::new(crate::link::ReadOnly(link.io));
+    for status in [0, 1, 2, 3, 4, 255] {
+        state.borrow_mut().dock_status = Some(status);
+        // No controller response is queued. Only an explicit unsupported
+        // response to the dock query can authorize the second request.
+        assert!(firmware(&mut link).is_err());
+    }
+    state.borrow_mut().dock_status = Some(5);
+    for bytes in [vec![], vec![1, 2, 3], vec![1; 5], vec![0; 4], vec![255; 4]] {
+        state.borrow_mut().firmware = Some(bytes);
+        assert!(firmware(&mut link).is_err());
+    }
+    assert!(state.borrow().writes.is_empty());
 }
 
 pub(in crate::catalog) fn check_route(product: &Product) {
@@ -256,7 +295,7 @@ fn changed_slot_or_unadvertised_profile_cannot_be_written() {
             .is_err()
     );
     state.borrow_mut().active = 2;
-    state.borrow_mut().dock = true;
+    state.borrow_mut().dock_status = Some(2);
     assert!(
         c.change(&mut link, Value::Polling(1000), Value::Polling(250))
             .is_err()

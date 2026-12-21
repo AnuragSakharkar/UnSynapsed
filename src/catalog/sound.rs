@@ -485,6 +485,53 @@ fn mxic_reply(id: u8, cmd: u8, bytes: &[u8]) -> Result<u8> {
 fn mxic_send(io: &mut dyn Reports, id: u8, cmd: u8, value: Option<u8>) -> Result<()> {
     mxic_deliver(io, id, &mxic_packet(id, cmd, value))
 }
+
+// BlackShark V2 Pro (product 1365, AudioMxicDevice). Synapse switches
+// remote mode to reach each component. A firmware check must leave it
+// alone, so only request the component already addressed by the receiver.
+pub(super) const MXIC_FIRMWARE_PID: u16 = 0x555;
+
+pub(super) fn firmware() -> Result<super::firmware::Component> {
+    let pid = MXIC_FIRMWARE_PID;
+    let (_, interface, _) = Device::route(pid)?;
+    current_firmware(open_reports(pid, interface)?.as_mut())
+}
+
+fn current_firmware(io: &mut dyn Reports) -> Result<super::firmware::Component> {
+    use super::firmware::Component;
+    idle(io)?;
+    mxic_send(io, 2, 224, None)?;
+    let headset = mxic_reply(2, 224, &io.input(150)?)? == 1;
+    let (command, header): (&[u8], [u8; 3]) = if headset {
+        (&[2, 0, 0], [2, 1, 24])
+    } else {
+        (&[1, 194, 3, 248, 95, 4], [1, 194, 4])
+    };
+    let mut request = mxic_packet(2, command[0], None);
+    request[2] = 5 + command.len() as u8;
+    request[9] = command.len() as u8;
+    request[10..10 + command.len()].copy_from_slice(command);
+    idle(io)?;
+    mxic_deliver(io, 2, &request)?;
+    let reply = io.input(150)?;
+    let n = header[2];
+    ensure!(
+        reply.len() == 64
+            && reply[..5] == [2, 13 + n, 80, 73, 8]
+            && reply[10..12] == [3 + n, 0]
+            && reply[12..15] == header,
+        "Unexpected headset firmware response"
+    );
+    // The first four headset bytes are its MC version. Other processors
+    // follow in the same packet and must not be compared independently.
+    let bytes = reply[15..19].try_into()?;
+    Ok(if headset {
+        Component::Device(bytes)
+    } else {
+        Component::Receiver(bytes)
+    })
+}
+
 fn mxic_deliver(io: &mut dyn Reports, id: u8, p: &[u8; 64]) -> Result<()> {
     io.output(p)?;
     if id == 2 {
