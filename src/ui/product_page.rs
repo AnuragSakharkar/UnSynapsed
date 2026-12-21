@@ -1925,7 +1925,7 @@ impl App {
                 Profile => spec.is_some_and(|s| SLOTS.iter().any(|&(v, _)| s.permits(v))),
                 ProfileSlot => spec.is_some_and(|s| s.navigation.contains('S')),
                 HyperShift => stored("hyperShiftGroup"),
-                MacroRepeat => stored("macroGroup") && !spec.is_some_and(|s| s.feature("noMacros")),
+                MacroRepeat => input.offers_macro(p),
                 Mouse | TurboMouse | DoubleClick => stored("mouseGroup"),
                 Shortcut | TurboKey => stored("keyboardGroup"),
                 Media => stored("multimediaGroup"),
@@ -1969,6 +1969,13 @@ impl App {
                     && !crate::game_keys::assignments::momentary(p, b)
             })
     }
+    fn route_catalog_macro(&mut self, p: &Product, input: &Input) {
+        let draft = &self.product.draft;
+        if draft.binding.kind.is_macro() && input.requires_macro_shortcut(p) {
+            let method = crate::bindings::playback::Playback::from_binding(&draft.binding);
+            self.select_desktop_macro(draft.name.clone(), method);
+        }
+    }
     fn catalog_button_controls(
         &mut self,
         ui: &mut Ui,
@@ -1977,8 +1984,18 @@ impl App {
         route: Option<inputs::Route>,
         kinds: &[ActionKind],
     ) {
+        if self.shortcuts.panel() == Some(assignment::Extra::DesktopMacro) {
+            return;
+        }
         let previous = self.product.draft.binding.clone();
         self.catalog_binding_editor(ui, p, input, route, kinds);
+        if self.product.draft.binding.kind.is_macro() && input.requires_macro_shortcut(p) {
+            if !previous.kind.is_macro() {
+                self.route_catalog_macro(p, input);
+                self.product.draft.binding = previous;
+            }
+            return;
+        }
         if self.product.draft.binding.kind == ActionKind::MacroQueue
             && previous.kind != ActionKind::MacroQueue
             && route.is_none()
@@ -2354,6 +2371,7 @@ impl App {
                     Pick::Set(binding, name) => app.product.draft = Assignment { binding, name },
                     _ => {}
                 }
+                app.route_catalog_macro(p, input);
             }
             if layer == 1 {
                 overline(ui, "Hypershift");
@@ -2414,7 +2432,7 @@ impl App {
             } else if action.kind == ActionKind::LocalKeymap {
                 layer == 0 && kinds.contains(&ActionKind::LocalKeymap) && crate::bindings::keymaps::Action::from_binding(action).is_some()
             } else if action.kind.is_macro() {
-                sequence.is_some()
+                sequence.is_some() && !input.requires_macro_shortcut(p)
             } else {
                 action.encode().is_ok() && defaults::allows_extra(p, &input.id, layer == 1, action)
             };
@@ -2660,6 +2678,86 @@ fn assignment_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn software_macro_inputs_can_store_the_trigger_but_never_a_macro() {
+        let mut models = std::collections::BTreeSet::new();
+        for p in PRODUCTS.values() {
+            for b in &p.layout().buttons {
+                if !crate::catalog::onboard::MODELS
+                    .get(&p.model)
+                    .is_some_and(|s| {
+                        s.slots > 0
+                            && (!s.feature("macroGroup") || s.feature("noMacros"))
+                            && s.feature("keyboardGroup")
+                    })
+                    || !defaults::menu(p.model, &b.id)
+                        .is_some_and(|m| m.has("MACRO") && m.has("KEYBOARD_FUNCTION"))
+                    || inputs::route(p, b).is_some()
+                    || !b.layer_editable(p, false)
+                    || !b.assignment_allowed(p)
+                {
+                    continue;
+                }
+                assert!(b.requires_macro_shortcut(p));
+                models.insert(p.model);
+                let kinds = App::assignment_kinds(p, b, inputs::route(p, b));
+                assert!(b.accepts_macro(p, false));
+                assert!(
+                    kinds.contains(&ActionKind::MacroRepeat)
+                        && kinds.contains(&ActionKind::Shortcut)
+                );
+                if crate::catalog::onboard::spec(p.pid).is_some() {
+                    let mut layers = crate::product::Layers::default();
+                    let key = crate::hotkeys::Chord {
+                        usage: 104,
+                        mods: 0,
+                    };
+                    layers[0].insert(
+                        b.id.clone(),
+                        Assignment {
+                            binding: key.binding(),
+                            name: None,
+                        },
+                    );
+                    buttons::validate_stored(p.pid, &layers)
+                        .unwrap_or_else(|e| panic!("{} {} {e:#}", p.name, b.id));
+                    layers[0].get_mut(&b.id).unwrap().binding =
+                        Binding::new(ActionKind::MacroRepeat);
+                    assert!(buttons::validate_stored(p.pid, &layers).is_err());
+                }
+            }
+        }
+        assert!(models.contains(&0xc0) && models.contains(&0xde));
+    }
+
+    #[test]
+    fn customize_routes_a_viper_search_result_to_review_without_uploading() {
+        let mut app = App::workspace(&Context::default());
+        let p = &PRODUCTS[&0xc1];
+        let button = p
+            .layout()
+            .buttons
+            .iter()
+            .find(|b| b.input == "Button5")
+            .unwrap();
+        let left = p
+            .layout()
+            .buttons
+            .iter()
+            .find(|b| b.input == "LeftClick")
+            .unwrap();
+        assert!(!left.accepts_macro(p, false));
+        app.product.draft = Assignment {
+            binding: Binding::new(ActionKind::MacroRepeat),
+            name: Some("Example".into()),
+        };
+        app.route_catalog_macro(p, button);
+        assert_eq!(app.shortcuts.panel(), Some(assignment::Extra::DesktopMacro));
+        assert!(app.shortcuts.unfinished());
+        assert!(app.global_links().is_empty());
+        assert!(app.pending.is_none());
+    }
+
     #[test]
     fn explicit_local_editing_does_not_require_saving_any_slots() {
         let mut app = App::workspace(&Context::default());

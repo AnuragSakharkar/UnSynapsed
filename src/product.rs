@@ -45,15 +45,36 @@ impl Input {
             !menu.fixed() && (!shift || (!menu.locked && p.family != "Gamepad"))
         })
     }
+    /// A model may store a keyboard trigger without having a macro bank.
+    /// The captured per-switch menu still decides which actions are allowed.
+    pub fn macro_shortcut(&self, p: &Product) -> bool {
+        crate::catalog::onboard::inputs::route(p, self).is_none()
+            && defaults::menu(p.model, &self.id)
+                .is_some_and(|m| m.has("MACRO") && m.offers(crate::bindings::ActionKind::Shortcut))
+            && crate::catalog::onboard::MODELS
+                .get(&p.model)
+                .is_none_or(|s| s.feature("keyboardGroup"))
+    }
+    pub fn requires_macro_shortcut(&self, p: &Product) -> bool {
+        crate::catalog::onboard::MODELS
+            .get(&p.model)
+            .is_some_and(|s| s.slots > 0 && !s.allows_macro_bindings())
+            && !crate::game_keys::assignments::available(p, self)
+            && self.macro_shortcut(p)
+    }
+    pub fn offers_macro(&self, p: &Product) -> bool {
+        if let Some(r) = crate::catalog::onboard::inputs::route(p, self) {
+            return r.local();
+        }
+        defaults::menu(p.model, &self.id).is_some_and(|menu| menu.has("MACRO"))
+            && (crate::game_keys::assignments::available(p, self)
+                || crate::catalog::onboard::MODELS
+                    .get(&p.model)
+                    .is_none_or(|s| s.allows_macro_bindings())
+                || self.requires_macro_shortcut(p))
+    }
     pub fn accepts_macro(&self, p: &Product, shift: bool) -> bool {
-        self.assignment_allowed(p)
-            && self.layer_editable(p, shift)
-            && (crate::catalog::onboard::inputs::route(p, self).is_some_and(|r| r.local())
-                || (defaults::menu(p.model, &self.id).is_some_and(|menu| menu.has("MACRO"))
-                    && (crate::game_keys::assignments::available(p, self)
-                        || crate::catalog::onboard::MODELS
-                            .get(&p.model)
-                            .is_none_or(|s| s.feature("macroGroup") && !s.feature("noMacros")))))
+        self.assignment_allowed(p) && self.layer_editable(p, shift) && self.offers_macro(p)
     }
 
     pub fn editable(&self, product: &Product) -> bool {

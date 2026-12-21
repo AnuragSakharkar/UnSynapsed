@@ -40,6 +40,12 @@ pub(crate) struct Spec {
 }
 
 impl Spec {
+    // Capability of the mapping format. Slot and transport checks are
+    // separate, so a local-only keyboard keeps its existing editor.
+    pub(crate) fn allows_macro_bindings(self) -> bool {
+        !self.controller() && self.feature("macroGroup") && !self.feature("noMacros")
+    }
+
     pub fn feature(&self, name: &str) -> bool {
         self.features.split(',').any(|k| k == name)
     }

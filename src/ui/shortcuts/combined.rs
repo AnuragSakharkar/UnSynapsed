@@ -19,6 +19,7 @@ impl App {
                 .collect::<Vec<_>>();
             let mut session = playback::Session::start(
                 trigger,
+                &self.shortcuts.registry,
                 playback::Shortcut {
                     target: None,
                     method: Playback::Once,

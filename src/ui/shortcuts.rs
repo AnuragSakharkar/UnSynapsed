@@ -193,6 +193,14 @@ impl State {
         self.inline.panel
     }
     pub(super) fn unfinished(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if crate::hotkeys::wayland::session()
+            && let Some(l) = &self.inline.link
+            && matches!(l.action, Destination::Macro { .. })
+            && self.registry.portal(l.chord).is_none()
+        {
+            return true;
+        }
         self.inline.unfinished()
     }
 }
@@ -639,6 +647,16 @@ impl App {
         if !self.desk.assignment && (self.page != Screen::Product || !self.product.assigning()) {
             self.reset_assignment_link();
         }
+        #[cfg(target_os = "linux")]
+        let portal = crate::hotkeys::wayland::session();
+        #[cfg(not(target_os = "linux"))]
+        let portal = false;
+        // The portal cannot identify another app's window, but we can
+        // always stop playback before it types into our own editor.
+        let own_window = portal && ctx.input(|i| i.focused);
+        if own_window {
+            self.shortcuts.cancel_playback();
+        }
         self.poll_shortcut_playback(ctx);
         if let Some(take) = &mut self.editor.game_take {
             self.shortcuts.registry.set(ctx, BTreeSet::from([take.key]));
@@ -648,13 +666,40 @@ impl App {
             }
             return;
         }
-        let keys = if keyboard::listening(ctx) || self.product.calibrating_switch() {
+        // Keep portal grants across temporary pauses. The blocked branch
+        // below drains notifications without dispatching them.
+        let keys = if !portal && (keyboard::listening(ctx) || self.product.calibrating_switch()) {
             BTreeSet::new()
         } else {
             self.available_chords()
         };
+        #[cfg(target_os = "linux")]
+        let keys = if portal {
+            // The desktop must approve a proposed trigger before Save can
+            // write it. Only a saved, enabled link can dispatch that trigger.
+            let mut keys = keys;
+            let mut macros: BTreeSet<_> = self
+                .global_links()
+                .iter()
+                .filter(|l| {
+                    keys.contains(&l.chord) && matches!(l.action, Destination::Macro { .. })
+                })
+                .map(|l| l.chord)
+                .collect();
+            if let Some(l) = &self.shortcuts.inline.link
+                && matches!(l.action, Destination::Macro { .. })
+            {
+                keys.insert(l.chord);
+                macros.insert(l.chord);
+            }
+            self.shortcuts.registry.prepare_portal(ctx, macros);
+            keys
+        } else {
+            keys
+        };
         self.shortcuts.registry.set(ctx, keys);
-        let blocked = self.recorder.is_some()
+        let blocked = own_window
+            || self.recorder.is_some()
             || self.product.calibrating_switch()
             || self.macro_update_open()
             || self.welcome.is_some()
@@ -682,7 +727,10 @@ impl App {
                 .find(|l| l.enabled && l.chord == key)
             {
                 let is_dial = matches!(link.action, Destination::GlobalBrightness(_));
-                if self.pending.is_none() || (is_dial && self.shortcuts.levels.running) {
+                if self.pending.is_none()
+                    || matches!(link.action, Destination::Macro { .. })
+                    || (is_dial && self.shortcuts.levels.running)
+                {
                     self.run_shortcut(ctx, key, link.action.clone());
                     ctx.request_repaint();
                 }
@@ -762,6 +810,22 @@ impl App {
         let mut remove = None;
         card(ui, |ui| {
             heading(ui, "Global shortcuts");
+            #[cfg(target_os = "linux")]
+            if crate::hotkeys::wayland::session() {
+                caption(ui, crate::hotkeys::wayland::NOTICE);
+                if self
+                    .shortcuts
+                    .registry
+                    .errors
+                    .values()
+                    .any(|e| e != crate::hotkeys::wayland::PENDING)
+                    && small(ui, "Retry Wayland access").clicked()
+                {
+                    self.shortcuts
+                        .registry
+                        .prepare_portal(ui.ctx(), BTreeSet::new());
+                }
+            }
             caption(
                 ui,
                 "Choose a device action, macro, app or website. Shortcuts run while UnSynapsed is open.",
@@ -787,6 +851,11 @@ impl App {
                         }
                     });
                     if let Some(e) = self.shortcuts.registry.errors.get(&l.chord) {
+                        #[cfg(target_os = "linux")]
+                        if e == crate::hotkeys::wayland::PENDING {
+                            caption(ui, e);
+                            return;
+                        }
                         ui.colored_label(Color32::LIGHT_RED, e);
                     }
                 });

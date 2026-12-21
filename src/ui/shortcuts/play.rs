@@ -1,7 +1,7 @@
 //! Sequential playback for explicitly reviewed desktop shortcuts. Keep
 //! small references in the queue, never copies of an expanded timeline.
 use super::*;
-use crate::foreground::Target;
+use playback::Target;
 use std::{collections::VecDeque, time::Instant};
 
 #[derive(Clone, Debug)]
@@ -54,7 +54,7 @@ impl App {
                 self.shortcuts.cancel_playback();
                 return;
             }
-            if !active.target.focused() {
+            if !active.target.active() {
                 self.shortcuts.cancel_playback();
             } else if matches!(active.method, Playback::Held | Playback::Toggle)
                 || active.combined.is_some()
@@ -86,6 +86,7 @@ impl App {
             .collect::<Vec<_>>();
         match playback::Session::start(
             r.key,
+            &self.shortcuts.registry,
             playback::Shortcut {
                 name: &r.name,
                 library: &self.library.macros,
@@ -135,7 +136,7 @@ impl App {
             return;
         }
         if let Some(r) = s.request() {
-            self.perform_macro_control(r, s.target.focused());
+            self.perform_macro_control(r, s.target.active());
             self.shortcuts.playing = Some(s);
             return;
         }

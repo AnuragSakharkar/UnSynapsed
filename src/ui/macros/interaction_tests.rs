@@ -632,6 +632,36 @@ fn record_then_assign_requires_a_real_take_and_explicit_save() {
 }
 
 #[test]
+fn viper_key_binds_routes_even_simple_macros_to_desktop_review() {
+    for pid in [0xc0, 0xc1, 0xde] {
+        let mut h = Harness::new(vec![Down(4), Up(4)]);
+        let p = &crate::catalog::PRODUCTS[&pid];
+        h.app.hardware.discovered(Ok(vec![pid]));
+        h.app.seq.name = "Example".into();
+        h.app.library.macros.push(h.app.seq.clone());
+        h.app.open_sequence(h.app.seq.clone(), true);
+        h.app.editor.view = 1;
+        h.click_text("ADD KEY BIND");
+        h.click_text("Choose a control");
+        let b = p
+            .layout()
+            .buttons
+            .iter()
+            .find(|b| b.input == "Button4")
+            .unwrap();
+        h.click_text(&format!("{} · {}", b.view, b.label));
+        h.text_center("Play in UnSynapsed");
+        h.click_text("ASSIGN IN CUSTOMIZE");
+        assert_eq!(
+            h.app.shortcuts.panel(),
+            Some(assignment::Extra::DesktopMacro)
+        );
+        assert!(h.app.global_links().is_empty());
+        assert!(h.app.pending.is_none());
+    }
+}
+
+#[test]
 fn key_binds_offers_desktop_only_macros_without_implicitly_uploading() {
     let mut h = Harness::new(vec![Text("👍".into())]);
     h.app.hardware.discovered(Ok(vec![WIRED]));

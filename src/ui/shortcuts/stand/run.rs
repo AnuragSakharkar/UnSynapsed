@@ -95,7 +95,7 @@ impl App {
             .collect::<Vec<_>>();
         self.shortcuts.playing = Some(playback::Session::on_event(
             playback::Shortcut {
-                target: Some(window),
+                target: Some(&playback::Target::Window(window.clone())),
                 name,
                 library,
                 approved,

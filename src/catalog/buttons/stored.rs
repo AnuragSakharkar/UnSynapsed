@@ -172,7 +172,7 @@ fn supported(p: &Product, s: Spec, a: &Assignment) -> bool {
         Shortcut | TurboKey => s.feature("keyboardGroup"),
         Mouse | TurboMouse | DoubleClick => s.feature("mouseGroup"),
         HyperShift => s.feature("hyperShiftGroup"),
-        MacroHeld | MacroToggle | MacroRepeat => s.feature("macroGroup") && !s.feature("noMacros"),
+        MacroHeld | MacroToggle | MacroRepeat => s.allows_macro_bindings(),
         Media => {
             s.feature("multimediaGroup")
                 && (!s.feature("MuteVolume")

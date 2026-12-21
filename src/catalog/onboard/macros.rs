@@ -23,7 +23,7 @@ impl Plan {
         }
         let spec = supported(l)?;
         ensure!(
-            !spec.controller() && spec.feature("macroGroup") && !spec.feature("noMacros"),
+            spec.allows_macro_bindings(),
             "This model does not support stored macro assignments"
         );
         let ids = l.macro_ids()?.into_iter().collect::<BTreeSet<_>>();

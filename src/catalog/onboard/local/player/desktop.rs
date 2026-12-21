@@ -84,6 +84,10 @@ fn reviewed(
     let Program::Macro(_, _, steps) = &p else {
         bail!("Invalid macro")
     };
+    #[cfg(target_os = "linux")]
+    if crate::hotkeys::wayland::session() {
+        wayland_steps(steps)?;
+    }
     ensure!(
         !steps
             .iter()
@@ -98,12 +102,82 @@ fn reviewed(
     );
     Ok(p)
 }
+
+#[cfg(target_os = "linux")]
+fn wayland_steps(steps: &[Step]) -> Result<()> {
+    ensure!(
+        !steps.iter().any(|s| matches!(
+            s,
+            Step::Cursor(..)
+                | Step::Offset(..)
+                | Step::Foreground(..)
+                | Step::Text(_)
+                | Step::Switch(_)
+        )),
+        "Wayland shortcuts support keys, buttons, scrolling, media and delays. Cursor, text and device actions need a window-aware desktop."
+    );
+    Ok(())
+}
+
+/// Wayland grants a compositor session, with no global window identity.
+/// Never pass this session to the foreground app or linked game trackers.
+#[derive(Clone)]
+pub(crate) enum Target {
+    Window(foreground::Target),
+    #[cfg(target_os = "linux")]
+    Portal(crate::hotkeys::wayland::Access),
+}
+impl Target {
+    pub fn active(&self) -> bool {
+        match self {
+            Self::Window(t) => t.focused(),
+            #[cfg(target_os = "linux")]
+            Self::Portal(a) => a.active(),
+        }
+    }
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Window(a), Self::Window(b)) => a == b,
+            #[cfg(target_os = "linux")]
+            (Self::Portal(a), Self::Portal(b)) => a.same(b),
+            #[cfg(target_os = "linux")]
+            _ => false,
+        }
+    }
+    fn pressed(&self, chord: Chord) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        if let Self::Portal(a) = self {
+            return Ok(a.pressed(chord));
+        }
+        crate::controls::pressed(chord.usage)
+    }
+}
+
+#[cfg(target_os = "linux")]
+enum LinuxOutput {
+    X11(Box<x11::Desktop>),
+    Portal(crate::hotkeys::wayland::Access),
+}
+#[cfg(target_os = "linux")]
+impl Sink for LinuxOutput {
+    fn send(&mut self, key: Key, down: bool) -> Result<()> {
+        match self {
+            Self::X11(x) => x.send(key, down),
+            Self::Portal(a) => match key {
+                Key::Keyboard(k) => a.key(output::code(k).context("Unmapped key")?, down),
+                Key::Media(k) => a.key(output::media_code(k).context("Unmapped media key")?, down),
+                Key::Mouse(b) => a.mouse(b, down),
+                _ => bail!("This action needs a window-aware desktop."),
+            },
+        }
+    }
+}
 /// The event clock and output belong to a short-lived worker. A minimized
 /// window or a slow paint must never keep an action pressed. Dropping the
 /// handle signals cancellation and joins the worker before another starts.
 pub(crate) struct Session {
     pub method: Playback,
-    pub target: foreground::Target,
+    pub target: Target,
     pub trigger: Option<Chord>,
     pub combined: Option<crate::bindings::combined::Combined>,
     pub revision: [u8; 32],
@@ -152,7 +226,7 @@ fn configure(program: &mut Program, method: Playback) -> Result<()> {
 
 pub(crate) struct Shortcut<'a> {
     pub method: Playback,
-    pub target: Option<&'a foreground::Target>,
+    pub target: Option<&'a Target>,
     pub name: &'a str,
     pub library: &'a [Sequence],
     pub approved: [u8; 32],
@@ -185,6 +259,7 @@ impl Writer {
 impl Session {
     pub fn start(
         trigger: Chord,
+        registry: &crate::hotkeys::Registry,
         call: Shortcut<'_>,
         writer: &Writer,
         next: usize,
@@ -194,7 +269,7 @@ impl Session {
             trigger.mods == 0 && trigger.valid(),
             "Choose a free function key for macro playback."
         );
-        Self::start_with(Some(trigger), call, writer, next, ctx)
+        Self::start_with(Some((trigger, registry)), call, writer, next, ctx)
     }
     /// A headset sensor sends a single action, with no keyboard trigger to poll.
     pub fn on_event(
@@ -209,15 +284,32 @@ impl Session {
         Self::start_with(None, call, writer, 0, ctx)
     }
     fn start_with(
-        trigger: Option<Chord>,
+        source: Option<(Chord, &crate::hotkeys::Registry)>,
         call: Shortcut<'_>,
         writer: &Writer,
         next: usize,
         ctx: &eframe::egui::Context,
     ) -> Result<Self> {
-        let target = foreground::target().context("Focus the target application first.")?;
+        let trigger = source.map(|s| s.0);
+        let window = || {
+            foreground::target()
+                .map(Target::Window)
+                .context("Focus the target application first.")
+        };
+        #[cfg(target_os = "linux")]
+        let target = if crate::hotkeys::wayland::session() {
+            Target::Portal(
+                source
+                    .and_then(|(c, r)| r.portal(c))
+                    .context("Approve Wayland playback in App Shortcuts first.")?,
+            )
+        } else {
+            window()?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let target = window()?;
         ensure!(
-            call.target.is_none_or(|t| *t == target),
+            call.target.is_none_or(|t| t.same(&target)),
             "The queued application's focus changed."
         );
         let running_target = target.clone();
@@ -297,7 +389,7 @@ impl Drop for Session {
 
 fn play(
     program: Program,
-    target: foreground::Target,
+    target: Target,
     trigger: Option<Chord>,
     next: usize,
     cancel: std::sync::mpsc::Receiver<()>,
@@ -306,8 +398,15 @@ fn play(
 ) -> Result<bool> {
     #[cfg(windows)]
     super::super::replacement::check_desktop()?;
-    ensure!(target.focused(), "The target application changed.");
-    let mut player = Player::new(desktop_output(&program)?, 1);
+    ensure!(target.active(), "The target application changed.");
+    #[cfg(target_os = "linux")]
+    let output = match &target {
+        Target::Window(_) => LinuxOutput::X11(Box::new(desktop_output(&program)?)),
+        Target::Portal(a) => LinuxOutput::Portal(a.clone()),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let output = desktop_output(&program)?;
+    let mut player = Player::new(output, 1);
     player.voices[0].next_command = next;
     player.event(0, &program, true)?;
     let since = Instant::now();
@@ -319,12 +418,12 @@ fn play(
             since.elapsed() < Duration::from_secs(120),
             "Local shortcut stopped after two minutes."
         );
-        if cancel.try_recv().is_ok() || !target.focused() {
+        if cancel.try_recv().is_ok() || !target.active() {
             return Ok(false);
         }
         if down
             && !match trigger {
-                Some(chord) => crate::controls::pressed(chord.usage)?,
+                Some(chord) => target.pressed(chord)?,
                 None => false,
             }
         {
@@ -332,9 +431,13 @@ fn play(
             down = false;
         }
         player.tick_with(0, &program, Instant::now(), |s| match s {
-            Step::Text(v) => writer.enter(v, &target),
+            Step::Text(v) => match &target {
+                Target::Window(t) => writer.enter(v, t),
+                #[cfg(target_os = "linux")]
+                Target::Portal(_) => bail!("Text actions need a window-aware desktop."),
+            },
             Step::Audio(a) => a.run().map(drop),
-            Step::Switch(action) => device.switch(action, &cancel, || target.focused()),
+            Step::Switch(action) => device.switch(action, &cancel, || target.active()),
             _ => bail!("Unsupported desktop action"),
         })?;
         let v = &player.voices[0];
@@ -402,6 +505,26 @@ fn paste_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_checks_window_dependent_rows_before_playing_any_keys() {
+        assert!(
+            wayland_steps(&[
+                Step::Down(4),
+                Step::Delay(10),
+                Step::Up(4),
+                Step::Buttons(1),
+                Step::Buttons(0),
+                Step::Media(0xe9),
+                Step::Media(0),
+                Step::Wheel(true)
+            ])
+            .is_ok()
+        );
+        for step in [Step::Text("abc".into()), Step::Cursor(1, 2)] {
+            assert!(wayland_steps(&[Step::Down(4), Step::Up(4), step]).is_err());
+        }
+    }
     #[test]
     fn approval_does_not_permit_repeating_a_part_based_macro() -> Result<()> {
         let mut standard = Program::Macro(ActionKind::MacroRepeat, 1, vec![Step::Wheel(false)]);

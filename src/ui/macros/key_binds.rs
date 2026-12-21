@@ -7,6 +7,21 @@ use crate::product::{Assignment, Profiles, function_row::Row as FunctionRow};
 mod maps;
 mod unlink;
 use unlink::{MouseLink, Removal};
+#[derive(Clone, Copy, PartialEq)]
+enum DesktopPlayback {
+    Unavailable,
+    Optional,
+    Required,
+}
+impl DesktopPlayback {
+    fn for_input(p: &Product, input: Option<&crate::product::Input>) -> Self {
+        match input {
+            Some(b) if b.requires_macro_shortcut(p) => Self::Required,
+            Some(b) if b.macro_shortcut(p) => Self::Optional,
+            _ => Self::Unavailable,
+        }
+    }
+}
 #[derive(Clone, Default)]
 struct Choice {
     map: maps::Navigation,
@@ -361,7 +376,7 @@ impl App {
         &self,
         ui: &mut Ui,
         draft: &mut Choice,
-        host: bool,
+        host: DesktopPlayback,
         local: bool,
         hold: bool,
     ) -> bool {
@@ -375,17 +390,25 @@ impl App {
         &self,
         ui: &mut Ui,
         draft: &mut Choice,
-        host: bool,
+        host: DesktopPlayback,
         local: bool,
         hold: bool,
     ) -> bool {
-        let available = host
+        let required = host == DesktopPlayback::Required;
+        let available = host != DesktopPlayback::Unavailable
             && self
                 .editor
                 .saved
                 .as_deref()
                 .is_some_and(|n| self.allows_desktop_macro(n))
             && !self.dirty();
+        if required && !available {
+            caption(
+                ui,
+                "This control needs a saved macro that UnSynapsed can play.",
+            );
+            return false;
+        }
         let queue = available || local;
         let mut method = Playback::from_binding(&draft.action);
         if matches!(self.seq.steps.first(), Some(Step::Part(_))) {
@@ -413,16 +436,16 @@ impl App {
             }
             caption(ui, "Queue plays in UnSynapsed. Keep the app running.");
         } else {
-            self.desktop_option(ui, &mut draft.desktop, available && !local);
+            self.desktop_option(ui, &mut draft.desktop, available && !local, required);
         }
         hold || !matches!(method, Playback::Held | Playback::Toggle)
     }
-    fn desktop_option(&self, ui: &mut Ui, desktop: &mut bool, available: bool) {
+    fn desktop_option(&self, ui: &mut Ui, desktop: &mut bool, available: bool, required: bool) {
         if !available {
             *desktop = false;
             return;
         }
-        if self.seq.encode_in(&self.library.macros).is_err() {
+        if required || self.seq.encode_in(&self.library.macros).is_err() {
             *desktop = true;
             ui.colored_label(GREEN, "Play in UnSynapsed");
         } else {
@@ -503,14 +526,7 @@ impl App {
                     });
             });
             let input = draft.input.and_then(|i| inputs.get(i));
-            let desktop_ok = input.is_some_and(|b| {
-                route(product, b).is_none()
-                    && crate::product::defaults::menu(product.model, &b.id)
-                        .is_some_and(|m| m.offers(ActionKind::Shortcut))
-                    && crate::catalog::onboard::MODELS
-                        .get(&product.model)
-                        .is_none_or(|s| s.feature("keyboardGroup"))
-            });
+            let desktop_ok = DesktopPlayback::for_input(product, input);
             let local = input.is_some_and(|b| {
                 route(product, b).is_some_and(Route::local)
                     || crate::game_keys::assignments::available(product, b)
@@ -953,7 +969,11 @@ impl App {
             valid_playback = self.bind_playback(
                 ui,
                 draft,
-                assignment::mouse_kind(key, ActionKind::Shortcut),
+                if assignment::mouse_kind(key, ActionKind::Shortcut) {
+                    DesktopPlayback::Optional
+                } else {
+                    DesktopPlayback::Unavailable
+                },
                 false,
                 !matches!(draft.button, 9 | 10),
             );

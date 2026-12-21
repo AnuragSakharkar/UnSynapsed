@@ -1,6 +1,6 @@
 //! Inter-device bindings are ordinary function keys on the device. The
 //! matching action lives in this computer's shortcut library. Only Save
-//! registers a new key and persists it, never selecting or hovering a row.
+//! persists it. Wayland also asks for permission when choosing Use macro.
 use super::*;
 use crate::ui::assignment::Extra;
 
@@ -555,6 +555,22 @@ impl App {
         }
         if let Some(l) = &self.shortcuts.inline.link {
             ui.colored_label(GREEN, self.shortcut_title(&l.action));
+            #[cfg(target_os = "linux")]
+            if crate::hotkeys::wayland::session()
+                && matches!(l.action, Destination::Macro { .. })
+                && let Some(e) = self.shortcuts.registry.errors.get(&l.chord)
+            {
+                if e == crate::hotkeys::wayland::PENDING {
+                    caption(ui, e);
+                } else {
+                    ui.colored_label(Color32::LIGHT_RED, e);
+                    if small(ui, "Retry Wayland access").clicked() {
+                        self.shortcuts
+                            .registry
+                            .prepare_portal(ui.ctx(), BTreeSet::new());
+                    }
+                }
+            }
             if let Destination::Launch(a) = &l.action {
                 ui.add(Label::new(a.display()).wrap());
             }
@@ -709,10 +725,7 @@ impl App {
                     }
                     playback_editor(ui, method, can_hold, can_hold, true);
                     if *method == Playback::Queue {
-                        caption(
-                            ui,
-                            "Queued macros run in order. Switching apps clears the queue.",
-                        );
+                        caption(ui, "Queued macros run in order.");
                     }
                 }
             }
@@ -725,10 +738,14 @@ impl App {
             );
         }
         #[cfg(target_os = "linux")]
-        caption(
-            ui,
-            "Unicode text replaces the clipboard and pastes with Ctrl+V.",
-        );
+        if crate::hotkeys::wayland::session() {
+            caption(ui, crate::hotkeys::wayland::NOTICE);
+        } else {
+            caption(
+                ui,
+                "Unicode text replaces the clipboard and pastes with Ctrl+V.",
+            );
+        }
         if ui.link("Configure Macros").clicked() {
             self.configure_macro(Some(name));
             return None;

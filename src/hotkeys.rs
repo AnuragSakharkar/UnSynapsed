@@ -19,6 +19,8 @@ mod linux;
 use linux as platform;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+pub(crate) mod wayland;
 #[cfg(target_os = "macos")]
 use macos as platform;
 
@@ -69,13 +71,57 @@ type Errors = BTreeMap<Chord, String>;
 
 #[derive(Default)]
 pub(crate) struct Registry {
+    #[cfg(target_os = "linux")]
+    portal: Option<wayland::Listener>,
     owner: Option<platform::Owner>,
     requested: BTreeSet<Chord>,
     input: Option<mpsc::Receiver<(Chord, Instant)>>,
     pub errors: Errors,
 }
 impl Registry {
+    #[cfg(target_os = "linux")]
+    pub fn prepare_portal(&mut self, ctx: &Context, keys: BTreeSet<Chord>) {
+        if self.portal.as_ref().is_some_and(|p| p.keys == keys) {
+            return;
+        }
+        self.portal = None;
+        self.input = None;
+        if !keys.is_empty() {
+            let (tx, rx) = mpsc::sync_channel(16);
+            self.portal = Some(wayland::Listener::start(
+                keys,
+                Events {
+                    ctx: ctx.clone(),
+                    tx,
+                },
+            ));
+            self.input = Some(rx);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub fn portal(&self, chord: Chord) -> Option<wayland::Access> {
+        self.portal.as_ref()?.access(chord)
+    }
     pub fn set(&mut self, ctx: &Context, keys: BTreeSet<Chord>) {
+        #[cfg(target_os = "linux")]
+        if wayland::session() {
+            self.errors = keys
+                .iter()
+                .filter_map(|&c| {
+                    if let Some(p) = &self.portal
+                        && p.keys.contains(&c)
+                    {
+                        return p.error(c).map(|e| (c, e));
+                    }
+                    Some((
+                        c,
+                        "Only reviewed macro shortcuts can run on Wayland.".to_owned(),
+                    ))
+                })
+                .collect();
+            self.requested = keys;
+            return;
+        }
         if self.requested == keys {
             return;
         }

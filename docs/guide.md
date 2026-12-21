@@ -292,6 +292,18 @@ Sequence and Phased use **Play in UnSynapsed**. Keep the app running for these a
 3. To clear a local binding, open **••• → Remove Key Bind** on its card and review the target. Onboard actions stay in place until you update the device. Shared keyboard shortcuts are managed separately under **App Shortcuts**.
 4. If deletion is blocked, check the named profile, shortcut or calling macro. Save any reassignment first. Removing a local macro leaves onboard copies intact. Deleting a folder can keep the macros or remove its contents together.
 
+**Play in UnSynapsed**
+
+Some devices can save a key assignment but have no storage for macro actions. For compatible controls, **Customize → Macro** and **Key Binds** select **Play in UnSynapsed** automatically. Choose **Use macro**, review the proposed function key, then **Save**. If the button says **Save locally**, read the device controls or apply the saved profile to the device before testing.
+
+Keep UnSynapsed running, including in the tray. The device sends a function key and the app plays the macro. The same key on another keyboard also triggers it. Review the shortcut again after editing the macro. On devices with onboard macro storage, you can still use hardware playback with the app closed.
+
+Linux works without OpenRazer. Check [device permissions](#linux-device-permissions) if the app cannot read the button.
+
+- **X11** uses a local key grab and XTest. Playback stops when the active window changes.
+- **Wayland** needs the desktop’s Global Shortcuts and Remote Desktop portals. Approve the suggested key and keyboard and pointer control. No screen sharing is requested. Some layouts display F13 as Tools. If access was denied, use **App Shortcuts → Retry Wayland access**.
+- Wayland playback supports keys, mouse clicks, scrolling, media controls and delays. It follows keyboard focus across windows. Stay in the intended window until playback ends. Clipboard text, cursor positioning and device switches are unavailable through this path.
+
 ### Onboard macro slots
 
 Before uploading new macros, UnSynapsed checks both layers on the active mapping and all five saved profiles. It includes the body switches and all three side plates. A slot referenced by any button stays reserved even when the macro library lists it as free. One scan covers an entire upload batch and can take a minute over a dock. Keep the mouse awake. Avoid changing mappings in a second controller while writing.
