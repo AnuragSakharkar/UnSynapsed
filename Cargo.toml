@@ -42,8 +42,8 @@ zeroize = "1"
 semver = "1"
 skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
 ring = "0.17"
-rustls = { version = "0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
-rustls-webpki = "0.103.15"
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-webpki = "0.103.17"
 httparse = "1.10.1"
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 

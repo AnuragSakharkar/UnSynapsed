@@ -12,8 +12,7 @@ use rustls::{
         verify_server_cert_signed_by_trust_anchor,
     },
     crypto::{
-        WebPkiSupportedAlgorithms, ring as ring_provider, verify_tls12_signature,
-        verify_tls13_signature,
+        CryptoProvider, WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
     },
     pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject},
     server::ParsedCertificate,
@@ -175,11 +174,20 @@ impl Write for Socket {
     }
 }
 
+fn hue_provider() -> CryptoProvider {
+    // Keep the same backend as ureq and dtls without adding a second TLS provider.
+    #[expect(
+        deprecated,
+        reason = "ring lacks post-quantum key exchange but supports Hue bridge TLS"
+    )]
+    rustls::crypto::ring::default_provider()
+}
+
 pub(super) fn connect(
     ip: Ipv4Addr,
     expected: Option<&Identity>,
 ) -> Result<(impl Read + Write, Identity)> {
-    let provider = Arc::new(ring_provider::default_provider());
+    let provider = Arc::new(hue_provider());
     let verifier = HueVerifier {
         roots: anchors()?,
         algorithms: provider.signature_verification_algorithms,
@@ -211,7 +219,7 @@ mod tests {
         assert_eq!(roots.len(), 2);
         let verifier = HueVerifier {
             roots,
-            algorithms: ring_provider::default_provider().signature_verification_algorithms,
+            algorithms: hue_provider().signature_verification_algorithms,
         };
         let server = ServerName::IpAddress(Ipv4Addr::new(192, 168, 1, 12).into());
         for (cert, expected) in CertificateDer::pem_slice_iter(include_bytes!("roots.pem")).zip([
