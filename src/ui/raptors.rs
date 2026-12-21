@@ -18,38 +18,24 @@ impl App {
     }
 
     pub(super) fn raptor_selected(&mut self, target: Target) {
-        let mut next = self.library.clone();
-        let profiles = next.products.entry(FAST).or_default();
-        select_profile(profiles, &target.usb);
         self.hardware.select_raptor(target);
-        if next != self.library && !self.update_library(next) {
-            self.go(Screen::Dashboard);
-            return;
-        }
-        self.product.selected_catalog_profile();
         self.open_product(FAST);
     }
 }
-fn select_profile(profiles: &mut crate::product::Profiles, usb: &str) {
-    let name = format!("Raptor USB {usb}");
-    profiles.entries.entry(name.clone()).or_default();
-    profiles.selected = name;
-}
 
 #[test]
-fn raptor_profiles_do_not_share_edits() {
-    let mut profiles = crate::product::Profiles::default();
-    select_profile(&mut profiles, "1-1");
-    let first = profiles.selected.clone();
+fn opening_raptor_cards_preserves_the_active_profile_and_library() {
+    let mut app = App::workspace(&Context::default());
+    let profiles = app.library.products.entry(FAST).or_default();
     profiles
-        .preferences
-        .entry(first.clone())
-        .or_default()
-        .insert("test".into(), crate::product::Preference::Toggle(true));
-    select_profile(&mut profiles, "1-2");
-    assert_ne!(profiles.selected, first);
-    assert!(!profiles.preferences.contains_key(&profiles.selected));
-    select_profile(&mut profiles, "1-1");
-    assert_eq!(profiles.selected, first);
-    assert!(profiles.preferences[&first].contains_key("test"));
+        .entries
+        .insert("Evening".into(), Default::default());
+    profiles.selected = "Evening".into();
+    let before = app.library.clone();
+    for usb in ["1-1", "1-2", "1-1"] {
+        app.raptor_selected(Target { usb: usb.into() });
+        assert_eq!(app.library, before);
+        assert!(app.page == Screen::Product);
+        assert_eq!(app.hardware.raptor.as_ref().unwrap().usb, usb);
+    }
 }

@@ -87,6 +87,15 @@ fn device_pids(browser: &hardware::Browser) -> Vec<u16> {
     ids
 }
 
+#[cfg(target_os = "linux")]
+fn raptor_title(index: usize) -> String {
+    format!(
+        "{} ({})",
+        PRODUCTS[&crate::catalog::display::FAST].name.to_uppercase(),
+        index + 1
+    )
+}
+
 fn device_tiles(browser: &hardware::Browser) -> Vec<Tile> {
     let mut tiles = Vec::new();
     for pid in device_pids(browser) {
@@ -308,9 +317,24 @@ impl App {
             .selected
             .and_then(|pid| crate::catalog::PRODUCTS.get(&pid));
         let title = match self.page.group() {
-            Workspace::Product => {
-                active.map_or_else(|| "DEVICES & MODULES".into(), |p| device_title(p.name))
-            }
+            Workspace::Product => active.map_or_else(
+                || "DEVICES & MODULES".into(),
+                |p| {
+                    #[cfg(target_os = "linux")]
+                    if p.pid == crate::catalog::display::FAST
+                        && let Some(target) = &self.hardware.raptor
+                        && let Some(index) = self
+                            .hardware
+                            .raptors
+                            .usb
+                            .iter()
+                            .position(|usb| usb == &target.usb)
+                    {
+                        return device_title(&raptor_title(index));
+                    }
+                    device_title(p.name)
+                },
+            ),
             Workspace::Dock => device_title(self.profile_device_name(Target::Dock)),
             Workspace::Mouse => device_title(self.profile_device_name(Target::Mouse)),
             Workspace::Dashboard => crate::APP_NAME.into(),
@@ -696,7 +720,11 @@ impl App {
                             "Unknown device"
                         };
                         let galley = ui.painter().layout(
-                            name.to_uppercase(),
+                            match items[slot] {
+                                #[cfg(target_os = "linux")]
+                                Tile::Raptor(index) => raptor_title(index),
+                                _ => name.to_uppercase(),
+                            },
                             FontId::proportional(14.),
                             INK,
                             tile - 20.,
@@ -706,15 +734,6 @@ impl App {
                             galley,
                             INK,
                         );
-                    }
-                    #[cfg(target_os = "linux")]
-                    if let Tile::Raptor(index) = items[slot] {
-                        let usb = &self.hardware.raptors.usb[index];
-                        card_profile(ui, &response, r, &format!("USB {usb}"), 13.);
-                        if response.clicked() {
-                            self.open_raptor(index);
-                        }
-                        continue;
                     }
                     let status = light.map_or_else(
                         || self.card_status(pid).to_owned(),
@@ -728,10 +747,16 @@ impl App {
                         if art.is_some() { 12. } else { 13. },
                     );
                     if response.clicked() {
-                        if let Some(l) = light {
-                            self.open_light(ui.ctx(), l);
-                        } else {
-                            self.open_product(pid);
+                        match items[slot] {
+                            #[cfg(target_os = "linux")]
+                            Tile::Raptor(index) => self.open_raptor(index),
+                            _ => {
+                                if let Some(l) = light {
+                                    self.open_light(ui.ctx(), l);
+                                } else {
+                                    self.open_product(pid);
+                                }
+                            }
                         }
                     }
                 } else if let Tile::Module(i) = item {

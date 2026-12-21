@@ -390,7 +390,7 @@ Other models may need access to their specific hidraw interface, video device or
 
 ### Multiple Raptor monitors on Linux
 
-With two Raptor 27 (165 Hz) stands connected by USB, open the dashboard and select either monitor. Each card and tab shows the stand’s USB port. Each port gets its own local profile. Editing one stand leaves the other unchanged. Profiles follow the USB port if you move cables.
+With two Raptor 27 (165 Hz) stands connected by USB, open the dashboard and select either monitor. The card and tab titles use (1) and (2) to distinguish the connected monitors. Opening a monitor leaves the selected profile unchanged.
 
 UnSynapsed reads the selected monitor’s picture settings through DisplayPort, HDMI or USB-C. It matches the USB serial to the monitor’s EDID serial locally. If the match is missing or ambiguous, the USB lighting controls remain available. No serial numbers are stored in the profiles. Stop any active lighting or refresh rate rule for the monitor before switching cards.
 

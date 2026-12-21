@@ -123,7 +123,7 @@ impl App {
                         && self.hardware.raptor.as_ref().is_some_and(|t| t.usb == *usb);
                     let mut item = Item::device(pid, selected);
                     item.destination = Open::Raptor(index);
-                    item.text = format!("RAPTOR 27 · USB {usb}");
+                    item.text = raptor_title(index);
                     items.push(item);
                     continue;
                 }
@@ -303,7 +303,8 @@ fn separate_raptor_cards_and_tabs_follow_the_physical_stand() {
     let list = app.window_items();
     assert_eq!(list.len(), 6);
     assert_ne!(list[4].destination, list[5].destination);
-    assert_ne!(list[4].text, list[5].text);
+    assert_eq!(list[4].text, "RAPTOR 27 (165HZ) (1)");
+    assert_eq!(list[5].text, "RAPTOR 27 (165HZ) (2)");
     app.hardware.raptors.usb.remove(0);
     assert_eq!(device_tiles(&app.hardware).len(), 1);
 }
