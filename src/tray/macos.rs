@@ -1,0 +1,149 @@
+//! A native menu bar item bound to the eframe main thread. Each action
+//! captures the exact choice the user saw, never an index into a later scan.
+use super::{Item, desktop::Signals};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained, sel};
+use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem};
+use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSSize, NSString};
+use std::{cell::RefCell, sync::Arc};
+
+enum Action {
+    Show,
+    Choose(Item),
+    Exit,
+}
+struct CallbackData {
+    signals: Arc<Signals>,
+    action: Action,
+}
+define_class!(
+    // SAFETY: NSObject adds no subclassing preconditions and AppKit invokes
+    // the target only on the main thread. There is no custom finalizer.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = CallbackData]
+    struct UnSynapsedStatusTarget;
+    impl UnSynapsedStatusTarget {
+        #[unsafe(method(chooseMenuItem:))]
+        fn choose(&self, _sender: &NSMenuItem) {
+            let data = self.ivars();
+            match &data.action {
+                Action::Show => data.signals.show(),
+                Action::Exit => data.signals.exit(),
+                Action::Choose(item) => data.signals.choose(item.clone()),
+            }
+        }
+    }
+);
+pub(super) struct Platform {
+    mtm: MainThreadMarker,
+    status: Retained<NSStatusItem>,
+    signals: Arc<Signals>,
+    icon: Retained<NSImage>,
+    callbacks: RefCell<Vec<Retained<UnSynapsedStatusTarget>>>,
+}
+impl Platform {
+    pub fn new(signals: Arc<Signals>) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        let bytes = NSData::with_bytes(include_bytes!("../../assets/sidewinder.png"));
+        let icon = NSImage::initWithData(NSImage::alloc(), &bytes)?;
+        icon.setSize(NSSize::new(18., 18.));
+        let bar = NSStatusBar::systemStatusBar();
+        let status = bar.statusItemWithLength(26.);
+        let Some(button) = status.button(mtm) else {
+            bar.removeStatusItem(&status);
+            return None;
+        };
+        button.setImage(Some(&icon));
+        button.setToolTip(Some(&NSString::from_str("UnSynapsed")));
+        let result = Self {
+            mtm,
+            status,
+            signals,
+            icon,
+            callbacks: RefCell::default(),
+        };
+        result.set_items(&[]);
+        result.signals.available(true);
+        Some(result)
+    }
+    pub fn notify(&self, title: &str, message: &str) {
+        if let Some(b) = self.status.button(self.mtm) {
+            // Keep feedback in the existing status item without requesting
+            // notification permissions for a portable binary.
+            self.status
+                .setLength(objc2_app_kit::NSVariableStatusItemLength);
+            let text = message
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(35)
+                .collect::<String>();
+            b.setImage(None);
+            b.setTitle(&NSString::from_str(&text));
+            b.setToolTip(Some(&NSString::from_str(&format!("{title} · {message}"))));
+        }
+    }
+    pub fn clear_notice(&self) {
+        if let Some(b) = self.status.button(self.mtm) {
+            b.setTitle(&NSString::from_str(""));
+            self.status.setLength(26.);
+            b.setImage(Some(&self.icon));
+            b.setToolTip(Some(&NSString::from_str("UnSynapsed")));
+        }
+    }
+    fn entry(&self, label: &str) -> Retained<NSMenuItem> {
+        let entry = NSMenuItem::new(self.mtm);
+        entry.setTitle(&NSString::from_str(
+            &label.replace(['\0', '\n', '\r', '\t'], " "),
+        ));
+        entry
+    }
+    pub fn set_items(&self, items: &[Item]) {
+        let mut targets = vec![];
+        let mut add = |menu: &NSMenu, name: &str, action: Action, checked: bool| {
+            let entry = self.entry(name);
+            if checked {
+                entry.setState(1);
+            }
+            let obj = UnSynapsedStatusTarget::alloc(self.mtm).set_ivars(CallbackData {
+                signals: self.signals.clone(),
+                action,
+            });
+            // SAFETY: NSObject's init takes no arguments. The selector has
+            // exactly one NSMenuItem sender and a void return. Retain each
+            // callback until its menu is detached from the status bar.
+            let listener: Retained<UnSynapsedStatusTarget> = unsafe { msg_send![super(obj), init] };
+            unsafe {
+                entry.setTarget(Some(&listener));
+                entry.setAction(Some(sel!(chooseMenuItem:)));
+            }
+            targets.push(listener);
+            menu.addItem(&entry);
+        };
+        let menu = NSMenu::new(self.mtm);
+        add(&menu, "Show Window", Action::Show, false);
+        for group in items.chunk_by(|a, b| a.pid == b.pid) {
+            let submenu = NSMenu::new(self.mtm);
+            for item in group {
+                add(
+                    &submenu,
+                    &item.title,
+                    Action::Choose(item.clone()),
+                    item.checked,
+                );
+            }
+            let entry = self.entry(&group[0].device);
+            entry.setSubmenu(Some(&submenu));
+            menu.addItem(&entry);
+        }
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm));
+        add(&menu, "Exit", Action::Exit, false);
+        self.status.setMenu(Some(&menu));
+        self.callbacks.replace(targets);
+    }
+}
+impl Drop for Platform {
+    fn drop(&mut self) {
+        self.status.setMenu(None);
+        NSStatusBar::systemStatusBar().removeStatusItem(&self.status);
+    }
+}

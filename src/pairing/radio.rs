@@ -1,0 +1,302 @@
+//! A radio ID is a logical child, never proof of a directly attached USB
+//! device. Snapshot all receivers once on the hardware worker. Keep the
+//! original receiver handle and verify its slot again before every write.
+use super::*;
+use crate::link::Transport;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) type Routes = BTreeMap<u16, u16>;
+
+pub(crate) fn discover(usb: &[u16]) -> (Routes, bool) {
+    let lists = RECEIVERS
+        .iter()
+        .filter(|(pid, _)| usb.contains(pid))
+        .filter_map(|&(pid, _)| {
+            let compatible = MICE.iter().find(|(radio, _)| supports(pid, *radio))?.0;
+            let mut link = open_receiver(pid, compatible).ok()?;
+            Inventory::read(&mut link).ok()
+        });
+    let mut shared_dock = false;
+    let routes = resolve(
+        usb,
+        lists.inspect(|slots| {
+            if slots.receiver == DOCK {
+                shared_dock = slots.devices().count() > 1;
+            }
+        }),
+    );
+    (routes, shared_dock)
+}
+
+fn resolve(usb: &[u16], lists: impl Iterator<Item = Inventory>) -> Routes {
+    let mut seen = BTreeSet::new();
+    let mut routes = Routes::new();
+    let mut ambiguous = BTreeSet::new();
+    for list in lists.filter(|list| list.known() && usb.contains(&list.receiver)) {
+        for d in list.devices().filter(|d| d.awake) {
+            let Some(p) = PRODUCTS.get(&d.pid) else {
+                continue;
+            };
+            if usb
+                .iter()
+                .any(|id| PRODUCTS.get(id).is_some_and(|q| q.model == p.model))
+            {
+                continue;
+            }
+            if !seen.insert(p.model) {
+                ambiguous.insert(p.model);
+            }
+            // A dedicated mouse/dock pair owns separate device and receiver
+            // lighting. Keep using that route when it is available.
+            if crate::routes::paired_route(list.receiver, d.pid).is_none() {
+                routes.insert(d.pid, list.receiver);
+            }
+        }
+    }
+    routes.retain(|pid, _| !ambiguous.contains(&PRODUCTS[pid].model));
+    routes
+}
+
+pub(crate) fn controls(pid: u16, routes: &Routes) -> Result<Link> {
+    if let Some(&receiver) = routes.get(&pid) {
+        return Radio::attach(open_receiver(receiver, pid)?, pid);
+    }
+    PRODUCTS
+        .get(&pid)
+        .context("Unknown control device")?
+        .open_controls()
+}
+pub(crate) fn dedicated(pid: u16, routes: &Routes) -> Result<Link> {
+    if routes.contains_key(&pid) {
+        controls(pid, routes)
+    } else {
+        Link::connect(pid)
+    }
+}
+
+struct Radio {
+    receiver: Link,
+    pid: u16,
+    checked: Instant,
+    shared: bool,
+}
+impl Radio {
+    fn attach(mut receiver: Link, pid: u16) -> Result<Link> {
+        let slots = Inventory::read(&mut receiver)?;
+        ensure!(
+            slots.status(pid) == Status::Awake,
+            "Wake the paired device and refresh."
+        );
+        Ok(Link {
+            pid,
+            io: Box::new(Self {
+                receiver,
+                pid,
+                checked: Instant::now(),
+                shared: slots.devices().count() > 1,
+            }),
+        })
+    }
+    fn verify(&mut self) -> Result<()> {
+        let list = Inventory::read(&mut self.receiver)?;
+        ensure!(
+            list.status(self.pid) == Status::Awake,
+            "Paired device changed or went to sleep. Refresh the receiver."
+        );
+        self.shared = list.devices().count() > 1;
+        self.checked = Instant::now();
+        Ok(())
+    }
+}
+impl Transport for Radio {
+    fn paired_receiver(&self) -> Option<(u16, bool)> {
+        Some((self.receiver.pid, self.shared))
+    }
+    fn send(&mut self, report: &[u8; 90]) -> Result<()> {
+        // Upper transaction bits select the dual-link endpoint. The low
+        // five are request IDs. Never turn a receiver-specific operation
+        // (0xe0) into a child command, or send it to the opposite endpoint.
+        let endpoint = if keyboard(self.pid) { 0x80 } else { 0 };
+        ensure!(
+            report[1] & 0xe0 == endpoint,
+            "Use the original receiver or cable for this control."
+        );
+        ensure!(
+            !(report[6] == 0 && matches!(report[7] & 127, 0x3f | 0x41 | 0x42 | 0x46)),
+            "Use the receiver page for this operation."
+        );
+        if report[7] < 128 || self.checked.elapsed() >= Duration::from_millis(250) {
+            self.verify()?;
+        }
+        if report[6] == 0 && report[7] & 0x7f == 0x40 {
+            // 00:40 is the polling command between the receiver inventory
+            // and pairing commands. Require the child's exact report shape.
+            let Some(&control) = PRODUCTS.get(&self.pid).and_then(|p| {
+                p.controls.iter().find(
+                    |c| matches!(c,crate::catalog::Control::FastPolling{tx,..} if *tx==report[1]),
+                )
+            }) else {
+                bail!("No high-speed polling command for this device")
+            };
+            let read = report[7] == 0xc0;
+            ensure!(
+                report[5]
+                    == if read {
+                        crate::catalog::polling::request_size(self.pid)
+                    } else {
+                        2
+                    }
+                    && report[8] <= 5
+                    && report[10..88].iter().all(|b| *b == 0),
+                "Invalid device polling request"
+            );
+            if read {
+                ensure!(report[9] == 0, "Invalid polling read");
+            } else {
+                let code = report[9];
+                ensure!(code.is_power_of_two(), "Invalid polling rate");
+                let hz = 8000 / u16::from(code);
+                let limit =
+                    crate::catalog::polling::limit(self.pid, Some(self.receiver.pid), self.shared);
+                ensure!(
+                    control.rates_for(self.pid).contains(&hz) && hz <= limit,
+                    "This receiver currently supports up to {limit} Hz. Refresh the device."
+                );
+            }
+        }
+        self.receiver.io.send(report)
+    }
+    fn recv(&mut self) -> Result<[u8; 90]> {
+        self.receiver.io.recv()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+    fn pair(receiver: u16, mouse: u16, keys: u16) -> Inventory {
+        let [a, b] = mouse.to_be_bytes();
+        let [c, d] = keys.to_be_bytes();
+        Inventory::parse(receiver, &[2, 1, a, b, 1, c, d]).unwrap()
+    }
+    #[test]
+    fn logical_devices_require_unique_supported_radios_and_prefer_a_cable() {
+        let two = pair(DOCK, 0xa8, 0x25c);
+        assert_eq!(
+            resolve(&[DOCK], [two].into_iter()),
+            Routes::from([(0xa8, DOCK), (0x25c, DOCK)])
+        );
+        assert_eq!(
+            resolve(&[DOCK, 0xa7], [two].into_iter()),
+            Routes::from([(0x25c, DOCK)])
+        );
+        let other = pair(HYPERFLUX, 0xa8, 0x271);
+        assert_eq!(
+            resolve(&[DOCK, HYPERFLUX], [two, other].into_iter()),
+            Routes::from([(0x25c, DOCK), (0x271, HYPERFLUX)])
+        );
+        assert!(resolve(&[DOCK], [pair(DOCK, 0xa8, 0x777)].into_iter()).is_empty());
+        let dedicated = pair(DOCK, DONGLE, 0x25c);
+        assert_eq!(
+            resolve(&[DOCK], [dedicated].into_iter()),
+            Routes::from([(0x25c, DOCK)])
+        );
+        let asleep = Inventory::parse(DOCK, &[2, 0, 0, 0xa8, 1, 2, 0x5c]).unwrap();
+        assert_eq!(
+            resolve(&[DOCK], [asleep].into_iter()),
+            Routes::from([(0x25c, DOCK)])
+        );
+    }
+    #[derive(Default)]
+    struct Device {
+        slots: [u8; 7],
+        forwarded: Vec<(u8, u8, u8)>,
+    }
+    struct Fake(Rc<RefCell<Device>>, [u8; 90]);
+    impl Transport for Fake {
+        fn send(&mut self, d: &[u8; 90]) -> Result<()> {
+            self.1 = *d;
+            self.1[0] = 2;
+            if (d[1], d[6], d[7]) == (BASE, 0, 0xbf) {
+                self.1[5] = 7;
+                self.1[8..15].copy_from_slice(&self.0.borrow().slots);
+            } else {
+                self.0.borrow_mut().forwarded.push((d[1], d[6], d[7]));
+            }
+            self.1[88] = self.1[2..88].iter().fold(0, |a, b| a ^ b);
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            Ok(self.1)
+        }
+    }
+    #[test]
+    fn reads_are_class_specific_and_writes_require_the_same_awake_radio() -> Result<()> {
+        let device = Rc::new(RefCell::new(Device {
+            slots: [2, 1, 0, 0xa8, 1, 2, 0x5c],
+            ..Default::default()
+        }));
+        let make = || Link {
+            pid: DOCK,
+            io: Box::new(Fake(device.clone(), [0; 90])),
+        };
+        let mut mouse = Radio::attach(make(), 0xa8)?;
+        let mut keys = Radio::attach(make(), 0x25c)?;
+        assert!(mouse.request(0x9f, 5, 4, 1, &[1]).is_err());
+        assert!(keys.request(0x1f, 5, 4, 1, &[1]).is_err());
+        assert!(keys.request(BASE, 0, 0x42, 2, &[0, 0xa8]).is_err());
+        assert!(mouse.request(MOUSE, 0, 0x42, 2, &[0, 0xa8]).is_err());
+        mouse.request(MOUSE, 4, 0x85, 7, &[0])?;
+        keys.request(0x80, 5, 4, 1, &[1])?;
+        device.borrow_mut().slots[1] = 0;
+        assert!(mouse.request(MOUSE, 4, 5, 7, &[0]).is_err());
+        device.borrow_mut().slots[6] = 0x71;
+        assert!(keys.request(0x80, 5, 4, 1, &[1]).is_err());
+        assert_eq!(device.borrow().forwarded, [(MOUSE, 4, 0x85), (0x80, 5, 4)]);
+        Ok(())
+    }
+    #[test]
+    fn shared_dock_caps_the_rate_when_a_second_device_is_paired() -> Result<()> {
+        let device = Rc::new(RefCell::new(Device {
+            slots: [2, 0, 255, 255, 1, 2, 0xc9],
+            ..Default::default()
+        }));
+        let mut keys = Radio::attach(
+            Link {
+                pid: DOCK,
+                io: Box::new(Fake(device.clone(), [0; 90])),
+            },
+            0x2c9,
+        )?;
+        keys.request(0x9f, 0, 0xc0, 2, &[1])?;
+        keys.request(0x9f, 0, 0x40, 2, &[1, 2])?;
+        assert!(keys.request(0x9f, 0, 0x40, 2, &[1, 1]).is_err());
+        assert!(keys.request(0x9f, 0, 0xc0, 1, &[1]).is_err());
+        assert!(keys.request(0x9f, 0, 0x40, 2, &[6, 2]).is_err());
+        // A paired mouse still occupies its slot while it's asleep.
+        device.borrow_mut().slots[1..4].copy_from_slice(&[0, 0, 0xa8]);
+        assert!(keys.request(0x9f, 0, 0x40, 2, &[1, 2]).is_err());
+        keys.request(0x9f, 0, 0x40, 2, &[1, 8])?;
+        assert!(keys.request(0x9f, 0, 0x42, 2, &[2, 0xc9]).is_err());
+        assert_eq!(
+            device.borrow().forwarded,
+            [(0x9f, 0, 0xc0), (0x9f, 0, 0x40), (0x9f, 0, 0x40)]
+        );
+        Ok(())
+    }
+    #[test]
+    fn every_advertised_keyboard_and_mouse_uses_its_own_bank() {
+        for &(pid, _) in MICE.iter().chain(KEYBOARDS) {
+            if pid == DONGLE {
+                continue;
+            }
+            let spec = crate::catalog::onboard::spec(pid).unwrap();
+            assert_eq!(
+                spec.tx & 0xe0,
+                if keyboard(pid) { 0x80 } else { 0 },
+                "{pid:04X}"
+            );
+        }
+    }
+}

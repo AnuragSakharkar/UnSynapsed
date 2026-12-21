@@ -1,0 +1,1455 @@
+//! User-controlled desktop settings. No listeners or services outside the app.
+use super::*;
+use crate::catalog::levels::surround::broadcast::Bank as MixerBank;
+mod timeline;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+#[cfg(any(not(windows), test))]
+use std::fs;
+use std::{collections::BTreeMap, io, path::Path};
+
+// The first nine entries also define the default keyboard shortcuts.
+const DESTINATIONS: &[(Screen, &str)] = &[
+    (Screen::Dashboard, "Dashboard"),
+    (Screen::Devices, "Devices & Modules"),
+    (Screen::Macro, "Macro"),
+    (Screen::Games, "Linked Games"),
+    (Screen::Settings, "Settings"),
+    (Screen::GamerRoom, "Gamer Room"),
+    (Screen::Profiles, "Profiles"),
+    (Screen::Customize, "Mouse buttons"),
+    (Screen::Lighting, "Mouse lighting"),
+    (Screen::DockLighting, "Dock lighting"),
+    (Screen::Performance, "Performance"),
+    (Screen::Power, "Power"),
+    (Screen::Shortcuts, "App shortcuts"),
+    (Screen::General, "Connection status"),
+];
+
+fn shortcut_screen(id: usize) -> Option<Screen> {
+    DESTINATIONS
+        .iter()
+        .find_map(|&(page, _)| (page as usize == id).then_some(page))
+}
+
+// Keep the original product shortcut ID working. New destinations encode
+// the model so swapping receivers never redirects a saved shortcut.
+const PRODUCT_BASE: usize = 1 << 16;
+fn product_shortcut(model: u16) -> usize {
+    if model == NAGA_V2 {
+        Screen::Product as usize
+    } else {
+        PRODUCT_BASE + usize::from(model)
+    }
+}
+fn shortcut_model(id: usize) -> Option<u16> {
+    if id == Screen::Product as usize {
+        Some(NAGA_V2)
+    } else {
+        let model = u16::try_from(id.checked_sub(PRODUCT_BASE)?).ok()?;
+        // A Bluetooth variant may use the catalog even if its wired
+        // sibling has a dedicated editor.
+        PRODUCTS
+            .values()
+            .any(|p| p.model == model && p.variant != "Shared" && !p.dedicated())
+            .then_some(model)
+    }
+}
+
+const KEYS: [Key; 9] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+    Key::Num9,
+];
+const CMD: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct Preferences {
+    // Compatible additions survive round trips through this version.
+    schema_version: u32,
+    #[serde(flatten)]
+    extensions: BTreeMap<String, serde_json::Value>,
+    welcome_complete: bool,
+    #[serde(skip_serializing_if = "macros::RecordSettings::is_default")]
+    record: macros::RecordSettings,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tutorials: Vec<String>,
+    start_in_tray: bool,
+    hide_notices: bool,
+    desktop_notices: notifications::Options,
+    shortcuts: bool,
+    key_navigation: bool,
+    pages: [usize; 9],
+    #[serde(skip_serializing_if = "matcher::Book::empty")]
+    calibrations: matcher::Book,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    room: BTreeMap<String, crate::wifi::room::Options>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    tested_switches: BTreeMap<String, std::collections::BTreeSet<u8>>,
+    scenes: BTreeMap<String, Light>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    games: crate::games::Games,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    global: Vec<shortcuts::Link>,
+    #[serde(skip_serializing_if = "MixerBank::pristine")]
+    mixer: MixerBank,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    speaker_pairs: std::collections::BTreeSet<crate::catalog::levels::outputs::Pair>,
+    #[serde(skip_serializing_if = "shortcuts::stand::Book::is_empty")]
+    stand: shortcuts::stand::Book,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    timelines: BTreeMap<String, crate::studio::Timeline>,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            extensions: Default::default(),
+            welcome_complete: false,
+            record: Default::default(),
+            tutorials: Vec::new(),
+            start_in_tray: false,
+            hide_notices: false,
+            desktop_notices: Default::default(),
+            shortcuts: true,
+            key_navigation: true,
+            pages: std::array::from_fn(|index| DESTINATIONS[index].0 as usize),
+            calibrations: Default::default(),
+            room: Default::default(),
+            tested_switches: Default::default(),
+            scenes: BTreeMap::new(),
+            games: Default::default(),
+            global: Vec::new(),
+            mixer: MixerBank::default(),
+            speaker_pairs: Default::default(),
+            stand: Default::default(),
+            timelines: Default::default(),
+        }
+    }
+}
+
+impl Preferences {
+    fn read(path: &Path) -> Result<Self> {
+        Self::decode(crate::storage::read_optional(path)?.as_deref())
+    }
+
+    fn decode(bytes: Option<&[u8]>) -> Result<Self> {
+        let Some(bytes) = bytes else {
+            return Ok(Self::default());
+        };
+        let value: Self = serde_json::from_slice(bytes)?;
+        ensure!(
+            value.schema_version == 1,
+            "Unsupported desktop settings version {}. Your settings were left intact.",
+            value.schema_version
+        );
+        ensure!(
+            value
+                .pages
+                .iter()
+                .all(|id| shortcut_screen(*id).is_some() || shortcut_model(*id).is_some()),
+            "Unknown shortcut destination"
+        );
+        ensure!(
+            value.scenes.values().all(|l| (l.effect as usize) < FX.len()
+                && l.level <= 100
+                && (1..=3).contains(&l.speed)),
+            "Invalid lighting scene"
+        );
+        ensure!(
+            shortcuts::Link::valid(&value.global),
+            "Invalid global shortcuts"
+        );
+        value.mixer.validate()?;
+        ensure!(
+            value
+                .global
+                .iter()
+                .all(|link| link.mixer_is_present(&value.mixer)),
+            "Missing shortcut mixer preset"
+        );
+        ensure!(value.stand.valid(), "Invalid headset stand actions");
+        ensure!(
+            value.speaker_pairs.len() <= 64 && value.speaker_pairs.iter().all(|p| p.valid()),
+            "Invalid speaker button settings"
+        );
+        for (name, t) in &value.timelines {
+            ensure!(
+                !name.is_empty() && !value.scenes.contains_key(name),
+                "Duplicate lighting name"
+            );
+            t.validate()?;
+        }
+        ensure!(
+            value.games.len() <= 512 && value.games.iter().all(|(n, g)| g.valid(n)),
+            "Invalid game selection"
+        );
+        Ok(value)
+    }
+    fn save(&self, path: &Path, previous: &Self) -> Result<()> {
+        let _guard = crate::storage::lock(path)?;
+        let original = crate::storage::read_optional(path)?;
+        ensure!(
+            Self::decode(original.as_deref())? == *previous,
+            "Another instance changed these preferences. Reopen UnSynapsed first."
+        );
+        crate::storage::persist_checked(path, original.as_deref(), self)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    data: Preferences,
+    launch: Option<Result<bool, String>>,
+    light: Light,
+    name: String,
+    delete: bool,
+    studio: timeline::Editor,
+    skipped: std::collections::BTreeSet<&'static str>,
+}
+
+fn path() -> Result<std::path::PathBuf> {
+    Ok(crate::storage::directory()?.join("desktop.json"))
+}
+
+fn launch(request: Option<bool>) -> Result<bool> {
+    let active = launch_entry(&std::env::current_exe()?, request)?;
+    if let Some(expected) = request {
+        ensure!(active == expected, "Could not verify the sign-in setting.");
+    }
+    Ok(active)
+}
+
+#[cfg(windows)]
+fn launch_entry(exe: &Path, request: Option<bool>) -> Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
+        System::Registry::*,
+    };
+    let key: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let name: Vec<u16> = crate::APP_NAME.encode_utf16().chain([0]).collect();
+    let quote = u16::from(b'"');
+    let command: Vec<u16> = [quote]
+        .into_iter()
+        .chain(exe.as_os_str().encode_wide())
+        .chain([quote, 0])
+        .collect();
+    ensure!(
+        command.len() <= 260,
+        "This executable path is too long for Windows sign-in launch."
+    );
+    let mut data = [0u16; 261];
+    let mut size = std::mem::size_of_val(&data) as u32;
+    // SAFETY: vectors stay alive across each call, strings are NUL-terminated,
+    // and both the input and output lengths are byte counts.
+    unsafe {
+        let status = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut size,
+        );
+        let active = match status {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => false,
+            ERROR_SUCCESS => {
+                ensure!(
+                    data.get(..(size as usize / 2)) == Some(command.as_slice()),
+                    "The UnSynapsed sign-in entry belongs to a different executable."
+                );
+                true
+            }
+            e => return Err(io::Error::from_raw_os_error(e as i32).into()),
+        };
+        if let Some(enable) = request
+            && enable != active
+        {
+            let result = if enable {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    key.as_ptr(),
+                    name.as_ptr(),
+                    REG_SZ,
+                    command.as_ptr().cast(),
+                    (command.len() * 2) as u32,
+                )
+            } else {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr())
+            };
+            ensure!(
+                result == ERROR_SUCCESS,
+                "Could not change sign-in launch. {}",
+                io::Error::from_raw_os_error(result as i32)
+            );
+            return launch_entry(exe, None);
+        }
+        Ok(active)
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_entry(exe: &Path, request: Option<bool>) -> Result<bool> {
+    let base =
+        directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("No user settings folder"))?;
+    let label = crate::APP_NAME;
+    let Some(exe) = exe.to_str() else {
+        anyhow::bail!("Sign-in launch needs a UTF-8 executable path.")
+    };
+    ensure!(
+        !exe.chars().any(char::is_control),
+        "Unsupported executable path"
+    );
+    #[cfg(target_os = "macos")]
+    let (path, body) = {
+        let exec = exe
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let body = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>local.{label}.desktop</string>
+<key>ProgramArguments</key><array><string>{exec}</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+"#
+        );
+        (
+            base.home_dir()
+                .join(format!("Library/LaunchAgents/local.{label}.desktop.plist")),
+            body,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let (path, body) = {
+        // Exec is a desktop-entry argument, with desktop string escaping applied last.
+        let mut exec = String::new();
+        for c in exe.chars() {
+            if matches!(c, '\\' | '"' | '$' | '`') {
+                exec.push('\\');
+            }
+            if c == '%' {
+                exec.push('%');
+            }
+            exec.push(c);
+        }
+        let exec = exec.replace('\\', "\\\\");
+        let body = format!(
+            "[Desktop Entry]\nType=Application\nName={label}\nExec=\"{exec}\"\nTerminal=false\n"
+        );
+        (
+            base.config_dir().join(format!("autostart/{label}.desktop")),
+            body,
+        )
+    };
+    sign_in_file(&path, &body, request)
+}
+#[cfg(any(not(windows), test))]
+fn sign_in_file(path: &Path, body: &str, request: Option<bool>) -> Result<bool> {
+    use std::io::Write;
+    let active = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_file() && fs::read(path)? == body.as_bytes(),
+                "A different sign-in entry exists at {}",
+                path.display()
+            );
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(enable) = request
+        && enable != active
+    {
+        if enable {
+            let folder = path.parent().unwrap();
+            fs::create_dir_all(folder)?;
+            let mut file = tempfile::NamedTempFile::new_in(folder)?;
+            file.write_all(body.as_bytes())?;
+            file.persist_noclobber(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        return sign_in_file(path, body, None);
+    }
+    Ok(active)
+}
+
+enum TargetPage {
+    Previous,
+    Next,
+    Page(usize),
+}
+
+fn navigation(ui: &Ui, prefs: &Preferences) -> Option<TargetPage> {
+    if !prefs.shortcuts
+        || Popup::is_any_open(ui.ctx())
+        || ui.memory(|m| m.focused().is_some() || m.top_modal_layer().is_some())
+    {
+        return None;
+    }
+    ui.input_mut(|i| {
+        if !i.focused {
+            return None;
+        }
+        let (index, page) = i.events.iter().enumerate().find_map(|(index, e)| {
+            let Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } = e
+            else {
+                return None;
+            };
+            let action = if modifiers.matches_exact(Modifiers::COMMAND) {
+                let n = KEYS.iter().position(|k| k == key)?;
+                TargetPage::Page(prefs.pages[n])
+            } else if modifiers.matches_exact(Modifiers::ALT) {
+                match key {
+                    Key::ArrowLeft => TargetPage::Previous,
+                    Key::ArrowRight => TargetPage::Next,
+                    _ => return None,
+                }
+            } else {
+                return None;
+            };
+            Some((index, action))
+        })?;
+        i.events.remove(index);
+        Some(page)
+    })
+}
+
+impl App {
+    pub(in crate::ui) fn key_navigation(&self) -> bool {
+        self.desk.prefs.data.key_navigation
+    }
+
+    pub(in crate::ui) fn start_in_tray(&self) -> bool {
+        self.desk.prefs.data.start_in_tray
+    }
+    pub(in crate::ui) fn start_desktop(&mut self) {
+        match path().and_then(|file| Preferences::read(&file)) {
+            Ok(data) => {
+                self.desk.hide_notices = data.hide_notices;
+                if data.record.valid() {
+                    let mut record = data.record;
+                    record.timing = self.editor.record.timing;
+                    self.editor.record = record;
+                }
+                if !data.welcome_complete {
+                    self.welcome = Some(welcome::Welcome::new());
+                }
+                self.desk.prefs.data = data;
+            }
+            Err(e) => self.info(format!("Could not load desktop preferences. {e:#}")),
+        }
+    }
+
+    pub(in crate::ui) fn finish_welcome(&mut self) -> bool {
+        if self.desk.prefs.data.welcome_complete {
+            return true;
+        }
+        let mut next = self.desk.prefs.data.clone();
+        next.welcome_complete = true;
+        next.tutorials.push(guides::Topic::Dynamic.key().into());
+        next.tutorials.push(guides::Topic::Pod.key().into());
+        if self.library.macros.is_empty() {
+            next.tutorials.push(guides::Topic::Macro.key().into());
+        }
+        self.store_preferences(next)
+    }
+
+    // Retain the saved shortcut ID while its device is absent. The menu
+    // and keyboard handler must agree on which editors can be opened.
+    fn shortcut_page(&self, id: usize) -> Option<Screen> {
+        if let Some(model) = shortcut_model(id) {
+            return self
+                .profile_models()
+                .contains(&model)
+                .then_some(Screen::Product);
+        }
+        let page = shortcut_screen(id)?;
+        let target = match page {
+            Screen::Customize | Screen::Performance | Screen::Lighting | Screen::Power => {
+                Target::Mouse
+            }
+            Screen::DockLighting => Target::Dock,
+            _ => return Some(page),
+        };
+        self.has_profile_target(target).then_some(page)
+    }
+
+    pub(super) fn desktop_input(&mut self, ui: &Ui) {
+        if self.import_modal() || self.updates.modal() || self.desk.guide.is_some() {
+            return;
+        }
+        if self.page != Screen::Settings {
+            self.desk.prefs.launch = None;
+        }
+        if self.confirmation.is_some()
+            || self.profile_removal.is_some()
+            || self.recorder.is_some()
+            || self.editor.loading
+            || self.desk.games_open
+            || self.desk.more
+            || self.desk.assignment
+            || self.desk.message.is_some()
+        {
+            return;
+        }
+        match navigation(ui, &self.desk.prefs.data) {
+            Some(TargetPage::Previous) => self.jump(false),
+            Some(TargetPage::Next) => self.jump(true),
+            Some(TargetPage::Page(id)) => match self.shortcut_page(id) {
+                Some(Screen::Product) => {
+                    if let Some(pid) =
+                        shortcut_model(id).and_then(|model| self.hardware.profile_connection(model))
+                    {
+                        self.open_product(pid);
+                    } else {
+                        self.go(Screen::Devices);
+                    }
+                }
+                Some(page) => self.go(page),
+                None => self.go(Screen::Devices),
+            },
+            None => (),
+        }
+    }
+
+    pub(in crate::ui) fn notice_preferences(&self) -> notifications::Options {
+        self.desk.prefs.data.desktop_notices
+    }
+    pub(in crate::ui) fn authorized_speakers(
+        &self,
+    ) -> &std::collections::BTreeSet<crate::catalog::levels::outputs::Pair> {
+        &self.desk.prefs.data.speaker_pairs
+    }
+    pub(in crate::ui) fn speaker_consent(
+        &mut self,
+        pid: u16,
+        pair: Option<crate::catalog::levels::outputs::Pair>,
+    ) {
+        let mut next = self.desk.prefs.data.clone();
+        if let Some(p) = pair {
+            if !p.valid() || p.pid != pid {
+                return;
+            }
+            next.speaker_pairs.insert(p);
+            if next.speaker_pairs.len() > 64 {
+                self.info(
+                    "Disable an existing speaker button before adding more playback devices.",
+                );
+                return;
+            }
+        } else {
+            next.speaker_pairs.retain(|p| p.pid != pid);
+        }
+        self.store_preferences(next);
+    }
+    pub(in crate::ui) fn tested_switches(
+        &mut self,
+        pid: u16,
+        t: &mut crate::catalog::onboard::actuation::magnetic::Table,
+    ) {
+        let k = format!("{pid:04x}-{}", t.fingerprint());
+        let old = self.desk.prefs.data.tested_switches.get(&k);
+        if t.calibrated.is_empty() {
+            if let Some(keys) = old {
+                t.calibrated.clone_from(keys);
+            }
+            return;
+        }
+        if let Some(keys) = old {
+            t.calibrated.extend(keys);
+        }
+        if old == Some(&t.calibrated) {
+            return;
+        }
+        let mut next = self.desk.prefs.data.clone();
+        next.tested_switches.insert(k, t.calibrated.clone());
+        self.store_preferences(next);
+    }
+    pub(in crate::ui) fn room_options(&self, l: crate::wifi::Light) -> crate::wifi::room::Options {
+        self.desk
+            .prefs
+            .data
+            .room
+            .get(&l.key())
+            .copied()
+            .unwrap_or_default()
+    }
+    pub(in crate::ui) fn save_room_options(
+        &mut self,
+        l: crate::wifi::Light,
+        options: crate::wifi::room::Options,
+    ) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.room.insert(l.key(), options);
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn calibrations(&self) -> &matcher::Book {
+        &self.desk.prefs.data.calibrations
+    }
+    pub(in crate::ui) fn save_calibrations(&mut self, bank: matcher::Book) -> bool {
+        if self.calibrations() == &bank {
+            return true;
+        }
+        let mut next = self.desk.prefs.data.clone();
+        next.calibrations = bank;
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn mixer_presets(&self) -> &MixerBank {
+        &self.desk.prefs.data.mixer
+    }
+    pub(in crate::ui) fn save_mixers(&mut self, bank: &MixerBank) -> bool {
+        if let Err(e) = bank.validate() {
+            self.info(e.to_string());
+            return false;
+        }
+        let mut next = self.desk.prefs.data.clone();
+        next.mixer = bank.clone();
+        next.global.retain(|link| link.mixer_is_present(bank));
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn global_links(&self) -> &[shortcuts::Link] {
+        &self.desk.prefs.data.global
+    }
+    pub(in crate::ui) fn save_global_links(&mut self, links: Vec<shortcuts::Link>) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.global = links;
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn stand_book(&self) -> &shortcuts::stand::Book {
+        &self.desk.prefs.data.stand
+    }
+    pub(in crate::ui) fn save_stand_book(&mut self, book: shortcuts::stand::Book) -> bool {
+        if !book.valid() {
+            self.info("Review the headset stand actions.");
+            return false;
+        }
+        let mut next = self.desk.prefs.data.clone();
+        next.stand = book;
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn game_links(&self) -> &crate::games::Games {
+        &self.desk.prefs.data.games
+    }
+    pub(in crate::ui) fn save_game_links(&mut self, games: crate::games::Games) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.games = games;
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn timelines(&self) -> &BTreeMap<String, crate::studio::Timeline> {
+        &self.desk.prefs.data.timelines
+    }
+    pub(in crate::ui) fn saved_scenes(&self) -> &BTreeMap<String, Light> {
+        &self.desk.prefs.data.scenes
+    }
+    pub(in crate::ui) fn store_record_settings(&mut self) {
+        // The macro library owns delay mode. Preserve the legacy preference
+        // without letting the last open macro set the mode for the next one.
+        let mut record = self.editor.record;
+        record.timing = self.desk.prefs.data.record.timing;
+        if self.desk.prefs.data.record != record && record.valid() {
+            let mut next = self.desk.prefs.data.clone();
+            next.record = record;
+            self.store_preferences(next);
+        }
+    }
+    fn store_preferences(&mut self, data: Preferences) -> bool {
+        if data == self.desk.prefs.data {
+            return true;
+        }
+        match path().and_then(|file| data.save(&file, &self.desk.prefs.data)) {
+            Ok(()) => {
+                self.desk.hide_notices = data.hide_notices;
+                self.desk.prefs.data = data;
+                self.msg = "Preferences saved locally.".into();
+                true
+            }
+            Err(e) => {
+                self.info(format!("Could not save preferences. {e:#}"));
+                false
+            }
+        }
+    }
+
+    pub(in crate::ui) fn offer_tutorial(&mut self, topic: guides::Topic, ui: &Ui) {
+        if self.desk.guide.is_none()
+            && !self.desk.prefs.skipped.contains(topic.key())
+            && self
+                .desk
+                .prefs
+                .data
+                .tutorials
+                .iter()
+                .any(|t| t == topic.key())
+            && ui.is_enabled()
+            && !Popup::is_any_open(ui.ctx())
+            && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+            && self.welcome.is_none()
+            && !self.desk.assignment
+            && !self.desk.more
+            && self.desk.message.is_none()
+            && self.confirmation.is_none()
+            && !self.editor.loading
+        {
+            self.open_tutorial(topic);
+        }
+    }
+    pub(in crate::ui) fn complete_tutorial(&mut self, topic: guides::Topic) {
+        if self
+            .desk
+            .prefs
+            .data
+            .tutorials
+            .iter()
+            .any(|t| t == topic.key())
+        {
+            let mut next = self.desk.prefs.data.clone();
+            next.tutorials.retain(|s| s != topic.key());
+            // A locked preference file should not trap someone in a guide.
+            if !self.store_preferences(next) {
+                self.desk.prefs.skipped.insert(topic.key());
+            }
+        }
+    }
+
+    pub(in crate::ui) fn preferences(&mut self, ui: &mut Ui) {
+        ui.add_space(20.);
+        Frame::NONE
+            .inner_margin(Margin::symmetric(30, 0))
+            .show(ui, |ui| {
+                ui.columns(2, |columns| {
+                    self.launch_and_device_settings(&mut columns[0]);
+                    self.shortcut_and_file_settings(&mut columns[1]);
+                });
+            });
+    }
+
+    fn launch_and_device_settings(&mut self, left: &mut Ui) {
+        card(left, |ui| {
+            heading(ui, "Auto-launch");
+            let status = self
+                .desk
+                .prefs
+                .launch
+                .get_or_insert_with(|| launch(None).map_err(|e| e.to_string()));
+            match status {
+                Ok(enabled) => {
+                    if ui
+                        .checkbox(enabled, "Start UnSynapsed when I sign in")
+                        .changed()
+                    {
+                        *status = launch(Some(*enabled)).map_err(|e| e.to_string());
+                    }
+                }
+                Err(reason) => {
+                    ui.label(reason.as_str());
+                    if command(ui, "Check again").clicked() {
+                        self.desk.prefs.launch = None;
+                    }
+                }
+            }
+            caption(ui, "Turn off sign-in launch before moving the executable.");
+            let mut tray = self.start_in_tray();
+            if ui
+                .add_enabled(
+                    self.tray.is_some() || tray,
+                    Checkbox::new(&mut tray, "Minimize to the system tray on startup"),
+                )
+                .changed()
+            {
+                let mut next = self.desk.prefs.data.clone();
+                next.start_in_tray = tray;
+                self.store_preferences(next);
+            }
+            caption(
+                ui,
+                "Open the app again or choose Show Window in the tray. If the tray is unavailable the window stays open.",
+            );
+        });
+        #[cfg(windows)]
+        if crate::catalog::dynamic_lighting::supported() {
+            card(left, |ui| self.lighting_owner_settings(ui));
+        }
+        card(left, |ui| {
+            heading(ui, "Notifications");
+            let mut show = !self.desk.hide_notices;
+            if ui
+                .checkbox(&mut show, "Show status messages in UnSynapsed")
+                .changed()
+            {
+                let mut next = self.desk.prefs.data.clone();
+                next.hide_notices = !show;
+                self.store_preferences(next);
+            }
+            let mut options = self.notice_preferences();
+            if options.edit(ui, self.tray.is_some()) {
+                let mut next = self.desk.prefs.data.clone();
+                next.desktop_notices = options;
+                self.store_preferences(next);
+            }
+            caption(
+                ui,
+                "Progress indicators and hardware confirmations always appear.",
+            );
+        });
+        self.update_card(left);
+        card(left, |ui| {
+            heading(ui, "Device controls");
+            ui.horizontal_wrapped(|ui| {
+                if command(ui, "Devices & Modules")
+                    .on_hover_text("For supported devices, open the device page and choose … → Import Razer profiles.")
+                    .clicked()
+                {
+                    self.go(Screen::Devices);
+                }
+                if command(ui, "Connection status").clicked() {
+                    self.go(Screen::General);
+                }
+                if command(ui, "Gamer Room").clicked() {
+                    self.go(Screen::GamerRoom);
+                }
+            });
+            if self.has_profile_target(Target::Mouse)
+                && command(ui, "Show calibration guide").clicked()
+            {
+                self.desk.banner_closed = false;
+                self.go(Screen::Calibration);
+            }
+        });
+    }
+    fn shortcut_and_file_settings(&mut self, right: &mut Ui) {
+        card(right, |ui| {
+            heading(ui, "Keyboard navigation");
+            let mut enabled = self.key_navigation();
+            if ui
+                .checkbox(&mut enabled, "Use Tab and arrow keys to navigate")
+                .changed()
+            {
+                let mut next = self.desk.prefs.data.clone();
+                next.key_navigation = enabled;
+                self.store_preferences(next);
+            }
+            if enabled {
+                caption(
+                    ui,
+                    "Use Enter or Space to choose. On a slider, press Left or Right to adjust. Hold Shift for larger steps.",
+                );
+            }
+            ui.separator();
+            caption(
+                ui,
+                format!("Assign {CMD}+1 through {CMD}+9 to your favorite pages."),
+            );
+            if command(ui, "Edit app shortcuts").clicked() {
+                self.go(Screen::Shortcuts);
+            }
+        });
+        card(right, |ui| {
+            heading(ui, "Tutorials");
+            caption(
+                ui,
+                "Show the guides again the next time you open My Macros or Dynamic Sensitivity.",
+            );
+            if command(ui, "Reset tutorials").clicked() {
+                let mut next = self.desk.prefs.data.clone();
+                for topic in [
+                    guides::Topic::Macro,
+                    guides::Topic::Dynamic,
+                    guides::Topic::Pod,
+                ] {
+                    if !next.tutorials.iter().any(|s| s == topic.key()) {
+                        next.tutorials.push(topic.key().into());
+                    }
+                }
+                if self.store_preferences(next) {
+                    self.desk.prefs.skipped.clear();
+                    self.msg = "Tutorials reset.".into();
+                }
+            }
+        });
+        card(right, |ui| {
+            heading(ui, "UnSynapsed profile migration");
+            caption(
+                ui,
+                "Review your Synapse 4 profiles and macros together, or manage them separately.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                if command(ui, "Open setup").clicked() {
+                    self.welcome = Some(welcome::Welcome::new());
+                }
+                if command(ui, "Open profiles").clicked() {
+                    self.go(Screen::Profiles);
+                }
+                if command(ui, "Import or export macros").clicked() {
+                    self.go(Screen::Macro);
+                    self.open_files();
+                }
+            });
+        });
+        card(right, |ui| {
+            heading(ui, "Local storage");
+            match crate::storage::directory() {
+                Ok(path) => {
+                    let folder = path.display().to_string();
+                    caption(
+                        ui,
+                        "Back up this folder to keep your profiles, macros, lighting scenes and shortcuts.",
+                    );
+                    ui.label(folder.as_str());
+                    if command(ui, "Copy folder path").clicked() {
+                        ui.ctx().copy_text(folder);
+                        self.msg = "Settings folder path copied.".into();
+                    }
+                }
+                Err(e) => {
+                    ui.label(e.to_string());
+                }
+            }
+        });
+    }
+
+    pub(super) fn shortcuts(&mut self, ui: &mut Ui) {
+        self.global_shortcuts(ui);
+        let mut next = self.desk.prefs.data.clone();
+        let mut destinations: Vec<_> = DESTINATIONS
+            .iter()
+            .map(|&(page, name)| (page as usize, name))
+            .filter(|(id, _)| self.shortcut_page(*id).is_some())
+            .collect();
+        for model in self.profile_models() {
+            if let Some(pid) = self.hardware.profile_connection(model) {
+                destinations.push((product_shortcut(model), PRODUCTS[&pid].name));
+            }
+        }
+        card(ui, |ui| {
+            heading(ui, "App shortcuts");
+            ui.checkbox(
+                &mut next.shortcuts,
+                "Enable keyboard navigation in UnSynapsed",
+            );
+            caption(
+                ui,
+                "These keys work in the focused window outside text fields, menus and recordings. Alt + Left and Alt + Right move through page history.",
+            );
+            Grid::new("navigation")
+                .num_columns(2)
+                .spacing([25., 6.])
+                .show(ui, |ui| {
+                    for (n, page) in next.pages.iter_mut().enumerate() {
+                        ui.label(format!("{CMD} + {}", n + 1));
+                        ComboBox::from_id_salt(n)
+                            .width(248.)
+                            .selected_text(
+                                destinations
+                                    .iter()
+                                    .find(|(id, _)| id == page)
+                                    .map_or("Choose device", |(_, name)| *name),
+                            )
+                            .show_ui(ui, |ui| {
+                                for &(id, name) in &destinations {
+                                    ui.selectable_value(page, id, name);
+                                }
+                            });
+                        ui.end_row();
+                    }
+                });
+            if command(ui, "Restore default shortcuts").clicked() {
+                next.pages = Preferences::default().pages;
+                next.shortcuts = true;
+            }
+        });
+        self.store_preferences(next);
+        card(ui, |ui| {
+            heading(ui, "Device shortcuts");
+            caption(
+                ui,
+                "To use a shortcut outside UnSynapsed, assign a key combination to a button on a supported device.",
+            );
+            if command(ui, "Choose device").clicked() {
+                self.go(Screen::Devices);
+            }
+        });
+    }
+
+    pub(super) fn gamer_room(&mut self, ui: &mut Ui) {
+        self.studio_editor(ui);
+        card(ui, |ui| {
+            heading(ui, "Wi-Fi lights");
+            ui.horizontal_wrapped(|ui| {
+                if primary(ui, "Add WiFi Device", true) {
+                    self.wifi.open = true;
+                }
+                if command(ui, "Philips Hue").clicked() {
+                    self.open_product(0x301);
+                }
+                for i in 0..self.wifi.lights.len() {
+                    let light = self.wifi.lights[i];
+                    if command(ui, format!("{} · {}", light.name(), light.suffix())).clicked() {
+                        self.open_light(ui.ctx(), light);
+                    }
+                }
+            });
+        });
+        let mut next = self.desk.prefs.data.clone();
+        let state = &mut self.desk.prefs;
+        card(ui, |ui| {
+            heading(ui, "Lighting scenes");
+            caption(
+                ui,
+                "Design a lighting effect and save it locally to reuse across profiles.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (name, source) in &next.scenes {
+                    if ui.selectable_label(*name == state.name, name).clicked() {
+                        state.name.clone_from(name);
+                        state.light = *source;
+                        state.delete = false;
+                    }
+                }
+            });
+            let l = &mut state.light;
+            ui.horizontal(|ui| {
+                ComboBox::from_id_salt("scene-effect")
+                    .width(160.)
+                    .selected_text(FX[l.effect as usize])
+                    .show_ui(ui, |ui| {
+                        for (i, name) in FX.iter().enumerate() {
+                            if (i != 10 || crate::meter::AVAILABLE)
+                                && ui.selectable_value(&mut l.effect, i as u8, *name).changed()
+                            {
+                                l.random = false;
+                            }
+                        }
+                    });
+                if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
+                    ui.label("Color");
+                    ui.color_edit_button_srgb(&mut l.rgb);
+                    if matches!(l.effect, 6 | 9 | 10) {
+                        ui.label("Second color");
+                        ui.color_edit_button_srgb(&mut l.alt);
+                    }
+                }
+            });
+            if l.effect != 0 {
+                ui.add(
+                    Slider::new(&mut l.level, 0..=100)
+                        .suffix("%")
+                        .text("Brightness"),
+                );
+            }
+            if matches!(l.effect, 4 | 5) {
+                ui.add(Slider::new(&mut l.speed, 1..=3).text("Speed"));
+            }
+            if l.effect == 4 {
+                ui.checkbox(&mut l.reverse, "Reverse direction");
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut state.name)
+                            .char_limit(48)
+                            .hint_text("Scene name")
+                            .desired_width(210.),
+                    )
+                    .changed()
+                {
+                    state.delete = false;
+                }
+                let key = state.name.trim();
+                let existing = next.scenes.get(key);
+                if primary(
+                    ui,
+                    if existing.is_some() {
+                        "Update scene"
+                    } else {
+                        "Save scene"
+                    },
+                    !key.is_empty() && existing != Some(l) && !next.timelines.contains_key(key),
+                ) {
+                    next.scenes.insert(key.to_owned(), *l);
+                    state.delete = false;
+                } else if existing.is_some() {
+                    if state.delete {
+                        if command(ui, "Remove scene and its links").clicked() {
+                            next.global.retain(|link| !link.uses_scene(key));
+                            next.scenes.remove(key);
+                            for game in next.games.values_mut() {
+                                game.scenes.retain(|_, s| s != key);
+                            }
+                            state.name.clear();
+                            state.delete = false;
+                        }
+                        if command(ui, "Cancel").clicked() {
+                            state.delete = false;
+                        }
+                    } else if command(ui, "Delete").clicked() {
+                        state.delete = true;
+                    }
+                }
+            });
+        });
+        self.store_preferences(next);
+        let chosen = self.desk.prefs.light;
+        let name = self.desk.prefs.name.clone();
+        self.scene_stop_controls(ui);
+        self.scene_play_controls(
+            ui,
+            if name.is_empty() {
+                "Quick effect"
+            } else {
+                &name
+            },
+            crate::studio::Program::Preset(chosen),
+        );
+        let show_mouse = self.has_profile_target(Target::Mouse);
+        let show_dock = self.has_profile_target(Target::Dock);
+        if !show_mouse && !show_dock {
+            return;
+        }
+        card(ui, |ui| {
+            heading(ui, "Sync lighting");
+            caption(
+                ui,
+                "Staging a scene replaces lighting edits in the selected editor. Review and apply each device separately from its Lighting tab.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (label, mouse, dock) in [
+                    ("Stage mouse", true, false),
+                    ("Stage dock", false, true),
+                    ("Stage both", true, true),
+                ] {
+                    let fx = self.desk.prefs.light.effect;
+                    if (mouse && (!show_mouse || !Light::available(fx, false)))
+                        || (dock && (!show_dock || !Light::available(fx, true)))
+                    {
+                        continue;
+                    }
+                    if command(ui, label).clicked() {
+                        let light = self.desk.prefs.light;
+                        if mouse {
+                            for &(id, _) in route(self.pid).model.zones {
+                                self.p.lights.insert(id, light);
+                            }
+                        }
+                        if dock {
+                            self.desk.dock.lights.insert(DOCK_ZONE, light);
+                        }
+                        self.msg = "Lighting staged. Open Lighting to apply it.".into();
+                    }
+                }
+            });
+            let zones = if show_mouse {
+                route(self.pid).model.zones
+            } else {
+                &[]
+            };
+            for (id, name) in zones
+                .iter()
+                .copied()
+                .chain(show_dock.then_some((DOCK_ZONE, "Dock")))
+            {
+                let p = if id == DOCK_ZONE {
+                    &self.desk.dock
+                } else {
+                    &self.p
+                };
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    if let Some(l) = p.lights.get(&id) {
+                        let text = format!("{} · {}%", FX[l.effect as usize], l.level);
+                        if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
+                            ui.colored_label(Color32::from_rgb(l.rgb[0], l.rgb[1], l.rgb[2]), "■");
+                        }
+                        caption(ui, text);
+                        if small(ui, "Use as scene").clicked() {
+                            self.desk.prefs.light = *l;
+                            self.desk.prefs.name.clear();
+                            self.desk.prefs.delete = false;
+                        }
+                    } else {
+                        caption(ui, "No effect loaded");
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if show_mouse && command(ui, "Mouse lighting").clicked() {
+                    self.go(Screen::Lighting);
+                }
+                if show_dock && command(ui, "Dock lighting").clicked() {
+                    self.go(Screen::DockLighting);
+                }
+            });
+        });
+    }
+}
+
+#[cfg(windows)]
+impl App {
+    fn lighting_owner_settings(&mut self, ui: &mut Ui) {
+        use crate::catalog::dynamic_lighting::Owner;
+        heading(ui, "Device lighting");
+        if self.hardware.owners.is_empty() {
+            caption(
+                ui,
+                "Windows can control compatible USB lights. Connect a device with Dynamic Lighting support to switch controllers here.",
+            );
+        } else {
+            caption(
+                ui,
+                "Choosing Windows stops this device’s live scene and dimming rules. Turn on Dynamic Lighting in Windows Settings to use it.",
+            );
+        }
+        for (pid, mode) in self.hardware.owners.clone() {
+            let Some(product) = crate::catalog::PRODUCTS.get(&pid) else {
+                continue;
+            };
+            ui.push_id(pid, |ui| {
+                ui.add_space(9.);
+                ui.label(product.name);
+                let selected = usize::from(mode == Owner::Windows);
+                let mut next = selected;
+                let (rect, _) = ui
+                    .allocate_exact_size(vec2(ui.available_width().min(337.), 36.), Sense::hover());
+                selectable_segments(
+                    ui,
+                    rect,
+                    "lighting-owner",
+                    &["UnSynapsed", "Dynamic Lighting"],
+                    &mut next,
+                    |_| self.pending.is_none(),
+                );
+                if selected != next {
+                    self.send(Job::LightingOwner(pid, mode));
+                }
+            });
+        }
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            if ui.link("Windows Dynamic Lighting settings").clicked()
+                && let Err(err) = crate::launcher::lighting_settings()
+            {
+                self.msg = err.to_string();
+            }
+            if ui
+                .add_enabled(self.pending.is_none(), Button::new("Refresh"))
+                .clicked()
+            {
+                self.send(Job::Discover);
+            }
+        });
+    }
+}
+
+impl Desktop {
+    pub(in crate::ui) fn room_timelines(&self) -> &BTreeMap<String, crate::studio::Timeline> {
+        &self.prefs.data.timelines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_navigation_ids_roundtrip_and_retired_previews_stay_closed() {
+        assert_eq!(
+            Preferences::default().pages,
+            [0, 13, 2, 10, 11, 12, 7, 1, 5]
+        );
+        for &(page, _) in DESTINATIONS {
+            assert_eq!(shortcut_screen(page as usize), Some(page));
+        }
+        assert_eq!(shortcut_model(18), Some(NAGA_V2));
+        for id in [21, 23, 24, 25, 26, 28, usize::MAX] {
+            assert_eq!(shortcut_screen(id), None);
+            assert_eq!(shortcut_model(id), None);
+        }
+    }
+
+    #[test]
+    fn every_catalog_shortcut_round_trips_across_transports() {
+        let mut browser = hardware::Browser::default();
+        for p in PRODUCTS
+            .values()
+            .filter(|p| !p.dedicated() && p.variant != "Shared")
+        {
+            browser.discovered(Ok(vec![p.pid]));
+            let id = product_shortcut(p.model);
+            assert_eq!(shortcut_model(id), Some(p.model), "{}", p.name);
+            assert_eq!(
+                browser.profile_connection(p.model),
+                Some(p.pid),
+                "{}",
+                p.name
+            );
+        }
+    }
+
+    #[test]
+    fn shortcuts_and_scene_targets_follow_the_available_editors() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let shortcut = Screen::Product as usize;
+        app.desk.prefs.data.pages[0] = shortcut;
+        app.hardware.discovered(Ok(vec![0x46]));
+        assert_eq!(app.shortcut_page(shortcut), None);
+        assert_eq!(
+            app.shortcut_page(product_shortcut(0x46)),
+            Some(Screen::Product)
+        );
+        assert_eq!(shortcut_model(product_shortcut(0x46)), Some(0x46));
+        assert_eq!(app.shortcut_page(Screen::Lighting as usize), None);
+        let input = RawInput {
+            focused: true,
+            events: vec![Event::Key {
+                key: Key::Num1,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        crate::ui::offscreen_frame(&ctx, input, |ui| app.desktop_input(ui));
+        assert_eq!(app.page, Screen::Devices);
+        assert_eq!(app.desk.prefs.data.pages[0], shortcut);
+        app.hardware.discovered(Ok(vec![NAGA_V2]));
+        assert_eq!(app.shortcut_page(shortcut), Some(Screen::Product));
+
+        let room = |app: &mut App| {
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| app.gamer_room(ui))
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let scenes = room(&mut app);
+        assert!(scenes.iter().any(|s| s == "LIGHTING SCENES"));
+        assert!(!scenes.iter().any(|s| s == "SYNC LIGHTING"));
+        app.hardware.discovered(Ok(vec![DOCK]));
+        let dock = room(&mut app);
+        assert!(dock.iter().any(|s| s == "Dock lighting"));
+        assert!(
+            !dock
+                .iter()
+                .any(|s| s == "Mouse lighting" || s == "Stage both")
+        );
+    }
+
+    #[test]
+    fn setup_is_once_per_install_and_upgrades_preserve_other_preferences() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("desktop.json");
+        assert!(!Preferences::read(&file).unwrap().welcome_complete);
+        fs::write(&file, r#"{"hide_notices":true,"shortcuts":false}"#).unwrap();
+        let old = Preferences::read(&file).unwrap();
+        assert!(!old.welcome_complete);
+        let mut done = old.clone();
+        done.welcome_complete = true;
+        done.save(&file, &old).unwrap();
+        let saved = Preferences::read(&file).unwrap();
+        assert!(saved.welcome_complete && saved.hide_notices && !saved.shortcuts);
+    }
+    #[test]
+    fn compatible_extensions_round_trip_but_unknown_schemas_are_preserved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("desktop.json");
+        fs::write(&file, r#"{"new_option":{"values":[1,2,3]}}"#).unwrap();
+        let before = Preferences::read(&file).unwrap();
+        let mut next = before.clone();
+        next.welcome_complete = true;
+        next.save(&file, &before).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["new_option"]["values"][2], 3);
+        let future = r#"{"schema_version":2,"new_setting":2}"#;
+        fs::write(&file, future).unwrap();
+        assert!(Preferences::read(&file).is_err());
+        assert!(next.save(&file, &next).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), future);
+    }
+    #[test]
+    fn desktop_settings_survive_restart_and_reject_stale_or_invalid_updates() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("desktop.json");
+        let old = Preferences::read(&file).unwrap();
+        let mut next = old.clone();
+        next.hide_notices = true;
+        next.pages[1] = 12;
+        next.pages[2] = product_shortcut(0x46);
+        next.scenes.insert("Night".into(), Light::default());
+        next.save(&file, &old).unwrap();
+        assert!(Preferences::read(&file).unwrap() == next);
+        assert!(old.save(&file, &old).is_err());
+        next.pages[2] = 42;
+        fs::write(&file, serde_json::to_vec(&next).unwrap()).unwrap();
+        assert!(Preferences::read(&file).is_err());
+    }
+    #[test]
+    fn sign_in_file_is_opt_in_and_keeps_other_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("example");
+        assert!(!sign_in_file(&file, "owned", None).unwrap());
+        assert!(!file.exists());
+        assert!(sign_in_file(&file, "owned", Some(true)).unwrap());
+        assert!(!sign_in_file(&file, "owned", Some(false)).unwrap());
+        fs::write(&file, "other").unwrap();
+        for request in [None, Some(true), Some(false)] {
+            assert!(sign_in_file(&file, "owned", request).is_err());
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "other");
+    }
+    #[test]
+    fn keyboard_navigation_requires_focus_and_consumes_the_shortcut() {
+        let prefs = Preferences::default();
+        for focused in [false, true] {
+            let ctx = Context::default();
+            let input = RawInput {
+                focused,
+                events: vec![Event::Key {
+                    key: Key::Num2,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            let mut matched = false;
+            crate::ui::offscreen_frame(&ctx, input, |ui| {
+                matched |= matches!(navigation(ui, &prefs), Some(TargetPage::Page(13)));
+                assert!(navigation(ui, &prefs).is_none());
+            });
+            assert_eq!(matched, focused);
+        }
+    }
+}

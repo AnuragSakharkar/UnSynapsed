@@ -1,0 +1,205 @@
+//! The 240 mm controller streams the pump as row 0, then fans 1 and 2.
+//! Its caps use 16 LEDs in a common 18-column frame. The last two pump
+//! columns are unused. Neither the permanent effect nor its brightness
+//! is modified when the temporary scene starts.
+use super::*;
+use crate::catalog::hanbo::{Lights, PID, ZONES};
+use crate::studio::layout;
+pub(super) const TARGET: Output = Output::Product(PID);
+pub(super) fn panel() -> Panel {
+    Panel {
+        pid: PID,
+        receiver: None,
+        wiring: None,
+        map: Some(matrix::Map {
+            ports: None,
+            id: 0,
+            frames: true,
+        }),
+        zones: ZONES
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    Region {
+                        tx: 0,
+                        id,
+                        mask: 15,
+                    },
+                )
+            })
+            .collect(),
+    }
+}
+pub(super) fn label(id: u8) -> &'static str {
+    match id {
+        4 => "Pump Cap",
+        129 => "Fan 1",
+        130 => "Fan 2",
+        _ => "Fan",
+    }
+}
+fn selected(program: &Program) -> Result<[bool; 3]> {
+    let map = layout::find(PID, 0).context("Missing cooler light map")?;
+    ensure!(
+        map.frames && map.rows == 3 && map.cols == 18 && map.cells.len() == 52,
+        "Unexpected cooler light map"
+    );
+    Ok(match program {
+        Program::Preset(_) => [true; 3],
+        Program::Layers(t) => ZONES.map(|id| {
+            t.layers.iter().any(|l| {
+                l.enabled()
+                    && l.target.is_none_or(|v| v == TARGET)
+                    && (l.mask.is_empty() || l.mask.contains(&id))
+                    && l.pixels.as_ref().is_none_or(|p| {
+                        map.cells
+                            .iter()
+                            .any(|c| c.region == id && p.cells.contains(&c.id))
+                    })
+            })
+        }),
+    })
+}
+pub(super) struct Cooler {
+    pub(super) token: u64,
+    pub(super) program: Program,
+    rows: [bool; 3],
+    lights: Lights,
+    start: Instant,
+    verified: Instant,
+    meter: Option<meter::Meter>,
+}
+impl Cooler {
+    pub(super) fn prepare(
+        previous: Option<&Self>,
+        requested: &Panel,
+        g: &Group,
+        p: &Program,
+    ) -> Result<Self> {
+        ensure!(
+            requested == &panel()
+                && requested.supports(p)
+                && previous.map(|s| s.token) == g.replacing.get(&TARGET).copied()
+                && previous.is_none_or(|s| s.token != g.token),
+            "Check the cooler and previous lighting scene"
+        );
+        let rows = selected(p)?;
+        ensure!(rows.contains(&true), "Select a light on the cooler.");
+        Ok(Self {
+            program: p.clone(),
+            rows,
+            token: g.token,
+            start: g.start,
+            verified: Instant::now(),
+            meter: p.audio().then(meter::open).transpose()?,
+            lights: Lights::open(previous.map(|s| &s.lights))?,
+        })
+    }
+    pub(super) fn activate(&mut self, old: Option<&mut Self>) -> Result<()> {
+        self.lights.begin(old.map(|v| &mut v.lights), self.rows)?;
+        self.frame()
+    }
+    pub(super) fn frame(&mut self) -> Result<()> {
+        let peak = self
+            .meter
+            .as_mut()
+            .map(meter::Meter::peak)
+            .transpose()?
+            .unwrap_or_default();
+        let frame = render(&self.program, self.start.elapsed(), peak)?;
+        let refresh = self.verified.elapsed() >= Duration::from_secs(1);
+        self.lights.show(self.rows, &frame, refresh)?;
+        if refresh {
+            self.verified = Instant::now()
+        }
+        Ok(())
+    }
+    pub(super) fn stop(&mut self) -> Result<()> {
+        self.lights.stop()
+    }
+}
+fn render(program: &Program, now: Duration, peak: f32) -> Result<[u8; 162]> {
+    let map = layout::find(PID, 0).context("Missing cooler light map")?;
+    let mut frame = [0; 162];
+    for c in &map.cells {
+        let (color, level) = match program {
+            Program::Preset(l) => {
+                let time = now.as_secs_f32();
+                let rgb = match l.effect {
+                    0 => [0; 3],
+                    1 => l.rgb,
+                    2 if !l.random => l.rgb.map(|v| {
+                        (v as f32 * (0.5 + 0.5 * (time * std::f32::consts::PI).cos())).round() as u8
+                    }),
+                    3 => crate::studio::rainbow(time / 9.),
+                    _ => bail!("Choose a Studio effect for the cooler"),
+                };
+                (rgb, l.brightness())
+            }
+            Program::Layers(t) => (
+                t.pixel(
+                    (now.as_millis() % u128::from(t.length)) as u32,
+                    c.region,
+                    map,
+                    c,
+                    peak,
+                )?,
+                t.level,
+            ),
+        };
+        let rgb = color.map(|x| adaptive::scale(x, level));
+        for a in &c.leds {
+            let offset = (usize::from(a / 32) * 18 + usize::from(a % 32)) * 3;
+            frame
+                .get_mut(offset..offset + 3)
+                .context("Unexpected LED address")?
+                .copy_from_slice(&rgb)
+        }
+    }
+    Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fan_only_layers_do_not_claim_the_cap() -> Result<()> {
+        let (g, _, _) = super::super::tests::fixture()?;
+        let mut p = g.targets.values().next().unwrap().clone();
+        if let Program::Layers(ref mut t) = p {
+            for l in &mut t.layers {
+                l.target = Some(TARGET);
+                l.mask = [129].into_iter().collect();
+                l.pixels = None
+            }
+            assert_eq!(selected(&p)?, [false, true, false]);
+            assert!(panel().supports(&p));
+        } else {
+            panic!("expected layers")
+        }
+        Ok(())
+    }
+    #[test]
+    fn cooler_frame_uses_52_leds_in_physical_order() -> Result<()> {
+        let p = Program::Preset(Light {
+            level: 50,
+            rgb: [200, 70, 32],
+            effect: 1,
+            ..Default::default()
+        });
+        assert!(panel().supports(&p));
+        let data = render(&p, Duration::ZERO, 0.)?;
+        for (i, pixel) in data.chunks_exact(3).enumerate() {
+            assert_eq!(
+                pixel,
+                if (16..18).contains(&i) {
+                    [0; 3]
+                } else {
+                    [100, 35, 16]
+                }
+            )
+        }
+        Ok(())
+    }
+}

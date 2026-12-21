@@ -1,0 +1,388 @@
+use super::*;
+use std::collections::VecDeque;
+
+#[derive(Default)]
+struct Script {
+    inputs: VecDeque<Vec<u8>>,
+    writes: VecDeque<Vec<u8>>,
+}
+impl Script {
+    fn expect(&mut self, frame: &[u8], len: usize) {
+        let mut data = frame.to_vec();
+        data.resize(len, 0);
+        self.writes.push_back(data)
+    }
+    fn respond(&mut self, frame: &[u8], len: usize) {
+        let mut data = frame.to_vec();
+        data.resize(len, 0);
+        self.inputs.push_back(data)
+    }
+    fn run(self, pid: u16, setting: Setting, previous: Value, next: Value) -> Result<()> {
+        Session {
+            pid,
+            device: Device::route(pid)?.0,
+            io: Box::new(self),
+            bank: None,
+            baseline: vec![(setting, previous)],
+        }
+        .apply(Change {
+            pid,
+            control: Control::Sound(setting),
+            previous,
+            next,
+        })
+    }
+}
+
+impl Reports for Script {
+    fn feature(&mut self, data: &mut [u8], read: bool) -> Result<()> {
+        if !read {
+            return self.output(data);
+        }
+        let reply = self.inputs.pop_front().expect("unexpected feature read");
+        assert_eq!(reply[0], data[0]);
+        data.copy_from_slice(&reply);
+        Ok(())
+    }
+    fn status(&mut self, data: &mut [u8; 64]) -> Result<()> {
+        self.feature(data, true)
+    }
+    fn output(&mut self, data: &[u8]) -> Result<()> {
+        assert_eq!(self.writes.pop_front().expect("unexpected write"), data);
+        Ok(())
+    }
+    fn input(&mut self, timeout: i32) -> Result<Vec<u8>> {
+        if timeout == 0 {
+            return Ok(vec![]);
+        }
+        Ok(self.inputs.pop_front().expect("unexpected interrupt read"))
+    }
+}
+impl Drop for Script {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            assert!(
+                self.writes.is_empty() && self.inputs.is_empty(),
+                "incomplete exchange"
+            );
+        }
+    }
+}
+
+#[test]
+fn kraken_targets_one_region_and_requires_matching_confirmation() {
+    for actual in [62, 63] {
+        let mut io = Script::default();
+        io.expect(&[64, 130, 4], 37);
+        io.respond(&[65, 130, 0, 4, 9], 33);
+        io.expect(&[64, 2, 0, 4, 62], 37);
+        io.expect(&[64, 130, 4], 37);
+        io.respond(&[65, 130, 0, 4, actual], 33);
+        assert_eq!(
+            io.run(
+                0x521,
+                Setting::Light,
+                Value::Brightness(9),
+                Value::Brightness(62)
+            )
+            .is_ok(),
+            actual == 62
+        );
+    }
+    for (zone, level) in [(3, 9), (4, 11)] {
+        let mut io = Script::default();
+        io.expect(&[64, 130, 4], 37);
+        io.respond(&[65, 130, 0, zone, level], 33);
+        assert!(
+            io.run(
+                0x521,
+                Setting::Light,
+                Value::Brightness(9),
+                Value::Brightness(62)
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn ripsaw_writes_only_the_selected_channel() {
+    let mut io = Script::default();
+    io.expect(&[90, 11], 17);
+    io.respond(&[90, 11, 0, 0, 0, 0, 10, 20, 30, 40], 17);
+    io.expect(&[90, 14, 0, 0, 0, 0, 0, 75], 17);
+    io.respond(&[90, 14], 17);
+    io.expect(&[90, 11], 17);
+    io.respond(&[90, 11, 0, 0, 0, 0, 10, 20, 75, 40], 17);
+    io.run(0xd03, Setting::Hdmi, Value::Monitor(30), Value::Monitor(75))
+        .unwrap()
+}
+
+#[test]
+fn avnera_timeout_keeps_the_enable_bit_and_checks_the_pair() {
+    let mut io = Script::default();
+    for seconds in [900u16, 900, 3600] {
+        if seconds == 3600 {
+            io.expect(&[255, 10, 0, 255, 4, 18, 241, 5, 65, 0, 16, 14], 64);
+        }
+        io.expect(&[255, 10, 0, 253, 4, 0, 0, 5, 129, 170, 198, 1], 64);
+        io.respond(&[255, 10, 0, 254, 0, 4, 15, 5, 129, 170, 198, 1], 64);
+        io.expect(&[255, 10, 0, 253, 4, 18, 241, 2, 65], 64);
+        let [lo, hi] = seconds.to_le_bytes();
+        io.respond(&[255, 10, 0, 254, 18, 4, 31, 5, 65, 0, lo, hi], 64);
+    }
+    let pid = 0x51a;
+    let previous = Value::Sleep(900);
+    let session = Session {
+        pid,
+        device: Device::Avnera,
+        io: Box::new(io),
+        bank: None,
+        baseline: vec![
+            (Setting::Power, Value::Toggle(false)),
+            (Setting::Timeout, previous),
+        ],
+    };
+    session
+        .apply(Change {
+            pid,
+            control: Control::Sound(Setting::Timeout),
+            previous,
+            next: Value::Sleep(3600),
+        })
+        .unwrap();
+}
+
+#[test]
+fn mxic_headers_and_sidetone_replies_are_generation_specific() {
+    assert_eq!(
+        &mxic_packet(1, 152, Some(1))[..12],
+        &[1, 128, 9, 80, 65, 8, 8, 4, 152, 0, 1, 1]
+    );
+    assert_eq!(
+        &mxic_packet(2, 24, None)[..13],
+        &[2, 128, 8, 0, 0, 80, 65, 8, 0, 3, 24, 0, 0]
+    );
+    let mut response = vec![2, 14, 80, 73, 8, 0, 0, 0, 0, 0, 4, 0, 24, 1, 1, 1];
+    response.resize(64, 0);
+    assert_eq!(mxic_reply(2, 24, &response).unwrap(), 1);
+    for len in 0..64 {
+        assert!(mxic_reply(2, 24, &response[..len]).is_err());
+    }
+    assert!(mxic_reply(1, 24, &response).is_err());
+    assert!(mxic_reply(2, 152, &response).is_err());
+    for index in [1, 4, 10, 12, 13, 15] {
+        let mut invalid = response.clone();
+        invalid[index] = 255;
+        assert!(mxic_reply(2, 24, &invalid).is_err());
+    }
+}
+
+#[test]
+fn mxic_restores_remote_mode_even_on_an_unexpected_reply() {
+    let mut io = Script::default();
+    for state in [0, 1, 0] {
+        if state == 1 {
+            io.expect(&[1, 128, 7, 80, 65, 14, 8, 2, 225, 1], 64);
+        }
+        io.expect(&[1, 128, 6, 80, 65, 14, 8, 1, 224], 64);
+        io.respond(&[1, 0, 12, 80, 73, 14, 0, 0, 0, 0, 0, 2, 0, 224, state], 64);
+        if state == 1 {
+            io.expect(&[1, 128, 8, 80, 65, 8, 8, 3, 24], 64);
+            io.respond(&[1, 0, 0], 64);
+            io.expect(&[1, 128, 7, 80, 65, 14, 8, 2, 225, 0], 64);
+        }
+    }
+    assert!(mxic(&mut io, 1, None).is_err());
+}
+
+#[test]
+fn mxic_checks_the_acknowledgment_before_the_interrupt_read() {
+    let mut io = Script::default();
+    io.expect(&[2, 128, 6, 0, 0, 80, 65, 14, 0, 1, 224], 64);
+    io.respond(&[2, b'F'], 64);
+    assert!(mxic(&mut io, 2, None).is_err());
+}
+
+#[test]
+fn cancellation_is_a_single_strict_byte_on_mxic() -> Result<()> {
+    use crate::catalog::noise;
+    for (pid, id) in [(0x539, 1), (0x583, 2)] {
+        assert!(Device::route(pid)?.2.contains(&Setting::Cancellation));
+        let mut report = [0; 64];
+        let start = if id == 1 { 3 } else { 2 };
+        report[0] = id;
+        report[start - 1] = 14;
+        report[start..start + 13].copy_from_slice(&[80, 73, 8, 0, 0, 0, 0, 0, 4, 0, 18, 1, 1]);
+        for n in 0..=255 {
+            report[start + 13] = n;
+            let v = mxic_reply(id, 18, &report);
+            if n <= 10 || n == 255 {
+                assert_eq!(noise::legacy(noise::from_legacy(v?)?)?, n);
+            } else {
+                assert!(v.is_err());
+            }
+        }
+        assert!(mxic_reply(id, 24, &report).is_err());
+    }
+    assert!(!Device::route(0x53b)?.2.contains(&Setting::Cancellation));
+    Ok(())
+}
+
+#[test]
+fn blackshark_eq_checks_the_legacy_delivery_and_interrupt_report() {
+    use bands::Io;
+    let mut io = Script::default();
+    io.expect(&[2, 128, 8, 0, 0, 80, 65, 8, 0, 3, 21, 0, 0], 64);
+    io.respond(&[2, b'O'], 64);
+    io.respond(
+        &[2, 23, 80, 73, 8, 0, 0, 0, 0, 0, 13, 0, 21, 1, 10, 255],
+        64,
+    );
+    let gains = Eq(&mut io).run(bands::Op::Bands).unwrap();
+    assert_eq!(gains[0] as i8, -1);
+    io.expect(&[2, 128, 18, 0, 0, 80, 65, 8, 0, 13, 149, 0, 10, 255], 64);
+    io.respond(&[2, b'O'], 64);
+    io.respond(&[2, 14, 80, 73, 8, 0, 0, 0, 0, 0, 4, 0, 147, 1, 1], 64);
+    assert!(
+        Eq(&mut io)
+            .run(bands::Op::SetBands([-1, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+            .is_err()
+    );
+}
+
+#[test]
+fn hypersense_changes_only_its_own_report_and_verifies_both_fields() -> Result<()> {
+    let mut io = Script::default();
+    for (enabled, n) in [(1, 2), (0, 3)] {
+        if enabled == 0 {
+            let mut write = [0; 37];
+            write[..5].copy_from_slice(&[96, 138, 1, 0, 3]);
+            write[36] = 114;
+            io.expect(&write, 37);
+            io.respond(&[97, 138], 33);
+        }
+        let mut read = [0; 37];
+        read[..2].copy_from_slice(&[96, 139]);
+        read[36] = 117;
+        io.expect(&read, 37);
+        io.respond(&[97, 139, 0, 0, enabled, n], 33);
+    }
+    io.run(
+        0x533,
+        Setting::Haptic,
+        Value::Haptics {
+            enabled: true,
+            level: 2,
+        },
+        Value::Haptics {
+            enabled: false,
+            level: 3,
+        },
+    )?;
+    for pid in [0x51c, 0x549, 0x554, 0x56d] {
+        assert!(!Device::route(pid)?.2.contains(&Setting::Haptic));
+    }
+    Ok(())
+}
+#[test]
+fn nari_haptic_gain_is_little_endian_and_requires_a_live_headset() -> Result<()> {
+    let mut io = Script::default();
+    for level in [40, 70] {
+        if level == 70 {
+            io.expect(&[255, 10, 0, 255, 4, 2, 241, 6, 32, 1, 70, 0], 64);
+        }
+        io.expect(&[255, 10, 0, 253, 4, 0, 0, 5, 129, 170, 198, 1], 64);
+        io.respond(&[255, 10, 0, 254, 0, 4, 15, 5, 129, 170, 198, 1], 64);
+        io.expect(&[255, 10, 0, 253, 4, 2, 241, 3, 32, 0], 64);
+        io.respond(&[255, 10, 0, 254, 2, 4, 31, 6, 32, 1, level, 0], 64);
+    }
+    io.run(
+        0x51a,
+        Setting::Haptic,
+        Value::Haptics {
+            enabled: true,
+            level: 40,
+        },
+        Value::Haptics {
+            enabled: true,
+            level: 70,
+        },
+    )
+}
+
+#[test]
+fn mxic_disturbance_switch_reads_the_remote_target_and_checks_the_final_value() -> Result<()> {
+    let setting = Setting::DoNotDisturb;
+    let label = setting.label();
+    assert!(Device::route(0x555)?.2.contains(&setting));
+    assert!(super::super::saved::accepts(
+        0x555,
+        label,
+        Value::Toggle(true)
+    ));
+    for pid in [0x53b, 0x584, 0x583] {
+        assert!(!Device::route(pid)?.2.contains(&setting));
+        assert!(
+            Script::default()
+                .run(pid, setting, Value::Toggle(false), Value::Toggle(true))
+                .is_err()
+        );
+    }
+    for confirmed in [0, 1] {
+        let mut io = Script::default();
+        for (op, n) in [(39, 0), (167, 1), (39, confirmed)] {
+            io.expect(&[2, 128, 6, 0, 0, 80, 65, 14, 0, 1, 224], 64);
+            io.respond(&[2, b'O'], 64);
+            io.respond(&[2, 12, 80, 73, 14, 0, 0, 0, 0, 0, 2, 0, 224, 1], 64);
+            if op == 39 {
+                io.expect(&[2, 128, 8, 0, 0, 80, 65, 8, 0, 3, 39, 0, 0], 64);
+            } else {
+                io.expect(&[2, 128, 9, 0, 0, 80, 65, 8, 0, 4, 167, 0, 1, 1], 64);
+            }
+            io.respond(&[2, b'O'], 64);
+            io.respond(&[2, 14, 80, 73, 8, 0, 0, 0, 0, 0, 4, 0, op, 1, 1, n], 64);
+        }
+        assert_eq!(
+            io.run(0x555, setting, Value::Toggle(false), Value::Toggle(true))
+                .is_ok(),
+            confirmed == 1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stored_headset_effect_uses_its_own_selector_and_confirms() {
+    use super::super::presets::{Palette, Preset};
+    let a = Value::Effect(3, [0; 3]);
+    let b = Value::Preset(Preset::Breathing(Palette::Pair([1, 2, 3], [4, 5, 6])));
+    for pid in [0x521, 0x554] {
+        for ignore in [false, true] {
+            let mut io = Script::default();
+            io.expect(&[64, 129, 0, 1], 37);
+            io.respond(&[65, 129, 0, 1, 3, 0], 33);
+            io.expect(&[64, 1, 1, 15, 2, 2, 1, 2, 3, 4, 5, 6], 37);
+            io.expect(&[64, 129, 0, 1], 37);
+            if ignore {
+                io.respond(&[65, 129, 0, 1, 3, 0], 33);
+            } else {
+                io.respond(&[65, 129, 1, 1, 2, 2, 1, 2, 3, 4, 5, 6], 33);
+            }
+            assert_eq!(io.run(pid, Setting::Cosplay, a, b).is_err(), ignore);
+        }
+        for reply in [
+            [65, 129, 0, 4, 3, 0],
+            [65, 129, 0, 1, 8, 0],
+            [65, 129, 0, 1, 2, 3],
+            [65, 129, 0, 1, 1, 1],
+        ] {
+            let mut io = Script::default();
+            io.expect(&[64, 129, 0, 1], 37);
+            io.respond(&reply, 33);
+            assert!(io.run(pid, Setting::Cosplay, a, b).is_err());
+        }
+    }
+    assert!(!cosplay::valid(Value::Effect(8, [0; 3])));
+    assert!(!cosplay::valid(Value::Preset(Preset::Spectrum(2))));
+}

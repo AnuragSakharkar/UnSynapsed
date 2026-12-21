@@ -1,0 +1,413 @@
+//! PulseAudio or PipeWire's Pulse server. Connect only to this user's
+//! local socket. Device-page rows require a matching ALSA USB endpoint.
+//! A microphone shortcut targets the default physical ALSA input.
+use super::*;
+use anyhow::bail;
+use serde_json::Value;
+use std::{
+    io::Read,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const NORMAL: f32 = 65536.;
+
+pub(super) fn socket() -> Result<String> {
+    // SAFETY: geteuid takes no parameters or pointers.
+    let uid = unsafe { libc::geteuid() };
+    let socket = format!("/run/user/{uid}/pulse/native");
+    let server =
+        std::fs::symlink_metadata(&socket).context("Local PulseAudio socket is unavailable")?;
+    ensure!(
+        server.file_type().is_socket() && server.uid() == uid,
+        "Unsupported audio socket"
+    );
+    Ok(socket)
+}
+fn pactl(args: &[&str]) -> Result<Vec<u8>> {
+    let socket = socket()?;
+    let mut child = Command::new("/usr/bin/pactl")
+        .arg(format!("--server=unix:{socket}"))
+        .arg("--format=json")
+        .args(args)
+        .env_remove("PULSE_SERVER")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Install pulseaudio-utils to edit system volume")?;
+    let pipe = child.stdout.take().expect("requested piped stdout");
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let output = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.take(LIMIT + 1).read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(3) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = output.join();
+            bail!("Timed out waiting for the system mixer")
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let data = output
+        .join()
+        .map_err(|_| anyhow::anyhow!("Could not read audio levels"))??;
+    ensure!(
+        status.success() && data.len() <= LIMIT as usize,
+        "The local mixer could not complete that request"
+    );
+    Ok(data)
+}
+
+fn adapter(card: u32) -> Option<(u16, String)> {
+    let path = Path::new("/sys/class/sound")
+        .join(format!("card{card}/device"))
+        .canonicalize()
+        .ok()?;
+    for parent in path.ancestors() {
+        let Ok(vid) = std::fs::read_to_string(parent.join("idVendor")) else {
+            continue;
+        };
+        let product = std::fs::read_to_string(parent.join("idProduct")).ok()?;
+        if vid.trim() != "1532" {
+            return None;
+        }
+        // A device number changes when the cable is pulled and reinserted.
+        let dev = std::fs::read_to_string(parent.join("devnum"))
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()?;
+        return Some((
+            u16::from_str_radix(product.trim(), 16).ok()?,
+            format!("{}:{dev}", parent.display()),
+        ));
+    }
+    None
+}
+fn physical(card: u32, pid: u16) -> Option<String> {
+    adapter(card).filter(|a| a.0 == pid).map(|a| a.1)
+}
+fn card_id(input: &Value) -> Option<u32> {
+    let props = &input["properties"];
+    let card = props
+        .get("alsa.card")
+        .or_else(|| props.get("api.alsa.card"))?;
+    match card.as_str() {
+        Some(s) => s.parse().ok(),
+        None => u32::try_from(card.as_u64()?).ok(),
+    }
+}
+fn row(
+    input: &Value,
+    flow: Flow,
+    identity: impl FnOnce(u32) -> Option<String>,
+) -> Option<(String, u32, Channel)> {
+    let card = card_id(input)?;
+    let adapter = identity(card)?;
+    let index = u32::try_from(input["index"].as_u64()?).ok()?;
+    let name = input["name"].as_str()?;
+    // Monitor sources and remapped/virtual devices often inherit props.
+    if !name.starts_with(if flow == Flow::Playback {
+        "alsa_output."
+    } else {
+        "alsa_input."
+    }) || name.ends_with(".monitor")
+    {
+        return None;
+    }
+    let order = input["channel_map"].as_str()?;
+    let map = input["volume"].as_object()?;
+    let levels = order
+        .split(',')
+        .map(|channel| {
+            let raw = map.get(channel.trim())?.get("value")?.as_u64()?;
+            Some(raw as f32 / NORMAL)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if !(1..=32).contains(&levels.len()) || levels.len() != map.len() {
+        return None;
+    }
+    let id = format!("{adapter}:{index}:{name}:{order}");
+    let label = input["description"]
+        .as_str()
+        .unwrap_or(name)
+        .chars()
+        .take(160)
+        .collect();
+    Some((
+        adapter,
+        index,
+        Channel {
+            id,
+            label,
+            levels,
+            muted: input["mute"].as_bool(),
+        },
+    ))
+}
+fn query(pid: u16, flow: Flow) -> Result<Vec<(u32, Channel)>> {
+    let scope = if flow == Flow::Playback {
+        "sinks"
+    } else {
+        "sources"
+    };
+    let entries: Vec<Value> = serde_json::from_slice(&pactl(&["list", scope])?)?;
+    let mut found = Vec::new();
+    let mut physical_id = None;
+    for entry in entries {
+        if let Some((id, index, channel)) = row(&entry, flow, |card| physical(card, pid)) {
+            ensure!(
+                physical_id.as_ref().is_none_or(|previous| previous == &id),
+                "Choose one USB audio device of this model"
+            );
+            physical_id = Some(id);
+            found.push((index, channel));
+        }
+    }
+    Ok(found)
+}
+pub(super) fn list(pid: u16, flow: Flow) -> Result<Vec<Channel>> {
+    Ok(query(pid, flow)?.into_iter().map(|(_, c)| c).collect())
+}
+fn balanced(levels: &[f32], new: u8) -> Vec<String> {
+    let max = levels.iter().copied().fold(0.0, f32::max);
+    let raw = f32::from(new) * NORMAL / 100.;
+    levels
+        .iter()
+        .map(|v| {
+            let level = if max > 0.0 { raw * (*v / max) } else { raw };
+            (level.round() as u32).to_string()
+        })
+        .collect()
+}
+pub(super) fn write(pid: u16, flow: Flow, edit: &Edit) -> Result<()> {
+    let channels = query(pid, flow)?;
+    let (index, actual) = channels
+        .into_iter()
+        .find(|(_, channel)| channel.id == edit.before.id)
+        .context("Audio channel is no longer active")?;
+    edit.verify(&actual)?;
+    apply(index, &actual, flow, edit.change)
+}
+
+fn apply(index: u32, actual: &Channel, flow: Flow, change: Change) -> Result<()> {
+    let target = index.to_string();
+    let output = flow == Flow::Playback;
+    match change {
+        Change::Mute(on) => {
+            let op = if output {
+                "set-sink-mute"
+            } else {
+                "set-source-mute"
+            };
+            pactl(&[op, &target, if on { "1" } else { "0" }])?;
+        }
+        Change::Volume(n) => {
+            let op = if output {
+                "set-sink-volume"
+            } else {
+                "set-source-volume"
+            };
+            let levels = balanced(&actual.levels, n);
+            let mut args = vec![op, target.as_str()];
+            args.extend(levels.iter().map(String::as_str));
+            pactl(&args)?;
+        }
+    }
+    Ok(())
+}
+
+fn default_input() -> Result<(u32, Channel)> {
+    let info: Value = serde_json::from_slice(&pactl(&["info"])?)?;
+    let name = info["default_source_name"]
+        .as_str()
+        .context("No default microphone")?;
+    let list: Vec<Value> = serde_json::from_slice(&pactl(&["list", "sources"])?)?;
+    list.iter()
+        .filter(|v| v["name"].as_str() == Some(name))
+        .find_map(|v| row(v, Flow::Capture, |id| Some(id.to_string())))
+        .map(|(_, i, c)| (i, c))
+        .context("The default source is not a physical ALSA microphone")
+}
+
+pub(super) fn toggle_both() -> Result<bool> {
+    let read = |flow: Flow| -> Result<(String, bool)> {
+        let id = default_endpoint(flow)?;
+        ensure!(
+            !id.is_empty()
+                && !id.starts_with(['-', '@'])
+                && !id.ends_with(".monitor")
+                && !id.chars().any(|c| c.is_control() || c.is_whitespace()),
+            "Select a physical audio input and output"
+        );
+        let list: Vec<Value> = serde_json::from_slice(&pactl(&[
+            "list",
+            if flow == Flow::Capture {
+                "sources"
+            } else {
+                "sinks"
+            },
+        ])?)?;
+        let before = list
+            .iter()
+            .find(|v| {
+                v["name"].as_str() == Some(&id)
+                    && v["properties"]["device.class"].as_str() != Some("monitor")
+            })
+            .and_then(|v| v["mute"].as_bool())
+            .context("No mute control on this audio device")?;
+        Ok((id, before))
+    };
+    let mic = read(Flow::Capture)?;
+    let output = read(Flow::Playback)?;
+    super::sync_mute(mic.1, output.1, |flow, mute| {
+        let (op, before) = if flow == Flow::Playback {
+            ("set-sink-mute", &output)
+        } else {
+            ("set-source-mute", &mic)
+        };
+        ensure!(read(flow)? == *before, "Default audio device changed");
+        pactl(&[op, &before.0, if mute { "1" } else { "0" }])?;
+        let (id, after) = read(flow)?;
+        ensure!(id == before.0 && after == mute, "Could not confirm mute");
+        Ok(())
+    })
+}
+pub(super) fn microphone(action: MicAction) -> Result<Change> {
+    let (index, before) = default_input()?;
+    let change = action.desired(before.percent(), before.muted)?;
+    apply(index, &before, Flow::Capture, change)?;
+    let (_, after) = default_input()?;
+    ensure!(
+        before.id == after.id && after.matches(change),
+        "Could not confirm microphone adjustment"
+    );
+    Ok(change)
+}
+
+fn default_endpoint(flow: Flow) -> Result<String> {
+    let info: Value = serde_json::from_slice(&pactl(&["info"])?)?;
+    Ok(info[match flow {
+        Flow::Playback => "default_sink_name",
+        Flow::Capture => "default_source_name",
+    }]
+    .as_str()
+    .context("No default audio device")?
+    .to_owned())
+}
+pub(super) fn endpoints(flow: Flow) -> Result<outputs::Endpoints> {
+    let rows: Vec<Value> = serde_json::from_slice(&pactl(&[
+        "list",
+        match flow {
+            Flow::Playback => "sinks",
+            Flow::Capture => "sources",
+        },
+    ])?)?;
+    let list = rows
+        .into_iter()
+        .filter_map(|row| {
+            let name = row["name"].as_str()?;
+            if (flow == Flow::Capture
+                && (name.ends_with(".monitor")
+                    || row["properties"]["device.class"].as_str() == Some("monitor")))
+                || name.is_empty()
+                || name.starts_with(['-', '@'])
+                || name.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                return None;
+            }
+            let label = row["description"].as_str().unwrap_or(name);
+            let pid = name
+                .starts_with(match flow {
+                    Flow::Playback => "alsa_output.",
+                    Flow::Capture => "alsa_input.",
+                })
+                .then(|| card_id(&row).and_then(adapter).map(|a| a.0))
+                .flatten();
+            Some((name.to_owned(), label.to_owned(), pid))
+        })
+        .collect();
+    Ok((default_endpoint(flow)?, list))
+}
+pub(super) fn switch_endpoint(flow: Flow, current: &str, target: &str) -> Result<()> {
+    let (active, devices) = endpoints(flow)?;
+    ensure!(
+        active == current && devices.iter().any(|(n, _, _)| n == target),
+        "Audio devices changed."
+    );
+    pactl(&[
+        match flow {
+            Flow::Playback => "set-default-sink",
+            Flow::Capture => "set-default-source",
+        },
+        target,
+    ])?;
+    Ok(())
+}
+
+// Pulse's physical-source sample rate is server-selected. Forcing a graph
+// rate on PipeWire would also change unrelated playback devices.
+pub(super) fn sampling(pid: u16, edit: Option<&rates::Edit>) -> Result<rates::Format> {
+    ensure!(
+        edit.is_none(),
+        "The audio server controls the sampling rate on Linux."
+    );
+    let entries: Vec<Value> = serde_json::from_slice(&pactl(&["list", "sources"])?)?;
+    let mut matched = None;
+    for source in entries {
+        let Some((_, _, c)) = row(&source, Flow::Capture, |card| physical(card, pid)) else {
+            continue;
+        };
+        ensure!(
+            matched.is_none(),
+            "Choose one physical microphone of this model."
+        );
+        let spec = source["sample_specification"]
+            .as_str()
+            .context("Unknown microphone format")?;
+        let hz = spec
+            .split_whitespace()
+            .find_map(|s| s.strip_suffix("Hz")?.parse::<u32>().ok())
+            .context("No sampling rate on this channel")?;
+        matched = Some(rates::Format {
+            id: c.id,
+            name: c.label,
+            hz,
+            supported: Vec::new(),
+            signature: spec.as_bytes().to_vec(),
+        });
+    }
+    matched.context("No physical USB microphone on this connection.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn requires_physical_adapter_and_channel_order_preserves_balance() {
+        let mut entry = serde_json::json!({"index":43,"name":"alsa_output.usb-Razer.stereo","properties":{"alsa.card":"3"},"volume":{"front-left":{"value":16384},"front-right":{"value":32768}},"channel_map":"front-right,front-left","mute":false});
+        assert!(row(&entry, Flow::Playback, |_| None).is_none());
+        let (_, index, c) = row(&entry, Flow::Playback, |card| {
+            (card == 3).then(|| "test".into())
+        })
+        .unwrap();
+        assert_eq!(index, 43);
+        assert_eq!(c.percent(), Some(50));
+        assert_eq!(balanced(&c.levels, 100), ["65536", "32768"]);
+        assert_eq!(balanced(&[0., 0.], 50), ["32768", "32768"]);
+        entry["name"] = "alsa_output.usb-Razer.monitor".into();
+        for flow in [Flow::Playback, Flow::Capture] {
+            assert!(row(&entry, flow, |_| Some("test".into())).is_none());
+        }
+    }
+}

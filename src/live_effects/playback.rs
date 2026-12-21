@@ -1,0 +1,266 @@
+//! Temporary scenes own only the live selector. Restore also checks the
+//! program token, slot, color and raw brightness, including on game exit.
+use super::*;
+impl LiveEffects {
+    pub fn tokens(&self) -> BTreeMap<Target, u64> {
+        self.previews.iter().map(|(&t, (id, _))| (t, *id)).collect()
+    }
+    pub fn stop_preview(&mut self, l: &mut Link, token: Option<u64>) -> Result<()> {
+        self.stop_targets(l, token, None)
+    }
+    pub fn stop_targets(
+        &mut self,
+        l: &mut Link,
+        token: Option<u64>,
+        only: Option<Target>,
+    ) -> Result<()> {
+        self.invalidate();
+        let mut result = Ok(());
+        for target in [Target::Mouse, Target::Dock] {
+            if only.is_none_or(|t| t == target)
+                && self
+                    .previews
+                    .get(&target)
+                    .is_some_and(|(key, _)| token.is_none_or(|t| t == *key))
+                && let Some((_, scene)) = self.previews.remove(&target)
+                && let Err(e) = scene.restore(l)
+            {
+                // The underlying paused animation no longer owns this target.
+                self.scenes.remove(&target);
+                result = Err(e);
+            }
+        }
+        result
+    }
+    pub fn preview(&mut self, l: &mut Link, request: Request, battery: Option<u8>) -> Result<()> {
+        ensure!(
+            request.token != 0 && !request.targets.is_empty() && l.pid == request.pid,
+            "The lighting target changed."
+        );
+        self.invalidate();
+        let (slot, _) = self.live_slot(l)?;
+        ensure!(
+            slot == request.slot,
+            "The profile changed. Choose the scene again."
+        );
+        let mut prepared = BTreeMap::new();
+        for (target, program) in request.targets {
+            let previous = self.previews.get(&target);
+            ensure!(
+                previous.map(|r| &r.0) == request.replacing.get(&target)
+                    && previous.is_none_or(|(token, s)| *token != request.token && s.slot == slot),
+                "The playing scene changed. Choose the scene again."
+            );
+            let dock = target == Target::Dock;
+            ensure!(
+                (target == Target::Mouse || dock && route(l.pid).paired().is_some())
+                    && program.supports(dock),
+                "The selected scene is unavailable on this device."
+            );
+            let ids = if dock {
+                vec![DOCK_ZONE]
+            } else {
+                route(l.pid).model.zones.iter().map(|v| v.0).collect()
+            };
+            let mut zones = BTreeMap::new();
+            for id in ids {
+                let effect = match &program {
+                    Program::Preset(light) => *light,
+                    Program::Layers(t) if t.uses(id) => Light::for_zone(id),
+                    Program::Layers(_) => continue,
+                };
+                let (original, raw_level) = l.read_light_raw(id, 0).context(
+                    "Unable to back up the live effect. Select a supported quick effect first.",
+                )?;
+                // For an overlapping zone the current output belongs to our
+                // previous scene. Carry through the actual restore point.
+                let (saved, saved_raw) =
+                    if let Some(old) = previous.and_then(|(_, s)| s.zones.get(&id)) {
+                        ensure!(
+                            old.last.matches_device(&original) && old.last_raw == raw_level,
+                            "Zone {id} changed in another controller"
+                        );
+                        (old.original, old.raw_level)
+                    } else {
+                        (original, raw_level)
+                    };
+                zones.insert(
+                    id,
+                    Zone {
+                        effect,
+                        original: saved,
+                        raw_level: saved_raw,
+                        last: original,
+                        last_raw: raw_level,
+                    },
+                );
+            }
+            ensure!(
+                !zones.is_empty(),
+                "Select at least one zone on this device."
+            );
+            let meter = program.audio().then(meter::open).transpose()?;
+            prepared.insert(
+                target,
+                Scene {
+                    slot,
+                    start: request.start,
+                    program: Some(program),
+                    meter,
+                    zones,
+                },
+            );
+        }
+        // All endpoints, audio access, colors and originals are checked before
+        // the first live write. A failed second target also releases the first.
+        for (target, mut scene) in prepared {
+            let result = (|| {
+                if let Some((_, mut prior)) = self.previews.remove(&target) {
+                    prior.zones.retain(|id, _| !scene.zones.contains_key(id));
+                    if !prior.zones.is_empty()
+                        && let Err(e) = prior.restore(l)
+                    {
+                        self.scenes.remove(&target);
+                        return Err(e);
+                    }
+                }
+                l.verify()?;
+                let active = l.slot()?;
+                scene.frame(l, battery, active)
+            })();
+            if let Err(e) = result {
+                let first = scene.restore(l);
+                let others = self.stop_preview(l, Some(request.token));
+                if first.is_err() {
+                    self.scenes.remove(&target);
+                }
+                if first.is_err() || others.is_err() {
+                    return Err(e).context("Scene interrupted. Check lighting before retrying");
+                }
+                return Err(e);
+            }
+            self.previews.insert(target, (request.token, scene));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::{Kind, Layer, Timeline};
+    #[test]
+    fn synchronized_scene_only_changes_live_colors_and_stale_stop_is_harmless() {
+        let mut l = crate::simulation::mock(false);
+        let mut live = LiveEffects::default();
+        let old = l.read_light_raw(DOCK_ZONE, 0).unwrap();
+        let saved = l.read_light_raw(DOCK_ZONE, 1).unwrap();
+        let v = route(l.pid).model.zones[0].0;
+        let mouse = l.read_light_raw(v, 0).unwrap();
+        let scene = Program::Layers(Timeline {
+            layers: vec![Layer::new(Kind::Static, 4000)],
+            ..Default::default()
+        });
+        let req = Request {
+            pid: l.pid,
+            slot: l.slot().unwrap(),
+            token: 4,
+            replacing: BTreeMap::new(),
+            start: Instant::now(),
+            targets: BTreeMap::from([(Target::Mouse, scene.clone()), (Target::Dock, scene)]),
+        };
+        live.preview(&mut l, req, None).unwrap();
+        let mut turns = crate::brightness::Turns::default();
+        let mut memory = crate::brightness::Memory::default();
+        turns.push(crate::catalog::backlight::Action::Toggle);
+        let scope = crate::brightness::Scope {
+            pid: l.pid,
+            slot: Some(l.slot().unwrap()),
+            turns: &turns,
+        };
+        let on = l.read_light_raw(DOCK_ZONE, 0).unwrap();
+        assert_eq!(
+            live.brightness(&mut l, Target::Dock, None, scope, &mut memory)
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(l.read_light_raw(DOCK_ZONE, 0).unwrap().1, 0);
+        live.brightness(&mut l, Target::Dock, None, scope, &mut memory)
+            .unwrap();
+        assert_eq!(l.read_light_raw(DOCK_ZONE, 0).unwrap(), on);
+        assert_eq!(l.read_light(DOCK_ZONE, 0).unwrap().rgb, [68, 240, 30]);
+        assert_eq!(l.read_light(v, 0).unwrap().rgb, [68, 240, 30]);
+        live.stop_preview(&mut l, Some(3)).unwrap();
+        assert_eq!(
+            live.tokens(),
+            BTreeMap::from([(Target::Dock, 4), (Target::Mouse, 4)])
+        );
+        let switch = Request {
+            pid: l.pid,
+            slot: l.slot().unwrap(),
+            token: 5,
+            start: Instant::now(),
+            replacing: BTreeMap::from([(Target::Mouse, 4)]),
+            targets: BTreeMap::from([(
+                Target::Mouse,
+                Program::Preset(Light {
+                    effect: 1,
+                    rgb: [23, 30, 180],
+                    ..Default::default()
+                }),
+            )]),
+        };
+        live.preview(&mut l, switch.clone(), None).unwrap();
+        assert!(live.preview(&mut l, switch, None).is_err());
+        assert_eq!(l.read_light(v, 0).unwrap().rgb, [23, 30, 180]);
+        assert_eq!(l.read_light(DOCK_ZONE, 0).unwrap().rgb, [68, 240, 30]);
+        live.stop_preview(&mut l, Some(5)).unwrap();
+        assert_eq!(l.read_light_raw(v, 0).unwrap(), mouse);
+        assert_eq!(live.tokens(), BTreeMap::from([(Target::Dock, 4)]));
+        live.stop_preview(&mut l, Some(4)).unwrap();
+        assert_eq!(l.read_light_raw(DOCK_ZONE, 0).unwrap(), old);
+        assert_eq!(l.read_light_raw(v, 0).unwrap(), mouse);
+        assert_eq!(l.read_light_raw(DOCK_ZONE, 1).unwrap(), saved);
+    }
+    #[test]
+    fn game_presets_restore_the_previous_live_animation_and_respect_external_changes() {
+        let mut l = crate::simulation::mock(false);
+        let mut live = LiveEffects::default();
+        let p = Profile {
+            target: Target::Dock,
+            lights: BTreeMap::from([(
+                DOCK_ZONE,
+                Light {
+                    effect: 7,
+                    ..Light::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        live.start(&mut l, &p, Some(3)).unwrap();
+        let req = Request {
+            pid: l.pid,
+            slot: l.slot().unwrap(),
+            token: 43,
+            replacing: BTreeMap::new(),
+            start: Instant::now(),
+            targets: BTreeMap::from([(
+                Target::Dock,
+                Program::Preset(Light {
+                    effect: 1,
+                    ..Default::default()
+                }),
+            )]),
+        };
+        live.preview(&mut l, req.clone(), Some(3)).unwrap();
+        live.stop_preview(&mut l, Some(43)).unwrap();
+        assert_eq!(l.read_light(DOCK_ZONE, 0).unwrap().rgb, [255, 0, 0]);
+        live.preview(&mut l, req, Some(3)).unwrap();
+        cmd::BRIGHTNESS
+            .write_on(&mut l, BASE, 3, &[0, DOCK_ZONE, 0])
+            .unwrap();
+        assert!(live.stop_preview(&mut l, Some(43)).is_err());
+        assert!(live.scenes.is_empty());
+        assert_eq!(l.read_light_raw(DOCK_ZONE, 0).unwrap().1, 0);
+    }
+}

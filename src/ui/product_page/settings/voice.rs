@@ -1,0 +1,310 @@
+//! Only this visible control starts a preview. No user input or output
+//! from a different product may be substituted on a reconnect.
+use super::*;
+use crate::catalog::{
+    Control,
+    levels::{
+        outputs,
+        surround::{
+            Mix, Mode, Session,
+            voice::{self, Plan},
+        },
+    },
+};
+const MIC: &str = "Mic";
+const GATE: &str = "Voice Gate";
+const LEVEL: &str = "Voice Gate Level";
+
+pub(super) fn has_preview(p: &Product) -> bool {
+    voice::supported(p.pid)
+}
+pub(super) fn enhancements(g: &Group) -> bool {
+    matches!(
+        g.name,
+        "Enhancements" | "Mic Enhancement" | "Mic Enhancements"
+    ) || g
+        .fields
+        .iter()
+        .any(|f| f.label == GATE || f.label == "Mic AI Noise Cancellation")
+}
+fn read(form: &Form, group: &str, label: &str, default: i32) -> i32 {
+    if let Some(Preference::Number(n)) = form.get(&key(MIC, group, label)) {
+        return *n;
+    }
+    if label == LEVEL
+        && let Some(Preference::Choice(old)) = form.get(&key(MIC, group, GATE))
+    {
+        return match old.as_str() {
+            "Low" => 1,
+            "Medium" => 3,
+            "High" => 5,
+            _ => default,
+        };
+    }
+    default
+}
+fn enabled(form: &Form, group: &str, label: &str) -> bool {
+    form.get(&key(MIC, group, label))
+        .and_then(|p| {
+            if let Preference::Toggle(on) = p {
+                Some(*on)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            matches!(group, "Mic Enhancement" | "Mic Enhancements")
+                && matches!(
+                    form.get(&key(MIC, group, "Enabled")),
+                    Some(Preference::Toggle(true))
+                )
+        })
+}
+pub(super) fn settings(ui: &mut Ui, form: &mut Form, g: &Group) {
+    for toggle in &g.fields {
+        if toggle.kind == "range" && toggle.label.ends_with(" Level") {
+            continue;
+        }
+        let name = toggle.label.as_str();
+        let k = key(MIC, g.name, name);
+        ui.push_id(&k, |ui| {
+            ui.add_space(4.);
+            if toggle.kind != "toggle" {
+                if let Some(v) = edit(ui, toggle, form.get(&k), false) {
+                    form.set(k.clone(), v);
+                }
+                return;
+            }
+            let mut on = enabled(form, g.name, name);
+            if field_switch(ui, &mut on, name).changed() {
+                if name == GATE && matches!(form.get(&k), Some(Preference::Choice(_))) {
+                    let old = read(form, g.name, LEVEL, 2);
+                    form.set(key(MIC, g.name, LEVEL), Preference::Number(old));
+                }
+                form.set(k.clone(), Preference::Toggle(on));
+            }
+            let label = format!("{name} Level");
+            if let Some(f) = g.fields.iter().find(|f| f.label == label) {
+                let mut value = read(form, g.name, &label, if name == GATE { 2 } else { 55 })
+                    .clamp(f.min, f.max);
+                if amount(
+                    ui,
+                    "mic-level",
+                    &mut value,
+                    f.min..=f.max,
+                    f.step,
+                    &unit(f),
+                    on,
+                ) {
+                    form.set(key(MIC, g.name, &label), Preference::Number(value));
+                }
+            }
+        });
+    }
+    caption(
+        ui,
+        "Listen to these effects in Mic Preview. They do not change the microphone feed in other apps.",
+    );
+}
+pub(super) fn mix(p: &Product, form: &Form) -> Mix {
+    let mut plan = Plan::default();
+    let strength = |title: &str, name: &str| {
+        if enabled(form, title, name) {
+            read(form, title, &format!("{name} Level"), 55).clamp(10, 100) as u8
+        } else {
+            0
+        }
+    };
+    for g in panels::for_tab(p.model, MIC) {
+        if g.fields.iter().any(|f| f.label == GATE) && enabled(form, &g.title, GATE) {
+            plan.gate = read(form, &g.title, LEVEL, 2).clamp(1, 5) as u8 * 20;
+        }
+        if matches!(
+            g.title.as_str(),
+            "Enhancements" | "Mic Enhancement" | "Mic Enhancements"
+        ) {
+            plan.normalize = strength(&g.title, "Volume Normalization");
+            plan.clarity = strength(&g.title, "Vocal Clarity");
+            plan.denoise = strength(&g.title, "Mic Noise Cancellation");
+        }
+        if g.title == "Mic Equalizer"
+            && !p.controls.contains(&Control::MicEq)
+            && let Some(eq) = crate::equalizer::Editor::open(MIC, g, |k| form.get(k))
+        {
+            for (i, (f, db)) in g
+                .fields
+                .iter()
+                .filter(|f| f.kind == "range")
+                .zip(eq.gains())
+                .take(10)
+                .enumerate()
+            {
+                let freq = f.label.trim_end_matches("Hz");
+                let (num, mult) = freq.strip_suffix('k').map_or((freq, 1), |n| (n, 1000));
+                if let Ok(hz) = num.parse::<u16>()
+                    && let Some(hz) = hz.checked_mul(mult)
+                    && (20..=20000).contains(&hz)
+                {
+                    plan.eq[i] = (*db).clamp(-12, 12) as i8;
+                    plan.hz[i] = hz;
+                }
+            }
+        }
+    }
+    if enabled(form, "Microphone", "Mic AI Noise Cancellation") {
+        plan.denoise = 100;
+    }
+    Mix {
+        rear: 40,
+        mic: Some(plan),
+        ..Mix::default()
+    }
+}
+
+impl App {
+    pub(super) fn mic_preview(&mut self, ui: &mut Ui, p: &Product, form: &Form) {
+        let pid = p.pid;
+        ui.add_space(10.);
+        ui.label("Mic Preview");
+        if self.mixer.session.is_some() {
+            caption(ui, "Stop Stream Mixer before listening to this mic.");
+            return;
+        }
+        if crate::catalog::levels::binding(p, crate::catalog::levels::Flow::Capture).is_none() {
+            let ready = self.confirmation.is_none() && self.pending.is_none() && ui.is_enabled();
+            if let Some(r) = self.hardware.mixer.preview_input(ui, pid, ready) {
+                self.send(Job::SystemAudio(r));
+            }
+        }
+        let mic = self.hardware.mixer.preview_channel(pid);
+        if let Some(s) = &self.surround {
+            if s.mode == Mode::Mic && s.route.pid == pid {
+                if !mic.is_some_and(|m| {
+                    m.muted != Some(true)
+                        && s.route
+                            .rear
+                            .is_some_and(|out| voice::route(pid, m, out) == s.route)
+                }) {
+                    s.stop();
+                }
+                let peak = f32::from(s.peak()) / 100.;
+                let id = ui.make_persistent_id(("mic-peaks", pid));
+                let meter = ui.data_mut(|d| {
+                    let held = d.get_temp::<f32>(id).unwrap_or(0.);
+                    let now = peak.max(held * 0.90);
+                    d.insert_temp(id, now);
+                    now
+                });
+                ui.add(
+                    eframe::egui::ProgressBar::new(meter)
+                        .fill(GREEN)
+                        .desired_height(6.),
+                );
+                if !s.opened() {
+                    caption(ui, "Opening microphone…");
+                }
+                if command(ui, "Stop mic preview").clicked() {
+                    s.stop();
+                }
+            } else if command(ui, "Stop playback").clicked() {
+                s.stop();
+            }
+            return;
+        }
+        let Some(input) = mic.cloned() else {
+            caption(ui, "Select a connected headset microphone to listen.");
+            return;
+        };
+        if input.muted == Some(true) {
+            caption(ui, "Unmute the microphone to listen.");
+            return;
+        }
+        if self.output_list().is_none() {
+            self.refresh_speakers();
+        }
+        let id = ui.make_persistent_id(("mic-output", pid));
+        let mut output = ui.data(|d| d.get_temp::<outputs::Key>(id));
+        match self.output_list() {
+            Some(Ok(list)) => {
+                let mut devices = list.available.iter().filter(|o| o.pid == Some(pid));
+                output = output.filter(|id| devices.clone().any(|o| o.key == *id));
+                if let Some(first) = devices.next() {
+                    if devices.next().is_none() {
+                        output = Some(first.key);
+                        ui.label(&first.label);
+                    } else {
+                        ComboBox::from_id_salt(id)
+                            .width(ui.available_width().min(380.))
+                            .truncate()
+                            .selected_text(output.map_or("Choose headphones", |k| list.label(k)))
+                            .show_ui(ui, |ui| {
+                                for o in list.available.iter().filter(|o| o.pid == Some(pid)) {
+                                    ui.selectable_value(&mut output, Some(o.key), &o.label);
+                                }
+                            });
+                    }
+                } else {
+                    caption(ui, "Connect the headset output to listen.");
+                }
+            }
+            Some(Err(e)) => caption(ui, e),
+            None => {
+                caption(ui, "Reading playback devices…");
+                return;
+            }
+        }
+        if let Some(out) = output {
+            ui.data_mut(|d| d.insert_temp(id, out));
+            caption(
+                ui,
+                "Hear this mic in your headset for up to 60 seconds. Leaving Mic stops the preview.",
+            );
+            if command(ui, "Start mic preview").clicked() {
+                let profile = self
+                    .library
+                    .products
+                    .get(&p.model)
+                    .map_or("Default", |v| v.selected.as_str())
+                    .to_owned();
+                match Session::start(
+                    voice::route(pid, &input, out),
+                    profile,
+                    mix(p, form),
+                    Mode::Mic,
+                ) {
+                    Ok(s) => self.surround = Some(s),
+                    Err(e) => self.info(e.to_string()),
+                }
+            }
+        } else if command(ui, "Refresh playback devices").clicked() {
+            self.refresh_speakers();
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn imported_mic_toggles_and_legacy_gate_are_independent() {
+        let p = &crate::catalog::PRODUCTS[&1398];
+        let mut f = Form::default();
+        let title = "Mic Enhancement";
+        f.saved
+            .insert(key(MIC, title, "Enabled"), Preference::Toggle(true));
+        f.saved.insert(
+            key(MIC, title, "Volume Normalization"),
+            Preference::Toggle(false),
+        );
+        f.saved.insert(
+            key(MIC, title, "Vocal Clarity Level"),
+            Preference::Number(64),
+        );
+        f.saved
+            .insert(key(MIC, title, GATE), Preference::Choice("High".into()));
+        let plan = mix(p, &f).mic.unwrap();
+        assert_eq!((plan.clarity, plan.normalize, plan.gate), (64, 0, 100));
+        f.draft
+            .insert(key(MIC, title, LEVEL), Preference::Number(3));
+        assert_eq!(mix(p, &f).mic.unwrap().gate, 60);
+    }
+}

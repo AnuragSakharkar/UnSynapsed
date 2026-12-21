@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="320" viewBox="0 0 768 320">
+  <g id="dashboard-wifi" transform="translate(0 0) scale(1.92)">
+    <circle cx="50" cy="50" r="50" fill="#4ce537"/><g transform="translate(21.3 21.3) scale(2.3916666666666666)"><g fill="none" stroke="#0b100c" stroke-width="2.15" stroke-linejoin="round" stroke-linecap="round"><path d="M2 7.7Q11.5 0 22 7.2M5 11.8Q9.5 7.8 15.2 9.4M8.2 15.4Q9.3 14.4 10.5 14.3M18 13V21M14 17H22"/><circle cx="10" cy="19" r="1.35" fill="#0b100c" stroke="none"/></g></g>
+  </g>
+  <g id="dashboard-profiles" transform="translate(192 0) scale(1.92)">
+    <circle cx="50" cy="50" r="50" fill="#4ce537"/><g transform="translate(21.3 21.3) scale(2.3916666666666666)"><g fill="none" stroke="#0b100c" stroke-width="2.15" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7L12 2.5L21 7L12 11.5ZM3 11.5L12 16L16 14M3 16L11.5 20.25M19 13V21M15.8 17.8L19 21L22.2 17.8"/></g></g>
+  </g>
+  <g id="dashboard-games" transform="translate(384 0) scale(1.92)">
+    <circle cx="50" cy="50" r="50" fill="#4ce537"/><g transform="translate(21.3 21.3) scale(2.3916666666666666)"><g fill="none" stroke="#0b100c" stroke-width="2.15" stroke-linejoin="round" stroke-linecap="round"><path d="M7.5 6H16.5Q20 6 21 11L22 17Q22 21.5 18.5 19.5L15.5 16.5H8.5L5.5 19.5Q2 21.5 2 17L3 11Q4 6 7.5 6Z"/><path d="M5.6 11.4H10M7.8 9.2V13.6"/><circle cx="15.6" cy="12.3" r="1.15" fill="#0b100c" stroke="none"/><circle cx="18" cy="10" r="1.15" fill="#0b100c" stroke="none"/></g></g>
+  </g>
+  <g id="dashboard-macro" transform="translate(576 0) scale(1.92)">
+    <circle cx="50" cy="50" r="50" fill="#4ce537"/><g transform="translate(21.3 21.3) scale(2.3916666666666666)"><g fill="none" stroke="#0b100c" stroke-width="2.15" stroke-linejoin="round" stroke-linecap="round"><path d="M3 16V9A5 5 0 0 1 8 4H18M15 1L18 4L15 7M21 8V15A5 5 0 0 1 16 20H6M9 17L6 20L9 23"/><path d="M10 8L16 12L10 16Z" stroke-width="1.2" fill="#0b100c"/></g></g>
+  </g>
+  <g id="macro-delay" transform="translate(0 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#bbc1c0" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M9 2H15M12 2V5M19 7L21 5M12 9V14L15 15"/><circle cx="12" cy="13.5" r="8.5"/></g>
+  </g>
+  <g id="macro-keys" transform="translate(64 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#4ce537" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 9H5.1M8.5 9H8.6M12 9H12.1M15.5 9H15.6M19 9H19.1M5 12.5H5.1M8.5 12.5H8.6M12 12.5H12.1M15.5 12.5H15.6M19 12.5H19.1M8.5 16H15.5"/></g>
+  </g>
+  <g id="macro-mouse" transform="translate(128 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#ffb45c" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2V5M5 10H19"/><rect x="10.5" y="5" width="3" height="5" rx="1"/></g>
+  </g>
+  <g id="macro-macro" transform="translate(192 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#4ce537" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M3 16V9A5 5 0 0 1 8 4H18M15 1L18 4L15 7M21 8V15A5 5 0 0 1 16 20H6M9 17L6 20L9 23"/><path d="M10 8L16 12L10 16Z" stroke-width="1.2" fill="#4ce537"/></g>
+  </g>
+  <g id="macro-scroll" transform="translate(256 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#ffb45c" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><rect x="9" y="6" width="6" height="12" rx="3"/><path d="M5 8V16M19 8V16M9 3L12 1L15 3M9 21L12 23L15 21"/></g>
+  </g>
+  <g id="macro-cursor" transform="translate(320 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#ffb45c" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M4 3L21 13L13.5 14.5L10 21Z"/></g>
+  </g>
+  <g id="macro-media" transform="translate(384 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#d297ff" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M4 6V18L13 12ZM17 6V18M21 6V18"/></g>
+  </g>
+  <g id="macro-text" transform="translate(448 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#56c4ff" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M3 7V4H21V7M12 4V20M8 20H16"/></g>
+  </g>
+  <g id="macro-loop" transform="translate(512 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#ff6873" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M2 11V9L6 5H21M17 1L21 5L17 9M22 13V15L18 19H3M7 15L3 19L7 23"/></g>
+  </g>
+  <g id="toolbar-settings" transform="translate(576 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5H6M11 5H21M3 12H13M18 12H21M3 19H7M12 19H21"/><rect x="6" y="2.5" width="5" height="5" rx="1"/><rect x="13" y="9.5" width="5" height="5" rx="1"/><rect x="7" y="16.5" width="5" height="5" rx="1"/></g>
+  </g>
+  <g id="toolbar-mouse" transform="translate(640 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2V5M5 10H19"/><rect x="10.5" y="5" width="3" height="5" rx="1"/></g>
+  </g>
+  <g id="toolbar-dock" transform="translate(704 192) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M7 3H17L20 7V18L17 21H7L4 18V7ZM4 16H20M12.5 6L9.5 10H14.5L11.5 14"/></g>
+  </g>
+  <g id="toolbar-refresh" transform="translate(0 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M20.5 9A8.5 8.5 0 1 0 20 16M21 4V9.5H15.5"/></g>
+  </g>
+  <g id="toolbar-grid" transform="translate(64 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M3 3H6V6H3ZM10.5 3H13.5V6H10.5ZM18 3H21V6H18ZM3 10.5H6V13.5H3ZM10.5 10.5H13.5V13.5H10.5ZM18 10.5H21V13.5H18ZM3 18H6V21H3ZM10.5 18H13.5V21H10.5ZM18 18H21V21H18Z" fill="#e8ebe9" stroke="none"/></g>
+  </g>
+  <g id="toolbar-layers" transform="translate(128 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M2.5 7L12 2L21.5 7L12 12ZM2.5 12L12 17L21.5 12M2.5 17L12 22L21.5 17"/></g>
+  </g>
+  <g id="toolbar-memory" transform="translate(192 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9H15V15H9ZM8 2V5M12 2V5M16 2V5M8 19V22M12 19V22M16 19V22M2 8H5M2 12H5M2 16H5M19 8H22M19 12H22M19 16H22"/></g>
+  </g>
+  <g id="toolbar-help" transform="translate(256 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M9 9Q9 6.5 12 6.5C15.5 6.5 16 10 13.8 11.2Q12 12.2 12 13.5M12 17V17.2"/></g>
+  </g>
+  <g id="toolbar-guide" transform="translate(320 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20"/></g>
+  </g>
+  <g id="toolbar-pair" transform="translate(384 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M8.5 6Q2 12 8.5 18M15.5 6Q22 12 15.5 18M5 3Q-3 12 5 21M19 3Q27 12 19 21"/><circle cx="12" cy="12" r="2.1" fill="#e8ebe9"/></g>
+  </g>
+  <g id="toolbar-undo" transform="translate(448 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M3 8H13C23 8 23 20 14 20H10M8 3L3 8L8 13"/></g>
+  </g>
+  <g id="toolbar-redo" transform="translate(512 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M21 8H11C1 8 1 20 10 20H14M16 3L21 8L16 13"/></g>
+  </g>
+  <g id="toolbar-down" transform="translate(576 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3V16M6 10L12 16L18 10M5 21H19"/></g>
+  </g>
+  <g id="toolbar-up" transform="translate(640 256) scale(2.6666666666666665)">
+    <g fill="none" stroke="#e8ebe9" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="M12 16V3M6 9L12 3L18 9M5 21H19"/></g>
+  </g>
+</svg>

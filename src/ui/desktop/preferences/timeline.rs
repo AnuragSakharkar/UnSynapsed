@@ -1,0 +1,703 @@
+//! Layer controls and a draggable, time-scaled preview. Playing the timeline
+//! in the editor only repaints the swatches. Live output is an explicit action.
+use super::*;
+mod art;
+mod canvas;
+mod colors;
+mod controls;
+mod effect;
+mod files;
+mod rack;
+use crate::studio::{Blend, Kind, Layer, Output, Program, Rgb, Timeline};
+type Zones = BTreeMap<Output, Vec<(u8, &'static str)>>;
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Handle {
+    Start,
+    End,
+    Slide,
+    Order,
+}
+impl Handle {
+    fn hit(pos: Pos2, clip: Rect, left: Rect) -> Option<Self> {
+        if left.contains(pos) {
+            return Some(Self::Order);
+        }
+        if !clip.expand(2.).contains(pos) {
+            return None;
+        }
+        let grip = (clip.width() * 0.28).min(6.);
+        Some(if pos.x <= clip.left() + grip {
+            Self::Start
+        } else if pos.x >= clip.right() - grip {
+            Self::End
+        } else {
+            Self::Slide
+        })
+    }
+    fn cursor(self, drag: bool) -> CursorIcon {
+        match self {
+            Self::Start | Self::End => CursorIcon::ResizeHorizontal,
+            _ if drag => CursorIcon::Grabbing,
+            _ => CursorIcon::Grab,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct Drag {
+    source: usize,
+    start: u32,
+    end: u32,
+    mode: Handle,
+}
+impl Drag {
+    fn apply(self, l: &mut Layer, dx: f32, length: u32) {
+        let shift = |point: u32| (point as f32 + dx).round().clamp(0., length as f32) as u32;
+        match self.mode {
+            Handle::Start => l.start = shift(self.start).min(self.end - 1),
+            Handle::End => l.end = shift(self.end).max(self.start + 1),
+            Handle::Slide => {
+                let duration = self.end - self.start;
+                l.start = shift(self.start).min(length - duration);
+                l.end = l.start + duration;
+            }
+            Handle::Order => {}
+        }
+    }
+}
+#[derive(Default)]
+pub(super) struct Editor {
+    name: String,
+    selected: usize,
+    position: u32,
+    draft: Timeline,
+    animation: Option<(Instant, u32)>,
+    loaded: Option<String>,
+    origin: Option<Output>,
+    pending: Option<controls::Intent>,
+    leave: bool,
+    files: Option<Box<files::Transfer>>,
+    moving: Option<Drag>,
+    history: Vec<Timeline>,
+    redo: Vec<Timeline>,
+    edit_start: Option<Timeline>,
+    canvas: canvas::Canvas,
+    rack: rack::Rack,
+    colors: colors::Stops,
+}
+
+fn preview_chip(ui: &mut Ui, rgb: Rgb, level: u8, label: &str) {
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(14.), INK);
+    let (r, _) = ui.allocate_exact_size(vec2(32. + text.size().x, 24.), Sense::hover());
+    ui.painter().rect_filled(
+        Rect::from_min_size(r.min + vec2(0., 2.), vec2(24., 20.)),
+        3,
+        swatch(rgb).gamma_multiply(level as f32 / 100.),
+    );
+    ui.painter().galley(
+        pos2(r.left() + 30., r.center().y - text.size().y / 2.),
+        text,
+        INK,
+    );
+}
+fn panel(ui: &mut Ui, width: f32, height: f32, contents: impl FnOnce(&mut Ui)) {
+    Frame::NONE
+        .fill(Color32::from_gray(26))
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.set_width(width - 20.);
+            ui.set_min_height(height - 20.);
+            ui.spacing_mut().item_spacing.x = 7.;
+            ui.vertical(contents);
+        });
+}
+fn title_field(ui: &mut Ui, title: &mut String, placeholder: &str, width: f32) -> Response {
+    let id = ui.make_persistent_id(("studio-name", placeholder));
+    if ui.memory(|m| m.has_focus(id)) || title.is_empty() {
+        return ui.add(
+            TextEdit::singleline(title)
+                .desired_width(width)
+                .id(id)
+                .hint_text(placeholder)
+                .char_limit(48),
+        );
+    }
+    let response = ui.add(
+        TextEdit::singleline(title)
+            .desired_width(width)
+            .id(id)
+            .text_color(Color32::TRANSPARENT)
+            .char_limit(48),
+    );
+    let r = response.rect;
+    let text = input_line(ui, title, 14., r.width() - 10., INK);
+    ui.painter()
+        .galley(r.left_center() + vec2(5., -text.size().y * 0.5), text, INK);
+    response.on_hover_text(title.as_str())
+}
+fn swatch(rgb: Rgb) -> Color32 {
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+impl Editor {
+    fn load(&mut self, name: &str, t: Timeline) {
+        *self = Self {
+            name: name.into(),
+            loaded: (!name.is_empty()).then(|| name.to_owned()),
+            rack: rack::Rack {
+                width: self.rack.width,
+                ..Default::default()
+            },
+            draft: t,
+            ..Default::default()
+        };
+    }
+    fn remember(&mut self, old: Timeline) {
+        if old != self.draft && self.history.last() != Some(&old) {
+            if self.history.len() >= 60 {
+                self.history.remove(0);
+            }
+            self.history.push(old);
+            self.redo.clear();
+        }
+    }
+    fn resize(&mut self, length: u32) {
+        let old = self.draft.length;
+        for l in &mut self.draft.layers {
+            let scaled = |x: u32| (u64::from(x) * u64::from(length) / u64::from(old)) as u32;
+            l.start = scaled(l.start).min(length - 1);
+            l.end = scaled(l.end).clamp(l.start + 1, length);
+        }
+        self.draft.length = length;
+    }
+    fn toolbar(&mut self, ui: &mut Ui) {
+        let can_undo = self.moving.is_none()
+            && self.edit_start.is_none()
+            && ui.ctx().memory(|m| m.focused().is_none())
+            && ui.is_enabled();
+        let redo = can_undo
+            && ui.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y)
+            });
+        let undo = can_undo && !redo && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+        if (ui
+            .add_enabled(!self.history.is_empty(), Button::new("Undo"))
+            .clicked()
+            || undo)
+            && let Some(old) = self.history.pop()
+        {
+            self.redo.push(std::mem::replace(&mut self.draft, old));
+        }
+        if (ui
+            .add_enabled(!self.redo.is_empty(), Button::new("Redo"))
+            .clicked()
+            || redo)
+            && let Some(next) = self.redo.pop()
+        {
+            self.history.push(std::mem::replace(&mut self.draft, next));
+        }
+        let playing = self.animation.is_some();
+        if command(
+            ui,
+            if playing {
+                "Pause preview"
+            } else {
+                "Play preview"
+            },
+        )
+        .clicked()
+        {
+            self.animation = (!playing).then(|| (Instant::now(), self.position));
+        }
+        if command(ui, "Rewind").clicked() {
+            self.animation = None;
+            self.position = 0;
+        }
+        ui.label(format!("{:.2} s", self.position as f32 / 1000.));
+        self.selected = self.selected.min(self.draft.layers.len() - 1);
+        self.position = self.position.min(self.draft.length - 1);
+    }
+    fn tracks(&mut self, ui: &mut Ui) {
+        let length = self.draft.length;
+        let to_time = |fraction: f32| (fraction.clamp(0., 1.) * length as f32).round() as u32;
+        let rows = self.draft.layers.len();
+        let label = (ui.available_width() * 0.24).clamp(92., 210.);
+        let (r, s) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click_and_drag());
+        let range = (r.left() + label)..=r.right().max(r.left() + label + 8.);
+        let x = |ms: u32| lerp(range.clone(), ms as f32 / length as f32);
+        if (s.dragged() || s.clicked())
+            && let Some(p) = s.interact_pointer_pos()
+        {
+            self.animation = None;
+            self.position = to_time((p.x - x(0)) / (x(length) - x(0))).min(length - 1);
+        }
+        ui.painter().text(
+            r.left_center(),
+            Align2::LEFT_CENTER,
+            "TIMELINE",
+            FontId::proportional(13.),
+            SOFT,
+        );
+        for i in 0..=4 {
+            let pos = pos2(x(i * length / 4), r.center().y);
+            ui.painter().text(
+                pos,
+                if i == 4 {
+                    Align2::RIGHT_CENTER
+                } else {
+                    Align2::LEFT_CENTER
+                },
+                format!("{:.2}s", i as f32 * length as f32 / 4000.),
+                FontId::proportional(12.),
+                SOFT,
+            );
+        }
+        let mut reorder = None;
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        ScrollArea::vertical()
+            .id_salt("tracks")
+            .max_height(240.)
+            .show(ui, |ui| {
+                for (i, l) in self.draft.layers.iter_mut().enumerate() {
+                    ui.push_id(i, |ui| {
+                        let (r, s) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 35.),
+                            Sense::click_and_drag(),
+                        );
+                        let painter = ui.painter();
+                        painter.rect_filled(
+                            r,
+                            2,
+                            if self.selected == i {
+                                Color32::from_rgb(31, 58, 29)
+                            } else {
+                                Color32::from_gray(34)
+                            },
+                        );
+                        let left = Rect::from_min_max(r.min, pos2(x(0) - 5., r.bottom()));
+                        for col in [6., 10.] {
+                            for dy in [-6., -2., 2., 6.] {
+                                painter.circle_filled(
+                                    left.left_center() + vec2(col, dy),
+                                    1.35,
+                                    SOFT,
+                                );
+                            }
+                        }
+                        let color = if l.enabled() { INK } else { SOFT };
+                        let name = input_line(ui, &l.name, 14., left.width() - 22., color);
+                        painter.galley(
+                            left.left_center() + vec2(18., -name.size().y / 2.),
+                            name,
+                            color,
+                        );
+                        let clip = Rect::from_min_max(
+                            pos2(x(l.start), r.top() + 4.),
+                            pos2(x(l.end).max(x(l.start) + 1.), r.bottom() - 4.),
+                        );
+                        // Share each edge between its two triangles so anti-aliasing
+                        // never reveals the track beneath the gradient.
+                        let pieces = if l.kind == Kind::Static {
+                            1
+                        } else {
+                            clip.width().clamp(1., 90.) as u32
+                        };
+                        let mut strip = Mesh::default();
+                        for n in 0..=pieces {
+                            let phase = n as f32 / pieces as f32;
+                            let x = clip.left() + clip.width() * phase;
+                            let col = l
+                                .sample(phase, 0, Some((phase * 100.) as u8), phase)
+                                .unwrap_or_default();
+                            let color =
+                                swatch(col).gamma_multiply(if l.enabled() { 0.83 } else { 0.20 });
+                            strip.colored_vertex(pos2(x, clip.top()), color);
+                            strip.colored_vertex(pos2(x, clip.bottom()), color);
+                            if n != 0 {
+                                let i = n * 2;
+                                strip.indices.extend([i - 2, i, i + 1, i - 2, i + 1, i - 1]);
+                            }
+                        }
+                        painter.add(Shape::mesh(strip));
+                        if self.selected == i {
+                            painter.rect_stroke(
+                                clip,
+                                2,
+                                Stroke::new(1., GREEN),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if self.selected == i && clip.width() > 16. {
+                            for x in [clip.left() + 3., clip.right() - 3.] {
+                                painter.line_segment(
+                                    [pos2(x, clip.top() + 6.), pos2(x, clip.bottom() - 6.)],
+                                    Stroke::new(1.5, Color32::WHITE),
+                                );
+                            }
+                        }
+                        let cursor = x(self.position);
+                        line(
+                            ui,
+                            pos2(cursor, r.top()),
+                            pos2(cursor, r.bottom()),
+                            Color32::WHITE,
+                        );
+                        if s.clicked() || s.drag_started() {
+                            self.selected = i;
+                        }
+                        if let Some(handle) = s.hover_pos().and_then(|p| Handle::hit(p, clip, left))
+                        {
+                            ui.ctx().set_cursor_icon(handle.cursor(false));
+                        }
+                        if s.drag_started_by(PointerButton::Primary)
+                            && let Some(mode) = ui
+                                .input(|input| input.pointer.press_origin())
+                                .and_then(|p| Handle::hit(p, clip, left))
+                        {
+                            self.moving = Some(Drag {
+                                source: i,
+                                start: l.start,
+                                end: l.end,
+                                mode,
+                            });
+                            self.animation = None;
+                        }
+                        if let Some(drag) = self.moving {
+                            if drag.mode == Handle::Order
+                                && let Some(p) = pointer
+                            {
+                                let half = ui.spacing().item_spacing.y * 0.5;
+                                if (p.y >= r.top() - half || i == 0)
+                                    && (p.y < r.bottom() + half || i + 1 == rows)
+                                {
+                                    let below = p.y > r.center().y;
+                                    let y = if below { r.bottom() - 1. } else { r.top() + 1. };
+                                    let gap = i + usize::from(below);
+                                    line(ui, pos2(r.left(), y), pos2(r.right(), y), GREEN);
+                                    reorder =
+                                        Some((drag.source, gap - usize::from(gap > drag.source)));
+                                    let scroll = ui.clip_rect();
+                                    if scroll.intersects(r)
+                                        && (p.y < scroll.top() + 8. || p.y > scroll.bottom() - 8.)
+                                    {
+                                        ui.scroll_to_rect(r.expand(22.), None);
+                                    }
+                                }
+                            }
+                            if drag.source == i && s.dragged() {
+                                if let Some((origin, p)) =
+                                    ui.input(|i| i.pointer.press_origin()).zip(pointer)
+                                {
+                                    drag.apply(
+                                        l,
+                                        (p.x - origin.x) / (x(length) - x(0)) * length as f32,
+                                        length,
+                                    );
+                                }
+                                ui.ctx().set_cursor_icon(drag.mode.cursor(true));
+                            }
+                        }
+                        if s.hovered() && s.hover_pos().is_some_and(|p| left.contains(p)) {
+                            s.on_hover_text(format!("{} · Drag to reorder layers", l.name));
+                        }
+                    });
+                }
+            });
+        if !ui.input(|i| i.pointer.primary_down()) {
+            if let Some((source, dest)) = reorder
+                && ui.input(|i| i.pointer.button_released(PointerButton::Primary))
+                && source != dest
+                && source < rows
+                && dest < rows
+            {
+                let folder = self.draft.layers[dest].folder.clone();
+                self.selected = self.draft.move_layers(
+                    source..source + 1,
+                    dest + usize::from(dest > source),
+                    folder,
+                );
+            }
+            self.moving = None;
+        }
+    }
+    fn properties(&mut self, ui: &mut Ui, zones: &Zones) {
+        let l = &mut self.draft.layers[self.selected];
+        overline(ui, &l.kind.label().to_uppercase());
+        ui.add_space(7.);
+        ui.spacing_mut().slider_width = 109.;
+        ui.spacing_mut().combo_width = 80.;
+        ui.horizontal_wrapped(|ui| {
+            let name_response =
+                title_field(ui, &mut l.name, "Layer name", ui.available_width() - 10.);
+            if std::mem::take(&mut self.canvas.rename) {
+                name_response.request_focus();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ComboBox::from_id_salt("kind")
+                .selected_text(l.kind.label())
+                .show_ui(ui, |ui| {
+                    for kind in Kind::ALL {
+                        if (kind != Kind::Audio || crate::meter::AVAILABLE)
+                            && ui.selectable_label(l.kind == kind, kind.label()).clicked()
+                        {
+                            l.change(kind);
+                            ui.close();
+                        }
+                    }
+                });
+            ComboBox::from_id_salt("blend")
+                .selected_text(format!("{:?}", l.blend))
+                .show_ui(ui, |ui| {
+                    for b in Blend::ALL {
+                        ui.selectable_value(&mut l.blend, b, format!("{b:?}"));
+                    }
+                });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut l.visible, "Visible");
+            if small(ui, "Reset effect").clicked() {
+                l.reset();
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                Slider::new(&mut l.opacity, 0..=100)
+                    .suffix("%")
+                    .text("Opacity"),
+            );
+            if !matches!(l.kind, Kind::Static | Kind::Battery | Kind::Audio) {
+                ui.checkbox(
+                    &mut l.reverse,
+                    if l.kind == Kind::Wheel {
+                        "Counterclockwise"
+                    } else {
+                        "Reverse"
+                    },
+                );
+            }
+            if matches!(l.kind, Kind::Wave | Kind::Tidal | Kind::Fire) {
+                ui.label("Angle");
+                ui.add(DragValue::new(&mut l.angle).range(0..=359).suffix("°"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Start");
+            ui.add(
+                DragValue::new(&mut l.start)
+                    .range(0..=l.end - 1)
+                    .suffix(" ms"),
+            );
+            ui.label("End");
+            ui.add(
+                DragValue::new(&mut l.end)
+                    .range(l.start + 1..=self.draft.length)
+                    .suffix(" ms"),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Zones");
+            if ui
+                .selectable_label(l.mask.is_empty() && l.pixels.is_none(), "All zones")
+                .clicked()
+            {
+                l.mask.clear();
+                l.pixels = None;
+            }
+            let available: BTreeMap<_, _> = zones
+                .iter()
+                .filter(|(t, _)| l.target.is_none_or(|v| v == **t))
+                .flat_map(|(_, items)| items.iter().copied())
+                .collect();
+            if l.target.is_some() && available.is_empty() && l.pixels.is_none() {
+                ui.label("Device unavailable");
+            }
+            for (id, label) in available {
+                if ui.selectable_label(l.mask.contains(&id), label).clicked() && !l.mask.remove(&id)
+                {
+                    l.pixels = None;
+                    l.mask.insert(id);
+                }
+            }
+        });
+        effect::motion(ui, l, &mut self.canvas.center);
+        self.colors.show(ui, l, self.position);
+    }
+    fn draw(&mut self, ui: &mut Ui, zones: &Zones, maps: &canvas::Maps, battery: Option<u8>) {
+        if let Some((since, at)) = self.animation {
+            self.position = ((u128::from(at) + since.elapsed().as_millis())
+                % u128::from(self.draft.length)) as u32;
+            ui.ctx().request_repaint_after(Duration::from_millis(30));
+        }
+        let original = ui
+            .horizontal_wrapped(|ui| {
+                self.toolbar(ui);
+                let prior = self.draft.clone();
+                let mut length = self.draft.length;
+                ui.label("Duration");
+                if ui
+                    .add(
+                        DragValue::new(&mut length)
+                            .range(100..=300000)
+                            .speed(10)
+                            .suffix(" ms"),
+                    )
+                    .changed()
+                {
+                    self.resize(length);
+                }
+                ui.add(
+                    Slider::new(&mut self.draft.level, 0..=100)
+                        .suffix("%")
+                        .text("Brightness"),
+                );
+                prior
+            })
+            .inner;
+        let width = ui.available_width();
+        let side = 254.;
+        let height = (ui.ctx().content_rect().height() - 245.).clamp(525., 740.);
+        let gap = 6.;
+        let left = self
+            .rack
+            .width
+            .clamp(250., (width - side - 438.).clamp(250., 450.));
+        let middle = width - left - side - gap * 2.;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.horizontal_top(|ui| {
+                panel(ui, left, height, |ui| {
+                    self.layer_panel(ui, height);
+                });
+                let (r, handle) = ui.allocate_exact_size(vec2(gap, height), Sense::drag());
+                let handle = handle.on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+                if handle.hovered() || handle.dragged() {
+                    ui.painter().rect_filled(r.shrink2(vec2(1., 0.)), 1, GREEN);
+                }
+                if handle.dragged() {
+                    self.rack.width = left + handle.drag_delta().x;
+                }
+                if handle.double_clicked() {
+                    self.rack.width = 250.;
+                }
+                panel(ui, middle, height, |ui| {
+                    self.canvas(ui, zones, maps, battery);
+                    ui.add_space(5.);
+                    self.tracks(ui);
+                });
+                ui.add_space(gap);
+                panel(ui, side, height, |ui| {
+                    self.properties(ui, zones);
+                });
+            });
+        });
+        if zones.is_empty()
+            && let Ok(rgb) = self.draft.sample(self.position, 0, 0, battery, 0.)
+        {
+            preview_chip(ui, rgb, self.draft.level, "Preview");
+        }
+        for (&target, items) in zones {
+            let selected = self.draft.selected(target);
+            if selected.matrix_layout().is_some() || !items.iter().any(|(id, _)| selected.uses(*id))
+            {
+                continue;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(target.name());
+                for (rank, &(id, label)) in items.iter().enumerate() {
+                    if selected.uses(id)
+                        && let Ok(rgb) = selected.sample(self.position, id, rank, battery, 0.)
+                    {
+                        preview_chip(ui, rgb, selected.level, label);
+                    }
+                }
+            });
+        }
+
+        if ui.input(|i| i.pointer.primary_down()) {
+            if original != self.draft {
+                self.edit_start.get_or_insert(original);
+            }
+        } else {
+            let old = self.edit_start.take().unwrap_or(original);
+            self.remember(old);
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scrubbing_and_dragging_are_local_and_use_the_same_scale() {
+        let mut s = Editor::default();
+        s.draft.layers[0].end = 2000;
+        let ctx = eframe::egui::Context::default();
+        let run = |s: &mut Editor, events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 480.))),
+                events,
+                ..Default::default()
+            };
+            crate::ui::offscreen_frame(&ctx, input, |ui| {
+                ui.set_width(800.);
+                s.tracks(ui);
+            });
+        };
+        let down = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(&mut s, vec![]);
+        let p = pos2(496., 14.);
+        run(&mut s, vec![Event::PointerMoved(p), down(p, true)]);
+        run(&mut s, vec![down(p, false)]);
+        assert!(s.position.abs_diff(2000) < 100, "{}", s.position);
+        let (p, q) = (pos2(300., 48.), pos2(452., 48.));
+        run(&mut s, vec![Event::PointerMoved(p), down(p, true)]);
+        run(&mut s, vec![Event::PointerMoved(q)]);
+        run(&mut s, vec![down(q, false)]);
+        assert_eq!(
+            (s.draft.layers[0].start, s.draft.layers[0].end),
+            (1000, 3000)
+        );
+    }
+    #[test]
+    fn clips_cannot_be_trimmed_to_zero_or_slid_past_the_loop() {
+        let mut layer = Layer::new(Kind::Wave, 2000);
+        layer.start = 1000;
+        for (mode, delta, start, end) in [
+            (Handle::Start, 2000., 1999, 2000),
+            (Handle::End, -2000., 1000, 1001),
+            (Handle::Slide, -2000., 0, 1000),
+            (Handle::Slide, 4000., 3000, 4000),
+        ] {
+            let mut l = layer.clone();
+            Drag {
+                source: 0,
+                start: layer.start,
+                end: layer.end,
+                mode,
+            }
+            .apply(&mut l, delta, 4000);
+            assert_eq!((l.start, l.end), (start, end));
+        }
+    }
+    #[test]
+    fn resizing_to_a_short_loop_keeps_even_tiny_layers_editable() {
+        let mut s = Editor::default();
+        s.draft.layers.push(Layer::new(Kind::Wave, s.draft.length));
+        s.draft.layers[1].start = s.draft.length - 1;
+        let old = s.draft.clone();
+        s.resize(100);
+        s.draft.validate().unwrap();
+        assert_eq!(s.draft.layers[1].start, 99);
+        s.remember(old);
+        assert_eq!(s.history.len(), 1);
+    }
+}

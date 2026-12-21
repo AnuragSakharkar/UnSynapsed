@@ -1,0 +1,257 @@
+pub(super) mod capture;
+use super::{Engine, Setting, Spec, spec};
+use super::{Mat, Sample, art};
+use crate::{
+    catalog::{Control, PRODUCTS},
+    link::Link,
+};
+use anyhow::{Context, Result, bail, ensure};
+const CLASS: u8 = super::super::PROXIMITY;
+
+struct Sensor {
+    spec: &'static Spec,
+    tx: u8,
+    address: [u8; 2],
+}
+impl Sensor {
+    fn open(l: &mut Link) -> Result<Self> {
+        let p = PRODUCTS
+            .get(&l.pid)
+            .filter(|p| p.controls.contains(&Control::Surface))
+            .context("Unsupported surface sensor")?;
+        let s = spec(p.model).context("Unknown calibration model")?;
+        let tx = p
+            .controls
+            .iter()
+            .find_map(|c| match *c {
+                Control::Dpi { tx, .. } => Some(tx),
+                _ => None,
+            })
+            .context("No DPI interface")?;
+        let address = match s.engine {
+            Engine::Height => [1, 4],
+            Engine::Philips => [0, 5],
+            _ => [0, 4],
+        };
+        ensure!(
+            l.request(tx, CLASS, 0x80, 2, &[])? == [1, address[1]],
+            "Unexpected surface sensor. Check the connected device."
+        );
+        Ok(Self {
+            spec: s,
+            tx,
+            address,
+        })
+    }
+    fn get<const N: usize>(&self, l: &mut Link, op: u8) -> Result<[u8; N]> {
+        let v = l.request(self.tx, CLASS, op | 128, (N + 2) as u8, &self.address)?;
+        ensure!(
+            v.len() == N + 2 && v[..2] == self.address,
+            "Unexpected sensor reply for {op:02X}"
+        );
+        Ok(v[2..].try_into()?)
+    }
+    fn set(&self, l: &mut Link, op: u8, payload: &[u8]) -> Result<()> {
+        let mut data = self.address.to_vec();
+        data.extend_from_slice(payload);
+        l.request(self.tx, CLASS, op, data.len() as u8, &data)?;
+        Ok(())
+    }
+    fn active(&self, l: &mut Link) -> Result<bool> {
+        match self.get(l, 3)? {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => bail!("Unknown calibration mode"),
+        }
+    }
+    fn mode(&self, l: &mut Link) -> Result<Option<[u8; 2]>> {
+        if self.spec.engine != Engine::Smart {
+            return Ok(None);
+        }
+        let m = self.get(l, 11)?;
+        ensure!(
+            matches!(m, [1 | 2, 0..=2] | [3, 0] | [0, 0]),
+            "Custom or asymmetric tracking is active. Restore default tracking first."
+        );
+        Ok(Some(m))
+    }
+    fn stored(&self, l: &mut Link) -> Result<Setting> {
+        if !self.spec.laser() {
+            return Ok(Setting::Optical(self.get(l, 5)?));
+        }
+        let data: [u8; 48] = self.get(l, 8)?;
+        let coefficients =
+            std::array::from_fn(|i| u32::from_be_bytes(std::array::from_fn(|j| data[i * 4 + j])));
+        let [a, b, 0, 0, 0, 0] = self.get(l, 2)? else {
+            bail!("Unknown laser sensor thresholds")
+        };
+        Ok(Setting::Laser {
+            coefficients,
+            threshold: u16::from_be_bytes([a, b]),
+        })
+    }
+    fn read(&self, l: &mut Link) -> Result<Setting> {
+        if !self.active(l)? {
+            return Ok(Setting::Automatic);
+        }
+        ensure!(
+            self.mode(l)?.is_none_or(|m| m == [3, 0]),
+            "Non-preset tracking is active"
+        );
+        self.stored(l)
+    }
+    fn snapshot(&self, l: &mut Link) -> Result<Snapshot> {
+        Ok(Snapshot {
+            active: self.active(l)?,
+            mode: self.mode(l)?,
+            data: self.stored(l)?,
+        })
+    }
+}
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct Snapshot {
+    active: bool,
+    mode: Option<[u8; 2]>,
+    data: Setting,
+}
+impl Snapshot {
+    fn selection(self) -> Setting {
+        if self.active {
+            self.data
+        } else {
+            Setting::Automatic
+        }
+    }
+    fn target(mut self, new: Setting) -> Result<Self> {
+        self.active = new != Setting::Automatic;
+        if self.active {
+            if let Setting::Laser {
+                coefficients: dst, ..
+            } = new
+            {
+                let Setting::Laser {
+                    coefficients: src, ..
+                } = self.data
+                else {
+                    bail!("Expected a laser sensor")
+                };
+                // A mat can change only four reference heights by the same
+                // distance. Never import offsets, gain or thermal correction
+                // from another unit or an untrusted file.
+                let offset = dst[3].wrapping_sub(src[3]) as i32;
+                ensure!(
+                    src != [0; 12]
+                        && offset.unsigned_abs() <= 65535
+                        && (0..12).all(|i| if matches!(i, 3 | 4 | 10 | 11) {
+                            dst[i] == src[i].wrapping_add_signed(offset)
+                        } else {
+                            dst[i] == src[i]
+                        }),
+                    "The reference belongs to a different sensor. Recalibrate this mouse."
+                );
+            }
+            if self.mode.is_some() {
+                self.mode = Some([3, 0])
+            }
+            self.data = new;
+        }
+        Ok(self)
+    }
+    fn packets(self) -> Vec<(u8, Vec<u8>)> {
+        let mut out = vec![(3, vec![u8::from(self.active)])];
+        if let Some(m) = self.mode {
+            out.push((11, m.to_vec()))
+        }
+        match self.data {
+            Setting::Automatic => {}
+            Setting::Optical(values) => out.push((5, values.to_vec())),
+            Setting::Laser {
+                coefficients,
+                threshold,
+            } => {
+                out.push((
+                    8,
+                    coefficients
+                        .into_iter()
+                        .flat_map(u32::to_be_bytes)
+                        .collect(),
+                ));
+                let [a, b] = threshold.to_be_bytes();
+                out.push((2, vec![a, b, 0, 0, 0, 0]));
+            }
+        }
+        out
+    }
+}
+pub fn read(l: &mut Link) -> Result<Setting> {
+    Sensor::open(l)?.read(l)
+}
+
+fn exact(s: &Sensor, l: &mut Link, op: u8) -> Result<Vec<u8>> {
+    Ok(match op {
+        2 => s.get::<6>(l, op)?.to_vec(),
+        3 => s.get::<1>(l, op)?.to_vec(),
+        5 => s.get::<8>(l, op)?.to_vec(),
+        8 => s.get::<48>(l, op)?.to_vec(),
+        11 => s.get::<2>(l, op)?.to_vec(),
+        _ => bail!("Unexpected calibration command"),
+    })
+}
+pub fn change(l: &mut Link, old: Setting, new: Setting) -> Result<()> {
+    ensure!(
+        new != old && new.accepts(l.pid),
+        "Choose a compatible surface"
+    );
+    let sensor = Sensor::open(l)?;
+    let start = sensor.snapshot(l)?;
+    ensure!(
+        start.selection() == old,
+        "Surface calibration changed. Read controls again."
+    );
+    let end = start.target(new)?;
+    let before = start.packets();
+    let after = end.packets();
+    let mut attempted = Vec::new();
+    let applied = (|| -> Result<()> {
+        for ((op, a), (next, b)) in before.iter().zip(&after) {
+            ensure!(op == next, "Mismatched sensor settings");
+            if a == b {
+                continue;
+            }
+            ensure!(
+                exact(&sensor, l, *op)? == *a,
+                "Calibration settings changed. Read controls again."
+            );
+            attempted.push((*op, a, b));
+            sensor.set(l, *op, b)?;
+            ensure!(
+                exact(&sensor, l, *op)? == *b,
+                "Surface calibration readback mismatch ({op:02X})"
+            );
+        }
+        ensure!(sensor.read(l)? == new, "Mouse mat readback mismatch");
+        Ok(())
+    })();
+    if let Err(err) = applied {
+        // A timeout can mean the device accepted a command. Undo only the
+        // bytes we actually sent and only while each register still agrees.
+        let rollback = (|| -> Result<()> {
+            for (op, a, b) in attempted.into_iter().rev() {
+                let value = exact(&sensor, l, op)?;
+                if value == *a {
+                    continue;
+                }
+                ensure!(value == *b, "Sensor changed during calibration");
+                sensor.set(l, op, a)?;
+                ensure!(exact(&sensor, l, op)? == *a, "Could not restore the sensor");
+            }
+            ensure!(sensor.read(l)? == old, "Check the previous surface");
+            Ok(())
+        })();
+        if let Err(reason) = rollback {
+            bail!("{err:#}. Could not verify restoration. {reason:#}")
+        }
+        return Err(err);
+    }
+    Ok(())
+}

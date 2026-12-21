@@ -1,0 +1,87 @@
+use super::*;
+pub(in crate::ui) fn frequency_chart(ui: &mut Ui, bands: &[(&str, i32, i32)], gains: &mut [i32]) {
+    if bands.is_empty() || bands.len() != gains.len() {
+        return;
+    }
+    let (b, _) = ui.allocate_exact_size(vec2(ui.available_width(), 238.), Sense::hover());
+    let chart = b.shrink2(vec2(0., 36.));
+    let width = chart.width() / bands.len() as f32;
+    let max = bands
+        .iter()
+        .map(|field| field.2.max(-field.1))
+        .max()
+        .unwrap_or(1) as f32;
+    for i in 0..=6 {
+        let y = chart.top() + chart.height() * i as f32 / 6.;
+        ui.painter().hline(
+            chart.x_range(),
+            y,
+            Stroke::new(1., if i == 3 { EDGE } else { BG }),
+        );
+    }
+    for (i, f) in bands.iter().enumerate() {
+        let x = chart.left() + width * (i as f32 + 0.5);
+        let res = ui
+            .interact(
+                Rect::from_center_size(
+                    pos2(x, b.center().y),
+                    vec2(width - 3., chart.height() + 18.),
+                ),
+                ui.id().with(("frequency", f.0)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(CursorIcon::ResizeVertical);
+        let val = if res.double_clicked() {
+            0
+        } else if (res.is_pointer_button_down_on() || res.clicked())
+            && let Some(point) = res.interact_pointer_pos()
+        {
+            let offset = (chart.center().y - point.y) * 2. / chart.height();
+            ((offset * max).round() as i32).clamp(f.1, f.2)
+        } else if res.has_focus() {
+            ui.input(|input| {
+                let delta = i32::from(input.key_pressed(Key::ArrowUp))
+                    - i32::from(input.key_pressed(Key::ArrowDown));
+                (gains[i] + delta).clamp(f.1, f.2)
+            })
+        } else {
+            gains[i]
+        };
+        gains[i] = val;
+        let y = chart.center().y - chart.height() * (val as f32) / (2. * max);
+        let dot = pos2(x, y);
+        ui.painter()
+            .vline(x, chart.y_range(), Stroke::new(4., SELECTED));
+        ui.painter().circle_filled(
+            dot,
+            7.,
+            if res.hovered() || res.dragged() || res.has_focus() {
+                INK
+            } else {
+                GREEN
+            },
+        );
+        let label = if width < 45. {
+            f.0.trim_end_matches("Hz")
+        } else {
+            f.0
+        };
+        text(
+            ui,
+            pos2(x, b.top() + 14.),
+            Align2::CENTER_CENTER,
+            label,
+            11.,
+            INK,
+        );
+        text(
+            ui,
+            pos2(x, b.bottom() - 13.),
+            Align2::CENTER_CENTER,
+            format!("{val:+}"),
+            12.,
+            if val == 0 { SOFT } else { GREEN },
+        );
+        res.on_hover_text(format!("{}   {val:+} dB · Double-click to reset", f.0));
+    }
+}

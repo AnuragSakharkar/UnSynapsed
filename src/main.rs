@@ -1,0 +1,415 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod activity;
+mod audit;
+mod bindings;
+mod brightness;
+mod catalog;
+mod controls;
+mod daytime;
+mod device;
+mod equalizer;
+mod foreground;
+mod game_keys;
+mod games;
+mod hotkeys;
+mod instance;
+mod launcher;
+mod lighting;
+mod link;
+mod live_effects;
+#[cfg(target_os = "macos")]
+mod mac;
+mod matching;
+mod meter;
+mod model;
+mod pairing;
+mod panels;
+mod pointer;
+mod product;
+mod profile_file;
+mod recorder;
+mod routes;
+mod storage;
+mod studio;
+mod synapse;
+mod tracking;
+mod tray;
+mod ui;
+mod update;
+mod wheel;
+mod wifi;
+mod worker;
+use eframe::egui;
+
+const APP_NAME: &str = env!("CARGO_BIN_NAME");
+
+fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let [flag, pid] = args.as_slice()
+        && flag == "--wheel-input"
+    {
+        catalog::onboard::local::raw_wheel::helper(pid);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if matches!(args.as_slice(),[flag] if flag=="--compare-mice") {
+        let _ = matching::windows::helper();
+        return Ok(());
+    }
+    let restart = matches!(args.as_slice(), [flag, _] if flag == "--after-update");
+    let rollback = args == ["--update-failed"];
+    if restart && args[1] != update::CURRENT {
+        return Ok(());
+    }
+    if !args.is_empty() && !restart && !rollback {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(u32::MAX);
+        }
+        let _hardware = instance::diagnostic(&args[0]).unwrap_or_else(|e| {
+            eprintln!("Device check stopped: {e:#}");
+            std::process::exit(1)
+        });
+        if matches!(args[0].as_str(), "--check-macros" | "--import-macros") {
+            if let Err(e) = import_macros(&args) {
+                eprintln!("Macro import stopped: {e:#}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        let catalog_profile = matches!(args[0].as_str(), "--check-buttons" | "--import-buttons");
+        if catalog_profile || matches!(args[0].as_str(), "--check-profiles" | "--import-profiles") {
+            let result = (|| -> anyhow::Result<()> {
+                let index = 1 + usize::from(catalog_profile);
+                anyhow::ensure!(
+                    args.len() <= index + 1,
+                    "Expected a single Razer database directory"
+                );
+                let path = if let Some(path) = args.get(index) {
+                    std::path::PathBuf::from(path)
+                } else {
+                    synapse::default_store()?
+                };
+                let model = model::default_route().model;
+                let old = model::Library::load(model)?;
+                let (next, report) = if catalog_profile {
+                    let id = args
+                        .get(1)
+                        .ok_or_else(|| anyhow::anyhow!("Provide a hexadecimal connection ID"))?;
+                    let pid = u16::from_str_radix(id.trim_start_matches("0x"), 16)?;
+                    let p = catalog::PRODUCTS
+                        .get(&pid)
+                        .ok_or_else(|| anyhow::anyhow!("Unknown device"))?;
+                    synapse::profiles::import_buttons(&path, p, &old)?
+                } else {
+                    synapse::profiles::import(&path, &old)?
+                };
+                if matches!(args[0].as_str(), "--import-profiles" | "--import-buttons")
+                    && old != next
+                {
+                    anyhow::ensure!(model::Library::load(model)? == old, "Library changed");
+                    next.save(model, &old)?;
+                    anyhow::ensure!(
+                        model::Library::load(model)? == next,
+                        "Profile verification failed"
+                    );
+                }
+                println!("{report}");
+                Ok(())
+            })();
+            if let Err(e) = result {
+                eprintln!("Profile import stopped: {e:#}");
+                std::process::exit(1)
+            }
+            return Ok(());
+        }
+        if args[0] == "--audit-catalog" {
+            println!("{}", audit::report());
+            return Ok(());
+        }
+        if args[0] == "--check-catalog" {
+            match synapse::catalog::check(args.get(1).map(String::as_str)) {
+                Ok(summary) => println!("{summary}"),
+                Err(e) => {
+                    eprintln!("Catalog check failed: {e:#}");
+                    std::process::exit(1)
+                }
+            }
+            return Ok(());
+        }
+        if args[0] == "--catalog" {
+            let term = args.get(1).map_or(String::new(), |s| s.to_lowercase());
+            for p in catalog::PRODUCTS.values() {
+                let row = format!(
+                    "{:26}  {:04X}  {:10} {:12} {:44} {}",
+                    p.connection_id(),
+                    p.model,
+                    p.variant,
+                    p.family,
+                    p.name,
+                    format_args!("{} · {} inputs", p.support(), p.layout().buttons.len())
+                );
+                if row.to_lowercase().contains(&term) {
+                    println!("{row}");
+                }
+            }
+            return Ok(());
+        }
+        if args[0] == "--read-controls" {
+            let result = (|| -> anyhow::Result<()> {
+                anyhow::ensure!(args.len() == 2, "Provide one hexadecimal product ID");
+                let pid = u16::from_str_radix(args[1].trim_start_matches("0x"), 16)?;
+                if catalog::PRODUCTS
+                    .get(&pid)
+                    .is_some_and(|p| p.bluetooth && !p.controls.is_empty())
+                {
+                    catalog::ble::scan_for(Some(pid))?;
+                }
+                let mut read = 0;
+                for (ctrl, v) in catalog::Session::default().read(pid)? {
+                    if matches!(ctrl, catalog::Control::StreamBrightness) {
+                        continue;
+                    }
+                    if v.is_ok() {
+                        read += 1
+                    }
+                    println!(
+                        "{}  {}",
+                        ctrl.label(),
+                        v.map(|n| n.display()).unwrap_or_else(|e| e)
+                    );
+                }
+                anyhow::ensure!(read > 0, "No controls returned valid values");
+                Ok(())
+            })();
+            if let Err(e) = result {
+                eprintln!("{e:#}");
+                std::process::exit(1)
+            }
+            return Ok(());
+        }
+        if args[0] == "--status" {
+            let scan = worker::Inventory::read().unwrap_or_else(|e| {
+                eprintln!("Could not scan devices. {e:#}");
+                std::process::exit(1)
+            });
+            for pid in scan.usb {
+                if let Some(p) = catalog::PRODUCTS.get(&pid) {
+                    print!("{}  {}", p.connection_id(), p.name);
+                } else {
+                    print!("1532:{pid:04X}  Unknown");
+                }
+                if !scan.paired_routes.contains(&pid)
+                    && let Some(&(level, charging)) = scan.battery.get(&pid)
+                {
+                    print!("  {level}%{}", if charging { " charging" } else { "" });
+                }
+                println!();
+            }
+            for (id, via) in scan.radios {
+                print!(
+                    "{} via {}",
+                    catalog::PRODUCTS[&id].name,
+                    catalog::PRODUCTS[&via].name
+                );
+                if let Some(&(level, charging)) = scan.battery.get(&id) {
+                    print!("  {level}%{}", if charging { " charging" } else { "" });
+                }
+                println!();
+            }
+            for id in scan.paired_routes {
+                let r = model::route(id);
+                print!("{} via {}", r.model.name, r.name);
+                if let Some(&(level, charging)) = scan.battery.get(&id) {
+                    print!("  {level}%{}", if charging { " charging" } else { "" });
+                }
+                println!();
+            }
+            return Ok(());
+        }
+        if args[0] == "--inventory" {
+            match link::inventory() {
+                Ok(t) => print!("{t}"),
+                Err(e) => eprintln!("{e:#}"),
+            }
+            return Ok(());
+        }
+        if args[0] == "--check-drafts" && args.len() == 2 {
+            match model::Library::drafts(std::path::Path::new(&args[1])) {
+                Ok(seq) => println!(
+                    "Valid drafts: {}. Timeline rows: {}",
+                    seq.len(),
+                    seq.iter().map(|m| m.steps.len()).sum::<usize>()
+                ),
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    std::process::exit(1)
+                }
+            }
+            return Ok(());
+        }
+        if args[0] == "--check-device" {
+            if let Err(e) = check_device(&args[1..]) {
+                eprintln!("Device check stopped. {e:#}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        if args[0] == "--probe" {
+            for r in model::ROUTES {
+                if let Ok(mut link) = link::Link::connect(r.id) {
+                    match link.snapshot(true) {
+                        Ok(s) => println!(
+                            "{} via {} | DPI {:?}, Hz {:?}, charging {}, keys {}, assignments {}, macros {}, zones {}, onboard slot {}, Smart Dimming {:?}, side plate {:?}, unavailable {:?}",
+                            r.model.name,
+                            r.name,
+                            s.dpi,
+                            s.hz,
+                            s.charging,
+                            s.keys.len(),
+                            s.bindings.len(),
+                            s.ids.len(),
+                            s.profile.lights.len(),
+                            s.slot,
+                            s.native_dim.map(|(on, mode)| (on, [0, 25, 50][mode])),
+                            wheel::plate(&mut link).ok(),
+                            s.unavailable
+                        ),
+                        Err(e) => eprintln!("{}: {e:#}", r.name),
+                    }
+                }
+            }
+            return Ok(());
+        }
+        eprintln!(
+            "{APP_NAME} [--inventory | --status | --probe | --check-device PID | --catalog [FILTER] | --check-catalog [FILE] | --audit-catalog | --read-controls PID | --check-buttons PID [DB] | --import-buttons PID [DB] | --check-profiles [DB] | --import-profiles [DB] | --check-drafts FILE | --check-macros [PATH...] | --import-macros [PATH...]]"
+        );
+        return Ok(());
+    }
+    let app_error = |e: anyhow::Error| eframe::Error::AppCreation(e.into());
+    let Some(mut instance) = instance::Instance::start(restart).map_err(app_error)? else {
+        return Ok(());
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_inner_size([1280., 910.])
+            .with_min_inner_size([920., 630.])
+            .with_decorations(false)
+            .with_icon(ui::icon()),
+        ..Default::default()
+    };
+    let (install, staged) = std::sync::mpsc::channel();
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(|cc| {
+            let app = ui::App::new(cc, install, rollback, restart);
+            instance.attach(cc)?;
+            Ok(Box::new(app))
+        }),
+    )?;
+    // Let eframe drop the tray and join the device worker before reopening.
+    if let Ok(update) = staged.try_recv() {
+        let _handoff = instance.handoff().map_err(app_error)?;
+        update.restart().map_err(app_error)?;
+    }
+    Ok(())
+}
+
+fn import_macros(args: &[String]) -> anyhow::Result<()> {
+    let paths = if args.len() == 1 {
+        vec![synapse::default_store()?]
+    } else {
+        args[1..].iter().map(std::path::PathBuf::from).collect()
+    };
+    let drafts = synapse::read_group(&paths)?;
+    if args[0] == "--check-macros" {
+        let drafts = drafts.drafts;
+        for macro_ in &drafts {
+            macro_.encode_in(&drafts)?;
+        }
+        println!(
+            "Verified {} named macros with {} events. No files written.",
+            drafts.len(),
+            drafts.iter().map(|s| s.steps.len()).sum::<usize>()
+        );
+    } else {
+        let model = model::default_route().model;
+        let mut lib = model::Library::load(model)?;
+        println!("{}", synapse::merge(&mut lib, model, drafts)?);
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod simulation;
+
+// Unlike the short discovery probe this targets one specific route, checks
+// all assignments and returns a failure status for an incomplete result.
+// Reject non-GET reports at the transport boundary as well as by design.
+fn check_device(args: &[String]) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let [pid] = args else {
+        anyhow::bail!("Provide one hexadecimal connection ID")
+    };
+    let pid = u16::from_str_radix(pid.trim_start_matches("0x"), 16)?;
+    if let Some(p) = catalog::PRODUCTS.get(&pid).filter(|p| !p.dedicated()) {
+        ensure!(
+            !p.controls.is_empty(),
+            "{} has no registered USB controls",
+            p.name
+        );
+        anyhow::bail!("For {} use --read-controls {pid:04X}", p.name);
+    }
+    let mut l = link::Link::connect(pid)?;
+    l.io = Box::new(link::ReadOnly(l.io));
+    let r = model::route(pid);
+    let s = l.snapshot(true)?;
+    println!(
+        "{} via {} | DPI {:?}, Hz {:?}, battery {:?}, charging {}, assignments {}/{}, macros {}, zones {}, profile {}",
+        r.model.name,
+        r.name,
+        s.dpi,
+        s.hz,
+        s.battery,
+        s.charging,
+        s.bindings.len(),
+        s.keys.len() * 2,
+        s.ids.len(),
+        s.profile.lights.len(),
+        s.slot
+    );
+    ensure!(
+        s.complete(device::Area::All),
+        "Unavailable controls: {}",
+        s.missing_text()
+    );
+    ensure!(
+        s.slot != 0 && s.bindings.len() == s.keys.len() * 2,
+        "Incomplete assignment or profile read"
+    );
+    let start = std::time::Instant::now();
+    let check = l
+        .prepare_apply(device::Area::All, &s.profile)
+        .context("Cannot validate the active profile")?;
+    if r.model.macros {
+        let ids = l.reserved_macro_ids()?;
+        println!(
+            "Active and five saved profiles, both layers: {} referenced macro IDs, {} absent from onboard library",
+            ids.len(),
+            ids.iter().filter(|id| !s.ids.contains(id)).count()
+        );
+        ensure!(
+            l.macro_ids()? == s.ids,
+            "Macro inventory changed during scan"
+        );
+    }
+    check.verify(&mut l)?;
+    ensure!(l.slot()? == s.slot, "Profile changed during scan");
+    println!(
+        "Read-only profile and assignment checks passed in {:.1}s",
+        start.elapsed().as_secs_f64()
+    );
+    Ok(())
+}

@@ -1,0 +1,290 @@
+use super::{App, Job, PRODUCTS, Product, Screen};
+use crate::catalog::gamepad::calibration::{Action, Part, Spec, State, bumper};
+use crate::ui::style::*;
+use eframe::egui::*;
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct Editor {
+    state: Option<State>,
+    waiting: Option<Action>,
+    queued: Option<Action>,
+    read_after: Option<Instant>,
+    bumper: Option<bumper::Listener>,
+    message: String,
+}
+impl App {
+    fn controller_page_live(&self, ctx: &Context) -> bool {
+        self.page == Screen::Product
+            && !self.product.preview
+            && !self.stopped
+            && ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
+            && self.hardware.selected == self.product.pid
+            && self.product.pid.is_some_and(|id| {
+                self.hardware.connected.contains(&id)
+                    && !self.catalog_preview(id)
+                    && crate::catalog::gamepad::calibration::spec(id).is_some()
+                    && PRODUCTS[&id].tabs().get(self.product.section) == Some(&"Calibration")
+            })
+    }
+    pub(in crate::ui) fn guard_controller(&mut self, ctx: &Context) {
+        if !self.controller_page_live(ctx) {
+            self.product.calibration = Editor::default();
+        }
+    }
+    pub(in crate::ui) fn pad_result(&mut self, pid: u16, result: Result<State, String>) {
+        let e = &mut self.product.calibration;
+        if self.product.pid != Some(pid) || e.waiting.take().is_none() {
+            return;
+        }
+        match result {
+            Ok(s) => {
+                if let Some(part) = s.part {
+                    if s.saved {
+                        e.bumper = None;
+                        self.hardware.message = format!("{} calibration verified.", part.name());
+                    } else if !part.trigger() && s.step < 4 && e.bumper.is_none() {
+                        e.bumper = bumper::Listener::start(pid)
+                    } else if s.step >= 4 {
+                        e.bumper = None
+                    }
+                }
+                e.state = Some(s);
+                e.read_after = Some(Instant::now() + Duration::from_millis(14));
+            }
+            Err(msg) => {
+                *e = Editor {
+                    message: msg,
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    pub(super) fn controller_calibration(&mut self, ui: &mut Ui, p: &Product, spec: Spec) {
+        let connected = self.controller_page_live(ui.ctx());
+        let ready =
+            connected && self.hardware.reading.is_none() && !self.hardware.readings.is_empty();
+        let e = &mut self.product.calibration;
+        let active = e.state.filter(|s| s.part.is_some());
+        let mut reset = false;
+        scroll_page(ui, ("pad-calibration", p.pid), |ui| {
+            ui.add_space(20.);
+            ui.vertical_centered(|ui| {
+                ui.set_max_width(600.);
+                card(ui, |ui| {
+                    if spec.triggers() {
+                        heading(ui, "Calibration");
+                        ui.label("Select a control to calibrate. Follow the steps with the controller connected by USB.");
+                        let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), 240.), Sense::hover());
+                        ui.painter().rect_filled(bounds, 2., BG);
+                        self.photos.draw(ui, p.model, bounds.shrink(8.));
+                    } else {
+                        heading(ui, "Test the performance of your thumbstick");
+                        ui.columns(2, |cols| {
+                            for (i, col) in cols.iter_mut().enumerate() {
+                                col.vertical_centered(|ui| {
+                                    stick(ui, e.state.map(|s| s.sticks[i]), None);
+                                    caption(ui, Part::STICKS[i].name());
+                                });
+                            }
+                        });
+                        ui.add_space(22.);
+                        ui.label("Would you like to recalibrate your thumbsticks?");
+                    }
+                    ui.add_space(10.);
+                    let can_start = ready
+                        && e.message.is_empty()
+                        && e.queued.is_none()
+                        && active.is_none()
+                        && !matches!(e.waiting, Some(Action::Begin(_)));
+                    for parts in [Part::TRIGGERS, Part::STICKS] {
+                        if !spec.triggers() && parts[0].trigger() {
+                            continue;
+                        }
+                        ui.columns(2, |cols| {
+                            for (col, part) in cols.iter_mut().zip(parts) {
+                                col.vertical_centered(|ui| {
+                                    if primary(ui, &part.name().to_uppercase(), can_start) {
+                                        e.queued = Some(Action::Begin(part));
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    if !e.message.is_empty() {
+                        ui.label(&e.message);
+                        if command(ui, "Try again").clicked() {
+                            reset = true;
+                            self.hardware.queue_read(p.pid);
+                        }
+                    } else if !ready {
+                        caption(ui, "Connect the controller by USB and open its live settings to calibrate.");
+                    }
+                });
+            });
+        });
+        if let Some(s) = active
+            && let Some(part) = s.part
+        {
+            reset = e.wizard(ui.ctx(), s, part);
+        }
+        if reset {
+            *e = Editor::default();
+            return;
+        }
+        if !ready || !e.message.is_empty() || e.state.is_some_and(|s| s.saved) {
+            return;
+        }
+        let poll = if let Some(s) = active {
+            if s.part.is_some_and(Part::trigger) && s.step == 2 {
+                None
+            } else {
+                Some(Action::Read(s.token))
+            }
+        } else if !spec.triggers() {
+            Some(Action::Test)
+        } else {
+            None
+        };
+        if poll.is_none() && e.queued.is_none() {
+            return;
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        if self.pending.is_none()
+            && e.waiting.is_none()
+            && let Some(a) = e
+                .queued
+                .take()
+                .or_else(|| poll.filter(|_| e.read_after.is_none_or(|t| t <= Instant::now())))
+        {
+            self.send(Job::Controller(p.pid, a));
+            if self.pending.is_some() {
+                self.product.calibration.waiting = Some(a);
+            }
+        }
+    }
+}
+impl Editor {
+    fn wizard(&mut self, ctx: &Context, s: State, part: Part) -> bool {
+        let mut close = false;
+        let saving = matches!(self.waiting, Some(Action::Save(_)));
+        let modal = Modal::new(Id::new("controller-calibration")).show(ctx, |ui| {
+            ui.set_width(620.);
+            ui.vertical_centered(|ui| {
+                heading(ui, &format!("{} calibration", part.name()));
+                ui.separator();
+                let trigger = part.trigger();
+                let last = if trigger { 2 } else { 5 };
+                let complete = if trigger { s.step == 2 } else { s.step == 4 && s.ready };
+                let (rect, _) = ui.allocate_exact_size(vec2(340., 42.), Sense::hover());
+                let step = rect.width() / last as f32;
+                for i in 0..last {
+                    let pos = rect.left_center() + vec2((i as f32 + 0.5) * step, 0.);
+                    let color = if i <= s.step { GREEN } else { EDGE };
+                    if i != 0 {
+                        ui.painter()
+                            .line_segment([pos - vec2(step - 12., 0.), pos - vec2(12., 0.)], Stroke::new(1., color));
+                    }
+                    ui.painter().circle_filled(pos, 12., color);
+                    text(ui, pos, Align2::CENTER_CENTER, i + 1, 13., BG);
+                }
+                if s.saved {
+                    ui.label("Calibration saved and verified on your controller.");
+                    ui.add_space(15.);
+                    close = primary(ui, "DONE", true);
+                    return;
+                }
+                if trigger {
+                    trigger_meter(ui, s);
+                    ui.label(match s.step {
+                        0 => "Unlock both trigger stops. Press the trigger fully and hold for 2 seconds.",
+                        1 => "Release the trigger and leave it at rest for 3 seconds.",
+                        _ => "Both positions recorded. Save to calibrate this trigger.",
+                    });
+                } else {
+                    let i = usize::from(part == Part::Right);
+                    stick(ui, Some(s.sticks[i]), Some(s.step));
+                    if s.step < 4 {
+                        let dir = ["right", "down", "left", "up"][s.step];
+                        ui.label(format!(
+                            "Move the thumbstick all the way {dir}, then slowly return it to center."
+                        ));
+                        caption(
+                            ui,
+                            "Press and release the left bumper or select Next to record the center point.",
+                        );
+                    } else {
+                        ui.label("Rotate the stick slowly around its full outer edge, then return to center.");
+                        caption(
+                            ui,
+                            if complete {
+                                "Full travel recorded. Finish to save the calibration."
+                            } else {
+                                "Reach the outer edge in all four directions."
+                            },
+                        );
+                    }
+                }
+                ui.add_space(18.);
+                let lb = self.bumper.as_ref().is_some_and(|v| v.released());
+                ui.horizontal(|ui| {
+                    if primary(ui, "CANCEL", !saving) {
+                        close = true;
+                    }
+                    if trigger || s.step == 4 {
+                        if primary(ui, if saving { "SAVING…" } else { "FINISH" }, complete && !saving) {
+                            self.queued = Some(Action::Save(s.token));
+                        }
+                    } else if (primary(ui, "NEXT", s.ready) || lb) && s.ready && !matches!(self.waiting, Some(Action::Next(_)))
+                    {
+                        self.queued = Some(Action::Next(s.token));
+                    }
+                });
+            });
+        });
+        close || (!saving && modal.should_close())
+    }
+}
+fn stick(ui: &mut Ui, pos: Option<[f32; 2]>, step: Option<usize>) {
+    let (area, _) = ui.allocate_exact_size(vec2(178., 178.), Sense::hover());
+    let c = area.center();
+    let p = ui.painter();
+    p.circle_stroke(c, 74., Stroke::new(1.5, EDGE));
+    for dir in [Vec2::X, Vec2::Y] {
+        p.line_segment([c - dir * 73., c + dir * 73.], Stroke::new(1., BG));
+    }
+    if let Some(i) = step {
+        if i == 4 {
+            p.circle_stroke(c, 65., Stroke::new(9., EDGE));
+        } else {
+            p.arrow(
+                c,
+                [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y][i] * 59.,
+                Stroke::new(5., EDGE),
+            );
+        }
+    }
+    if let Some([x, y]) = pos {
+        p.circle_filled(c + vec2(x, y) * (69. / x.hypot(y).max(1.)), 5., GREEN);
+    }
+}
+fn trigger_meter(ui: &mut Ui, s: State) {
+    let (rect, _) = ui.allocate_exact_size(vec2(180., 164.), Sense::hover());
+    let c = rect.center();
+    let point = |v: f32| c + Vec2::angled(-std::f32::consts::PI * (0.5 + v)) * 66.;
+    let p = ui.painter();
+    p.add(Shape::line(
+        (0..=48).map(|i| point(i as f32 / 48.)).collect(),
+        Stroke::new(10., EDGE),
+    ));
+    p.circle_filled(point(s.pressure), 6., GREEN);
+    let secs = if s.step == 0 { 2. } else { 3. };
+    text(
+        ui,
+        c,
+        Align2::CENTER_CENTER,
+        format!("{:.1} s", secs * (1. - s.progress)),
+        19.,
+        if s.progress > 0. { GREEN } else { INK },
+    );
+}

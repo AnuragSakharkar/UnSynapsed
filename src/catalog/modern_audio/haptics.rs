@@ -1,0 +1,169 @@
+//! The Pro headset wraps the haptic controller in its own audio envelope.
+//! This selector space is separate from microphone and playback EQ.
+use super::{Frame, Kind, Model, xor};
+use anyhow::{Result, bail, ensure};
+
+impl Model {
+    pub(super) fn haptic_frame(self, p: &[u8; 90], seq: u8) -> Result<Frame> {
+        ensure!(
+            (self.kind == Kind::BilliePro || self.pid == 0x59f)
+                && p[..5] == [0, 31, 0, 0, 0]
+                && p[6] == 22
+                && p[10..88].iter().all(|&v| v == 0),
+            "Invalid haptic controller"
+        );
+        let mut out = [0; 64];
+        out[0] = self.report_id();
+        if self.pid == 0x59f {
+            ensure!(
+                matches!(
+                    p[5..10],
+                    [0, 22, 164 | 165, 0, 0]
+                        | [1, 22, 36, 1..=4, 0]
+                        | [2, 22, 37, 0, 0]
+                        | [2, 22, 37, 1, 1..=6]
+                ) && (1..=31).contains(&seq),
+                "Invalid V4 X haptic command"
+            );
+            out[2] = seq;
+            out[6..11].copy_from_slice(&p[5..10]);
+            out[62] = xor(&out[3..62]);
+            return Ok(out);
+        }
+        out[2] = 96;
+        out[6..10].copy_from_slice(&[37, 22, 95, if self.receiver { 128 } else { 0 }]);
+        let mut put = |payload: &[u8]| out[10..10 + payload.len()].copy_from_slice(payload);
+        match p[5..10] {
+            [0, 22, 165, 0, 0] => put(&[139, 0]),
+            [2, 22, 37, 0, 0] => put(&[138, 1, 0, 0]),
+            [2, 22, 37, 1, value @ 1..=6] => put(&[138, 1, 1, value]),
+            [0, 22, 164, 0, 0] => put(&[140, 164]),
+            [1, 22, 36, v @ 1..=4, 0] => put(&[140, 36, v]),
+            [0, 22, 163, 0, 0] => put(&[140, 163]),
+            [1, 22, 35, v @ 20..=200, 0] => put(&[140, 35, 1, 0, v]),
+            // The published band query repeats the selector in its arguments.
+            [0, 22, 140, 0, 0] => put(&[140, 140, 140, 140, 1]),
+            [1, 22, 12, v @ 0..=100, 0] => put(&[140, 12, 1, 1, 0, v]),
+            _ => bail!("Invalid haptic request"),
+        }
+        out[45] = out[10..36].iter().fold(0u8, |c, b| c.wrapping_sub(*b));
+        Ok(out)
+    }
+
+    pub(super) fn haptic_reply(self, p: &[u8; 90], sent: &Frame, wire: &Frame) -> Result<[u8; 90]> {
+        if self.pid == 0x59f {
+            ensure!(
+                wire[..6] == [self.report_id(), 2, sent[2], 0, 0, 0]
+                    && wire[7..9] == sent[7..9]
+                    && wire[6] <= 2
+                    && wire[62] == xor(&wire[3..62]),
+                "Mismatched V4 X reply"
+            );
+            let args = &wire[9..9 + usize::from(wire[6])];
+            ensure!(
+                match p[7] {
+                    165 => matches!(args, [0, 0] | [1, 1..=6]),
+                    164 => matches!(args, [1..=4]),
+                    36 | 37 => args.is_empty() || args == &sent[9..9 + usize::from(sent[6])],
+                    _ => false,
+                },
+                "Invalid V4 X haptic response"
+            );
+            let mut reply = *p;
+            reply[0] = 2;
+            reply[5] = wire[6];
+            reply[8..8 + args.len()].copy_from_slice(args);
+            reply[88] = xor(&reply[2..88]);
+            return Ok(reply);
+        }
+        ensure!(
+            wire[..3] == [self.report_id(), 2, 96] && wire[10] == sent[10] && wire[11] == 1,
+            "Haptic command was not confirmed"
+        );
+        let mut reply = *p;
+        reply[0] = 2;
+        if p[7] >= 128 {
+            let data = match p[7] {
+                165 if matches!(&wire[13..15], [0, 0] | [1, 1..=6]) => &wire[13..15],
+                164 if (1..=4).contains(&wire[13]) => &wire[13..14],
+                163 if wire[14] == 0 && (20..=200).contains(&wire[15]) => &wire[15..16],
+                140 if wire[14] == 1 && wire[15] == 0 && wire[16] <= 100 => &wire[16..17],
+                _ => bail!("Unexpected haptic response"),
+            };
+            reply[5] = data.len() as u8;
+            reply[8..8 + data.len()].copy_from_slice(data);
+        }
+        reply[88] = xor(&reply[2..88]);
+        Ok(reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model;
+    #[test]
+    fn v4x_haptics_use_sequence_and_checksum_without_a_band_command() {
+        let m = model(0x59f).unwrap();
+        let mut p = [0; 90];
+        p[1] = 31;
+        p[6..8].copy_from_slice(&[22, 164]);
+        let sent = m.haptic_frame(&p, 26).unwrap();
+        assert_eq!(sent[..9], [2, 0, 26, 0, 0, 0, 0, 22, 164]);
+        let mut wire = sent;
+        wire[1] = 2;
+        wire[6] = 1;
+        wire[9] = 3;
+        wire[62] = super::xor(&wire[3..62]);
+        assert_eq!(m.haptic_reply(&p, &sent, &wire).unwrap()[8], 3);
+        wire[2] = 27;
+        assert!(m.haptic_reply(&p, &sent, &wire).is_err());
+        p[5..9].copy_from_slice(&[1, 22, 12, 75]);
+        assert!(m.haptic_frame(&p, 1).is_err());
+        assert!(model(0x5b9).unwrap().haptic_frame(&p, 1).is_err());
+    }
+    #[test]
+    fn band_limits_receiver_and_headers_are_checked() {
+        let mut p = [0; 90];
+        p[1] = 31;
+        p[6] = 22;
+        for (pid, route) in [(0x567, 0), (0x568, 128)] {
+            let m = model(pid).unwrap();
+            for (op, len, arg, cmd) in [
+                (165, 0, [0, 0], [139, 0, 0, 0, 0, 0]),
+                (37, 2, [1, 6], [138, 1, 1, 6, 0, 0]),
+                (37, 2, [0, 0], [138, 1, 0, 0, 0, 0]),
+                (36, 1, [4, 0], [140, 36, 4, 0, 0, 0]),
+                (35, 1, [199, 0], [140, 35, 1, 0, 199, 0]),
+                (12, 1, [73, 0], [140, 12, 1, 1, 0, 73]),
+                (140, 0, [0, 0], [140, 140, 140, 140, 1, 0]),
+            ] {
+                p[5..10].copy_from_slice(&[len, 22, op, arg[0], arg[1]]);
+                let wire = m.haptic_frame(&p, 1).unwrap();
+                assert_eq!(&wire[..10], &[2, 0, 96, 0, 0, 0, 37, 22, 95, route]);
+                assert_eq!(&wire[10..16], &cmd);
+                assert_eq!(wire[10..].iter().copied().fold(0u8, u8::wrapping_add), 0);
+                assert!(model(0x56b).unwrap().haptic_frame(&p, 1).is_err());
+            }
+            let mut wire = m.haptic_frame(&p, 1).unwrap();
+            let sent = wire;
+            wire[1] = 2;
+            wire[11] = 1;
+            wire[14..17].copy_from_slice(&[1, 0, 82]);
+            assert_eq!(m.haptic_reply(&p, &sent, &wire).unwrap()[8], 82);
+            for index in [0, 1, 2, 10, 11, 14, 15, 16] {
+                let mut bad = wire;
+                bad[index] = 255;
+                assert!(m.haptic_reply(&p, &sent, &bad).is_err());
+            }
+            for b in [
+                [2, 22, 37, 0, 4],
+                [1, 22, 12, 101, 0],
+                [1, 22, 35, 19, 0],
+                [1, 22, 36, 5, 0],
+            ] {
+                p[5..10].copy_from_slice(&b);
+                assert!(m.haptic_frame(&p, 1).is_err());
+            }
+        }
+    }
+}

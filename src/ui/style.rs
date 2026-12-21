@@ -1,0 +1,607 @@
+//! Coordinates use a centered 1280-point workspace at the system display scale.
+use eframe::egui::*;
+
+mod chart;
+mod fields;
+pub(super) use chart::frequency_chart;
+pub(super) use fields::{amount, check_option, field_switch};
+
+const WORKSPACE_WIDTH: f32 = 1280.;
+
+/// Editing text must leave the menu open. Its command buttons call close
+/// explicitly after a selection.
+pub(super) fn editable_menu(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
+    menu::MenuButton::new(title)
+        .config(menu::MenuConfig::default().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
+        .ui(ui, contents);
+}
+
+pub(super) fn fit_window(root: &Ui) {
+    let ctx = root.ctx();
+    // Undo our previous zoom to measure the window in native logical points.
+    // Shrink to fit narrow windows. Extra width should never magnify controls.
+    let width = root.max_rect().width() * ctx.zoom_factor();
+    let zoom = (width / WORKSPACE_WIDTH).clamp(0.68, 1.);
+    if (zoom - ctx.zoom_factor()).abs() > 0.001 {
+        ctx.set_zoom_factor(zoom);
+    }
+}
+
+pub(super) fn workspace_rect(bounds: Rect) -> Rect {
+    let margin = (bounds.width() - WORKSPACE_WIDTH).max(0.) * 0.5;
+    bounds.shrink2(vec2(margin, 0.))
+}
+
+pub(super) fn scroll_page(ui: &mut Ui, id: impl AsIdSalt, contents: impl FnOnce(&mut Ui)) {
+    // Keep the scrollbar and scroll input at window size, even in the gutters.
+    ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let bounds = workspace_rect(ui.max_rect());
+            ui.scope_builder(UiBuilder::new().max_rect(bounds), contents);
+            super::focus::reveal(ui);
+        });
+}
+
+pub(super) const BG: Color32 = Color32::from_gray(34);
+pub(super) const PANEL: Color32 = Color32::from_gray(17);
+pub(super) const TILE: Color32 = BG;
+pub(super) const EDGE: Color32 = Color32::from_gray(88);
+pub(super) const INK: Color32 = Color32::from_gray(204);
+pub(super) const SOFT: Color32 = Color32::from_gray(154);
+pub(super) const GREEN: Color32 = Color32::from_rgb(68, 214, 44);
+pub(super) const SELECTED: Color32 = Color32::from_rgb(32, 74, 24);
+pub(super) const BLACK: Color32 = Color32::BLACK;
+pub(super) fn configure(ctx: &Context) {
+    #[cfg(windows)]
+    let font = std::env::var_os("WINDIR")
+        .map(std::path::PathBuf::from)
+        .map(|dir| dir.join("Fonts").join("segoeui.ttf"));
+    #[cfg(target_os = "macos")]
+    let font = Some("/System/Library/Fonts/Supplemental/Arial.ttf");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let font = Some("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf");
+    if let Some(bytes) = font.and_then(|path| std::fs::read(path).ok()) {
+        let mut fonts = FontDefinitions::default();
+        fonts
+            .font_data
+            .insert("system".into(), FontData::from_owned(bytes).into());
+        fonts
+            .families
+            .get_mut(&FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "system".into());
+        ctx.set_fonts(fonts);
+    }
+    ctx.set_theme(Theme::Dark);
+    ctx.global_style_mut(|s| {
+        s.animation_time = 0.;
+        s.spacing.item_spacing = vec2(8., 7.);
+        s.spacing.button_padding = vec2(11., 6.);
+        s.spacing.interact_size.y = 28.;
+        s.spacing.slider_width = 212.;
+        s.spacing.scroll = style::ScrollStyle::floating();
+        s.spacing.scroll.bar_width = 6.;
+        let v = &mut s.visuals;
+        v.window_fill = PANEL;
+        v.panel_fill = BG;
+        v.faint_bg_color = Color32::from_gray(25);
+        v.extreme_bg_color = BG;
+        v.code_bg_color = BG;
+        v.window_stroke = Stroke::new(1., EDGE);
+        v.window_corner_radius = CornerRadius::ZERO;
+        v.menu_corner_radius = CornerRadius::ZERO;
+        v.selection.bg_fill = SELECTED;
+        v.selection.stroke = Stroke::new(1., GREEN);
+        v.hyperlink_color = GREEN;
+        v.warn_fg_color = GREEN;
+        v.error_fg_color = INK;
+        v.weak_text_color = Some(SOFT);
+        v.slider_trailing_fill = true;
+        v.handle_shape = style::HandleShape::Circle;
+        let w = &mut v.widgets;
+        for (state, fill, edge, text) in [
+            (&mut w.noninteractive, PANEL, Color32::from_gray(67), INK),
+            (&mut w.inactive, TILE, EDGE, INK),
+            (&mut w.hovered, Color32::from_gray(63), GREEN, GREEN),
+            (&mut w.active, SELECTED, GREEN, GREEN),
+            (&mut w.open, SELECTED, GREEN, GREEN),
+        ] {
+            state.corner_radius = CornerRadius::same(2);
+            state.bg_fill = fill;
+            state.weak_bg_fill = fill;
+            state.bg_stroke = Stroke::new(1., edge);
+            state.fg_stroke = Stroke::new(1.5, text);
+            state.expansion = 0.;
+        }
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(14.));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(14.));
+        s.text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(14.));
+    });
+}
+
+/// Fit the rendered glyphs rather than guessing a character count.
+pub(super) fn input_line(
+    ui: &Ui,
+    label: &str,
+    size: f32,
+    width: f32,
+    ink: Color32,
+) -> std::sync::Arc<Galley> {
+    let mut job = text::LayoutJob::simple_singleline(label.into(), FontId::proportional(size), ink);
+    job.wrap = text::TextWrapping::truncate_at_width(width.max(1.));
+    ui.painter().layout_job(job)
+}
+
+pub(super) fn card(ui: &mut Ui, inside: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(PANEL)
+        .corner_radius(5)
+        .inner_margin(24)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            inside(ui);
+        });
+    ui.add_space(12.);
+}
+pub(super) fn heading(ui: &mut Ui, t: &str) {
+    let title = match t.strip_prefix(crate::APP_NAME) {
+        Some(rest) => format!("{}{}", crate::APP_NAME, rest.to_uppercase()),
+        None => t.to_uppercase(),
+    };
+    ui.label(RichText::new(title).size(15.).color(GREEN));
+    ui.add_space(6.);
+}
+pub(super) fn caption(ui: &mut Ui, t: impl Into<String>) {
+    ui.label(RichText::new(t).size(13.).color(SOFT));
+}
+pub(super) fn overline(ui: &mut Ui, t: &str) {
+    ui.label(RichText::new(t).size(14.).color(GREEN));
+}
+pub(super) struct Raised<'a>(pub(super) Button<'a>, pub(super) bool);
+impl Widget for Raised<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        ui.add(if self.1 {
+            self.0.stroke(Stroke::new(1., GREEN))
+        } else {
+            self.0
+        })
+    }
+}
+pub(super) fn command<'a>(ui: &mut Ui, t: impl IntoAtoms<'a>) -> Response {
+    ui.add(Raised(Button::new(t), false))
+}
+pub(super) fn small<'a>(ui: &mut Ui, t: impl IntoAtoms<'a>) -> Response {
+    ui.add(Raised(Button::new(t).small(), false))
+}
+pub(super) fn primary(ui: &mut Ui, t: &str, enabled: bool) -> bool {
+    let b = Button::new(
+        RichText::new(t)
+            .strong()
+            .color(if enabled { BG } else { INK }),
+    )
+    .fill(if enabled { GREEN } else { TILE })
+    .min_size(vec2(130., 32.));
+    ui.add_enabled(enabled, Raised(b, false)).clicked()
+}
+
+pub(super) fn rect(o: Pos2, x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(o + vec2(x, y), vec2(w, h))
+}
+pub(super) fn child(ui: &mut Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug) -> Ui {
+    let mut sub = ui.new_child(
+        UiBuilder::new()
+            .id_salt(id)
+            .max_rect(r)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    sub.set_clip_rect(ui.clip_rect().intersect(r));
+    sub
+}
+pub(super) fn hit(ui: &mut Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug) -> Response {
+    ui.interact(r, ui.id().with(id), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+}
+pub(super) fn text(ui: &Ui, at: Pos2, a: Align2, t: impl ToString, size: f32, c: Color32) -> Rect {
+    ui.painter().text(at, a, t, FontId::proportional(size), c)
+}
+pub(super) fn label_at(ui: &Ui, o: Pos2, x: f32, y: f32, t: impl ToString) {
+    text(ui, o + vec2(x, y), Align2::LEFT_CENTER, t, 14., INK);
+}
+pub(super) fn border(ui: &Ui, r: Rect, round: u8, c: Color32) {
+    ui.painter()
+        .rect_stroke(r, round, Stroke::new(1., c), StrokeKind::Inside);
+}
+pub(super) fn line(ui: &Ui, a: Pos2, b: Pos2, c: Color32) {
+    ui.painter().line_segment([a, b], Stroke::new(1., c));
+}
+pub(super) fn help(ui: &mut Ui, at: Pos2, tip: &str) {
+    let r = Rect::from_center_size(at, Vec2::splat(16.));
+    let response = ui.interact(r, ui.auto_id_with(tip), Sense::hover());
+    ui.painter().circle_filled(
+        at,
+        7.,
+        if response.hovered() {
+            EDGE
+        } else {
+            Color32::from_gray(71)
+        },
+    );
+    text(ui, at, Align2::CENTER_CENTER, "?", 12., Color32::WHITE);
+    response.on_hover_text(tip);
+}
+pub(super) fn panel_at(ui: &mut Ui, r: Rect, title: &str, tip: &str) {
+    ui.painter().rect_filled(r, 5, PANEL);
+    text(
+        ui,
+        r.min + vec2(40., 42.),
+        Align2::LEFT_CENTER,
+        title,
+        15.,
+        GREEN,
+    );
+    help(ui, r.right_top() + vec2(-17., 17.), tip);
+}
+pub(super) fn toggle(ui: &mut Ui, at: Pos2, id: &str, value: &mut bool) {
+    let r = Rect::from_min_size(at, vec2(32., 18.));
+    let res = hit(ui, r, id);
+    if res.clicked() {
+        *value = !*value
+    }
+    ui.painter()
+        .rect_filled(r, 9, if *value { GREEN } else { EDGE });
+    ui.painter().circle_filled(
+        r.center() + vec2(if *value { 7. } else { -7. }, 0.),
+        7.,
+        PANEL,
+    );
+    if res.hovered() {
+        border(ui, r, 9, INK)
+    }
+}
+pub(super) fn check(ui: &mut Ui, at: Pos2, t: &str, v: &mut bool) {
+    let r = Rect::from_min_size(at, vec2(20., 20.));
+    let res = hit(
+        ui,
+        r.expand2(vec2(0., 2.))
+            .with_max_x(at.x + if t.is_empty() { 20. } else { 280. }),
+        ("check", t),
+    );
+    if res.clicked() {
+        *v = !*v
+    }
+    border(
+        ui,
+        r,
+        2,
+        if res.hovered() || *v {
+            GREEN
+        } else {
+            Color32::from_gray(112)
+        },
+    );
+    if *v {
+        let a = r.center();
+        for i in 0..2 {
+            let b = a + vec2(-2., 5. - i as f32);
+            line(ui, a + vec2(-6., -i as f32), b, GREEN);
+            line(ui, b, a + vec2(6., -5. - i as f32), GREEN)
+        }
+    }
+    label_at(ui, at, 30., 10., t);
+}
+/// Flow-layout version of the device page's fixed-position segment group.
+pub(super) fn option_strip(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> {
+    let width = 12.
+        + names
+            .iter()
+            .map(|label| {
+                ui.painter()
+                    .layout_no_wrap((*label).to_string(), FontId::proportional(14.), INK)
+                    .size()
+                    .x
+                    .ceil()
+                    + 36.
+            })
+            .sum::<f32>();
+    let mut index = selected;
+    let (r, row) = ui.allocate_exact_size(
+        vec2(ui.available_width().min(width.max(210.)), 36.),
+        Sense::hover(),
+    );
+    // Two rows can have the same labels in one editor. Scope both
+    // per-cell hits and the narrow fallback combo to this allocation.
+    segments(
+        ui,
+        r,
+        &format!("choices-{}", row.id.value()),
+        names,
+        &mut index,
+    );
+    (index != selected).then_some(index)
+}
+
+pub(super) fn segments(ui: &mut Ui, r: Rect, id: &str, names: &[&str], value: &mut usize) {
+    selectable_segments(ui, r, id, names, value, |_| true);
+}
+
+fn segment_rects(ui: &Ui, r: Rect, names: &[&str]) -> Option<Vec<Rect>> {
+    let widths = names
+        .iter()
+        .map(|s| {
+            ui.painter()
+                .layout_no_wrap((*s).into(), FontId::proportional(14.), INK)
+                .size()
+                .x
+                .ceil()
+        })
+        .collect::<Vec<_>>();
+    let inner = r.shrink2(vec2(6., 5.));
+    let count = widths.len() as f32;
+    let padding = (inner.width() - widths.iter().sum::<f32>()) / count;
+    if names.is_empty() || padding < 20. {
+        return None;
+    }
+    // Keep short, uniform choices aligned. Give longer labels their share
+    // of the space when equal cells would crowd the rounded ends.
+    let equal = inner.width() / count;
+    let uniform = widths.iter().all(|w| *w + 20. <= equal);
+    let mut left = inner.left();
+    Some(
+        widths
+            .into_iter()
+            .map(|width| {
+                let right = left + if uniform { equal } else { width + padding };
+                let cell = inner.with_min_x(left).with_max_x(right);
+                left = right;
+                cell
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn selectable_segments(
+    ui: &mut Ui,
+    r: Rect,
+    id: &str,
+    names: &[&str],
+    value: &mut usize,
+    enabled: impl Fn(usize) -> bool,
+) {
+    let Some(cells) = segment_rects(ui, r, names) else {
+        let mut sub = child(ui, r, id);
+        ComboBox::from_id_salt(id)
+            .width(r.width())
+            .truncate()
+            .selected_text(names.get(*value).copied().unwrap_or("Select…"))
+            .show_ui(&mut sub, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.add_enabled_ui(enabled(i), |ui| {
+                        ui.selectable_value(value, i, *name);
+                    });
+                }
+            });
+        return;
+    };
+    ui.painter().rect_filled(r, 18, PANEL);
+    border(ui, r, 18, EDGE);
+    for (i, (s, b)) in names.iter().zip(cells).enumerate() {
+        let active = enabled(i);
+        let res = active.then(|| hit(ui, b, (id, i)));
+        if res.as_ref().is_some_and(Response::clicked) {
+            *value = i
+        }
+        if *value == i || res.as_ref().is_some_and(Response::hovered) {
+            ui.painter()
+                .rect_filled(b, 14, if *value == i { GREEN } else { BG });
+        }
+        text(
+            ui,
+            b.center(),
+            Align2::CENTER_CENTER,
+            s,
+            14.,
+            if !active {
+                EDGE
+            } else if *value == i {
+                BLACK
+            } else {
+                INK
+            },
+        );
+    }
+}
+pub(super) fn rail(
+    ui: &mut Ui,
+    r: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    f: &mut f32,
+    steps: f32,
+    active: bool,
+) -> bool {
+    let res = ui.interact(
+        r,
+        ui.id().with(id),
+        if active {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        },
+    );
+    let left = r.left() + 8.;
+    let w = (r.width() - 16.).max(1.);
+    let changed = if active
+        && res.enabled()
+        && (res.clicked_by(PointerButton::Primary)
+            || res.dragged()
+            || res.is_pointer_button_down_on())
+        && let Some(pos) = res.interact_pointer_pos()
+    {
+        *f = ((pos.x - left) / w).clamp(0., 1.);
+        true
+    } else if active && let Some(next) = super::focus::adjust(&res, *f, 0., 1., steps.recip()) {
+        *f = next;
+        true
+    } else {
+        false
+    };
+    let center = r.center().y;
+    if steps.is_finite() && steps >= 1. && changed {
+        *f = ((*f * steps).round() / steps).clamp(0., 1.);
+    }
+    let x = left + w * f.clamp(0., 1.);
+    let track = Rect::from_min_size(pos2(r.left(), center - 3.), vec2(r.width(), 6.));
+    ui.painter().rect_filled(
+        track,
+        3,
+        if active {
+            SELECTED
+        } else {
+            Color32::from_rgb(20, 36, 17)
+        },
+    );
+    if active {
+        ui.painter().rect_filled(track.with_max_x(x), 3, GREEN);
+    }
+    ui.painter()
+        .circle_filled(pos2(x, center), 8., if active { GREEN } else { SELECTED });
+    changed
+}
+pub(super) fn slider(
+    ui: &mut Ui,
+    at: Pos2,
+    width: f32,
+    id: &str,
+    v: &mut u8,
+    bounds: std::ops::RangeInclusive<u8>,
+    enabled: bool,
+) {
+    let step = match id {
+        "threshold" => 5,
+        "nari-intensity" => 10,
+        _ => 1,
+    };
+    let unit = if matches!(id, "threshold" | "threshold-atheris" | "nari-intensity") {
+        "%"
+    } else {
+        ""
+    };
+    fields::placed(
+        ui,
+        Rect::from_min_size(at, vec2(width, 70.)),
+        id,
+        v,
+        bounds,
+        step,
+        unit,
+        enabled,
+    );
+}
+pub(super) fn link_at(ui: &mut Ui, o: Pos2, t: &str) -> bool {
+    let r = text(ui, o, Align2::LEFT_CENTER, t, 14., INK);
+    let res = hit(ui, r, t);
+    line(
+        ui,
+        r.left_bottom(),
+        r.right_bottom(),
+        if res.hovered() { GREEN } else { INK },
+    );
+    res.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_segment_keeps_text_inside_the_selected_pill_at_display_scales() {
+        let ctx = Context::default();
+        configure(&ctx);
+        for scale in [0.71875, 1., 1.25, 1.5, 1.75, 2., 2.5] {
+            let mut input = RawInput::default();
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            crate::ui::offscreen_frame(&ctx, input, |ui| {
+                let groups: &[(f32, &[&str])] = &[
+                    (348., &crate::device::WHEEL_MODES),
+                    (177., &["Standard", "Hypershift"]),
+                    (272., &["Quick Effects", "Advanced Effects"]),
+                    (166., &["0%", "25%", "50%"]),
+                ];
+                for &(width, names) in groups {
+                    let rect = Rect::from_min_size(Pos2::ZERO, vec2(width, 36.));
+                    let cells = segment_rects(ui, rect, names)
+                        .unwrap_or_else(|| panic!("{names:?} at {scale}"));
+                    for (name, cell) in names.iter().zip(&cells) {
+                        let size = ui
+                            .painter()
+                            .layout_no_wrap((*name).into(), FontId::proportional(14.), INK)
+                            .size();
+                        assert!(
+                            cell.width() >= size.x + 19.99 && cell.height() >= size.y,
+                            "{name} at {scale}"
+                        );
+                        assert!(rect.contains_rect(*cell));
+                    }
+                    assert!(
+                        cells
+                            .windows(2)
+                            .all(|pair| pair[0].right() == pair[1].left())
+                    );
+                }
+                assert!(
+                    segment_rects(
+                        ui,
+                        rect(Pos2::ZERO, 0., 0., 110., 36.),
+                        &crate::device::WHEEL_MODES
+                    )
+                    .is_none()
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn resize_preserves_native_dpi_and_only_shrinks_below_workspace_width() {
+        let ctx = Context::default();
+        for (width, height, zoom) in [
+            (1280., 910., 1.),
+            (1280., 1440., 1.),
+            (2560., 1440., 1.), // 3840 × 2160 at 150%
+            (920., 630., 920. / 1280.),
+            (3440., 1440., 1.),
+            (1280., 910., 1.),
+        ] {
+            let mut bounds = Rect::NOTHING;
+            // egui applies a requested zoom on the following frame.
+            for _ in 0..3 {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        vec2(width, height) / ctx.zoom_factor(),
+                    )),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(1.5);
+                crate::ui::offscreen_frame(&ctx, input, |ui| {
+                    fit_window(ui);
+                    scroll_page(ui, "resize", |page| bounds = page.max_rect());
+                });
+            }
+            assert!((ctx.pixels_per_point() - 1.5 * zoom).abs() < 0.001);
+            assert!((bounds.width() - 1280.).abs() < 0.1);
+            assert!((bounds.center().x * zoom - width * 0.5).abs() < 0.1);
+        }
+    }
+}

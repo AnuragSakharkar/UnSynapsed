@@ -1,0 +1,156 @@
+use super::*;
+struct Sim {
+    level: [u8; 2],
+    fail: bool,
+    modes: [u8; 2],
+    points: [[u8; 9]; 2],
+    writes: Vec<Vec<u8>>,
+}
+impl Wire for Sim {
+    fn exchange(&mut self, cmd: u8, args: &[u8]) -> Result<[u8; 64]> {
+        let mut out = [0; 64];
+        out[0] = cmd + 1;
+        out[1] = 2;
+        if !args.is_empty() && cmd != 0xc6 {
+            let mut packet = vec![cmd];
+            packet.extend_from_slice(args);
+            self.writes.push(packet);
+        }
+        match (cmd, args) {
+            (0x72, []) => out[2..4].copy_from_slice(&self.level),
+            (0x70, [i, n]) => {
+                if !(self.fail && *i == 1) {
+                    self.level[usize::from(*i)] = *n;
+                }
+                out[2..4].copy_from_slice(&self.level)
+            }
+            (0x12, []) => out[2..11].copy_from_slice(&[1, self.modes[0], 2, 38, 3, 7, 44, 50, 50]),
+            (0x20, []) => out[2..10].copy_from_slice(&[1, 1, self.modes[1], 2, 6, 0, 50, 50]),
+            (0x14 | 0x22, [n, _]) => {
+                self.modes[usize::from(cmd == 0x22)] = *n;
+                out[2] = 1;
+            }
+            (0x16, []) => out[2..11].copy_from_slice(&self.points[0]),
+            (0xc6, [0, 0]) => out[3..12].copy_from_slice(&self.points[1]),
+            (0x18, [1, 0, ..]) | (0xc8, [0, 0, ..]) => {
+                let i = usize::from(cmd == 0xc8);
+                self.points[i].copy_from_slice(&args[2..]);
+                self.modes[i] = 0;
+                out[2] = 1;
+            }
+            _ => panic!("unexpected operation {cmd} {args:?}"),
+        }
+        Ok(out)
+    }
+}
+fn new() -> Controller<Sim> {
+    Controller::new(Sim {
+        fail: false,
+        level: [25, 75],
+        writes: vec![],
+        modes: [2; 2],
+        points: [[0; 9]; 2],
+    })
+}
+#[test]
+fn brightness_restores_a_prior_change_without_altering_the_other_channel() {
+    let mut s = new();
+    let _ = s.readings();
+    s.device.fail = true;
+    assert!(
+        s.apply(Change {
+            pid: PID,
+            control: Control::CoolingLights,
+            previous: Value::CoolingLights(25, 75),
+            next: Value::CoolingLights(50, 50)
+        })
+        .is_err()
+    );
+    assert_eq!(s.device.level, [25, 75]);
+    assert_eq!(
+        s.device.writes,
+        [vec![0x70, 0, 50], vec![0x70, 1, 50], vec![0x70, 0, 25]]
+    );
+}
+#[test]
+fn setpoints_and_temperature_slots_require_their_own_response() {
+    let mut s = new();
+    let info = s.readings();
+    assert!(info.iter().all(|(_, r)| r.is_ok()));
+    assert_eq!(info[0].1, Ok(Value::Pump(383, 1836)));
+    assert_eq!(info[2].1, Ok(Value::FanSpeed(1536)));
+    for part in [Part::Pump, Part::Fan] {
+        for m in Mode::ALL {
+            let n = Setting::new(part, m);
+            s.send_preset(part, n).unwrap();
+            assert_eq!(s.preset(part).unwrap(), n);
+        }
+    }
+    assert_eq!(s.device.writes[0], [20, 1, 20]);
+    assert_eq!(
+        s.device.writes[3],
+        [24, 1, 0, 20, 40, 60, 80, 100, 100, 100, 100, 100]
+    );
+    assert_eq!(s.device.writes[6], [34, 3, 80]);
+    assert_eq!(
+        s.device.writes[7],
+        [200, 0, 0, 20, 30, 40, 50, 60, 80, 100, 100, 100]
+    );
+    s.device.points[0][8] = 30;
+    assert!(s.preset(Part::Pump).is_err());
+    let mut bad = Setting::new(Part::Fan, Mode::Advanced);
+    bad.curve[4] = 12;
+    assert!(s.send_preset(Part::Fan, bad).is_err());
+    assert_eq!(s.device.writes.len(), 8);
+}
+#[test]
+fn a_recent_change_or_different_device_cannot_reuse_read_authority() {
+    let mut s = new();
+    let _ = s.readings();
+    let change = |pid| Change {
+        pid,
+        control: Control::Cooler(Part::Fan),
+        previous: Value::Cooler(Setting::new(Part::Fan, Mode::Normal)),
+        next: Value::Cooler(Setting::new(Part::Fan, Mode::Quiet)),
+    };
+    assert!(s.apply(change(0xf3c)).is_err());
+    s.device.modes[1] = 3;
+    assert!(s.apply(change(PID)).is_err());
+    assert!(s.device.writes.is_empty());
+}
+
+#[test]
+fn idle_and_global_brightness_respect_the_two_distinct_levels() -> Result<()> {
+    use crate::{
+        brightness::{Memory, Scope, Turns},
+        catalog::backlight::Action,
+    };
+    let mut levels = Levels::new(new())?;
+    levels.apply(0)?;
+    let mut turns = Turns::default();
+    turns.push(Action::Up);
+    let scope = Scope {
+        pid: PID,
+        slot: None,
+        turns: &turns,
+    };
+    let mut memory = Memory::default();
+    assert_eq!(levels.adjust(&mut memory, scope)?, 26);
+    assert_eq!(levels.session.device.level, [0, 0]);
+    levels.release()?;
+    assert_eq!(levels.session.device.level, [26, 76]);
+    let mut toggle = Turns::default();
+    toggle.push(Action::Toggle);
+    let scope = Scope {
+        turns: &toggle,
+        ..scope
+    };
+    assert_eq!(levels.adjust(&mut memory, scope)?, 0);
+    assert_eq!(levels.adjust(&mut memory, scope)?, 26);
+    assert_eq!(levels.session.device.level, [26, 76]);
+    levels.apply(0)?;
+    levels.session.device.level[1] = 65;
+    assert!(levels.release().is_err());
+    assert_eq!(levels.session.device.level, [26, 65]);
+    Ok(())
+}

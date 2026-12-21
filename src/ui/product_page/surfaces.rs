@@ -1,0 +1,777 @@
+use super::{App, Job, PRODUCTS, Product, Screen, hardware, photos};
+use crate::catalog::calibration::surfaces::{self, Bank, Mat, Spec};
+use crate::ui::style::*;
+use eframe::egui::*;
+use std::time::Duration;
+
+#[derive(Default)]
+pub(super) struct Editor {
+    photos: Option<photos::Photos>,
+    picker: Option<Picker>,
+    drag: Option<(u64, usize, u8)>,
+    remove: Option<usize>,
+    closed: bool,
+    calibrating: Option<Calibration>,
+}
+#[derive(Default)]
+struct Picker {
+    selected: Option<usize>,
+    custom: String,
+}
+pub(super) enum Decision {
+    Select(Option<usize>),
+    Remove(usize),
+    Add(String),
+    Lift(u8),
+}
+
+enum Tile<'a> {
+    Add,
+    Default,
+    Mat(&'a str),
+}
+fn tile(
+    ui: &mut Ui,
+    photos: &mut photos::Photos,
+    r: Rect,
+    tile: Tile<'_>,
+    active: bool,
+    compact: bool,
+) -> Response {
+    let (name, art) = match tile {
+        Tile::Add => ("ADD A SURFACE".to_string(), None),
+        Tile::Default => ("DEFAULT".to_string(), None),
+        Tile::Mat(s) => (
+            if surfaces::art(s).is_some() {
+                format!("RAZER {}", surfaces::name(s).to_uppercase())
+            } else {
+                s.to_owned()
+            },
+            surfaces::art(s),
+        ),
+    };
+    let response = hit(ui, r, &name);
+    if ui.is_rect_visible(r) {
+        let paint = ui.painter();
+        let c = if response.hovered() || response.has_focus() {
+            GREEN
+        } else {
+            INK
+        };
+        let pic = Rect::from_min_max(r.min + vec2(15., 8.), r.max - vec2(15., 52.));
+        if matches!(tile, Tile::Add) {
+            let a = r.shrink(1.);
+            paint.extend(Shape::dashed_line(
+                &[
+                    a.left_top(),
+                    a.right_top(),
+                    a.right_bottom(),
+                    a.left_bottom(),
+                    a.left_top(),
+                ],
+                Stroke::new(1.5, if c == GREEN { GREEN } else { EDGE }),
+                6.,
+                4.,
+            ));
+            text(
+                ui,
+                pic.center(),
+                Align2::CENTER_CENTER,
+                "+",
+                47.,
+                if c == GREEN { GREEN } else { EDGE },
+            );
+        } else {
+            paint.rect_filled(r, 5., PANEL);
+            if let Some(id) = art {
+                photos.draw(ui, id, pic);
+            } else {
+                let a = pic.shrink2(vec2(18., 24.));
+                let left = a.left_top() + vec2(26., 0.);
+                paint.add(Shape::line(
+                    vec![
+                        left,
+                        a.right_top() - vec2(26., 0.),
+                        a.right_bottom(),
+                        a.left_bottom(),
+                        left,
+                    ],
+                    Stroke::new(1.7, SOFT),
+                ));
+            }
+            if active {
+                let pos = r.min + vec2(20., 20.);
+                paint.circle_filled(pos, 10., GREEN);
+                paint.add(Shape::line(
+                    vec![
+                        pos + vec2(-6., 0.),
+                        pos + vec2(-2., 4.),
+                        pos + vec2(5., -5.),
+                    ],
+                    Stroke::new(2.5, PANEL),
+                ));
+            }
+            if c == GREEN || active && compact {
+                border(ui, r, 5, GREEN)
+            }
+        }
+        let mut job = eframe::egui::text::LayoutJob::simple(
+            name.clone(),
+            FontId::proportional(14.),
+            c,
+            r.width() - 20.,
+        );
+        job.halign = Align::Center;
+        job.wrap.max_rows = 2;
+        let label = paint.layout_job(job);
+        paint.galley(pos2(r.center().x, r.bottom() - 52.), label, c);
+        if matches!(tile, Tile::Default) {
+            text(
+                ui,
+                r.center_bottom() - vec2(0., 28.),
+                Align2::CENTER_CENTER,
+                "No Calibration",
+                12.,
+                SOFT,
+            );
+        }
+    }
+    response.on_hover_text(name)
+}
+fn banner(ui: &mut Ui) -> bool {
+    let w = ui.available_width().min(754.);
+    let x = (ui.available_width() - w) * 0.5;
+    let (area, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if w < 685. { 145. } else { 114. }),
+        Sense::hover(),
+    );
+    let r = area.shrink2(vec2(x, 0.));
+    ui.painter().rect_filled(r, 5., Color32::from_gray(44));
+    text(
+        ui,
+        r.center_top() + vec2(0., 35.),
+        Align2::CENTER_CENTER,
+        "MOUSE MAT SURFACE CALIBRATION",
+        if w < 495. { 16. } else { 23. },
+        GREEN,
+    );
+    let mut hint = child(
+        ui,
+        r.shrink2(vec2(20., 0.)).with_min_y(r.top() + 57.),
+        "surface-intro",
+    );
+    hint.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        ui.label("Choose a surface to fine-tune how the sensor tracks your mouse mat.");
+        ui.label(
+            "Use the lift-off range to set how high the mouse can rise before tracking stops.",
+        );
+    });
+    let close = hit(
+        ui,
+        Rect::from_center_size(r.right_top() + vec2(-16., 16.), Vec2::splat(26.)),
+        "hide-intro",
+    );
+    text(
+        ui,
+        close.rect.center(),
+        Align2::CENTER_CENTER,
+        "×",
+        18.,
+        if close.hovered() { GREEN } else { SOFT },
+    );
+    close.clicked()
+}
+fn lift(ui: &mut Ui, r: Rect, level: &mut u8) {
+    let mut details = child(ui, r.shrink(20.), "surface-lift");
+    overline(&mut details, "LIFT-OFF RANGE");
+    details.add_space(10.);
+    details
+        .label("Increase the lift-off range if tracking stops too soon when you move your mouse.");
+    let top = details.cursor().top() + 7.;
+    let w = details.available_width();
+    slider(
+        &mut details,
+        pos2(r.left() + 20., top),
+        w,
+        "mat-level",
+        level,
+        1..=10,
+        true,
+    );
+    details.advance_cursor_after_rect(rect(r.min, 20., top - r.top(), w, 73.));
+    details.add_space(6.);
+    details.label("RESET");
+    details.label("Choose Default to disable surface calibration. This keeps your saved mats and lift-off settings.");
+}
+fn bounds(ui: &Ui) -> usize {
+    (((ui.available_width() + 20.) / 310.).floor() as usize).clamp(1, 4)
+}
+impl Editor {
+    pub(super) fn page(&mut self, ui: &mut Ui, bank: &Bank, detected: bool) -> Option<Decision> {
+        let photos = self.photos.get_or_insert_with(photos::Photos::surfaces);
+        let mut action = None;
+        ui.add_space(10.);
+        if !self.closed {
+            self.closed = banner(ui);
+            ui.add_space(14.);
+        }
+        if detected {
+            caption(
+                ui,
+                "An existing calibration is active on this mouse. Choose a surface to replace it.",
+            )
+        }
+        let cols = bounds(ui);
+        let show_lift = bank.current().is_some();
+        let side = show_lift && cols >= 2;
+        let grid = cols - usize::from(side);
+        let w = ((ui.available_width() - 20. * (cols as f32 - 1.)) / cols as f32).min(306.);
+        let rows = (bank.mats.len() + 2).div_ceil(grid);
+        let h = rows as f32 * 220. - 20.;
+        let size = vec2(
+            ui.available_width(),
+            if side {
+                h.max(332.)
+            } else if show_lift {
+                h + 352.
+            } else {
+                h
+            },
+        );
+        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+        let start = area.min + vec2((size.x - cols as f32 * (w + 20.) + 20.) * 0.5, 0.);
+        let card = |i: usize| {
+            rect(
+                start,
+                (i % grid) as f32 * (w + 20.),
+                (i / grid) as f32 * 220.,
+                w,
+                200.,
+            )
+        };
+        if tile(
+            ui,
+            photos,
+            card(0),
+            Tile::Default,
+            !detected && !show_lift,
+            false,
+        )
+        .clicked()
+        {
+            action = Some(Decision::Select(None));
+        }
+        for (i, mat) in bank.mats.iter().enumerate() {
+            let r = card(i + 1);
+            ui.push_id(i, |ui| {
+                let res = tile(
+                    ui,
+                    photos,
+                    r,
+                    Tile::Mat(&mat.key),
+                    bank.selected == Some(i),
+                    false,
+                );
+                if res.clicked() {
+                    action = Some(Decision::Select(Some(i)))
+                }
+                if r.contains(ui.input(|s| s.pointer.hover_pos().unwrap_or(Pos2::ZERO)))
+                    || res.has_focus()
+                {
+                    let remove = hit(
+                        ui,
+                        Rect::from_center_size(r.right_top() + vec2(-18., 17.), Vec2::splat(29.)),
+                        "remove-mat",
+                    )
+                    .on_hover_text("Remove surface");
+                    text(
+                        ui,
+                        remove.rect.center(),
+                        Align2::CENTER_CENTER,
+                        "×",
+                        21.,
+                        if remove.hovered() { GREEN } else { INK },
+                    );
+                    if remove.clicked() {
+                        self.remove = Some(i)
+                    }
+                }
+                res.context_menu(|ui| {
+                    if ui.button("Remove surface").clicked() {
+                        self.remove = Some(i);
+                        ui.close()
+                    }
+                });
+            });
+        }
+        if tile(
+            ui,
+            photos,
+            card(bank.mats.len() + 1),
+            Tile::Add,
+            false,
+            false,
+        )
+        .clicked()
+        {
+            self.picker = Some(Picker::default())
+        }
+        if let (Some(i), Some(mat)) = (bank.selected, bank.current()) {
+            let frame = ui.ctx().cumulative_frame_nr();
+            let r = if side {
+                rect(start, grid as f32 * (w + 20.), 0., w, 332.)
+            } else {
+                rect(start, 0., h + 20., w, 332.)
+            };
+            ui.painter().rect_filled(r, 5., PANEL);
+            let mut v = self
+                .drag
+                .take()
+                .filter(|&(n, j, _)| n + 1 >= frame && i == j)
+                .map_or(mat.level, |d| d.2);
+            let before = v;
+            lift(ui, r, &mut v);
+            if hardware::completed_edit(ui, ui.id().with(("mat-lift", i)), before, v).is_some() {
+                action = Some(Decision::Lift(v));
+            } else if ui.input(|s| s.pointer.primary_down() && s.focused) && v != mat.level {
+                self.drag = Some((frame, i, v));
+            }
+        }
+        if let Some(i) = self.remove
+            && let Some(mat) = bank.mats.get(i)
+        {
+            let modal = Modal::new("remove-surface".into()).show(ui.ctx(), |ui| {
+                ui.set_width(385.);
+                heading(ui, "REMOVE SURFACE");
+                ui.label(format!(
+                    "Remove {} from this profile?",
+                    surfaces::name(&mat.key)
+                ));
+                if bank.selected == Some(i) {
+                    ui.label("Tracking will return to Default.");
+                }
+                ui.horizontal(|ui| {
+                    if primary(ui, "REMOVE", true) {
+                        action = Some(Decision::Remove(i));
+                        ui.close()
+                    }
+                    if command(ui, "CANCEL").clicked() {
+                        ui.close()
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.remove = None;
+            }
+        }
+        action
+    }
+}
+impl Editor {
+    pub(super) fn pick(&mut self, ctx: &Context, spec: &Spec, bank: &Bank) -> Option<Decision> {
+        let opts = self.picker.as_mut()?;
+        let mut pick = None;
+        let photos = self.photos.get_or_insert_with(photos::Photos::surfaces);
+        let width = (ctx.content_rect().width() - 84.).clamp(280., 740.);
+        let modal = Modal::new("surface-choice".into())
+            .frame(
+                Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(30, 12))
+                    .corner_radius(5.),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("ADD A SURFACE").size(15.).color(SOFT));
+                });
+                ui.separator();
+                ui.add_space(5.);
+                ui.vertical_centered(|ui| {
+                    ui.label(if spec.custom {
+                        "Choose a Razer mouse mat or calibrate your own surface."
+                    } else {
+                        "Choose a surface profile for your mouse sensor."
+                    });
+                });
+                ui.add_space(7.);
+                ScrollArea::vertical()
+                    .id_salt("mat-list")
+                    .max_height((ctx.content_rect().height() - 226.).max(114.))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let cols =
+                            (((ui.available_width() + 10.) / 225.).floor() as usize).clamp(1, 3);
+                        let w = (ui.available_width() + 10.) / cols as f32 - 10.;
+                        let n = spec.mats.len() + usize::from(spec.custom);
+                        let (r, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), n.div_ceil(cols) as f32 * 182. - 10.),
+                            Sense::hover(),
+                        );
+                        for i in 0..n {
+                            let name = spec.mats.get(i).map_or("CUSTOM", String::as_str);
+                            let r = rect(
+                                r.min,
+                                (i % cols) as f32 * (w + 10.),
+                                (i / cols) as f32 * 182.,
+                                w,
+                                172.,
+                            );
+                            if tile(
+                                ui,
+                                photos,
+                                r,
+                                Tile::Mat(name),
+                                Some(i) == opts.selected,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                opts.selected = Some(i);
+                            }
+                        }
+                    });
+                ui.add_space(7.);
+                let mut next = opts.selected.and_then(|i| spec.mats.get(i)).cloned();
+                if opts.selected == Some(spec.mats.len()) && spec.custom {
+                    ui.add(
+                        TextEdit::singleline(&mut opts.custom)
+                            .hint_text("Surface name")
+                            .char_limit(48)
+                            .desired_width(360.),
+                    );
+                    let key = opts.custom.trim();
+                    if !key.is_empty() && surfaces::art(key).is_none() {
+                        next = Some(key.to_owned())
+                    }
+                }
+                let used = next
+                    .as_ref()
+                    .is_some_and(|key| bank.mats.iter().any(|m| m.key.eq_ignore_ascii_case(key)));
+                if used {
+                    caption(ui, "This surface is already in your profile.")
+                }
+                ui.horizontal(|ui| {
+                    if primary(ui, "ADD", next.is_some() && !used && bank.mats.len() < 64) {
+                        pick = next.map(Decision::Add);
+                        ui.close()
+                    }
+                    if command(ui, "CANCEL").clicked() {
+                        ui.close()
+                    }
+                });
+            });
+        if modal.should_close() {
+            self.picker = None
+        }
+        pick
+    }
+}
+use crate::{
+    catalog::{Change, Control, Value, calibration::surfaces::Setting},
+    product::Preference,
+};
+
+impl App {
+    pub(super) fn surface_page(&mut self, ui: &mut Ui, p: &Product, spec: &Spec) {
+        let pid = p.pid;
+        let offline = self.product.preview
+            || self.catalog_preview(pid)
+            || !self.hardware.connected.contains(&pid);
+        let live = (!offline)
+            .then(|| {
+                self.hardware
+                    .readings
+                    .iter()
+                    .find(|(c, ..)| *c == Control::Surface)
+            })
+            .flatten()
+            .map(|(_, r, _)| r);
+        let previous = match live {
+            Some(Ok(Value::Mat(v))) => Some(*v),
+            _ => None,
+        };
+        let mut bank = self
+            .library
+            .products
+            .get(&p.model)
+            .and_then(|ps| ps.preferences.get(&ps.selected))
+            .and_then(|s| s.get(surfaces::KEY))
+            .and_then(|v| match v {
+                Preference::Surfaces(b) if b.validate(p.model).is_ok() => Some((**b).clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let stored = bank
+            .current()
+            .and_then(|m| spec.setting(m).ok())
+            .unwrap_or(Setting::Automatic);
+        let detected = previous.is_some_and(|v| {
+            v != Setting::Automatic && stored == Setting::Automatic && bank.mats.is_empty()
+        });
+        match self.product.surfaces.dialog(
+            ui.ctx(),
+            self.pending.is_some(),
+            previous == Some(Setting::Automatic),
+        ) {
+            Some(Step::Start(mat)) => {
+                let timed = surfaces::art(&mat.key).is_some();
+                let (handle, request) = Request::new(pid, mat);
+                self.send(Job::SampleSurface(request));
+                if self.pending.is_some() {
+                    self.product.surfaces.calibrating = Some(Calibration::Moving(handle, timed));
+                }
+                return;
+            }
+            Some(Step::Accept(mat)) => {
+                bank.selected = Some(bank.mats.len());
+                bank.mats.push(mat);
+                self.save_surface(p, bank, true, previous);
+                return;
+            }
+            None => {}
+        }
+        let mut action = None;
+        let editing = &mut self.product.surfaces;
+        let busy =
+            editing.calibrating.is_some() || self.pending.is_some() || self.confirmation.is_some();
+        scroll_page(ui, (pid, "mat-calibration"), |ui| {
+            Frame::new()
+                .inner_margin(Margin::symmetric(20, 0))
+                .show(ui, |ui| {
+                    if offline {
+                        caption(ui, "Editing this profile locally.")
+                    } else if let Some(Err(error)) = live {
+                        caption(
+                            ui,
+                            format!(
+                                "Sensor unavailable. Changes stay in the local profile. {error}"
+                            ),
+                        )
+                    } else if previous.is_some_and(|v| v != stored) && !detected {
+                        caption(
+                            ui,
+                            "The saved surface differs from the mouse. Select a card to apply it.",
+                        );
+                    }
+                    ui.add_enabled_ui(!busy, |ui| action = editing.page(ui, &bank, detected));
+                });
+        });
+        if let Some(a) = editing.pick(ui.ctx(), spec, &bank) {
+            action = Some(a)
+        }
+        let Some(action) = action.filter(|_| !busy) else {
+            return;
+        };
+        let mut apply = true;
+        match action {
+            Decision::Select(i) => bank.selected = i,
+            Decision::Remove(i) => {
+                apply = bank.selected == Some(i);
+                bank.remove(i)
+            }
+            Decision::Lift(level) => {
+                if let Some(i) = bank.selected {
+                    bank.mats[i].level = level
+                }
+            }
+            Decision::Add(key) => {
+                let sample = if spec.laser() {
+                    bank.mats
+                        .iter()
+                        .find(|m| surfaces::art(&m.key).is_some())
+                        .and_then(|m| m.sample)
+                } else {
+                    None
+                };
+                let mat = Mat {
+                    key,
+                    level: 3,
+                    sample,
+                };
+                if surfaces::art(&mat.key).is_none() || spec.laser() && mat.sample.is_none() {
+                    if offline || previous.is_none() {
+                        self.info(
+                            "Connect the mouse and read its sensor to calibrate this surface.",
+                        );
+                        return;
+                    }
+                    self.request_sample(mat, previous.unwrap());
+                    return;
+                }
+                bank.selected = Some(bank.mats.len());
+                bank.mats.push(mat);
+            }
+        }
+        self.save_surface(p, bank, apply, previous);
+    }
+    fn save_surface(&mut self, p: &Product, bank: Bank, apply: bool, previous: Option<Setting>) {
+        if let Err(e) = bank.validate(p.model) {
+            self.msg = e.to_string();
+            return;
+        }
+        let next = bank
+            .current()
+            .and_then(|m| surfaces::spec(p.model)?.setting(m).ok())
+            .unwrap_or(Setting::Automatic);
+        let mut lib = self.library.clone();
+        let ps = lib.products.entry(p.model).or_default();
+        ps.preferences
+            .entry(ps.selected.clone())
+            .or_default()
+            .insert(surfaces::KEY.into(), Preference::Surfaces(Box::new(bank)));
+        let value = Value::Mat(next);
+        let key = crate::catalog::saved::setting_key(Control::Surface);
+        if apply {
+            let entries = ps.settings.entry(ps.selected.clone()).or_default();
+            for route in PRODUCTS
+                .values()
+                .filter(|v| v.model == p.model && v.controls.contains(&Control::Surface))
+            {
+                entries
+                    .entry(route.pid)
+                    .or_default()
+                    .insert(key.clone(), value);
+            }
+        }
+        if lib != self.library && !self.update_library(lib) {
+            return;
+        }
+        if !apply {
+            return;
+        }
+        if let Some((_, _, draft)) = self
+            .hardware
+            .readings
+            .iter_mut()
+            .find(|(c, ..)| *c == Control::Surface)
+        {
+            *draft = Some(value)
+        }
+        if let Some(was) = previous
+            && was != next
+        {
+            self.send(Job::Change(Change {
+                pid: p.pid,
+                control: Control::Surface,
+                previous: Value::Mat(was),
+                next: value,
+            }));
+        }
+    }
+}
+use surfaces::{Handle, Request};
+enum Calibration {
+    Prepare(Mat),
+    Moving(Handle, bool),
+    Result(Mat),
+}
+enum Step {
+    Start(Mat),
+    Accept(Mat),
+}
+impl Editor {
+    fn dialog(&mut self, ctx: &Context, busy: bool, ready: bool) -> Option<Step> {
+        let stage = self.calibrating.as_mut()?;
+        let mut command_step = None;
+        let panel = Modal::new(Id::new("calibrate-mouse-mat")).show(ctx, |ui| {
+            ui.set_width(420.);
+            heading(ui, "CALIBRATE SURFACE");
+            match stage {
+                Calibration::Prepare(mat) => {
+                    ui.label(format!(
+                        "Place the mouse on {}. Click Start and move the mouse in a zigzag across the surface without lifting it.",
+                        surfaces::name(&mat.key)
+                    ));
+                    if surfaces::art(&mat.key).is_some() {
+                        ui.label("The sample takes five seconds.");
+                    } else {
+                        ui.label("Click Finish when you have covered the surface.");
+                    }
+                    caption(
+                        ui,
+                        "This temporarily enables calibration. Default tracking returns when the measurement ends. Choose Save to use your result.",
+                    );
+                    if primary(ui, "START", ready && !busy) {
+                        command_step = Some(Step::Start(mat.clone()))
+                    }
+                }
+                Calibration::Moving(handle, timed) => {
+                    ui.ctx().request_repaint_after(Duration::from_millis(75));
+                    let phase = handle.phase();
+                    ui.label(match phase {
+                        0 => "Waiting for the sensor…",
+                        1 => "Keep moving the mouse across the surface.",
+                        2 => "Move the mouse more slowly.",
+                        _ => "Checking the sample…",
+                    });
+                    if !*timed && primary(ui, "FINISH", matches!(phase, 1 | 2)) {
+                        handle.finish()
+                    }
+                }
+                Calibration::Result(mat) => {
+                    ui.label(format!("Calibration complete for {}.", surfaces::name(&mat.key)));
+                    if busy {
+                        ui.label("Checking the mouse…");
+                    }
+                    if primary(ui, "SAVE", ready && !busy) {
+                        command_step = Some(Step::Accept(mat.clone()));
+                        ui.close()
+                    }
+                }
+            }
+            if command(ui, "CANCEL").clicked() {
+                ui.close()
+            }
+        });
+        if panel.should_close() {
+            self.calibrating = None;
+            if !matches!(command_step, Some(Step::Accept(_))) {
+                return None;
+            }
+        }
+        command_step
+    }
+}
+impl App {
+    fn request_sample(&mut self, mat: Mat, previous: Setting) {
+        if previous != Setting::Automatic {
+            self.info("Select Default first. Your current surface will stay in the profile.");
+            return;
+        }
+        self.product.surfaces.calibrating = Some(Calibration::Prepare(mat));
+    }
+    pub(in crate::ui) fn guard_mat(&mut self, ctx: &Context) {
+        if self.product.surfaces.calibrating.is_some()
+            && (self.page != Screen::Product
+                || !ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
+                || self.product.pid != self.hardware.selected
+                || self.product.pid.is_none_or(|id| {
+                    !self.hardware.connected.contains(&id)
+                        || self.catalog_preview(id)
+                        || PRODUCTS[&id].tabs().get(self.product.section) != Some(&"Calibration")
+                }))
+        {
+            self.product.surfaces.calibrating = None;
+        }
+    }
+    pub(in crate::ui) fn mat_result(&mut self, pid: u16, result: Result<Mat, String>) {
+        if self.hardware.selected == Some(pid) {
+            self.hardware.queue_read(pid);
+        }
+        if self.product.pid != Some(pid)
+            || !matches!(
+                self.product.surfaces.calibrating,
+                Some(Calibration::Moving(..))
+            )
+        {
+            return;
+        }
+        self.product.surfaces.calibrating = None;
+        match result {
+            Ok(mat) => self.product.surfaces.calibrating = Some(Calibration::Result(mat)),
+            Err(error) => self.info(error),
+        }
+    }
+}

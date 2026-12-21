@@ -1,0 +1,390 @@
+//! Performance presets are per source. A click edits only its own
+//! property. Applying the two complete banks is always a reviewed action.
+use super::*;
+use crate::catalog::{
+    Change, Control, Value,
+    system::{
+        banks::Source,
+        cooling::{
+            self, Limits, Mode, Setting,
+            profile::{self, Control as Fan, Plan, Tuning},
+            session::Request,
+        },
+    },
+};
+pub(super) mod graph;
+
+pub(super) fn panel(pid: u16, title: &str) -> bool {
+    title == "Performance Modes" && !cooling::modes(pid).is_empty()
+        || title == "Fan Control" && profile::graph(pid)
+}
+fn presets(ui: &mut Ui, pid: u16, battery: bool, bank: &mut profile::Bank) {
+    let choices = cooling::modes(pid)
+        .iter()
+        .filter(|m| m.shown(battery) && !m.pad)
+        .collect::<Vec<_>>();
+    ui.horizontal_wrapped(|ui| {
+        for m in choices {
+            if ui
+                .selectable_label(bank.mode == m.code(false), m.name)
+                .clicked()
+            {
+                bank.mode = m.code(false);
+            }
+        }
+    });
+    let Ok(m) = bank.definition(pid, battery) else {
+        return;
+    };
+    if m.levels {
+        let mut tune = bank.tuning();
+        let mut pair = tune.levels.unwrap_or([1, 1]);
+        for (idx, kind) in ["CPU", "GPU"].into_iter().enumerate() {
+            ui.push_id(kind, |ui| {
+                ui.label(kind);
+                if let Some(i) = option_strip(ui, &["Low", "Medium", "High"], pair[idx] as usize) {
+                    pair[idx] = i as u8;
+                    tune.levels = Some(pair);
+                }
+            });
+        }
+        if tune != bank.tuning() {
+            bank.settings.insert(bank.mode, tune);
+        }
+    }
+}
+fn fans(ui: &mut Ui, pid: u16, m: &Mode, battery: bool, limits: Option<Limits>, tune: &mut Tuning) {
+    if battery || !m.fixed {
+        ui.label("Auto (Default)");
+        caption(ui, "The system manages fan speeds in this mode.");
+        return;
+    }
+    let bounds = limits.unwrap_or(m.reference);
+    let factory = profile::factory(pid, m.code(false));
+    let items: &[&str] = if factory.is_some() {
+        &["Auto (Default)", "Fixed Fan Speed", "Manual Fan Curve"]
+    } else {
+        &["Auto (Default)", "Fixed Fan Speed"]
+    };
+    let available = [Fan::Auto, Fan::Fixed, Fan::Curve];
+    ui.horizontal_wrapped(|ui| {
+        for (name, kind) in items.iter().zip(available) {
+            if ui.selectable_label(tune.control == kind, *name).clicked() {
+                tune.control = kind;
+                if kind == Fan::Fixed {
+                    tune.fixed.get_or_insert(u16::from(bounds.default) * 100);
+                }
+                if kind == Fan::Curve && tune.curve.is_none() {
+                    tune.curve = factory.cloned();
+                }
+            }
+        }
+    });
+    match tune.control {
+        Fan::Auto => {
+            caption(ui, "The system adjusts fan speeds automatically.");
+        }
+        Fan::Fixed => {
+            let rpm = tune.fixed.get_or_insert(u16::from(bounds.default) * 100);
+            let mut display =
+                (*rpm).clamp(u16::from(bounds.min) * 100, u16::from(bounds.max) * 100);
+            ui.label("FAN SPEED");
+            if amount(
+                ui,
+                "fixed-fans",
+                &mut display,
+                u16::from(bounds.min) * 100..=u16::from(bounds.max) * 100,
+                100,
+                " RPM",
+                true,
+            ) {
+                *rpm = display
+            }
+            if *rpm != display {
+                ui.label(format!(
+                    "Saved speed {} RPM is outside the current range.",
+                    *rpm
+                ));
+                if small(ui, "Use recommended speed").clicked() {
+                    *rpm = u16::from(bounds.default) * 100;
+                }
+            }
+            caption(
+                ui,
+                "Lower speeds can increase temperatures during extended use.",
+            );
+        }
+        Fan::Curve => {
+            if let Some(c) = &mut tune.curve {
+                graph::edit(ui, pid, m.code(false), limits, c);
+                #[cfg(windows)]
+                if c.source.cpu() {
+                    caption(
+                        ui,
+                        "CPU temperature needs a running LibreHardwareMonitor with its WMI sensors enabled. GPU temperature uses Windows.",
+                    );
+                }
+                #[cfg(target_os = "linux")]
+                caption(
+                    ui,
+                    "Requires local hardware temperature readings from hwmon.",
+                );
+                #[cfg(not(any(windows, target_os = "linux")))]
+                caption(
+                    ui,
+                    "Curve editing is available offline. Live monitoring requires Windows or Linux.",
+                );
+            }
+        }
+    }
+    if limits.is_none() && tune.control == Fan::Fixed {
+        caption(
+            ui,
+            "Showing the model’s range. The device will verify its limits in the selected mode.",
+        );
+    }
+}
+
+fn one(pid: u16, previous: Setting, battery: bool, before: &Plan, after: &Plan) -> Option<Change> {
+    if previous.battery != battery {
+        return None;
+    }
+    let prior = before.bank(battery);
+    let now = after.bank(battery);
+    let t = now.tuning();
+    let old = prior.tuning();
+    let target = now.definition(pid, battery).ok()?;
+    let mut next = previous;
+    let code = target.code(battery);
+    if prior.mode != now.mode {
+        next.select(code);
+    } else if previous.code != code {
+        return None;
+    } else if old.levels != t.levels {
+        let mut pair = previous.levels?;
+        for (a, (was, edit)) in pair
+            .iter_mut()
+            .zip(old.levels.unwrap_or([1, 1]).into_iter().zip(t.levels?))
+        {
+            if was != edit {
+                *a = edit;
+            }
+        }
+        next.levels = Some(pair);
+    } else if t.control == Fan::Auto && t.control != old.control {
+        next.set_rpm(0);
+    } else if t.control == Fan::Fixed && (old.control != t.control || old.fixed != t.fixed) {
+        let target = (t.fixed? / 100) as u8;
+        if !previous.limits?.allows(target) {
+            return None;
+        }
+        next.set_rpm(target);
+    }
+    (next != previous).then_some(Change {
+        pid,
+        control: Control::PerformanceMode,
+        previous: Value::PerformanceMode(previous),
+        next: Value::PerformanceMode(next),
+    })
+}
+fn compatible_plan(pid: u16, form: &Form, live: Option<Setting>) -> Plan {
+    match form.get(&profile::key()) {
+        Some(Preference::Cooling(plan)) if plan.validate(pid).is_ok() => (**plan).clone(),
+        _ => {
+            let mut p = Plan::new(pid, live);
+            if let Some(Preference::Choice(s)) =
+                form.get(&key("Performance", "Performance Modes", "Performance Mode"))
+                && let Some(mode) = cooling::modes(pid)
+                    .iter()
+                    .find(|m| m.name.eq_ignore_ascii_case(s) && m.shown(false) && !m.pad)
+            {
+                p.plugged.mode = mode.code(false);
+                if mode.fixed
+                    && let Some(Preference::Number(n)) =
+                        form.get(&key("Performance", "Performance Modes", "Fan Speed"))
+                    && (100..=25400).contains(n)
+                    && n % 100 == 0
+                {
+                    let tune = p.plugged.settings.entry(p.plugged.mode).or_default();
+                    tune.fixed = Some(*n as u16);
+                    if matches!(form.get(&key("Performance","Performance Modes","Fan Control")),Some(Preference::Choice(s)) if matches!(s.as_str(),"Manual"|"Fixed Fan Speed"))
+                    {
+                        tune.control = Fan::Fixed;
+                    }
+                }
+            }
+            p
+        }
+    }
+}
+
+impl App {
+    pub(super) fn cooling_card(&mut self, ui: &mut Ui, p: &Product, g: &Group, form: &mut Form) {
+        let pid = p.pid;
+        let profile_name = self
+            .library
+            .products
+            .get(&p.model)
+            .map_or("Default", |s| s.selected.as_str())
+            .to_owned();
+        let full = g.name == "Performance Modes";
+        let connected = self.hardware.selected == Some(pid)
+            && self.hardware.connected.contains(&pid)
+            && !self.product.preview
+            && !self.catalog_preview(pid);
+        let controller = self.hardware.fan_rules.get(&pid).cloned();
+        let live = connected
+            .then(|| {
+                self.hardware.readings.iter().find_map(|(_, v, _)| {
+                    if let Ok(Value::PerformanceMode(s)) = v {
+                        Some(*s)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .flatten();
+        let value = controller.as_ref().map(|s| s.setting).or(live);
+        let mut plan = compatible_plan(pid, form, value);
+        let id = Id::new(("cooling-source", pid, &profile_name));
+        let actual = value
+            .map(|v| {
+                if v.battery {
+                    Source::Battery
+                } else {
+                    Source::Plugged
+                }
+            })
+            .or_else(|| {
+                connected
+                    .then(|| super::power_sources::supply(ui).source)
+                    .flatten()
+            });
+        let battery = if full {
+            super::power_sources::choose(ui, id, actual) == Source::Battery
+        } else {
+            ui.data(|d| d.get_temp::<(Source, Option<Source>)>(id))
+                .map(|(v, _)| v)
+                .or(actual)
+                == Some(Source::Battery)
+        };
+        let before = plan.clone();
+        let bank = plan.at(battery);
+        if full {
+            ui.add_space(6.);
+            presets(ui, pid, battery, bank);
+        }
+        if !full || !profile::graph(pid) {
+            if full {
+                ui.add_space(12.);
+                ui.label("FAN CONTROL");
+            }
+            if let Ok(m) = bank.definition(pid, battery) {
+                let limits = value
+                    .filter(|v| v.battery == battery && v.code == m.code(battery))
+                    .and_then(|v| v.limits);
+                let mut tune = bank.tuning();
+                ui.push_id(("tuning", m.code(false), battery), |ui| {
+                    fans(ui, pid, m, battery, limits, &mut tune)
+                });
+                if tune != bank.tuning() {
+                    bank.settings.insert(bank.mode, tune);
+                }
+            }
+            let rpm = controller.as_ref().and_then(|s| s.readings).or_else(|| {
+                connected
+                    .then(|| {
+                        self.hardware.readings.iter().find_map(|(_, v, _)| {
+                            if let Ok(Value::SystemFans(s)) = v {
+                                Some(*s)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .flatten()
+            });
+            if let Some(rpm) = rpm {
+                caption(ui, cooling::rpms(rpm));
+            }
+        }
+        let key = profile::key();
+        if before != plan {
+            if let Err(e) = plan.validate(pid) {
+                caption(ui, e.to_string());
+                return;
+            }
+            form.set(key.clone(), Preference::Cooling(Box::new(plan.clone())));
+        }
+        if let Some(old) =
+            hardware::completed_edit(ui, ui.id().with(("thermal", id)), before, plan.clone())
+            && old != plan
+            && self.save_completed_preferences(p, form, std::slice::from_ref(&key))
+            && controller.is_none()
+            && let Some(v) = live
+            && self.pending.is_none()
+            && let Some(change) = one(pid, v, battery, &old, &plan)
+        {
+            self.confirmation = Some(Job::Change(change));
+        }
+        if !full {
+            return;
+        }
+        if let Some(s) = controller {
+            ui.separator();
+            ui.label(format!("Following power changes  ·  {}", s.profile));
+            caption(ui, s.setting.display());
+            if s.curve {
+                for (kind, t) in [("CPU", s.temps.cpu), ("GPU", s.temps.gpu)] {
+                    if let Some(n) = t {
+                        caption(ui, format!("{kind}  {:.1}°C", f32::from(n) / 10.));
+                    }
+                }
+            }
+            if s.profile != profile_name || plan != s.plan {
+                caption(
+                    ui,
+                    "Stop following before starting with the updated settings.",
+                );
+            }
+            if command(ui, "Stop following").clicked() && self.pending.is_none() {
+                self.send(Job::Cooling(Box::new(Request {
+                    pid,
+                    profile: profile_name,
+                    plan: None,
+                })));
+            }
+        } else if let Some(v) = live {
+            caption(ui, format!("On device  ·  {}", v.display()));
+            if !v.adequate {
+                caption(
+                    ui,
+                    "Check the adapter. Only Balanced with automatic fans is available on low power.",
+                );
+            }
+            if v.battery != battery {
+                caption(ui, "Edits are saved for the selected power source.");
+            }
+            if command(ui, "Follow power changes").clicked() && self.pending.is_none() {
+                self.confirmation = Some(Job::Cooling(Box::new(Request {
+                    pid,
+                    profile: profile_name,
+                    plan: Some((plan, v)),
+                })));
+            }
+        } else if connected
+            && let Some(err) = self.hardware.readings.iter().find_map(|(c, r, _)| {
+                (*c == Control::PerformanceMode)
+                    .then(|| r.as_ref().err())
+                    .flatten()
+            })
+        {
+            caption(ui, err);
+        } else {
+            caption(
+                ui,
+                "Read this system to use the saved presets or follow power changes.",
+            );
+        }
+    }
+}

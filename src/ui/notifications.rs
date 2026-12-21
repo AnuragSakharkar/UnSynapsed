@@ -1,0 +1,316 @@
+//! Optional desktop notices. Show only confirmed changes, never a selected
+//! draft. Coalesce rapid wheel/DPI steps before handing them to the shell.
+use super::*;
+use crate::catalog::PRODUCTS;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, time::Instant};
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub(super) struct Options {
+    enabled: bool,
+    profiles: bool,
+    dpi: bool,
+    battery: bool,
+    scenes: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            profiles: true,
+            dpi: true,
+            battery: true,
+            scenes: true,
+        }
+    }
+}
+impl Options {
+    pub(super) fn edit(&mut self, ui: &mut Ui, tray: bool) -> bool {
+        let before = *self;
+        ui.checkbox(&mut self.enabled, "Show desktop notifications");
+        if self.enabled {
+            ui.indent("desktop-notices", |ui| {
+                ui.checkbox(&mut self.profiles, "Profile changes");
+                ui.checkbox(&mut self.scenes, "Lighting scene changes");
+                ui.checkbox(&mut self.dpi, "DPI changes");
+                ui.checkbox(&mut self.battery, "Low battery and fully charged");
+                if !tray {
+                    caption(ui, "A system tray is required for desktop notifications.");
+                } else if cfg!(target_os = "macos") {
+                    caption(ui, "Changes appear briefly in the menu bar.");
+                } else {
+                    caption(
+                        ui,
+                        "Notifications appear when UnSynapsed is in the background.",
+                    );
+                }
+            });
+        }
+        *self != before
+    }
+}
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug, Clone, Copy)]
+enum Kind {
+    Profile,
+    Battery,
+    Scene,
+    Dpi,
+}
+#[derive(Default)]
+pub(super) struct State {
+    power: BTreeMap<u16, (u8, bool)>,
+    slots: BTreeMap<u16, u8>,
+    sensitivity: BTreeMap<u16, (u8, [u16; 2])>,
+    pending: BTreeMap<(Option<u16>, Kind), (Instant, String)>,
+    shown: Option<Instant>,
+}
+const DELAY: Duration = Duration::from_millis(180);
+impl State {
+    fn queue(&mut self, pid: u16, kind: Kind, text: String) {
+        self.pending
+            .insert((Some(pid), kind), (Instant::now(), text));
+    }
+    fn slot(&mut self, pid: u16, id: u8, name: &str) {
+        if self.slots.insert(pid, id).is_some_and(|old| old != id) {
+            self.pending.remove(&(Some(pid), Kind::Dpi));
+            self.queue(pid, Kind::Profile, format!("Profile · {name}"));
+        }
+    }
+    fn dpi(&mut self, pid: u16, slot: u8, dpi: [u16; 2]) {
+        if self
+            .sensitivity
+            .insert(pid, (slot, dpi))
+            .is_some_and(|(s, old)| s == slot && old != dpi)
+        {
+            let [x, y] = dpi;
+            let text = if x == y {
+                format!("{x} DPI")
+            } else {
+                format!("{x} × {y} DPI")
+            };
+            self.queue(pid, Kind::Dpi, text);
+        }
+    }
+    fn battery(&mut self, pid: u16, level: u8, charging: bool) {
+        let Some((old, was_charging)) = self.power.insert(pid, (level, charging)) else {
+            return;
+        };
+        if charging && level == 100 && old < 100 {
+            self.queue(pid, Kind::Battery, "Fully charged".into());
+        } else if !charging && level <= 10 && (old > 10 || was_charging) {
+            self.queue(pid, Kind::Battery, format!("Low battery · {level}%"));
+        }
+    }
+    pub(super) fn disconnected(&mut self, pid: u16) {
+        self.power.remove(&pid);
+        self.slots.remove(&pid);
+        self.sensitivity.remove(&pid);
+        self.pending.retain(|(p, _), _| *p != Some(pid));
+    }
+    fn scene(&mut self, title: &str) {
+        self.pending.insert(
+            (None, Kind::Scene),
+            (Instant::now(), format!("Lighting · {title}")),
+        );
+    }
+    fn ready(&mut self, now: Instant) -> Option<(Option<u16>, String)> {
+        self.pending
+            .retain(|_, (since, _)| now.saturating_duration_since(*since) < Duration::from_secs(3));
+        if self
+            .shown
+            .is_some_and(|s| now.saturating_duration_since(s) < Duration::from_millis(700))
+        {
+            return None;
+        }
+        let ((pid, kind), _) = self
+            .pending
+            .iter()
+            .find(|(_, (start, _))| now.saturating_duration_since(*start) >= DELAY)?;
+        let key = (*pid, *kind);
+        let (_, text) = self.pending.remove(&key)?;
+        self.shown = Some(now);
+        Some((key.0, text))
+    }
+}
+
+impl App {
+    pub(super) fn notify_typing(&mut self, pid: u16, label: &str) {
+        let config = self.notice_preferences();
+        if config.enabled && config.profiles {
+            self.notices.queue(pid, Kind::Profile, label.into());
+        }
+    }
+    pub(super) fn notify_map(&mut self, pid: u16, id: u8) {
+        let config = self.notice_preferences();
+        if config.enabled && config.profiles {
+            self.notices
+                .queue(pid, Kind::Profile, format!("Keymap {id}"));
+        }
+    }
+    pub(super) fn notify_scene(&mut self, title: &str) {
+        let config = self.notice_preferences();
+        if config.enabled && config.scenes {
+            self.notices.scene(title);
+        }
+    }
+    pub(super) fn notify_dpi(&mut self, pid: u16, slot: u8, dpi: [u16; 2]) {
+        let config = self.notice_preferences();
+        if config.enabled && config.dpi {
+            self.notices.dpi(pid, slot, dpi);
+        }
+    }
+    pub(super) fn poll_notices(&mut self, ctx: &Context) {
+        let options = self.notice_preferences();
+        let enabled = options.enabled && self.tray.is_some() && !self.stopped && !self.closing;
+        self.worker.monitor_dpi(enabled && options.dpi);
+        if !enabled {
+            if self.notices.shown.is_some() {
+                #[cfg(target_os = "macos")]
+                if let Some(tray) = &self.tray {
+                    tray.clear_notice();
+                }
+            }
+            self.notices = State::default();
+            return;
+        }
+        self.notices.pending.retain(|(_, kind), _| match kind {
+            Kind::Dpi => options.dpi,
+            Kind::Profile => options.profiles,
+            Kind::Battery => options.battery,
+            Kind::Scene => options.scenes,
+        });
+        if !options.dpi {
+            self.notices.sensitivity.clear();
+        }
+        if !options.profiles {
+            self.notices.slots.clear();
+        }
+        if !options.battery {
+            self.notices.power.clear();
+        }
+        if self.online {
+            if options.profiles
+                && let Some(key) = self.snap.active_key()
+            {
+                let name = self
+                    .library
+                    .mouse_slot(key.id)
+                    .filter(|s| s.matches(&key))
+                    .and_then(|_| self.library.onboard.get(&key.id))
+                    .unwrap_or(&key.label);
+                self.notices.slot(self.pid, key.id, name);
+            }
+            if options.battery
+                && let Some(value) = self.snap.battery
+            {
+                self.notices.battery(self.pid, value, self.snap.charging);
+            }
+        }
+        for &pid in &self.hardware.connected {
+            let Some(p) = PRODUCTS.get(&pid).filter(|p| !p.dedicated()) else {
+                continue;
+            };
+            if options.profiles
+                && let Some(&slot) = self.switching.observed.get(&pid)
+            {
+                let fallback = format!("Slot {slot}");
+                let name = self
+                    .linked_catalog_slot(pid)
+                    .and_then(|id| self.library.products.get(&p.model)?.onboard.get(&id))
+                    .or_else(|| self.switching.identities.get(&pid).map(|k| &k.label))
+                    .unwrap_or(&fallback);
+                self.notices.slot(pid, slot, name);
+            }
+            if options.battery
+                && let Some((level, c)) = self.hardware.catalog_charge(pid)
+            {
+                self.notices.battery(pid, level, c);
+            }
+        }
+        if ctx.input(|i| i.focused) || self.recorder.is_some() {
+            self.notices.pending.clear();
+        }
+        let now = Instant::now();
+        if let Some((pid, text)) = self.notices.ready(now)
+            && let Some(tray) = &self.tray
+        {
+            let title = match pid {
+                Some(id) if id == self.pid => route(id).model.name,
+                Some(id) => PRODUCTS.get(&id).map_or("UnSynapsed", |p| p.name),
+                None => "UnSynapsed",
+            };
+            tray.notify(title, &text);
+        }
+        if !self.notices.pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if let Some(t) = self.notices.shown {
+            let left = Duration::from_millis(2600).saturating_sub(t.elapsed());
+            if left.is_zero() {
+                #[cfg(target_os = "macos")]
+                if let Some(tray) = &self.tray {
+                    tray.clear_notice();
+                }
+                self.notices.shown = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_startup_or_reconnect_notices_and_rapid_dpi_steps_are_combined() {
+        let mut n = State::default();
+        n.slot(9, 1, "First");
+        n.battery(9, 90, true);
+        n.dpi(9, 1, [800; 2]);
+        assert!(n.pending.is_empty());
+        n.dpi(9, 1, [1000; 2]);
+        n.dpi(9, 1, [1600, 2400]);
+        assert_eq!(n.pending.len(), 1);
+        let now = Instant::now();
+        assert_eq!(n.ready(now + DELAY).unwrap().1, "1600 × 2400 DPI");
+        n.dpi(9, 1, [2200; 2]);
+        n.slot(9, 2, "Game");
+        n.dpi(9, 2, [3200; 2]);
+        assert_eq!(n.pending.len(), 1);
+        assert_eq!(
+            n.ready(now + Duration::from_secs(1)).unwrap().1,
+            "Profile · Game"
+        );
+        n.disconnected(9);
+        n.slot(9, 4, "New");
+        n.battery(9, 8, false);
+        assert!(n.pending.is_empty());
+    }
+    #[test]
+    fn scene_switches_share_a_single_app_notice_and_survive_one_device_leaving() {
+        let mut n = State::default();
+        n.scene("First");
+        n.scene("Second");
+        n.disconnected(7);
+        assert_eq!(n.pending.len(), 1);
+        assert_eq!(
+            n.ready(Instant::now() + DELAY),
+            Some((None, "Lighting · Second".to_owned()))
+        );
+    }
+    #[test]
+    fn battery_notices_arrive_only_at_threshold_crossings() {
+        let mut n = State::default();
+        n.battery(9, 11, false);
+        n.battery(9, 10, false);
+        n.battery(9, 9, false);
+        assert_eq!(n.pending[&(Some(9), Kind::Battery)].1, "Low battery · 10%");
+        n.pending.clear();
+        n.battery(9, 99, true);
+        n.battery(9, 100, true);
+        n.battery(9, 100, false);
+        n.battery(9, 100, true);
+        assert_eq!(n.pending[&(Some(9), Kind::Battery)].1, "Fully charged");
+    }
+}

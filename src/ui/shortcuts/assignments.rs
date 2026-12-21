@@ -1,0 +1,962 @@
+//! Inter-device bindings are ordinary function keys on the device. The
+//! matching action lives in this computer's shortcut library. Only Save
+//! registers a new key and persists it, never selecting or hovering a row.
+use super::*;
+use crate::ui::assignment::Extra;
+
+#[derive(Default)]
+pub(super) struct Inline {
+    pub(super) panel: Option<Extra>,
+    pub(super) sound: sound::Picker,
+    pub(super) link: Option<Link>,
+    previous: Option<Link>,
+    sequence: Option<String>,
+    method: Playback,
+    original_macro: Option<(String, Playback)>,
+    picker: Option<launch::Picker>,
+    block: Option<text::Block>,
+    programs: apps::Picker,
+    maps: keymaps::Picker,
+    slot: Option<Slot>,
+    scene: Option<(crate::studio::Output, String)>,
+    pub(super) error: Option<String>,
+    pub(super) rejected_combo: Option<Combined>,
+}
+
+impl Inline {
+    pub(super) fn pending_content(&self) -> bool {
+        self.rejected_combo.is_some()
+            || self.sound.changed
+            || self.maps.changed()
+            || self.picker.as_ref().is_some_and(launch::Picker::has_text)
+            || self
+                .block
+                .as_ref()
+                .is_some_and(|b| *b != text::Block::default())
+            || self.slot.is_some()
+            || self.sequence.as_ref().is_some_and(|s| {
+                self.original_macro
+                    .as_ref()
+                    .is_none_or(|(name, method)| name != s || *method != self.method)
+            })
+            || self.previous.is_some()
+            || self.scene.is_some()
+    }
+    pub(super) fn proposed(&self) -> bool {
+        self.link.is_some()
+    }
+    pub(super) fn unfinished(&self) -> bool {
+        self.panel.is_some()
+            || self.picker.is_some()
+            || self.block.is_some()
+            || self.error.is_some()
+            || self
+                .link
+                .as_ref()
+                .is_some_and(|l| !sensitivity::can_bind(&l.action, l.chord))
+    }
+}
+pub(super) fn next_chord(
+    links: &[Link],
+    library: &Library,
+    unavailable: &BTreeSet<Chord>,
+    held: bool,
+) -> Option<Chord> {
+    let mut used = links.iter().map(|l| l.chord).collect::<BTreeSet<_>>();
+    for b in library.profiles.iter().flat_map(|p| p.maps.values()).chain(
+        library.products.values().flat_map(|set| {
+            set.entries
+                .values()
+                .flatten()
+                .flat_map(|layer| layer.values().map(|a| &a.binding))
+        }),
+    ) {
+        if matches!(b.kind, ActionKind::Shortcut | ActionKind::TurboKey)
+            && let Ok(usage) = u8::try_from(b.value)
+        {
+            used.insert(Chord {
+                usage,
+                mods: b.mods,
+            });
+        }
+    }
+    let reserved = library
+        .macros
+        .iter()
+        .flat_map(|m| &m.steps)
+        .filter_map(|step| match step {
+            Step::Down(k) | Step::Up(k) => Some(*k),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    [0, 3, 5, 7]
+        .into_iter()
+        .flat_map(|mods| (104..=115).map(move |usage| Chord { mods, usage }))
+        .filter(|key| !held || key.mods == 0)
+        .find(|key| {
+            !unavailable.contains(key)
+                && !used.contains(key)
+                && !reserved.contains(&key.usage)
+                && crate::catalog::onboard::local::supports_key(key.usage)
+        })
+}
+impl App {
+    fn free_chord(&self, action: &Destination) -> Option<Chord> {
+        let held = matches!(
+            action,
+            Destination::Text(_)
+                | Destination::Keymap {
+                    action: MapAction::Hold(_),
+                    ..
+                }
+                | Destination::Combined(_)
+                | Destination::Macro { .. }
+                | Destination::Sensitivity {
+                    action: Adjustment::Clutch(_),
+                    ..
+                }
+        );
+        let mut unavailable = self.shortcuts.unavailable.clone();
+        for output in self
+            .global_links()
+            .iter()
+            .map(|l| &l.action)
+            .chain([action])
+        {
+            if let Destination::Combined(c) = output {
+                for mods in [0, 3, 5, 7] {
+                    unavailable.insert(Chord {
+                        mods,
+                        usage: c.keyboard.value as u8,
+                    });
+                }
+            }
+        }
+        next_chord(self.global_links(), &self.library, &unavailable, held)
+    }
+    pub(in crate::ui) fn reset_assignment_link(&mut self) {
+        self.shortcuts.inline = Inline::default();
+    }
+    pub(in crate::ui) fn drop_launch_target(&mut self, files: &[std::path::PathBuf]) -> bool {
+        let picker = if self.desk.assignment || self.product.assigning() {
+            self.shortcuts.inline.picker.as_mut()
+        } else if self.page == Screen::Shortcuts {
+            self.shortcuts
+                .editing
+                .as_mut()
+                .and_then(|d| d.picker.as_mut())
+        } else {
+            None
+        };
+        let Some(p) = picker else {
+            return false;
+        };
+        if let [path] = files {
+            p.file(path);
+        } else if !files.is_empty() {
+            self.info("Drop one local application.");
+        }
+        true
+    }
+    pub(super) fn shortcut_title(&self, a: &Destination) -> String {
+        match a {
+            Destination::Profile { model, slot, scene } => {
+                let name = if *model == WIRED {
+                    self.library.onboard.get(&slot.id)
+                } else {
+                    self.library
+                        .products
+                        .get(model)
+                        .and_then(|p| p.onboard.get(&slot.id))
+                };
+                let device = games::device_name(*model);
+                let profile = name.unwrap_or(&slot.label);
+                if let Some((_, light)) = scene {
+                    format!("{device} · {profile} + {light}")
+                } else {
+                    format!("{device} · {profile}")
+                }
+            }
+            Destination::Mic(action) => action.name().into(),
+            Destination::Speakers(action) => self.sound_title(*action),
+            Destination::Mixer(id) => self.mixer_shortcut_name(*id),
+            Destination::AudioEq(a) => format!(
+                "{} · {}",
+                games::device_name(a.target.pid),
+                a.choice.label()
+            ),
+            Destination::GlobalBrightness(action) => brightness::label(*action).into(),
+            Destination::Combined(c) => c.label(),
+            Destination::Sensitivity { model, action } => sensitivity::label(*model, *action),
+            Destination::Backlight { model, action } => {
+                format!("{} · {}", games::device_name(*model), action.name())
+            }
+            Destination::Cycle { model, backward } => format!(
+                "{} · Cycle {}",
+                games::device_name(*model),
+                if *backward { "down" } else { "up" }
+            ),
+            Destination::Room(choice) => choice.label(),
+            Destination::Lighting { name, .. } => format!("Lighting · {name}"),
+            Destination::Keymap { action, .. } => action.label(),
+            Destination::Macro { name, .. } => name.clone(),
+            Destination::Launch(a) => a.label(),
+            Destination::Text(block) => block.label(),
+        }
+    }
+    pub(in crate::ui) fn website_for_button(&self, b: &Binding) -> Option<String> {
+        self.global_links().iter().find_map(|link| {
+            if link.enabled
+                && link.chord.binding() == *b
+                && let Destination::Launch(Launch::Website(url)) = &link.action
+            {
+                Some(url.clone())
+            } else {
+                None
+            }
+        })
+    }
+    pub(in crate::ui) fn linked_action(&self, b: &Binding) -> Option<String> {
+        if b.kind != ActionKind::Shortcut {
+            return None;
+        }
+        self.global_links()
+            .iter()
+            .find(|l| l.enabled && l.chord.binding() == *b)
+            .map(|l| self.shortcut_title(&l.action))
+    }
+    pub(in crate::ui) fn propose(&mut self, action: Destination) -> Option<Binding> {
+        let chord = self
+            .global_links()
+            .iter()
+            .find(|l| {
+                l.enabled
+                    && l.action == action
+                    && !self.shortcuts.registry.errors.contains_key(&l.chord)
+            })
+            .map(|l| l.chord);
+        self.reset_assignment_link();
+        if let Some(key) = chord {
+            return Some(key.binding());
+        }
+        if self.global_links().len() < 64
+            && let Some(chord) = self.free_chord(&action)
+        {
+            self.shortcuts.inline.link = Some(Link {
+                chord,
+                action,
+                enabled: true,
+            });
+            Some(chord.binding())
+        } else {
+            self.shortcuts.inline.error = Some("Choose a free key in App Shortcuts first.".into());
+            None
+        }
+    }
+
+    pub(in crate::ui) fn back_to_assignment(&mut self) {
+        let link = self.shortcuts.inline.previous.take();
+        self.reset_assignment_link();
+        self.shortcuts.inline.link = link;
+    }
+    pub(in crate::ui) fn start_extra(&mut self, action: Extra) {
+        if action == Extra::Audio && self.pending.is_none() {
+            self.refresh_speakers();
+        }
+        let mut old = std::mem::take(&mut self.shortcuts.inline);
+        self.shortcuts.inline.previous = old.link.take().or(old.previous);
+        let draft = &mut self.shortcuts.inline;
+        draft.panel = Some(action);
+        match action {
+            Extra::Text => draft.block = Some(Default::default()),
+            Extra::Launch => draft.picker = Some(Default::default()),
+            _ => {}
+        }
+    }
+    pub(in crate::ui) fn assignment_actions(
+        &mut self,
+        ui: &mut Ui,
+        local: bool,
+        model: u16,
+        current: &Binding,
+    ) -> Option<Binding> {
+        if self
+            .shortcuts
+            .inline
+            .link
+            .as_ref()
+            .is_some_and(|l| l.chord.binding() != *current)
+        {
+            self.reset_assignment_link();
+        }
+        let mut chosen = None;
+        let mut binding = None;
+        if let Some(panel) = self.shortcuts.panel() {
+            heading(ui, panel.label());
+            match panel {
+                Extra::DesktopMacro => {
+                    chosen = self.desktop_macro_picker(ui);
+                }
+                Extra::Profiles => {
+                    let targets = self
+                        .stored_choices()
+                        .into_iter()
+                        .filter(|s| s.model == model)
+                        .collect::<Vec<_>>();
+                    let native = !local
+                        && crate::catalog::onboard::MODELS
+                            .get(&model)
+                            .is_some_and(|s| s.slots > 1 && s.navigation.contains('S'));
+                    if targets.is_empty() {
+                        caption(ui, "Store profiles on the device to choose one by name.");
+                    } else {
+                        let actions = self.destinations();
+                        let draft = &mut self.shortcuts.inline;
+                        let selected = targets.iter().find(|s| {
+                            draft
+                                .slot
+                                .as_ref()
+                                .is_some_and(|slot| slot.matches(&s.slot))
+                        });
+                        ComboBox::from_id_salt("profile-target")
+                            .width(ui.available_width())
+                            .truncate()
+                            .selected_text(selected.map_or("Choose a profile", |s| s.name.as_str()))
+                            .show_ui(ui, |ui| {
+                                for dest in &targets {
+                                    let title = format!("{} · Slot {}", dest.name, dest.slot.id);
+                                    ui.selectable_value(
+                                        &mut draft.slot,
+                                        Some(dest.slot.clone()),
+                                        title,
+                                    );
+                                }
+                            });
+                        with_lighting(ui, &mut draft.scene, &actions);
+                        let hardware = native && draft.scene.is_none();
+                        if hardware {
+                            caption(
+                                ui,
+                                "This device can switch to the slot with UnSynapsed closed.",
+                            );
+                        } else {
+                            caption(ui, "UnSynapsed must be running to activate this shortcut.");
+                        }
+                        let selected = targets.iter().find(|s| {
+                            draft
+                                .slot
+                                .as_ref()
+                                .is_some_and(|slot| slot.matches(&s.slot))
+                        });
+                        let light_ok = draft.scene.as_ref().is_none_or(|(output, title)| {
+                            actions.iter().any(|(d, _)| {
+                                matches!(
+                                    d,
+                                    Destination::Lighting { target, name }
+                                        if target == output && name == title
+                                )
+                            })
+                        });
+                        if primary(ui, "Use profile", light_ok && selected.is_some())
+                            && let Some(target) = selected
+                        {
+                            if hardware {
+                                let mut b = Binding::new(ActionKind::ProfileSlot);
+                                b.value = target.slot.id.into();
+                                binding = Some(b);
+                            } else {
+                                chosen = Some(Destination::Profile {
+                                    model,
+                                    slot: target.slot.clone(),
+                                    scene: draft.scene.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+                Extra::App => {
+                    let linked = self.preferred_application(model);
+                    binding = self.shortcuts.inline.programs.show(
+                        ui,
+                        PRODUCTS.get(&model).is_some_and(|p| p.family == "Keyboard"),
+                        &linked,
+                        current,
+                    );
+                }
+                Extra::Windows => {
+                    for item in windows_choices(local) {
+                        if ui
+                            .selectable_label(*current == item.binding, item.label)
+                            .clicked()
+                        {
+                            binding = Some(item.binding);
+                        }
+                    }
+                }
+                Extra::Audio => {
+                    chosen = self.sound_picker(ui, current);
+                }
+                Extra::GlobalBrightness => {
+                    caption(
+                        ui,
+                        "Adjust all available Chroma outputs. Each turn changes live brightness by 1%. Saved profiles stay unchanged.",
+                    );
+                    let available = !self.brightness_targets().is_empty();
+                    if !available {
+                        caption(ui, "Connect a supported lighting device first.");
+                    }
+                    for action in backlight::Action::ALL {
+                        if ui
+                            .add_enabled(available, Button::new(brightness::label(action)))
+                            .clicked()
+                        {
+                            chosen = Some(Destination::GlobalBrightness(action));
+                        }
+                    }
+                }
+                Extra::Brightness => {
+                    for action in backlight::Action::ALL {
+                        if ui.button(action.name()).clicked() {
+                            chosen = Some(Destination::Backlight { model, action });
+                        }
+                    }
+                }
+                Extra::Text => {
+                    if let Some(mut block) = self.shortcuts.inline.block.take() {
+                        block.editor(ui);
+                        let conflict = self
+                            .global_links()
+                            .iter()
+                            .any(|l| l.enabled && l.chord == playback::PASTE);
+                        if conflict {
+                            caption(
+                                ui,
+                                "Remove the shortcut assigned to Paste in App Shortcuts first.",
+                            );
+                        }
+                        if primary(ui, "Use text", block.valid() && !conflict) {
+                            chosen = Some(Destination::Text(block));
+                        } else {
+                            self.shortcuts.inline.block = Some(block);
+                        }
+                    }
+                }
+                Extra::Launch => {
+                    if let Some(target) = launch::choose(ui, &mut self.shortcuts.inline.picker) {
+                        chosen = Some(Destination::Launch(target));
+                    } else if self.shortcuts.inline.picker.is_none() {
+                        self.reset_assignment_link();
+                    }
+                }
+                Extra::Keymap => {
+                    let previous = self
+                        .shortcuts
+                        .inline
+                        .previous
+                        .as_ref()
+                        .or_else(|| {
+                            self.global_links()
+                                .iter()
+                                .find(|l| l.chord.binding() == *current)
+                        })
+                        .map(|l| l.action.clone());
+                    let profile = self
+                        .library
+                        .products
+                        .get(&crate::catalog::onboard::joystick::PID);
+                    chosen = self
+                        .shortcuts
+                        .inline
+                        .maps
+                        .show(ui, profile, previous.as_ref());
+                }
+                Extra::Devices | Extra::Lighting => {
+                    caption(ui, "Choose an action. UnSynapsed must be running.");
+                    let mut found = false;
+                    for (action, title) in
+                        self.destinations()
+                            .into_iter()
+                            .filter(|(action, _)| match panel {
+                                Extra::Lighting => matches!(
+                                    action,
+                                    Destination::Lighting { .. } | Destination::Room(_)
+                                ),
+                                _ => !matches!(action, Destination::Macro { .. }),
+                            })
+                    {
+                        found = true;
+                        if ui.button(title).clicked() {
+                            chosen = Some(action);
+                        }
+                    }
+                    if matches!(panel, Extra::Devices) {
+                        if !self.global_links().is_empty() {
+                            ui.separator();
+                            heading(ui, "APP SHORTCUTS");
+                        }
+                        for l in self.global_links().iter().filter(|l| {
+                            l.enabled && !self.shortcuts.registry.errors.contains_key(&l.chord)
+                        }) {
+                            let title = self.shortcut_title(&l.action);
+                            found = true;
+                            if ui
+                                .button(format!("{title} · {}", l.chord.label()))
+                                .clicked()
+                            {
+                                binding = Some(l.chord.binding());
+                            }
+                        }
+                    }
+                    if !found {
+                        caption(
+                            ui,
+                            match panel {
+                                Extra::Lighting => "Save a lighting scene first.",
+                                _ => {
+                                    "Connect a device with a stored profile, or save a lighting scene."
+                                }
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(action) = chosen {
+            binding = self.propose(action);
+        } else if binding.is_some() {
+            self.reset_assignment_link();
+        }
+        if current.kind.is_macro()
+            && self.shortcuts.panel().is_none()
+            && !local
+            && small(ui, Extra::DesktopMacro.label())
+                .on_hover_text(
+                    "Run this macro on the computer instead of using a hardware macro slot.",
+                )
+                .clicked()
+        {
+            self.select_desktop_macro(
+                if self.page == Screen::Product {
+                    self.product.draft_macro()
+                } else {
+                    self.local_macro.clone()
+                },
+                Playback::from_binding(current),
+            );
+        }
+        if matches!(current.kind, ActionKind::Profile | ActionKind::ProfileSlot)
+            && self.shortcuts.panel().is_none()
+            && small(ui, "Specific profile…").clicked()
+        {
+            self.start_extra(Extra::Profiles);
+        }
+        if let Some(l) = &mut self.shortcuts.inline.link {
+            sensitivity::editor(ui, &mut l.action, l.chord);
+        }
+        if let Some(l) = &self.shortcuts.inline.link {
+            ui.colored_label(GREEN, self.shortcut_title(&l.action));
+            if let Destination::Launch(a) = &l.action {
+                ui.add(Label::new(a.display()).wrap());
+            }
+            caption(
+                ui,
+                format!(
+                    "Save adds {} to App Shortcuts. Any keyboard can trigger it while UnSynapsed runs.",
+                    l.chord.label()
+                ),
+            );
+        } else if let Some(title) = self.linked_action(binding.as_ref().unwrap_or(current)) {
+            caption(ui, format!("App shortcut · {title}"));
+        }
+        if let Some(e) = &self.shortcuts.inline.error {
+            ui.colored_label(Color32::LIGHT_RED, e);
+        }
+        binding
+    }
+    pub(in crate::ui) fn desktop_method(&self, binding: &Binding) -> Option<Playback> {
+        self.global_links().iter().find_map(|l| {
+            if let Destination::Macro { method, .. } = l.action
+                && l.chord.binding() == *binding
+            {
+                Some(method)
+            } else {
+                None
+            }
+        })
+    }
+    pub(in crate::ui) fn desktop_macro_name(&self, binding: &Binding) -> Option<&str> {
+        if binding.kind != ActionKind::Shortcut {
+            return None;
+        }
+        self.global_links().iter().find_map(|l| {
+            if let Destination::Macro { name, .. } = &l.action
+                && l.chord.binding() == *binding
+            {
+                return Some(name.as_str());
+            }
+            None
+        })
+    }
+    pub(in crate::ui) fn allows_desktop_macro(&self, name: &str) -> bool {
+        self.revisions().contains_key(name)
+    }
+    pub(in crate::ui) fn reopen_desktop_macro(&mut self, b: &Binding, local: Option<&str>) -> bool {
+        let selected = if let Some(name) = self.desktop_macro_name(b) {
+            Some((name.to_owned(), self.desktop_method(b).unwrap_or_default()))
+        } else if let Some(name) = local
+            && b.kind.is_macro()
+            && (b.kind == ActionKind::MacroQueue
+                || (self.allows_desktop_macro(name)
+                    && self
+                        .library
+                        .macros
+                        .iter()
+                        .find(|s| s.name == name)
+                        .is_some_and(|m| m.encode_in(&self.library.macros).is_err())))
+        {
+            Some((name.to_owned(), Playback::from_binding(b)))
+        } else {
+            None
+        };
+        if let Some((name, method)) = selected {
+            self.select_desktop_macro(Some(name.clone()), method);
+            self.shortcuts.inline.original_macro = Some((name, method));
+            return true;
+        }
+        false
+    }
+    pub(in crate::ui) fn select_desktop_macro(&mut self, name: Option<String>, method: Playback) {
+        self.start_extra(Extra::DesktopMacro);
+        self.shortcuts.inline.sequence = name;
+        self.shortcuts.inline.method = method;
+    }
+    fn check_macro_link(
+        &self,
+        name: &str,
+        revision: [u8; 32],
+        links: &[Link],
+    ) -> anyhow::Result<()> {
+        let triggers = links
+            .iter()
+            .filter(|l| l.enabled)
+            .map(|l| l.chord)
+            .collect::<Vec<_>>();
+        playback::check(name, &self.library.macros, revision, &triggers)
+    }
+    fn desktop_macro_picker(&mut self, ui: &mut Ui) -> Option<Destination> {
+        caption(
+            ui,
+            "Use a saved macro with the active app. Keep UnSynapsed running. No macro slot is required.",
+        );
+        let mut pick = self.shortcuts.inline.sequence.take();
+        let mut names = self
+            .library
+            .macros
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>();
+        names.sort_by_cached_key(|s| s.to_lowercase());
+        if names.is_empty() {
+            caption(ui, "Create or import a macro first.");
+            return None;
+        }
+        ComboBox::from_id_salt("local-playback")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(pick.as_deref().unwrap_or("Choose a macro"))
+            .show_ui(ui, |ui| {
+                for name in names {
+                    if ui
+                        .selectable_label(pick.as_deref() == Some(name), name)
+                        .clicked()
+                    {
+                        pick = Some(name.to_owned());
+                    }
+                }
+            });
+        self.shortcuts.inline.sequence.clone_from(&pick);
+        let name = pick?;
+        let Some(&revision) = self.revisions().get(&name) else {
+            if let Err(e) = playback::revision(&name, &self.library.macros) {
+                caption(ui, format!("{e:#}"));
+            }
+            return None;
+        };
+        if let Some(seq) = self.library.macros.iter().find(|s| s.name == name) {
+            use crate::bindings::parts::{Layout, layout};
+            let can_hold = if self.page == Screen::Product {
+                self.catalog_trigger_can_hold()
+            } else {
+                !matches!(self.selected, 9 | 10)
+            };
+            let method = &mut self.shortcuts.inline.method;
+            match layout(&seq.steps) {
+                Ok(Layout::Sequence) => {
+                    *method = Playback::Once;
+                    ui.colored_label(GREEN, "One command per press");
+                }
+                Ok(Layout::Phased) => {
+                    *method = Playback::Once;
+                    ui.colored_label(GREEN, "Press, hold and release");
+                    if !can_hold {
+                        caption(ui, "Choose a control that can be held.");
+                        return None;
+                    }
+                }
+                _ => {
+                    if !can_hold && matches!(*method, Playback::Held | Playback::Toggle) {
+                        *method = Playback::Once;
+                    }
+                    playback_editor(ui, method, can_hold, can_hold, true);
+                    if *method == Playback::Queue {
+                        caption(
+                            ui,
+                            "Queued macros run in order. Switching apps clears the queue.",
+                        );
+                    }
+                }
+            }
+            caption(
+                ui,
+                format!(
+                    "{} rows · Review the shortcut again after editing this macro.",
+                    seq.steps.len()
+                ),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        caption(
+            ui,
+            "Unicode text replaces the clipboard and pastes with Ctrl+V.",
+        );
+        if ui.link("Configure Macros").clicked() {
+            self.configure_macro(Some(name));
+            return None;
+        }
+        if primary(ui, "Use macro", true) {
+            if let Err(e) = self.check_macro_link(&name, revision, self.global_links()) {
+                self.shortcuts.inline.error = Some(e.to_string());
+                return None;
+            }
+            return Some(Destination::Macro {
+                name,
+                revision,
+                method: self.shortcuts.inline.method,
+            });
+        }
+        None
+    }
+    pub(in crate::ui) fn commit_button_link(
+        &mut self,
+        ctx: &Context,
+        binding: Option<&Binding>,
+        next: Option<Library>,
+    ) -> bool {
+        let Some(link) = self
+            .shortcuts
+            .inline
+            .link
+            .clone()
+            .filter(|l| Some(&l.chord.binding()) == binding)
+        else {
+            return next.is_none_or(|lib| self.update_library(lib));
+        };
+        let mut links = self.global_links().to_vec();
+        links.push(link.clone());
+        if !sensitivity::can_bind(&link.action, link.chord) {
+            self.info("Check the sensitivity value and use a function key without modifiers for a clutch.");
+            return false;
+        }
+        if !Link::valid(&links) || self.free_chord(&link.action) != Some(link.chord) {
+            self.info("The shortcut list changed. Choose the action again.");
+            return false;
+        }
+        if let Destination::Macro { name, revision, .. } = &link.action
+            && let Err(e) = self.check_macro_link(name, *revision, &links)
+        {
+            self.info(e.to_string());
+            return false;
+        }
+        self.commit_new_links(ctx, links, next)
+    }
+    // Reserve the complete set first. A dial can need three independent
+    // keys; a conflict on the last must not change either earlier input.
+    pub(super) fn commit_new_links(
+        &mut self,
+        ctx: &Context,
+        links: Vec<Link>,
+        next: Option<Library>,
+    ) -> bool {
+        let original = self.global_links().to_vec();
+        if links == original {
+            return next.is_none_or(|lib| self.update_library(lib));
+        }
+        if !links.starts_with(&original) || !Link::valid(&links) {
+            self.info("The shortcut list changed. Choose the action again.");
+            return false;
+        }
+        let added = &links[original.len()..];
+        let old = self.available_chords();
+        let mut keys = old.clone();
+        keys.extend(added.iter().map(|l| l.chord));
+        self.shortcuts.registry.set(ctx, keys);
+        if let Some((chord, e)) = added.iter().find_map(|l| {
+            self.shortcuts
+                .registry
+                .errors
+                .get(&l.chord)
+                .cloned()
+                .map(|e| (l.chord, e))
+        }) {
+            self.shortcuts.registry.set(ctx, old);
+            self.shortcuts.unavailable.insert(chord);
+            self.shortcuts.inline.error =
+                Some("Choose the action again to try the next free shortcut.".into());
+            self.info(format!(
+                "Could not reserve {}. {e} Choose the action again to try the next free shortcut.",
+                chord.label()
+            ));
+            return false;
+        }
+        if !self.save_global_links(links) {
+            self.shortcuts.registry.set(ctx, old);
+            return false;
+        }
+        if next.is_some_and(|lib| !self.update_library(lib)) {
+            self.save_global_links(original);
+            self.shortcuts.registry.set(ctx, old);
+            return false;
+        }
+        self.reset_assignment_link();
+        true
+    }
+}
+pub(super) fn with_lighting(
+    ui: &mut Ui,
+    scene: &mut Option<(crate::studio::Output, String)>,
+    all: &[(Destination, String)],
+) {
+    let choices = all
+        .iter()
+        .filter_map(|(action, title)| {
+            if let Destination::Lighting { target, name } = action {
+                Some(((*target, name.clone()), title))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    if choices.is_empty() && scene.is_none() {
+        return;
+    }
+    let mut toggle = scene.is_some();
+    if ui.checkbox(&mut toggle, "Switch lighting").changed() {
+        *scene = if toggle {
+            choices.first().map(|(v, _)| v.clone())
+        } else {
+            None
+        };
+    }
+    if scene.is_none() {
+        return;
+    }
+    let label = choices
+        .iter()
+        .find_map(|(v, label)| (scene.as_ref() == Some(v)).then_some(label.as_str()))
+        .unwrap_or("Scene unavailable");
+    ComboBox::from_id_salt("switch-lighting")
+        .width(ui.available_width().min(392.))
+        .truncate()
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for (v, name) in choices {
+                ui.selectable_value(scene, Some(v), name);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancel_loses_only_the_suggestion_and_conflicting_keys_are_skipped() {
+        let ctx = Context::default();
+        let mut a = App::workspace(&ctx);
+        let action = Destination::Cycle {
+            model: WIRED,
+            backward: false,
+        };
+        let first = a.propose(action.clone()).unwrap();
+        let proposed = a.shortcuts.inline.link.as_ref().unwrap().chord;
+        assert_eq!(proposed.binding(), first);
+        a.reset_assignment_link();
+        assert!(a.shortcuts.inline.link.is_none());
+        assert!(a.global_links().is_empty());
+        assert!(a.shortcuts.registry.errors.is_empty());
+        a.shortcuts.unavailable.insert(proposed);
+        assert_ne!(a.propose(action), Some(first));
+        a.shortcuts
+            .unavailable
+            .extend((104..=115).map(|usage| Chord { mods: 0, usage }));
+        assert!(
+            a.free_chord(&Destination::Sensitivity {
+                model: WIRED,
+                action: Adjustment::Clutch([800; 2])
+            })
+            .is_none()
+        );
+    }
+    #[test]
+    fn back_retains_the_whole_macro_proposal_and_rejects_a_changed_library() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.library.macros.push(Sequence {
+            name: "Example".into(),
+            steps: vec![Step::Text("👍".into())],
+        });
+        let revision = playback::revision("Example", &app.library.macros).unwrap();
+        let target = Destination::Macro {
+            name: "Example".into(),
+            revision,
+            method: Playback::Once,
+        };
+        let binding = app.propose(target.clone()).unwrap();
+        assert_eq!(binding.mods, 0);
+        app.start_extra(Extra::Text);
+        app.start_extra(Extra::Windows);
+        app.back_to_assignment();
+        assert_eq!(app.shortcuts.inline.link.as_ref().unwrap().action, target);
+        app.library.macros[0].steps = vec![Step::Wheel(true)];
+        assert!(!app.commit_button_link(&ctx, Some(&binding), None));
+        assert!(app.global_links().is_empty());
+        app.shortcuts
+            .unavailable
+            .extend((104..=115).map(|usage| Chord { usage, mods: 0 }));
+        assert_eq!(app.free_chord(&target), None);
+    }
+    #[test]
+    fn automatic_chords_skip_existing_chords_and_macro_actions() {
+        let mut library = Library::default();
+        let first = next_chord(&[], &library, &BTreeSet::new(), false).unwrap();
+        assert_eq!(first.usage, 104);
+        let l = Link {
+            chord: first,
+            action: Destination::Cycle {
+                model: 1,
+                backward: false,
+            },
+            enabled: false,
+        };
+        let m = Sequence {
+            steps: vec![Step::Down(105), Step::Up(105)],
+            ..Default::default()
+        };
+        library.macros.push(m);
+        assert_eq!(
+            next_chord(&[l], &library, &BTreeSet::new(), false)
+                .unwrap()
+                .usage,
+            106
+        );
+    }
+}

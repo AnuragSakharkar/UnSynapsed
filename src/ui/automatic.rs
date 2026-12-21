@@ -1,0 +1,835 @@
+//! Only controls the user edited can schedule device writes. A saved profile,
+//! initial read or late device reply is never itself a request to write.
+use super::*;
+use crate::{device::Fields, worker::Assignment};
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub(super) struct Writes {
+    waiting: VecDeque<Pending>,
+}
+
+// Named profiles are saved independently of the HID queue. A busy worker,
+// disconnect or failed hardware command must not discard the user's edits.
+#[derive(Default)]
+pub(super) struct ProfileEdits(Vec<Edit>);
+
+enum Pending {
+    Controls(Box<Edit>),
+    Button(Box<Assignment>),
+}
+
+#[derive(Clone)]
+struct Edit {
+    pid: u16,
+    slot: u8,
+    area: Section,
+    before: Profile,
+    after: Profile,
+}
+
+pub(super) struct Frame {
+    area: Section,
+    mouse: Profile,
+    dock: Option<Profile>,
+}
+
+impl Frame {
+    pub(super) fn begin(app: &App, ctx: &Context) -> Option<Self> {
+        if app.confirmation.is_some()
+            || app.import_modal()
+            || app.updates.modal()
+            || !ctx.input(|i| {
+                i.pointer.primary_down()
+                    || i.pointer.primary_released()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            Event::Key { .. }
+                                | Event::Text(_)
+                                | Event::Paste(_)
+                                | Event::Cut
+                                | Event::Ime(_)
+                        )
+                    })
+            })
+        {
+            return None;
+        }
+        let area = match app.page {
+            Screen::Performance | Screen::LinkedDevices | Screen::Games => Section::Sensor,
+            Screen::Lighting | Screen::DockLighting => Section::Lights,
+            Screen::Power => Section::Power,
+            Screen::Customize | Screen::Scrolling => Section::Wheel,
+            _ => return None,
+        };
+        Some(Self {
+            area,
+            mouse: app.p.clone(),
+            dock: (area == Section::Lights).then(|| app.desk.dock.clone()),
+        })
+    }
+
+    pub(super) fn finish(self, app: &mut App) {
+        app.queue_edit(self.area, self.mouse);
+        if let Some(dock) = self.dock {
+            app.queue_edit(Section::Lights, dock);
+        }
+    }
+}
+
+impl Edit {
+    fn changed(&self) -> bool {
+        let (a, b) = (&self.before, &self.after);
+        match self.area {
+            Section::Sensor => {
+                a.stages != b.stages
+                    || a.active != b.active
+                    || a.rates(self.pid) != b.rates(self.pid)
+                    || a.smart != b.smart
+                    || a.games != b.games
+            }
+            Section::Power => {
+                (a.sleep, a.low, a.eco, a.eco_hz) != (b.sleep, b.low, b.eco, b.eco_hz)
+            }
+            Section::Wheel => {
+                (a.enabled, a.mode, a.reel, a.sensitivity, a.accel, a.speed)
+                    != (b.enabled, b.mode, b.reel, b.sensitivity, b.accel, b.speed)
+            }
+            Section::Lights => a.lights != b.lights || a.options != b.options,
+            _ => false,
+        }
+    }
+
+    // Rebase the user's changes on the latest verified state. Other values
+    // displayed by a loaded profile may never have been applied to this slot.
+    fn job(self, snap: &Snapshot) -> anyhow::Result<Job> {
+        anyhow::ensure!(
+            self.slot != 0 && self.slot == snap.slot && snap.complete(self.area),
+            "Refresh the device before changing this setting."
+        );
+        let mut p = snap.editor(self.after.target);
+        let fields = self.merge(&mut p, Some(snap))?;
+        Ok(Job::Edit(
+            self.pid,
+            self.slot,
+            self.area,
+            Box::new(p),
+            fields,
+        ))
+    }
+
+    // The same gesture can be based on live data or a saved preview. Patch
+    // just the edited fields into each destination, preserving its other values.
+    fn merge(&self, p: &mut Profile, live: Option<&Snapshot>) -> anyhow::Result<Fields> {
+        let (a, b, pid) = (&self.before, &self.after, self.pid);
+        let mut fields = Fields::default();
+        match self.area {
+            Section::Sensor => {
+                fields.dpi = a.stages != b.stages || a.active != b.active;
+                if live.is_none() {
+                    if a.disabled_stages != b.disabled_stages
+                        || a.disabled_active != b.disabled_active
+                    {
+                        p.disabled_stages.clone_from(&b.disabled_stages);
+                        p.disabled_active = b.disabled_active;
+                    }
+                    if a.split_xy != b.split_xy {
+                        p.split_xy.clone_from(&b.split_xy);
+                    }
+                }
+                if fields.dpi {
+                    let mismatch = "The saved DPI stages differ from the mouse. Edit On mouse or confirm Apply full profile to replace the whole table.";
+                    if a.stages.len() != b.stages.len()
+                        || (live.is_none() && p.stages.len() != b.stages.len())
+                    {
+                        anyhow::ensure!(
+                            live.is_none() || (p.stages == a.stages && p.active == a.active),
+                            "{mismatch}"
+                        );
+                        p.stages.clone_from(&b.stages);
+                        p.active = b.active;
+                        if live.is_none() {
+                            p.split_xy.clone_from(&b.split_xy);
+                            p.disabled_stages.clone_from(&b.disabled_stages);
+                            p.disabled_active = b.disabled_active;
+                        }
+                    } else {
+                        for (i, (old, new)) in a.stages.iter().zip(&b.stages).enumerate() {
+                            if old == new {
+                                continue;
+                            }
+                            let live = p
+                                .stages
+                                .get_mut(i)
+                                .ok_or_else(|| anyhow::anyhow!(mismatch))?;
+                            for axis in 0..2 {
+                                if old[axis] != new[axis] {
+                                    live[axis] = new[axis];
+                                }
+                            }
+                        }
+                        if a.active != b.active {
+                            anyhow::ensure!(b.active < p.stages.len(), "{mismatch}");
+                            p.active = b.active;
+                        }
+                    }
+                }
+                let [base, game] = b.rates(pid);
+                let old = a.rates(pid);
+                fields.rate = old[0] != base;
+                fields.policy = old[1] != game || a.smart != b.smart || a.games != b.games;
+                if old[0] != base {
+                    *p.edit_rate(pid, false) = base;
+                }
+                if old[1] != game || (live.is_some() && a.smart != b.smart) {
+                    *p.edit_rate(pid, true) = game;
+                }
+                if a.smart != b.smart {
+                    p.smart = b.smart;
+                }
+                if a.games != b.games || (live.is_some() && a.smart != b.smart) {
+                    p.games.clone_from(&b.games);
+                }
+            }
+            Section::Power => {
+                fields.sleep = a.sleep != b.sleep;
+                fields.low = a.low != b.low;
+                fields.cap = a.eco != b.eco || a.eco_hz != b.eco_hz || (fields.low && p.eco);
+                if fields.sleep {
+                    p.sleep = b.sleep;
+                }
+                if fields.low {
+                    p.low = b.low;
+                }
+                if a.eco != b.eco {
+                    p.eco = b.eco;
+                }
+                if a.eco_hz != b.eco_hz || (live.is_some() && a.eco != b.eco) {
+                    p.eco_hz = b.eco_hz;
+                }
+            }
+            Section::Wheel => {
+                fields.modes = a.enabled != b.enabled;
+                fields.mode = a.mode != b.mode || fields.modes && b.enabled & (1 << p.mode) == 0;
+                fields.reel = a.reel != b.reel || (a.enabled ^ b.enabled) & 2 != 0;
+                fields.accel = a.accel != b.accel || (a.enabled ^ b.enabled) & 2 != 0;
+                fields.sensitivity = a.sensitivity != b.sensitivity;
+                fields.speed = a.speed != b.speed;
+                if fields.mode {
+                    p.mode = b.mode;
+                    if live.is_none() {
+                        p.enabled |= 1 << b.mode;
+                    }
+                }
+                if fields.modes {
+                    p.enabled = b.enabled;
+                }
+                if a.reel != b.reel || (live.is_some() && fields.reel) {
+                    p.reel = b.reel;
+                }
+                if fields.sensitivity {
+                    p.sensitivity = b.sensitivity;
+                }
+                if a.accel != b.accel || (live.is_some() && fields.accel) {
+                    p.accel = b.accel;
+                }
+                if fields.speed {
+                    p.speed = b.speed;
+                }
+            }
+            Section::Lights => {
+                if let Some(snap) = live {
+                    let mut baseline = [(0, Light::default()); 4];
+                    for (entry, (&id, &light)) in baseline.iter_mut().zip(&snap.stored_lights) {
+                        *entry = (id, light);
+                    }
+                    fields.baseline = Some(baseline);
+                    fields.native_dim = snap.native_dim;
+                }
+                fields.dim =
+                    a.options.dim != b.options.dim || a.options.percent != b.options.percent;
+                for (&id, light) in &b.lights {
+                    if a.lights.get(&id) == Some(light) {
+                        continue;
+                    }
+                    fields.zones |= 1u32
+                        .checked_shl(id.into())
+                        .ok_or_else(|| anyhow::anyhow!("Invalid lighting zone"))?;
+                    let current = if live.is_some() {
+                        p.lights.get_mut(&id).ok_or_else(||
+                            anyhow::anyhow!("Lighting zone {id} could not be read. The edit stays local. Refresh the device or confirm a lighting replacement in the device menu."))?
+                    } else {
+                        p.lights.entry(id).or_insert(*light)
+                    };
+                    if let Some(old) = a.lights.get(&id) {
+                        if old.level != light.level {
+                            current.level = light.level;
+                        }
+                        if old.disabled != light.disabled {
+                            current.disabled = light.disabled;
+                        }
+                        let next = Light {
+                            level: current.level,
+                            disabled: current.disabled,
+                            ..*light
+                        };
+                        if next
+                            != (Light {
+                                level: current.level,
+                                disabled: current.disabled,
+                                ..*old
+                            })
+                        {
+                            *current = next;
+                        }
+                    } else {
+                        *current = *light;
+                    }
+                }
+                if a.options.display != b.options.display {
+                    p.options.display = b.options.display;
+                }
+                if a.options.idle != b.options.idle {
+                    p.options.idle = b.options.idle;
+                }
+                if a.options.minutes != b.options.minutes
+                    || (live.is_some() && a.options.idle != b.options.idle)
+                {
+                    p.options.minutes = b.options.minutes;
+                }
+                if a.options.dim != b.options.dim {
+                    p.options.dim = b.options.dim;
+                }
+                if a.options.percent != b.options.percent
+                    || (live.is_some() && a.options.dim != b.options.dim)
+                {
+                    p.options.percent = b.options.percent;
+                }
+            }
+            _ => anyhow::bail!("Use explicit confirmation to write a full profile."),
+        }
+        Ok(fields)
+    }
+}
+
+impl ProfileEdits {
+    fn stage(&mut self, edit: &Edit, name: &str) {
+        let (a, b) = (&edit.before, &edit.after);
+        let local_dpi = edit.area == Section::Sensor
+            && (a.disabled_stages != b.disabled_stages
+                || a.disabled_active != b.disabled_active
+                || a.split_xy != b.split_xy);
+        if !edit.changed() && !local_dpi {
+            return;
+        }
+        let mut named = edit.clone();
+        name.clone_into(&mut named.before.name);
+        name.clone_into(&mut named.after.name);
+        if let Some(last) = self.0.iter_mut().rev().find(|e| e.after.target == b.target)
+            && last.pid == named.pid
+            && last.area == named.area
+            && last.after == named.before
+        {
+            last.after = named.after;
+        } else {
+            self.0.push(named);
+        }
+    }
+
+    fn apply(self, library: &mut Library) -> anyhow::Result<()> {
+        for edit in self.0 {
+            let p = library.named_editor_mut(edit.after.target, &edit.after.name)?;
+            edit.merge(p, None)?;
+        }
+        Ok(())
+    }
+}
+
+impl Writes {
+    pub(super) fn in_progress(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+    pub(super) fn cancel_target(&mut self, target: Target) {
+        self.waiting.retain(|item| match item {
+            Pending::Controls(edit) => edit.after.target != target,
+            Pending::Button(_) => target != Target::Mouse,
+        });
+    }
+
+    fn gesture_open(&self, ctx: &Context) -> bool {
+        ctx.input(|i| i.pointer.primary_down()) || ctx.dragged_id().is_some()
+            || (ctx.egui_wants_keyboard_input() && self.waiting.iter().any(|pending|
+                matches!(pending,Pending::Controls(e) if e.after.games != e.before.games)))
+    }
+
+    fn push(&mut self, edit: Edit) {
+        if !edit.changed() {
+            return;
+        }
+        if let Some(Pending::Controls(last)) = self.waiting.back_mut()
+            && last.pid == edit.pid
+            && last.slot == edit.slot
+            && last.area == edit.area
+            && last.after == edit.before
+        {
+            last.after = edit.after;
+            if !last.changed() {
+                self.waiting.pop_back();
+            }
+            return;
+        }
+        self.waiting.push_back(Pending::Controls(Box::new(edit)));
+    }
+}
+
+impl App {
+    pub(super) fn current_assignment(&self, request: &Assignment) -> bool {
+        self.online
+            && !self.mouse_preview()
+            && request.persistent == self.linked_mouse()
+            && request.pid == self.pid
+            && request.slot != 0
+            && request.slot == self.snap.slot
+            && self.p.maps.get(&request.key) == Some(&request.binding)
+            && self.p.macro_names.get(&request.key) == request.name.as_ref()
+            && request.local.as_ref().is_none_or(|local| {
+                self.library
+                    .macros
+                    .iter()
+                    .find(|m| m.name == local.name)
+                    .is_some_and(|m| {
+                        m.playable(&self.library.macros)
+                            .is_ok_and(|current| current.as_ref() == local)
+                    })
+            })
+    }
+
+    pub(super) fn queue_edit(&mut self, area: Section, before: Profile) {
+        let after = if before.target == Target::Dock {
+            &self.desk.dock
+        } else {
+            &self.p
+        };
+        if before.target != after.target || before.name != after.name || before == *after {
+            return;
+        }
+        let edit = Edit {
+            pid: self.pid,
+            slot: self.snap.slot,
+            area,
+            before,
+            after: after.clone(),
+        };
+        if let Some(name) = self.editing_profile(edit.after.target).map(str::to_owned) {
+            self.profile_edits.stage(&edit, &name);
+        }
+        if self.online && edit.after.target == Target::Mouse && self.mouse_preview() {
+            self.msg = "Editing locally. Use Onboard profiles to update the stored copy.".into();
+        } else if self.online {
+            self.writes.push(edit);
+        }
+    }
+
+    pub(super) fn save_profile_edits(&mut self) -> bool {
+        if self.profile_edits.0.is_empty() {
+            return true;
+        }
+        let mut next = self.library.clone();
+        let changes = std::mem::take(&mut self.profile_edits);
+        let result = changes.apply(&mut next).and_then(|()| {
+            if next == self.library {
+                Ok(())
+            } else {
+                self.commit_library(next)
+            }
+        });
+        if let Err(error) = result {
+            self.writes = Writes::default();
+            self.info(format!("Could not save profile changes. {error:#}"));
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn queue_button(&mut self, key: u16) -> anyhow::Result<()> {
+        if self.mouse_preview() {
+            self.msg = "Saved locally. Use Onboard profiles to update the stored copy.".into();
+            return Ok(());
+        }
+        let Some(binding) = self.p.maps.get(&key) else {
+            return Ok(());
+        };
+        let name = self.p.macro_names.get(&key).cloned();
+        let local = if binding.kind.is_macro() && binding.value == 0 {
+            let m = self
+                .library
+                .macros
+                .iter()
+                .find(|m| Some(&m.name) == name.as_ref())
+                .ok_or_else(|| anyhow::anyhow!("Local macro unavailable."))?;
+            Some(m.playable(&self.library.macros)?.into_owned())
+        } else {
+            None
+        };
+        self.writes
+            .waiting
+            .retain(|p| !matches!(p,Pending::Button(a) if a.key==key));
+        self.writes
+            .waiting
+            .push_back(Pending::Button(Box::new(Assignment {
+                persistent: self.linked_mouse(),
+                pid: self.pid,
+                slot: self.snap.slot,
+                key,
+                binding: binding.clone(),
+                name,
+                local,
+            })));
+        Ok(())
+    }
+
+    pub(super) fn flush_edits(&mut self, ctx: &Context) {
+        if self.writes.gesture_open(ctx)
+            || !self.save_profile_edits()
+            || self.writes.waiting.is_empty()
+        {
+            return;
+        }
+        if !self.online || self.closing {
+            self.writes = Writes::default();
+            return;
+        }
+        if !self.ready() || self.confirmation.is_some() || self.desk.message.is_some() {
+            return;
+        }
+        let Some(item) = self.writes.waiting.pop_front() else {
+            return;
+        };
+        let job = match item {
+            Pending::Controls(edit) if edit.pid == self.pid => edit.job(&self.snap),
+            Pending::Button(req) if self.current_assignment(&req) => Ok(Job::Assign(req, false)),
+            _ => Err(anyhow::anyhow!(
+                "The profile or connection changed. Check the assignment again."
+            )),
+        };
+        match job {
+            Ok(mut job) => {
+                if let Job::Edit(_, _, Section::Wheel, _, fields) = &mut job {
+                    fields.persistent = self.linked_mouse();
+                }
+                self.send(job);
+            }
+            Err(e) => {
+                self.writes = Writes::default();
+                self.info(format!("Device update cancelled. {e:#}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previewing_an_inactive_slot_cannot_send_button_or_setting_edits() {
+        let mut app = connected(&Context::default());
+        app.library.onboard.insert(1, "A".into());
+        app.library.onboard.insert(2, "B".into());
+        let mut profile = Profile {
+            name: "B".into(),
+            ..Default::default()
+        };
+        profile.maps.insert(65, Binding::default());
+        app.library.profiles.push(profile.clone());
+        app.set_editor(profile);
+        let old = app.p.clone();
+        app.p.stages[0] = [1750, 1750];
+        app.queue_edit(Section::Sensor, old);
+        app.queue_button(65).unwrap();
+        assert!(app.writes.waiting.is_empty());
+        assert_eq!(app.profile_edits.0.len(), 1);
+        app.snap.slot = 2;
+        app.snap.named_slot = Some(Slot::named(app.snap.slot, "B"));
+        app.queue_button(65).unwrap();
+        assert!(
+            matches!(app.writes.waiting.front(),Some(Pending::Button(req)) if req.slot==2 && req.persistent)
+        );
+    }
+
+    fn connected(ctx: &Context) -> App {
+        let mut app = App::workspace(ctx);
+        app.pid = DOCK;
+        app.online = true;
+        app.snap.slot = 1;
+        app.show_device_settings();
+        app
+    }
+
+    fn take_edit(app: &mut App) -> (Section, Box<Profile>, Fields) {
+        let Some(Pending::Controls(edit)) = app.writes.waiting.pop_front() else {
+            panic!("Missing edit")
+        };
+        let Job::Edit(_, _, scope, p, fields) = edit.job(&app.snap).unwrap() else {
+            panic!("Unexpected job")
+        };
+        (scope, p, fields)
+    }
+
+    #[test]
+    fn lighting_gesture_saves_to_the_displayed_profile_even_if_the_device_fails() {
+        let mut app = connected(&Context::default());
+        let saved = Light {
+            level: 1,
+            rgb: [0, 255, 0],
+            ..Default::default()
+        };
+        let live = Light {
+            level: 25,
+            rgb: [255, 0, 0],
+            ..saved
+        };
+        app.snap.profile.lights = [(1, live), (4, live), (5, live), (DOCK_ZONE, live)].into();
+        app.snap.native_dim = Some((true, 2));
+        let mut first = Profile {
+            name: "First".into(),
+            lights: [(1, saved), (4, saved), (5, saved)].into(),
+            low: 35,
+            ..Default::default()
+        };
+        first.maps.insert(64, Binding::default());
+        let second = Profile {
+            name: "Other".into(),
+            ..first.clone()
+        };
+        let dock = Profile {
+            name: "First".into(),
+            target: Target::Dock,
+            lights: [(DOCK_ZONE, saved)].into(),
+            ..Default::default()
+        };
+        app.library.profiles = vec![first.clone(), second.clone(), dock.clone()];
+        for target in [Target::Mouse, Target::Dock] {
+            app.library.selected.insert(target, first.name.clone());
+        }
+        app.show_device_settings();
+        assert_eq!(app.p.name, "On mouse");
+        assert_eq!(app.profile_label(Target::Mouse), "First");
+        for value in [24, 20, 15, 10] {
+            let before = app.p.clone();
+            for zone in app.p.lights.values_mut() {
+                zone.level = value;
+            }
+            app.queue_edit(Section::Lights, before);
+        }
+        let before = app.p.clone();
+        app.p.options.dim = false;
+        app.queue_edit(Section::Lights, before);
+        assert_eq!(app.profile_edits.0.len(), 1);
+        assert_eq!(app.library.profiles[0], first);
+        app.writes = Writes::default();
+        std::mem::take(&mut app.profile_edits)
+            .apply(&mut app.library)
+            .unwrap();
+        for zone in first.lights.values_mut() {
+            zone.level = 10;
+        }
+        first.options.dim = false;
+        assert_eq!(app.library.profiles, [first.clone(), second, dock]);
+        app.set_editor(app.library.profiles[1].clone());
+        app.set_editor(app.library.profiles[0].clone());
+        assert_eq!(app.p, first);
+    }
+
+    #[test]
+    fn offline_edits_stay_with_their_device_and_live_views_have_no_save_target() {
+        let mut app = connected(&Context::default());
+        app.online = false;
+        let before = app.p.clone();
+        app.p.low = 25;
+        app.queue_edit(Section::Power, before);
+        assert!(app.profile_edits.0.is_empty());
+        let mut mouse = Profile::default();
+        let mut dock = Profile {
+            target: Target::Dock,
+            ..Default::default()
+        };
+        app.library.profiles = vec![mouse.clone(), dock.clone()];
+        app.set_editor(mouse.clone());
+        app.set_editor(dock.clone());
+        let before = app.p.clone();
+        mouse.split_xy = vec![true];
+        app.p.split_xy.clone_from(&mouse.split_xy);
+        app.queue_edit(Section::Sensor, before);
+        let before = app.p.clone();
+        mouse.mode = 2;
+        app.p.mode = 2;
+        app.queue_edit(Section::Wheel, before);
+        let before = app.p.clone();
+        mouse.sleep = 420;
+        app.p.sleep = 420;
+        app.queue_edit(Section::Power, before);
+        let before = app.desk.dock.clone();
+        dock.lights.insert(
+            DOCK_ZONE,
+            Light {
+                level: 17,
+                ..Default::default()
+            },
+        );
+        app.desk.dock.lights.clone_from(&dock.lights);
+        app.queue_edit(Section::Lights, before);
+        assert!(app.writes.waiting.is_empty());
+        app.profile_edits.apply(&mut app.library).unwrap();
+        assert_eq!(app.library.profiles, [mouse, dock]);
+    }
+
+    #[test]
+    fn no_write_on_profile_load_or_reconnect_and_drag_releases_one_edit() {
+        let ctx = Context::default();
+        let mut a = connected(&ctx);
+        a.library.profiles.push(Profile {
+            name: "Offline".into(),
+            low: 30,
+            ..Default::default()
+        });
+        a.library.selected.insert(Target::Mouse, "Offline".into());
+        a.show_device_settings();
+        a.set_editor(a.library.profiles[0].clone());
+        assert!(a.writes.waiting.is_empty());
+        a.page = Screen::Power;
+        let drag = |a: &mut App, events| {
+            let mut open = false;
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let before = Frame::begin(a, ui.ctx());
+                    let mut minutes = (a.p.sleep / 60) as u8;
+                    slider(ui, pos2(0., 10.), 520., "sleep", &mut minutes, 1..=15, true);
+                    a.p.sleep = u16::from(minutes) * 60;
+                    if let Some(frame) = before {
+                        frame.finish(a);
+                    }
+                    open = a.writes.gesture_open(&ctx);
+                },
+            );
+            open
+        };
+        let point = |x| pos2(x, 46.);
+        let button = |x, pressed| Event::PointerButton {
+            pos: point(x),
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        drag(&mut a, vec![]);
+        assert!(a.writes.waiting.is_empty());
+        assert!(drag(
+            &mut a,
+            vec![Event::PointerMoved(point(42.)), button(42., true)]
+        ));
+        for x in [150., 320., 490.] {
+            assert!(drag(&mut a, vec![Event::PointerMoved(point(x))]));
+        }
+        assert!(!drag(&mut a, vec![button(490., false)]));
+        assert_eq!(a.writes.waiting.len(), 1);
+        let (section, p, fields) = take_edit(&mut a);
+        assert_eq!(section, Section::Power);
+        assert!(fields.sleep && !fields.low && !fields.cap);
+        assert!(p.sleep > 600);
+        assert_eq!(p.low, a.snap.profile.low);
+    }
+
+    #[test]
+    fn performance_edits_do_not_apply_unrelated_stages_axes_or_polling() {
+        let mut a = connected(&Context::default());
+        a.snap.profile.stages = vec![[800, 900], [1600, 1600]];
+        a.snap.profile.active = 1;
+        a.p.stages = vec![[1000, 1100], [2100, 2200], [3300, 3300]];
+        a.p.active = 0;
+        a.p.hz = 4000;
+        let old = a.p.clone();
+        a.p.stages[0][0] = 1234;
+        a.queue_edit(Section::Sensor, old);
+        let (_, p, fields) = take_edit(&mut a);
+        assert_eq!(p.stages, [[1234, 900], [1600, 1600]]);
+        assert_eq!(p.active, 1);
+        assert_eq!(p.hz, a.snap.profile.hz);
+        assert!(fields.dpi && !fields.rate);
+        let old = a.p.clone();
+        a.p.hz = 8000;
+        a.queue_edit(Section::Sensor, old);
+        let (_, p, fields) = take_edit(&mut a);
+        assert!(fields.rate && !fields.dpi);
+        assert_eq!(p.stages, a.snap.profile.stages);
+        let old = a.p.clone();
+        a.p.stages.push([4444; 2]);
+        a.queue_edit(Section::Sensor, old);
+        let Some(Pending::Controls(edit)) = a.writes.waiting.pop_front() else {
+            panic!()
+        };
+        assert!(edit.job(&a.snap).is_err());
+    }
+
+    #[test]
+    fn changing_brightness_carries_only_the_touched_zone_and_keeps_live_color() {
+        let mut a = connected(&Context::default());
+        let live = Light {
+            effect: 1,
+            rgb: [0, 255, 0],
+            level: 12,
+            ..Default::default()
+        };
+        a.snap.profile.lights = [(1, live), (4, live), (DOCK_ZONE, live)].into();
+        a.snap.stored_lights = a.snap.profile.lights.clone();
+        a.show_device_settings();
+        a.p.lights.get_mut(&4).unwrap().rgb = [255, 0, 0];
+        a.p.lights.get_mut(&1).unwrap().level = 99;
+        let old = a.p.clone();
+        a.p.lights.get_mut(&4).unwrap().level = 35;
+        a.queue_edit(Section::Lights, old);
+        let (_, p, fields) = take_edit(&mut a);
+        assert_eq!(fields.zones, 1 << 4);
+        assert!(!fields.dim);
+        assert_eq!(p.lights[&4], Light { level: 35, ..live });
+        assert_eq!(p.lights[&1], live);
+        assert!(!p.lights.contains_key(&DOCK_ZONE));
+    }
+
+    #[test]
+    fn a_profile_switch_discards_queued_edits_and_macro_changes_invalidate_uploads() {
+        let mut a = connected(&Context::default());
+        let before = a.p.clone();
+        a.p.mode = 2;
+        a.queue_edit(Section::Wheel, before);
+        assert_eq!(a.writes.waiting.len(), 1);
+        a.set_editor(a.live_profile(Target::Mouse));
+        assert!(a.writes.waiting.is_empty());
+        a.library.macros.push(Sequence {
+            name: "Test".into(),
+            steps: vec![Step::Down(4), Step::Up(4)],
+        });
+        a.p.macro_names.insert(65, "Test".into());
+        a.p.maps.insert(
+            65,
+            Binding {
+                kind: ActionKind::MacroRepeat,
+                value: 0,
+                ..Default::default()
+            },
+        );
+        a.queue_button(65).unwrap();
+        let Some(Pending::Button(req)) = a.writes.waiting.pop_front() else {
+            panic!()
+        };
+        assert!(a.current_assignment(&req));
+        a.library.macros[0].steps.insert(1, Step::Delay(30));
+        assert!(!a.current_assignment(&req));
+        assert!(a.pending.is_none() && a.confirmation.is_none());
+    }
+}

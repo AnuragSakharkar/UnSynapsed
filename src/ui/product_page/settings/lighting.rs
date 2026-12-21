@@ -1,0 +1,706 @@
+//! A quick edit changes one property on the discovered live zones. A model's
+//! stored logo or onboard slot is a separate destination.
+use super::*;
+use crate::catalog::{
+    Control, Value, presets,
+    quick_lighting::{Plan, Zone},
+};
+use crate::ui::preset::Editor;
+fn brightness(label: &str) -> String {
+    key("Lighting", "Brightness", label)
+}
+fn effects(label: &str) -> String {
+    key("Lighting", "Effects", label)
+}
+
+pub(super) fn combined(g: &Group, has_zones: bool) -> bool {
+    match g.name {
+        "Effects" => has_zones || g.fields.iter().any(|f| f.label == "Quick Effect"),
+        "Brightness" => {
+            has_zones
+                || g.fields
+                    .iter()
+                    .any(|f| matches!(f.label.as_str(), "Brightness" | "Global Brightness"))
+        }
+        _ => false,
+    }
+}
+
+impl SavedLighting {
+    pub(super) fn include(&mut self, values: &Preferences) {
+        self.brightness |= values.contains_key(&brightness("Brightness"))
+            || values.contains_key(&brightness("Enabled"));
+        self.effects |= values.contains_key(&effects("Quick Effect"));
+    }
+    fn any(self) -> bool {
+        self.brightness || self.effects
+    }
+}
+fn percent(raw: u8) -> u8 {
+    ((u16::from(raw) * 100 + 127) / 255) as u8
+}
+
+struct Live {
+    levels: Vec<(&'static str, u8)>,
+    effect: Option<Value>,
+    common_mask: Option<u16>,
+}
+impl Live {
+    fn read(pid: u16, rows: &[(Control, Value)]) -> Option<Self> {
+        let zones = Zone::read(pid, rows).ok()?;
+        let levels = zones
+            .iter()
+            .map(|&z| {
+                let label = z
+                    .control()
+                    .label()
+                    .trim_start_matches("Live ")
+                    .trim_end_matches(" brightness");
+                (label, z.level)
+            })
+            .collect();
+        let effect = zones.first()?.effect.map(|(_, v)| v).filter(|v| {
+            !matches!(v, Value::Effect(8, _))
+                && zones
+                    .iter()
+                    .all(|z| z.effect.is_some_and(|(_, other)| *v == other))
+        });
+        let common_mask = zones.iter().try_fold(u16::MAX, |flags, z| match z.effect {
+            Some((Control::Effect { mask, .. }, _)) => Some(mask & flags),
+            _ => None,
+        });
+        Some(Self {
+            levels,
+            effect,
+            common_mask,
+        })
+    }
+    fn changed_level(&self, requested: Option<u8>) -> Option<u8> {
+        requested.filter(|&v| {
+            self.levels
+                .iter()
+                .any(|&(_, raw)| percent(raw) != percent(v))
+        })
+    }
+}
+// Per-zone edits override a unified value until the next deliberate edit to
+// that property on this connection. Keep other profiles and transports intact.
+pub(super) fn merge_edits(
+    p: &Product,
+    profiles: &mut crate::product::Profiles,
+    edits: &Preferences,
+) {
+    let prefs = profiles
+        .preferences
+        .entry(profiles.selected.clone())
+        .or_default();
+    prefs.extend(edits.clone());
+    if !crate::catalog::scenes::candidate(p.pid) {
+        return;
+    }
+    let Some(saved) = profiles
+        .settings
+        .get_mut(&profiles.selected)
+        .and_then(|s| s.get_mut(&p.pid))
+    else {
+        return;
+    };
+    let linked = |level| presets::together(p.model, level, |k| prefs.get(k));
+    let level = linked(true)
+        && (edits.contains_key(&brightness("Brightness"))
+            || edits.contains_key(&brightness("Enabled")));
+    let effect = linked(false)
+        && presets::FIELDS
+            .iter()
+            .any(|k| edits.contains_key(&effects(k)))
+        && presets::from_preferences(|k| prefs.get(&effects(k))).is_ok_and(|e| e.is_some());
+    if !level && !effect {
+        return;
+    }
+    saved.retain(|k, _| {
+        let dynamic = |prefix: &str| {
+            k.strip_prefix(prefix)
+                .is_some_and(|zone| zone.parse::<u8>().is_ok())
+        };
+        !(effect && dynamic("effect-")
+            || level
+                && (dynamic("zone-")
+                    || p.controls.iter().any(|c| {
+                        matches!(c, Control::Brightness { extended: true, .. }) && c.label() == k
+                    })))
+    });
+}
+
+impl Form {
+    fn linked(&self, model: u16, level: bool) -> bool {
+        presets::together(model, level, |k| self.get(k))
+    }
+    // A hardware read changes this frame's view only.
+    fn show_device(&mut self, live: &Live, mut keep: SavedLighting) {
+        keep.include(&self.draft);
+        self.mixed_levels.clear();
+        if !keep.brightness {
+            let first = percent(live.levels[0].1);
+            if live.levels.iter().all(|&(_, v)| percent(v) == first) {
+                self.saved
+                    .insert(brightness("Enabled"), Preference::Toggle(first > 0));
+                // Preserve the last enabled percentage while the device is off.
+                if first != 0
+                    || !matches!(
+                        self.get(&brightness("Brightness")),
+                        Some(Preference::Number(1..=100))
+                    )
+                {
+                    self.saved
+                        .insert(brightness("Brightness"), Preference::Number(first.into()));
+                }
+            } else {
+                self.saved.remove(&brightness("Brightness"));
+                self.saved.remove(&brightness("Enabled"));
+                self.mixed_levels = live.levels.iter().map(|&(k, v)| (k, percent(v))).collect();
+            }
+        }
+        if !keep.effects {
+            for name in presets::FIELDS {
+                self.saved.remove(&effects(name));
+            }
+            if let Some(value) = live.effect {
+                presets::show_effect(value, |name, pref| {
+                    self.saved.insert(effects(name), pref);
+                });
+            }
+        }
+    }
+    fn live_level(&self) -> Option<u8> {
+        if self.get(&brightness("Enabled")) == Some(&Preference::Toggle(false)) {
+            return Some(0);
+        }
+        match self.get(&brightness("Brightness")) {
+            Some(Preference::Number(n @ 0..=100)) => Some(((*n * 255 + 50) / 100) as u8),
+            _ => None,
+        }
+    }
+    fn preset(&self) -> anyhow::Result<Option<Value>> {
+        presets::from_preferences(|name| self.get(&effects(name)))
+    }
+    fn level_fields(&mut self, ui: &mut Ui) {
+        if !self.mixed_levels.is_empty() {
+            caption(
+                ui,
+                "Brightness differs by zone. Choose a level for all zones or edit them individually.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                for &(label, n) in &self.mixed_levels {
+                    if command(ui, format!("Use {label} · {n}%")).clicked() {
+                        self.draft
+                            .insert(brightness("Brightness"), Preference::Number(n.into()));
+                        self.draft
+                            .insert(brightness("Enabled"), Preference::Toggle(n != 0));
+                    }
+                }
+            });
+            return;
+        }
+        let mut enabled = self.get(&brightness("Enabled")) != Some(&Preference::Toggle(false));
+        let stored = match self.get(&brightness("Brightness")) {
+            Some(Preference::Number(n @ 0..=100)) => Some(*n),
+            _ => None,
+        };
+        let mut value = stored.unwrap_or(33);
+        let toggled = field_switch(ui, &mut enabled, "Enabled").changed();
+        if toggled && enabled && value == 0 {
+            value = 33;
+        }
+        if amount(ui, "quick-brightness", &mut value, 0..=100, 1, "%", enabled)
+            || toggled
+            || (stored.is_none() && enabled && command(ui, "Use 33% default").clicked())
+        {
+            self.draft
+                .insert(brightness("Brightness"), Preference::Number(value));
+            self.draft
+                .insert(brightness("Enabled"), Preference::Toggle(enabled));
+        }
+        if stored.is_none() && enabled {
+            caption(ui, "Brightness stays unchanged until you choose a level.");
+        }
+    }
+    pub(super) fn effect_fields(
+        &mut self,
+        ui: &mut Ui,
+        section: &str,
+        g: &Group,
+        mask: Option<u16>,
+    ) {
+        let field = g.fields.iter().copied().find(|f| f.label == "Quick Effect");
+        let get_key = |label: &str| key(section, g.name, label);
+        let mut editor = Editor::read(|name| self.get(&get_key(name)));
+        if editor.show(ui, field, mask, false) {
+            for (k, v) in editor.0 {
+                self.draft.insert(get_key(k), v);
+            }
+        }
+    }
+}
+impl App {
+    fn live_rows(&self, pid: u16) -> Vec<(Control, Value)> {
+        if self.hardware.selected != Some(pid)
+            || !self.hardware.connected.contains(&pid)
+            || self.hardware.readings.iter().any(|(c, v, _)| {
+                matches!(c, Control::Zone { .. } | Control::Chroma(_)) && v.is_err()
+            })
+        {
+            return Vec::new();
+        }
+        self.hardware
+            .readings
+            .iter()
+            .filter_map(|(c, v, _)| v.as_ref().ok().map(|v| (*c, *v)))
+            .collect()
+    }
+    pub(super) fn edit_quick_lighting(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        g: &Group,
+        form: &mut Form,
+    ) {
+        let level = g.name == "Brightness";
+        let actual = self.live_rows(p.pid);
+        let live = Live::read(p.pid, &actual);
+        let preview = self.catalog_preview(p.pid);
+        let can_write = live.is_some() && !preview;
+        let extras = g
+            .fields
+            .iter()
+            .copied()
+            .filter(|f| {
+                if level {
+                    !matches!(
+                        f.label.as_str(),
+                        "Enabled" | "Brightness" | "Global Brightness"
+                    )
+                } else {
+                    f.label != "Quick Effect"
+                }
+            })
+            .collect::<Vec<_>>();
+        if !extras.is_empty() {
+            self.local_gesture(ui, p, form, |ui, form| {
+                for f in &extras {
+                    let k = key("Lighting", g.name, &f.label);
+                    ui.push_id(&k, |ui| {
+                        if let Some(v) = edit(ui, f, form.get(&k), false) {
+                            form.set(k.clone(), v);
+                        }
+                    });
+                }
+            });
+        }
+        let together = form.linked(p.model, level);
+        if !together && can_write {
+            caption(
+                ui,
+                "Use the individual controls below, or link them to make one change across all zones.",
+            );
+            return;
+        }
+        let mask = live.as_ref().and_then(|state| state.common_mask);
+        let show = |ui: &mut Ui, form: &mut Form| {
+            if level {
+                form.level_fields(ui);
+            } else {
+                form.effect_fields(ui, "Lighting", g, mask);
+                match form.preset() {
+                    Ok(Some(v))
+                        if can_write
+                            && !mask.is_some_and(|m| {
+                                presets::supported_on(
+                                    p.pid,
+                                    m,
+                                    v,
+                                    live.as_ref().and_then(|l| l.effect),
+                                )
+                            }) =>
+                    {
+                        caption(
+                            ui,
+                            "Saved locally. This effect is unavailable on one or more live zones.",
+                        )
+                    }
+                    Err(e) => caption(ui, e.to_string()),
+                    _ => {}
+                }
+            }
+        };
+        let Some(live) = live.as_ref().filter(|_| can_write && together) else {
+            self.local_gesture(ui, p, form, show);
+            return;
+        };
+        let ready = self.pending.is_none() && self.confirmation.is_none();
+        let before = form.draft.clone();
+        ui.add_enabled_ui(ready, |ui| show(ui, form));
+        let profile = self.library.products.get(&p.model).map(|set| &set.selected);
+        let id = ui.id().with(("zones", p.pid, profile, level));
+        if !ready || hardware::completed_edit(ui, id, before, form.draft.clone()).is_none() {
+            return;
+        }
+        let keys = if level {
+            vec![brightness("Enabled"), brightness("Brightness")]
+        } else {
+            presets::FIELDS.map(effects).to_vec()
+        };
+        let changed = form.completed(&keys);
+        if changed.is_empty() || !self.save_completed_preferences(p, form, &keys) {
+            return;
+        }
+        self.product.saved_lighting.include(&changed);
+        let (raw, effect) = if level {
+            (live.changed_level(form.live_level()), None)
+        } else {
+            (
+                None,
+                form.preset()
+                    .ok()
+                    .flatten()
+                    .filter(|v| Some(*v) != live.effect),
+            )
+        };
+        if raw.is_none() && effect.is_none() {
+            return;
+        }
+        match Plan::build(p.pid, &actual, raw, effect) {
+            Ok(plan) if plan.external() => self.confirmation = Some(Job::QuickLighting(plan)),
+            Ok(plan) => self.send(Job::QuickLighting(plan)),
+            Err(e) => self.hardware.message = e.to_string(),
+        }
+    }
+    pub(super) fn quick_lighting_apply(&mut self, ui: &mut Ui, pid: u16, form: &mut Form) {
+        let actual = self.live_rows(pid);
+        let live = Live::read(pid, &actual);
+        let Some(product) = PRODUCTS.get(&pid) else {
+            return;
+        };
+        let levels = form.linked(product.model, true);
+        let effects = !crate::studio::quick::handles(pid) && form.linked(product.model, false);
+        if let Some(live) = &live {
+            if self.catalog_preview(pid) {
+                return;
+            }
+            let mut available = SavedLighting::default();
+            available.include(&form.saved);
+            available.brightness &= levels;
+            available.effects &= effects;
+            let mut edited = SavedLighting::default();
+            edited.include(&form.draft);
+            let source = &mut self.product.saved_lighting;
+            source.brightness &= available.brightness;
+            source.effects &= available.effects;
+            if available.any() && !edited.any() {
+                let label = if source.any() {
+                    "Use device lighting"
+                } else {
+                    "Load saved lighting"
+                };
+                if command(ui, label).clicked() {
+                    *source = if source.any() {
+                        SavedLighting::default()
+                    } else {
+                        available
+                    };
+                }
+            }
+            form.show_device(
+                live,
+                SavedLighting {
+                    brightness: source.brightness || !levels,
+                    effects: source.effects || !effects,
+                },
+            );
+        }
+        let level = live
+            .as_ref()
+            .filter(|_| levels)
+            .and_then(|v| v.changed_level(form.live_level()));
+        let effect = (if effects { form.preset() } else { Ok(None) })
+            .map(|e| e.filter(|&v| live.as_ref().and_then(|l| l.effect) != Some(v)));
+        let ready =
+            !self.catalog_preview(pid) && self.pending.is_none() && self.confirmation.is_none();
+        let edit_effect = !matches!(effect, Ok(None));
+        if ready
+            && live.is_some()
+            && (level.is_some() || edit_effect)
+            && ui.ctx().dragged_id().is_none()
+        {
+            let plan = effect.and_then(|value| Plan::build(pid, &actual, level, value));
+            ui.horizontal_wrapped(|ui| {
+                match plan {
+                    Ok(plan) => {
+                        if primary(ui, "Write lighting preview", ready) {
+                            self.confirmation = Some(Job::QuickLighting(plan));
+                        }
+                    }
+                    Err(e) => caption(ui, e.to_string()),
+                }
+                if level.is_some()
+                    && edit_effect
+                    && let Ok(plan) = Plan::build(pid, &actual, level, None)
+                    && ui
+                        .add_enabled(ready, Button::new("Brightness only"))
+                        .clicked()
+                {
+                    self.confirmation = Some(Job::QuickLighting(plan));
+                }
+            });
+        }
+        let status = actual
+            .iter()
+            .filter_map(|(c, v)| match c {
+                Control::Zone { .. } | Control::Effect { .. } => {
+                    Some(format!("{} · {}", c.label(), v.display()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if live.is_none() {
+            caption(
+                ui,
+                "Read lighting controls to check which zones can follow this profile.",
+            );
+        } else {
+            caption(ui, status.join("     "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn zones(levels: [u8; 2]) -> Vec<(Control, Value)> {
+        [4, 5]
+            .into_iter()
+            .zip(levels)
+            .flat_map(|(zone, raw)| {
+                [
+                    (Control::Zone { tx: 0x1f, zone }, Value::Brightness(raw)),
+                    (
+                        Control::Effect {
+                            tx: 0x1f,
+                            zone,
+                            mask: 0x10f,
+                        },
+                        Value::Effect(1, [12, 34, 56]),
+                    ),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_completed_lighting_gesture_leaves_other_drafts_alone() {
+        let mut form = Form::default();
+        form.set(brightness("Brightness"), Preference::Number(10));
+        form.set(brightness("Enabled"), Preference::Toggle(true));
+        form.set(effects("Color"), Preference::Color([0, 255, 0]));
+        let selected = [brightness("Brightness"), brightness("Enabled")];
+        let completed = form.completed(&selected);
+        assert_eq!(completed.len(), 2);
+        assert_eq!(completed[&selected[0]], Preference::Number(10));
+        assert!(!completed.contains_key(&effects("Color")));
+        assert_eq!(form.draft.len(), 3);
+        assert!(form.saved.is_empty());
+    }
+    #[test]
+    fn read_shows_both_live_zones_instead_of_the_stale_profile() {
+        let rows = zones([25, 26]);
+        let live = Live::read(0xa7, &rows).unwrap();
+        let profile = Preferences::from([
+            (brightness("Brightness"), Preference::Number(1)),
+            (brightness("Enabled"), Preference::Toggle(false)),
+            (
+                effects("Quick Effect"),
+                Preference::Choice("Breathing".into()),
+            ),
+            (effects("Color"), Preference::Color([1, 2, 3])),
+        ]);
+        let mut f = Form {
+            saved: profile.clone(),
+            ..Default::default()
+        };
+        f.show_device(&live, SavedLighting::default());
+        assert_eq!(
+            f.get(&brightness("Brightness")),
+            Some(&Preference::Number(10))
+        );
+        assert_eq!(
+            f.get(&brightness("Enabled")),
+            Some(&Preference::Toggle(true))
+        );
+        assert!(f.draft.is_empty() && f.mixed_levels.is_empty());
+        assert_eq!(live.changed_level(f.live_level()), None);
+        assert_eq!(f.preset().unwrap(), Some(Value::Effect(1, [12, 34, 56])));
+        assert!(
+            Plan::build(
+                0xa7,
+                &rows,
+                live.changed_level(f.live_level()),
+                f.preset().unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(profile[&brightness("Brightness")], Preference::Number(1));
+        f.saved = profile.clone();
+        let mut keep = SavedLighting::default();
+        keep.include(&Preferences::from([(
+            brightness("Brightness"),
+            Preference::Number(1),
+        )]));
+        f.show_device(&live, keep);
+        assert_eq!(f.live_level(), Some(0));
+        assert_eq!(f.preset().unwrap(), live.effect);
+        f.saved = profile;
+        f.draft
+            .insert(brightness("Brightness"), Preference::Number(20));
+        f.draft
+            .insert(brightness("Enabled"), Preference::Toggle(true));
+        f.show_device(&live, SavedLighting::default());
+        assert_eq!(live.changed_level(f.live_level()), Some(51));
+    }
+
+    #[test]
+    fn mixed_or_partial_reads_cannot_stage_a_guess() {
+        let mut rows = zones([26, 51]);
+        rows[3].1 = Value::Effect(8, [0; 3]);
+        let mut f = Form {
+            saved: Preferences::from([
+                (brightness("Brightness"), Preference::Number(1)),
+                (
+                    effects("Quick Effect"),
+                    Preference::Choice("Spectrum Cycling".into()),
+                ),
+            ]),
+            ..Default::default()
+        };
+        f.show_device(&Live::read(0xa7, &rows).unwrap(), SavedLighting::default());
+        assert_eq!(f.mixed_levels, [("logo", 10), ("backlight", 20)]);
+        assert_eq!(f.live_level(), None);
+        assert_eq!(f.preset().unwrap(), None);
+        rows[0].0 = Control::Brightness {
+            zone: 4,
+            tx: 0x1f,
+            extended: true,
+        };
+        assert!(Live::read(0xa7, &rows).is_none());
+    }
+
+    #[test]
+    fn v2_imported_brightness_and_color_are_not_replaced_with_defaults() {
+        let mut f = Form {
+            saved: Preferences::from([
+                (brightness("Enabled"), Preference::Toggle(true)),
+                (brightness("Brightness"), Preference::Number(1)),
+                (effects("Quick Effect"), Preference::Choice("Static".into())),
+                (effects("Color"), Preference::Color([11, 66, 44])),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(f.live_level(), Some(3));
+        assert_eq!(f.preset().unwrap(), Some(Value::Effect(1, [11, 66, 44])));
+        f.set(brightness("Enabled"), Preference::Toggle(false));
+        assert_eq!(f.live_level(), Some(0));
+        f.set(brightness("Enabled"), Preference::Toggle(true));
+        assert_eq!(f.live_level(), Some(3));
+        f.set(
+            effects("Quick Effect"),
+            Preference::Choice("Breathing".into()),
+        );
+        f.set(effects("Second Color"), Preference::Color([5; 3]));
+        assert_eq!(
+            f.preset().unwrap(),
+            Some(Value::Preset(presets::Preset::Breathing(
+                presets::Palette::Pair([11, 66, 44], [5; 3])
+            )))
+        );
+        f.set(effects("Quick Effect"), Preference::Choice("Tidal".into()));
+        assert!(f.preset().is_err());
+    }
+    #[test]
+    fn linking_ports_preserves_unrelated_properties_profiles_and_transports() {
+        let p = &PRODUCTS[&0xf2c];
+        let mut set = crate::product::Profiles::default();
+        let name = set.selected.clone();
+        let values = std::collections::BTreeMap::from([
+            ("effect-26".into(), Value::Effect(1, [1, 2, 3])),
+            ("zone-26".into(), Value::Brightness(45)),
+            ("effect-27".into(), Value::Effect(1, [2, 3, 4])),
+        ]);
+        let table =
+            std::collections::BTreeMap::from([(p.pid, values.clone()), (0xf2d, values.clone())]);
+        set.settings.insert(name.clone(), table.clone());
+        set.settings.insert("Separate".into(), table.clone());
+        let level = Preferences::from([(brightness("Brightness"), Preference::Number(20))]);
+        let color = Preferences::from([
+            (effects("Quick Effect"), Preference::Choice("Static".into())),
+            (effects("Color"), Preference::Color([1; 3])),
+        ]);
+        for e in [&level, &color] {
+            merge_edits(p, &mut set, e);
+        }
+        assert_eq!(set.settings[&name], table);
+        let mut form = Form::default();
+        assert!(!form.linked(p.model, true));
+        form.set(brightness("Adjust All Ports"), Preference::Toggle(true));
+        assert!(form.linked(p.model, true));
+        assert!(!form.linked(p.model, false));
+        merge_edits(p, &mut set, &form.draft);
+        assert_eq!(set.settings[&name], table);
+        merge_edits(p, &mut set, &level);
+        merge_edits(p, &mut set, &color);
+        assert_eq!(set.settings[&name][&p.pid].len(), 2);
+        assert!(!set.settings[&name][&p.pid].contains_key("zone-26"));
+        form.set(
+            effects("Apply a Single Effect on All Ports"),
+            Preference::Toggle(true),
+        );
+        merge_edits(p, &mut set, &form.draft);
+        merge_edits(p, &mut set, &color);
+        assert!(set.settings[&name][&p.pid].is_empty());
+        assert_eq!(set.settings[&name][&0xf2d], values);
+        assert_eq!(set.settings["Separate"], table);
+    }
+
+    #[test]
+    fn quick_effect_id_does_not_prove_variable_speed_support() {
+        let fast = Value::Preset(presets::Preset::Spectrum(1));
+        let slow = Value::Preset(presets::Preset::Spectrum(3));
+        assert!(presets::supported_on(0xf2c, 8, fast, None));
+        assert!(!presets::supported_on(0xa7, 8, fast, None));
+        assert!(presets::supported_on(0xa7, 8, fast, Some(slow)));
+        assert!(!presets::supported_on(0xa7, 4, fast, Some(slow)));
+    }
+
+    #[test]
+    fn ports_follow_live_masks_and_keep_mixed_effects_separate() {
+        let mut rows = vec![];
+        for zone in [26, 27, 28] {
+            rows.extend([
+                (Control::Zone { tx: 0x1f, zone }, Value::Brightness(50)),
+                (
+                    Control::Effect {
+                        tx: 0x1f,
+                        zone,
+                        mask: if zone == 28 { 3 } else { 7 },
+                    },
+                    Value::Effect(1, [1, 2, 3]),
+                ),
+            ]);
+            let live = Live::read(0xf2c, &rows).unwrap();
+            assert_eq!(live.levels.len(), usize::from(zone - 25));
+            assert_eq!(live.common_mask, Some(if zone == 28 { 3 } else { 7 }));
+            assert_eq!(live.effect, Some(Value::Effect(1, [1, 2, 3])));
+        }
+        rows[3].1 = Value::Effect(1, [1, 4, 7]);
+        assert!(Live::read(0xf2c, &rows).unwrap().effect.is_none());
+        rows[0].0 = Control::Zone { tx: 0xff, zone: 26 };
+        assert!(Live::read(0xf2c, &rows).is_none());
+    }
+}

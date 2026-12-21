@@ -1,0 +1,292 @@
+//! Sage and SagePC add a HID report ID to a standard 90-byte request.
+//! Transaction IDs run from 0 through 30 and are outside the checksum.
+use super::{Layout, layout};
+use crate::link::Transport;
+#[cfg(not(target_os = "macos"))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
+use std::{thread, time::Duration};
+
+struct Feature {
+    route: Layout,
+    tx: u8,
+    delay: Duration,
+    #[cfg(target_os = "macos")]
+    device: crate::mac::Audio,
+    #[cfg(not(target_os = "macos"))]
+    device: hidapi::HidDevice,
+}
+
+pub(in crate::catalog) fn open(pid: u16, route: Layout) -> Result<Box<dyn Transport>> {
+    ensure!(layout(pid) == Some(route), "Wrong controller interface");
+    #[cfg(target_os = "macos")]
+    let device = crate::mac::Audio::open(pid, route.interface)?;
+    #[cfg(not(target_os = "macos"))]
+    let device = {
+        let api = hidapi::HidApi::new()?;
+        let mut found = api.device_list().filter(|d| {
+            d.vendor_id() == 0x1532
+                && d.product_id() == pid
+                && d.interface_number() == route.interface
+                && matches!(d.bus_type(), hidapi::BusType::Usb)
+        });
+        let d = found.next().context("Missing USB controller interface")?;
+        ensure!(
+            found.all(|other| cfg!(target_os = "linux") && d.path() == other.path()),
+            "Ambiguous USB controller interface"
+        );
+        d.open_device(&api)
+            .context("Cannot open USB controller interface")?
+    };
+    Ok(Box::new(Feature {
+        route,
+        tx: 30,
+        delay: Duration::from_millis(if route.report == 10 { 30 } else { 10 }),
+        device,
+    }))
+}
+
+fn encode(route: Layout, tx: u8, packet: &[u8; 90]) -> Result<[u8; 91]> {
+    let allowed = match packet[5..8] {
+        [2, 7, 0x80 | 0x84] => route.has_battery(),
+        _ if route.variant == "Receiver" => false,
+        [10, 2, 0x8c | 0x0c] => {
+            route.model != 0x1013
+                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
+                && matches!(packet[9], 16..=21 | 61)
+                && packet[10] == 0
+        }
+        [1, 0, op @ (0x53 | 0xd3)] => {
+            matches!(route.model, 0xa74 | 0xa7c) && packet[8] <= if op == 0xd3 { 0 } else { 2 }
+        }
+        [4, 0, 0x93] => route.model == 0xa4c,
+        [80, 5, 0x81] | [1, 5, 0x80 | 0x84] => route.model == 0xa4c,
+        [1, 5, 4] => route.model == 0xa4c && (1..=4).contains(&packet[8]),
+        [69, 5, 0x88] | [21, 5, 0x88] => {
+            route.model == 0xa4c
+                && (1..=4).contains(&packet[8])
+                && packet[9] == 0
+                && matches!((packet[5], packet[10]), (69, 0) | (21, 64))
+        }
+        [2, 7, 3 | 0x83] => route.has_battery(),
+        [2, 0, 0x0e | 0x8e] => matches!(route.model, 0xa45 | 0xa4c),
+        [2, 0, 0x40 | 0xc0] => !matches!(route.model, 0xa45 | 0xa4c),
+        [3, 12, op @ (6 | 0x86)] => {
+            route.has_motors()
+                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
+                && (5..=8).contains(&packet[9])
+                && if op == 6 {
+                    super::motors::GAINS.contains(&packet[10])
+                } else {
+                    packet[10] == 0
+                }
+        }
+        [80, 12, 0x98] | [51, 12, 0x99 | 0x19] => super::calibration::allowed(route, packet),
+        [2, 12, 0x17 | 0x97] | [3, 12, 0x12 | 0x92] => route.model != 0x1013,
+        [3, 12, op @ (0x15 | 0x95)] | [4, 12, op @ (0x13 | 0x93 | 0x16 | 0x96)] => {
+            route.has_triggers()
+                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
+                && (1..=2).contains(&packet[9])
+                && match op {
+                    0x15 => packet[10] <= 1,
+                    0x13 => packet[10] < packet[11] && packet[11] <= 100,
+                    0x16 => (1..=100).contains(&packet[10]) && packet[11] <= 1,
+                    _ => packet[10..8 + usize::from(packet[5])]
+                        .iter()
+                        .all(|&n| n == 0),
+                }
+        }
+        [9, 12, op @ (0x05 | 0x85)] | [3, 12, op @ (0x02 | 0x82)] => {
+            route.model != 0x1013
+                && (1..=if route.model == 0xa4c { 4 } else { 1 }).contains(&packet[8])
+                && (1..=2).contains(&packet[9])
+                && match op {
+                    0x02 => super::CLUTCH.contains(&packet[10]),
+                    0x05 => {
+                        packet[10] == 0 && super::DEADZONES.contains(&packet[11]) && packet[16] <= 1
+                    }
+                    _ => packet[10..8 + usize::from(packet[5])]
+                        .iter()
+                        .all(|&v| v == 0),
+                }
+        }
+        [2, 12, 0x1c | 0x9c] => route.model == 0x1013,
+        [2, 12, op @ (0x1b | 0x9b)] => {
+            packet[8] == 1
+                && (op != 0x9b || packet[9] == 0)
+                && super::socd_options(route.model)
+                    .iter()
+                    .any(|&m| m as u8 == packet[9])
+        }
+        _ => false,
+    };
+    ensure!(allowed && packet[1] == 0, "Unsupported controller request");
+    let mut bytes = [0; 91];
+    bytes[0] = route.report;
+    bytes[1..].copy_from_slice(packet);
+    bytes[2] = tx;
+    Ok(bytes)
+}
+
+fn decode(report: u8, tx: u8, data: &[u8]) -> Result<[u8; 90]> {
+    ensure!(
+        data.len() == 91 && data[0] == report,
+        "Wrong controller report"
+    );
+    let mut body: [u8; 90] = data[1..].try_into()?;
+    ensure!(body[1] == tx, "Unrelated controller response");
+    ensure!(
+        body[5] <= 80 && body[88] == body[2..88].iter().fold(0, |crc, byte| crc ^ byte),
+        "Corrupt controller response"
+    );
+    // Link checks the logical transaction, status, command and arguments.
+    body[1] = 0;
+    Ok(body)
+}
+
+// 0A4C is shared with a 250 Hz receiver. Synapse identifies the receiver
+// by a successful dock firmware query. For polling require a definite
+// "unsupported" reply instead of treating any I/O failure as a cable.
+// Link::request turns all negative status codes into untyped errors, so
+// inspect this one read-only probe directly on the same checked transport.
+pub(super) fn require_wired_v3_pro(io: &mut dyn Transport) -> Result<()> {
+    let mut probe = [0; 90];
+    probe[5..8].copy_from_slice(&[4, 0, 0x93]);
+    probe[88] = 4 ^ 0x93;
+    io.send(&probe)?;
+    let response = io.recv()?;
+    ensure!(
+        response[0] == 5 && response[1] == probe[1] && response[6..8] == probe[6..8],
+        "Connect the Wolverine V3 Pro directly by USB for this operation"
+    );
+    Ok(())
+}
+
+impl Transport for Feature {
+    fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+        self.tx = (self.tx + 1) % 31;
+        let bytes = encode(self.route, self.tx, packet)?;
+        thread::sleep(self.delay);
+        #[cfg(target_os = "macos")]
+        self.device.send(&bytes)?;
+        #[cfg(not(target_os = "macos"))]
+        self.device.send_feature_report(&bytes)?;
+        Ok(())
+    }
+
+    fn recv(&mut self) -> Result<[u8; 90]> {
+        let mut bytes = [0; 91];
+        bytes[0] = self.route.report;
+        thread::sleep(self.delay);
+        #[cfg(target_os = "macos")]
+        let n = self.device.recv(&mut bytes)?;
+        #[cfg(not(target_os = "macos"))]
+        let n = self.device.get_feature_report(&mut bytes)?;
+        ensure!(n == bytes.len(), "Incomplete controller report");
+        decode(self.route.report, self.tx, &bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigger_wire_rejects_other_slots_invalid_banks_and_unsupported_connections() {
+        let test = |pid, cmd: &[u8]| {
+            let mut packet = [0; 90];
+            packet[5..5 + cmd.len()].copy_from_slice(cmd);
+            encode(layout(pid).unwrap(), 0, &packet).is_ok()
+        };
+        for pid in [
+            0xa45, 0xa4c, 0xa57, 0xa74, 0xa75, 0xa7c, 0xa7d, 0x1025, 0x1030,
+        ] {
+            for id in [1, 2] {
+                for good in [
+                    &[3, 12, 0x95, 1, id, 0][..],
+                    &[3, 12, 0x15, 1, id, 1],
+                    &[4, 12, 0x96, 1, id, 0, 0],
+                    &[4, 12, 0x16, 1, id, 100, 0],
+                    &[4, 12, 0x93, 1, id, 0, 0],
+                    &[4, 12, 0x13, 1, id, 99, 100],
+                ] {
+                    assert!(test(pid, good));
+                }
+                for bad in [
+                    &[3, 12, 0x95, 1, id, 1][..],
+                    &[3, 12, 0x15, 1, id, 2],
+                    &[4, 12, 0x96, 0, id, 0, 0],
+                    &[4, 12, 0x16, 1, id, 0, 1],
+                    &[4, 12, 0x16, 1, id, 45, 2],
+                    &[4, 12, 0x13, 1, id, 15, 14],
+                    &[4, 12, 0x13, 1, id, 40, 101],
+                    &[4, 12, 0x93, 1, id, 1, 0],
+                    &[4, 12, 0x13, 1, 3, 40, 91],
+                ] {
+                    assert!(!test(pid, bad));
+                }
+            }
+            assert_eq!(test(pid, &[3, 12, 0x15, 4, 2, 1]), pid == 0xa4c);
+        }
+        for pid in [0xa5a, 0x1013, 0xa59, 0xa78, 0xa79, 0x1027, 0x1032] {
+            assert!(!test(pid, &[3, 12, 0x15, 1, 2, 1]));
+        }
+    }
+
+    #[test]
+    fn reports_preserve_checksum_and_validate_wire_id_and_counter_before_normalizing() {
+        let mut packet = [0; 90];
+        packet[5..10].copy_from_slice(&[2, 0, 0xc0, 1, 0]);
+        packet[88] = 0xc3;
+        for (pid, report) in [(0xa57, 10), (0x1013, 4), (0xa5a, 4), (0x1025, 4)] {
+            let mut bytes = encode(layout(pid).unwrap(), 17, &packet).unwrap();
+            assert_eq!(&bytes[..11], &[report, 0, 17, 0, 0, 0, 2, 0, 0xc0, 1, 0]);
+            bytes[1] = 2;
+            bytes[10] = 8;
+            bytes[89] = 0xcb;
+            let body = decode(report, 17, &bytes).unwrap();
+            assert_eq!(&body[..10], &[2, 0, 0, 0, 0, 2, 0, 0xc0, 1, 8]);
+            assert!(decode(report, 16, &bytes).is_err());
+            assert!(decode(report + 1, 17, &bytes).is_err());
+            assert!(decode(report, 17, &bytes[..90]).is_err());
+            bytes[10] ^= 1;
+            assert!(decode(report, 17, &bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn opposite_directions_only_use_the_documented_slots_and_options() {
+        let mut packet = [0; 90];
+        for (pid, slot, value, allowed) in [
+            (0x1013, 1, 4, true),
+            (0x1025, 1, 4, false),
+            (0x1025, 1, 3, true),
+            (0xa74, 1, 3, false),
+            (0xa74, 1, 2, true),
+            (0xa78, 1, 2, false),
+            (0x1013, 0, 0, false),
+            (0x1013, 2, 1, false),
+            (0xa4c, 1, 1, false),
+        ] {
+            packet[5..10].copy_from_slice(&[2, 12, 0x1b, slot, value]);
+            assert_eq!(encode(layout(pid).unwrap(), 0, &packet).is_ok(), allowed);
+        }
+    }
+
+    #[test]
+    fn exclude_console_ids_and_unrelated_commands() {
+        for pid in [
+            0xa43, 0xa3f, 0xa72, 0xa76, 0xa7a, 0x1012, 0x1024, 0x1026, 0x1028, 0x102f, 0x1031,
+            0x1033,
+        ] {
+            assert!(layout(pid).is_none());
+        }
+        let mut packet = [0; 90];
+        packet[5..10].copy_from_slice(&[2, 12, 0x17, 1, 1]);
+        assert!(encode(layout(0xa57).unwrap(), 0, &packet).is_ok());
+        assert!(encode(layout(0x1013).unwrap(), 0, &packet).is_err());
+        assert!(encode(layout(0xa59).unwrap(), 0, &packet).is_err());
+        packet[5..8].copy_from_slice(&[1, 0, 0x56]);
+        assert!(encode(layout(0xa57).unwrap(), 0, &packet).is_err());
+    }
+}

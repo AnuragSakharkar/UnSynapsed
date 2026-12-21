@@ -1,0 +1,177 @@
+[package]
+name = "unsynapsed"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Offline control panel for Razer devices"
+repository = "https://github.com/remesis/UnSynapsed"
+
+[[bin]]
+name = "UnSynapsed"
+path = "src/main.rs"
+
+[dependencies]
+csv = "1.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+arboard = { version = "=3.7.0", default-features = false }
+eframe = { version = "=0.36.2", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "x11",
+    "wayland",
+] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Verify the existing checksum on local Synapse 4 profile exports.
+base64 = "0.23.1"
+md5 = "0.8"
+serde_json_canonicalizer = "0.3"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+anyhow = "1"
+directories = "6"
+tempfile = "3"
+snap = "1.1.1"
+crc32c = "0.6"
+roxmltree = "0.21"
+dtls = "=0.17.4"
+tokio = { version = "1", default-features = false, features = ["rt", "time", "net"] }
+mdns-sd = { version = "0.23", default-features = false }
+if-addrs = "0.15"
+socket2 = { version = "0.6", features = ["all"] }
+zeroize = "1"
+semver = "1"
+skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
+ring = "0.17"
+rustls = { version = "0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-webpki = "0.103.15"
+httparse = "1.10.1"
+ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.6.0"
+objc2 = "0.6.5"
+objc2-core-bluetooth = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CBAttribute",
+    "CBCentralManager",
+    "CBCharacteristic",
+    "CBManager",
+    "CBPeer",
+    "CBPeripheral",
+    "CBService",
+    "CBUUID",
+    "dispatch2",
+] }
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSData",
+    "NSString",
+    "NSGeometry",
+    "NSObject",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSButton",
+    "NSCell",
+    "NSControl",
+    "NSEvent",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "objc2-core-graphics",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGDirectDisplay",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGRemoteOperation",
+    "libc",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFMachPort",
+    "CFRunLoop",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows-future = "0.3.2"
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_Wmi",
+] }
+windows-sys = { version = "0.61", features = [
+    "Wdk_Graphics_Direct3D",
+    "Win32_Devices_Communication",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Display",
+    "Win32_Devices_Properties",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Networking_WinSock",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+vigem-client = "=0.1.4"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = "=0.18.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["dpms", "screensaver", "xtest", "randr", "xinput"] }
+ksni = { version = "=0.3.9", features = ["blocking"] }
+pulseaudio = "=0.3.2"
+zbus = { version = "=5.19.0", default-features = false, features = ["blocking-api", "tokio"] }
+
+[profile.dev.package.pulseaudio]
+# Keep the audio server protocol loop responsive during debug playback.
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"

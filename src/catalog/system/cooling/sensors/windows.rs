@@ -1,0 +1,120 @@
+//! Read the discrete adapter through Windows. On an optional CPU curve,
+//! use the package sensor from an already running local LibreHardwareMonitor.
+//! No drivers, processes, remote WMI namespaces or polling services are installed.
+use super::{Sensor, Temperatures, deci};
+use windows::{
+    Win32::System::{Com::*, Variant::VARIANT, Wmi::*},
+    core::{BSTR, w},
+};
+use windows_sys::Wdk::Graphics::Direct3D::*;
+
+pub(super) fn sample(s: Sensor) -> Temperatures {
+    Temperatures {
+        cpu: if s.cpu() { package() } else { None },
+        gpu: if s.gpu() { discrete() } else { None },
+    }
+}
+fn package() -> Option<u16> {
+    // SAFETY: This dedicated thread owns the COM apartment. All WMI
+    // interfaces and VARIANTs are dropped before releasing that apartment.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let v = read_package();
+        CoUninitialize();
+        v
+    }
+}
+fn read_package() -> Option<u16> {
+    // SAFETY: only the local provider is queried. Return pointers refer to
+    // initialized owned objects and a one-element result buffer per call.
+    unsafe {
+        let locator: IWbemLocator =
+            CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+        let empty = BSTR::new();
+        let service = locator
+            .ConnectServer(
+                &BSTR::from(r"ROOT\LibreHardwareMonitor"),
+                &empty,
+                &empty,
+                &empty,
+                WBEM_FLAG_CONNECT_USE_MAX_WAIT.0,
+                &empty,
+                None,
+            )
+            .ok()?;
+        let query = BSTR::from(
+            "SELECT Value FROM Sensor WHERE SensorType='Temperature' AND (Name='CPU Package' OR Name='Core (Tdie)' OR Name='Core (Tctl/Tdie)')",
+        );
+        let rows = service
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &query,
+                WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_FORWARD_ONLY,
+                None,
+            )
+            .ok()?;
+        let mut result = None;
+        for _ in 0..4 {
+            let mut v = [None];
+            let mut count = 0;
+            let status = rows.Next(200, &mut v, &mut count);
+            if status.is_err() || status.0 == WBEM_S_TIMEDOUT.0 {
+                return None;
+            }
+            if count == 0 {
+                return result;
+            }
+            let row = v[0].take()?;
+            let mut value = VARIANT::default();
+            row.Get(w!("Value"), 0, &mut value, None, None).ok()?;
+            let t = deci(f64::try_from(&value).ok()?)?;
+            result = Some(result.map_or(t, |x: u16| x.max(t)));
+        }
+        None
+    }
+}
+fn discrete() -> Option<u16> {
+    let mut adapters = D3DKMT_ENUMADAPTERS::default();
+    // SAFETY: enumeration uses the SDK's fixed-size structure. All returned
+    // handles are closed exactly once, including unselected adapters.
+    if unsafe { D3DKMTEnumAdapters(&mut adapters) } < 0 {
+        return None;
+    }
+    let mut readings = Vec::new();
+    for info in adapters.Adapters.iter().take(adapters.NumAdapters as usize) {
+        if info.hAdapter == 0 {
+            continue;
+        }
+        if let Some(ids) =
+            query::<D3DKMT_QUERY_DEVICE_IDS>(info.hAdapter, KMTQAITYPE_PHYSICALADAPTERDEVICEIDS)
+            && ids.DeviceIds.VendorID == 0x10de
+        {
+            readings.push(
+                query::<D3DKMT_ADAPTER_PERFDATA>(info.hAdapter, KMTQAITYPE_ADAPTERPERFDATA)
+                    .and_then(|p| deci(f64::from(p.Temperature) / 10.)),
+            );
+        }
+        // SAFETY: each adapter is an open enumeration handle.
+        unsafe {
+            D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+                hAdapter: info.hAdapter,
+            });
+        }
+    }
+    match readings.as_slice() {
+        [one] => *one,
+        _ => None,
+    }
+}
+fn query<T: Default>(adapter: u32, kind: KMTQUERYADAPTERINFOTYPE) -> Option<T> {
+    let mut value = T::default();
+    let mut req = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: adapter,
+        Type: kind,
+        pPrivateDriverData: std::ptr::from_mut(&mut value).cast(),
+        PrivateDriverDataSize: size_of::<T>() as u32,
+    };
+    // SAFETY: private to this module, called with the matching C adapter
+    // record type and byte count. Input and output live through the call.
+    (unsafe { D3DKMTQueryAdapterInfo(&mut req) } >= 0).then_some(value)
+}

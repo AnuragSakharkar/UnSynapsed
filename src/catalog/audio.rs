@@ -1,0 +1,688 @@
+//! Numbered USB reports used by specific Synapse
+//! speakers, headsets and microphones. The per-product /mw/ entry point
+//! selects the interface and transport. The short
+//! reports have a smaller payload and two different XOR conventions.
+//! Keep all framing here. Link still validates the transaction, status,
+//! command, response echo and length before any value reaches the editor.
+use crate::link::Transport;
+#[path = "modern_audio/mod.rs"]
+mod modern;
+#[cfg(not(target_os = "macos"))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
+pub(super) use modern::{earbuds, headset_controls, headset_power, validate_display};
+
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pid: u16,
+    pub(super) interface: i32,
+    id: u8,
+    size: usize,
+    checksum_start: usize,
+    protocol: Protocol,
+}
+
+#[derive(Clone, Copy)]
+enum Protocol {
+    Chroma,
+    Clio,
+    Valkyrie,
+    Kitty,
+    Microphone,
+    Nommo,
+    Marci,
+    Modern(modern::Model),
+}
+
+// BlackShark V3 X HyperSpeed. Synapse product manifests 1404, 2644 and
+// 4130 all select the same Valkyrie T3 protocol. No BLE or Xbox-mode ID.
+pub(super) fn headset_receiver(pid: u16) -> bool {
+    matches!(pid, 0x57d | 0xa5b | 0x1021 | 0x5b2)
+}
+
+/// Barracuda V2 X and Kraken Kitty V3 BT USB use the same 64-byte
+/// Valkyrie T3 reports. Neither exposes the BlackShark DND setting.
+pub(super) fn valkyrie(pid: u16) -> bool {
+    matches!(pid, 0x57c | 0xa54 | 0x1022 | 0x5b3 | 0x5a4) || headset_receiver(pid)
+}
+
+pub(super) fn layout(pid: u16) -> Option<Layout> {
+    if let Some(model) = modern::model(pid) {
+        return Some(Layout {
+            pid,
+            interface: model.interface,
+            id: model.report_id(),
+            size: 64,
+            checksum_start: 2,
+            protocol: Protocol::Modern(model),
+        });
+    }
+    // Interface, HID report ID, bytes including the ID, first byte of
+    // the checksum in the body (after the HID report ID).
+    let (interface, id, size, checksum_start) = match pid {
+        0x532 => (2, 8, 65, 2),                         // Leviathan V2, Noa
+        0x548 => (4, 8, 65, 2),                         // Leviathan V2 Pro
+        0x5a3 => (0, 8, 65, 2),                         // Leviathan V2, Noa T2 ECR
+        0x54a | 0x55a | 0x55c | 0x55e => (0, 7, 91, 2), // Noa T3, Nommo V2
+        0xf66 => (2, 16, 91, 2),                        // Soma Pro (Marci)
+        0x56f | 0x58e | 0x5a6 => (3, 7, 65, 0),         // Seiren V3
+        0x56a => (2, 7, 65, 0),                         // Seiren V3 Mini
+        0x570 | 0x5a2 => (0, 7, 65, 0),                 // Clio
+        0x5b6 => (0, 7, 64, 2),                         // Bastet T2
+        _ if valkyrie(pid) => (0, 7, 64, 2),            // Valkyrie T3
+        _ => return None,
+    };
+    Some(Layout {
+        pid,
+        interface,
+        id,
+        size,
+        checksum_start,
+        protocol: match pid {
+            0x570 | 0x5a2 => Protocol::Clio,
+            0x5b6 => Protocol::Kitty,
+            0x56a => Protocol::Microphone,
+            0x55e => Protocol::Nommo,
+            0xf66 => Protocol::Marci,
+            _ if valkyrie(pid) => Protocol::Valkyrie,
+            _ => Protocol::Chroma,
+        },
+    })
+}
+
+fn xor(bytes: &[u8]) -> u8 {
+    bytes.iter().fold(0, |x, b| x ^ b)
+}
+
+// Marci multiplexes the device-wide dim timer and individual Chroma zones
+// with audio on the numbered receiver. Discovery and readback are required.
+// Raw frames belong to another interface and are never forwarded here.
+fn chair_lighting(p: &[u8; 90]) -> bool {
+    let len = usize::from(p[5]);
+    let Some(data) = p.get(8..8 + len) else {
+        return false;
+    };
+    if len > 80 || p[8 + len..88].iter().any(|&b| b != 0) {
+        return false;
+    }
+    let zone = |z: u8| matches!(z, 1 | 4 | 5 | 10 | 11 | 16..=18 | 22 | 23);
+    let empty = |bytes: &[u8]| bytes.iter().all(|&v| v == 0);
+    match (p[6], p[7], data) {
+        (7, 0x8b, [0, 0, 0, 0, 0]) => true,
+        (7, 11, &[0, 0..=1, hi, lo, 0..=100]) => {
+            let secs = u16::from_be_bytes([hi, lo]);
+            (60..=900).contains(&secs) && secs.is_multiple_of(60)
+        }
+        (15, 0x80, d) => len == 80 && empty(d),
+        (15, 0x81, [z, rest @ ..]) => len == 80 && zone(*z) && empty(rest),
+        (15, 0x82, [0..=1, z, rest @ ..]) => len == 80 && zone(*z) && empty(rest),
+        (15, 0x84, [0..=1, z, 0]) | (15, 4, [0..=1, z, _]) => zone(*z),
+        (15, 2, [slot @ 0..=1, z, ..]) if zone(*z) && matches!(len, 6 | 9 | 12) => {
+            super::presets::decode(data, 0x13ff, *slot, *z)
+                .and_then(|v| super::presets::data(*slot, *z, v))
+                .is_ok_and(|encoded| encoded == data)
+        }
+        _ => false,
+    }
+}
+impl Layout {
+    fn encode(self, packet: &[u8; 90]) -> Result<[u8; 91]> {
+        let speaker_power = matches!(self.pid, 0x548 | 0x54a | 0x55a | 0x55c)
+            && packet[11..88].iter().all(|&b| b == 0)
+            && match packet[5..11] {
+                [2, 7, 0x83, 0, 0, 0] => true,
+                [2, 7, 3, hi, lo, 0] => {
+                    super::power::valid_silence_timeout(self.pid, u16::from_be_bytes([hi, lo]))
+                }
+                [2, 7, 0x88, 0, 0, 0] | [2, 7, 8, 0, 0..=1, 0] => self.pid != 0x54a,
+                _ => false,
+            };
+        let allowed = speaker_power
+            || (matches!(self.protocol, Protocol::Marci) && chair_lighting(packet))
+            || super::seiren::allowed(self.pid, packet)
+            || super::dsp::allowed(self.pid, packet)
+            || super::speakers::allowed(self.pid, packet)
+            || super::listening::Field::allowed(self.pid, packet)
+            || super::valkyrie::allowed(self.pid, packet)
+            || super::prompts::allowed(self.pid, packet)
+            || match self.protocol {
+                // Kitty V3's lighting uses the saved all-region selector.
+                Protocol::Kitty => {
+                    super::sound::cosplay::allowed(packet)
+                        || (matches!(packet[5..11], [3, 15, 0x84, 1, 0, 0] | [3, 15, 4, 1, 0, _])
+                            && packet[11..88].iter().all(|&b| b == 0))
+                }
+                Protocol::Modern(_) => false,
+                Protocol::Nommo | Protocol::Marci => {
+                    let marci = matches!(self.protocol, Protocol::Marci);
+                    let valid = match packet[5..11] {
+                        [2, 7, 0x83, 0, 0, 0] => true,
+                        [2, 7, 3, hi, lo, 0] => super::power::valid_silence_timeout(
+                            if marci { 0xf66 } else { 0x55e },
+                            u16::from_be_bytes([hi, lo]),
+                        ),
+                        [len, 7, 0x88, 0, 0, 0] | [len, 7, 8, 0, 0 | 1, 0] => {
+                            len == if marci { 3 } else { 2 }
+                        }
+                        [0, 22, 165, 0, 0, 0] | [2, 22, 37, 0..=1, 1..=6, 0] => marci,
+                        [80, 0, 0xbf, 0, 0, 0] => marci,
+                        _ => false,
+                    };
+                    valid && packet[11..88].iter().all(|&b| b == 0)
+                }
+                Protocol::Microphone => {
+                    matches!(packet[5..10], [2, 8, 0x88, 1, 0] | [2, 8, 8, 1, 0 | 1])
+                        && packet[10..88].iter().all(|&b| b == 0)
+                }
+                Protocol::Clio => match packet[5..11] {
+                    [2, 7, 0x80 | 0x84 | 0x83, 0, 0, 0]
+                    | [3, 7, 0x88, 0, 0, 0]
+                    | [3, 7, 8, 0, 0 | 1, 0] => true,
+                    [2, 7, 3, hi, lo, 0] => {
+                        let sec = u16::from_be_bytes([hi, lo]);
+                        (900..=3600).contains(&sec) && sec.is_multiple_of(60)
+                    }
+                    _ => false,
+                },
+                Protocol::Chroma => matches!(packet[6..8], [15, 0x80 | 0x81 | 0x82 | 0x84 | 2 | 4]),
+                Protocol::Valkyrie => match packet[5..10] {
+                    [1, 0, 0xb8, 0, 0]
+                    | [2, 7, 0x80 | 0x84 | 0x88 | 0x83, 0, 0]
+                    | [2, 24, 0x85, 1, 0]
+                    | [2, 7, 8, 0, 0 | 1]
+                    | [2, 24, 5, 1, 0 | 1] => true,
+                    [2, 7, 3, hi, lo] => {
+                        super::HEADSET_TIMEOUTS.contains(&u16::from_be_bytes([hi, lo]))
+                    }
+                    _ => false,
+                },
+            };
+        ensure!(
+            allowed && packet[..5] == [0, 0x1f, 0, 0, 0],
+            "Unsupported audio request"
+        );
+        let end = self.size - 3;
+        // The 0x80/81/82 queries advertise an 80-byte maximum even on
+        // short reports. Their actual request arguments fit in two bytes.
+        ensure!(
+            packet[end..88].iter().all(|&b| b == 0)
+                && (8 + usize::from(packet[5]) <= end
+                    || (packet[6] == 15
+                        && matches!(packet[7], 0x80..=0x82)
+                        && packet[5] == 80
+                        && packet[10..end].iter().all(|&b| b == 0))),
+            "Audio request exceeds report size"
+        );
+        let mut wire = [0; 91];
+        wire[0] = self.id;
+        wire[1..=end].copy_from_slice(&packet[..end]);
+        wire[end + 1] = xor(&packet[self.checksum_start..end]);
+        Ok(wire)
+    }
+
+    fn decode(self, wire: &[u8]) -> Result<[u8; 90]> {
+        ensure!(
+            wire.len() == self.size && wire[0] == self.id,
+            "Wrong audio report"
+        );
+        let body = &wire[1..];
+        let end = self.size - 3;
+        ensure!(
+            8 + usize::from(body[5]) <= end && body[end] == xor(&body[self.checksum_start..end]),
+            "Invalid audio report size or checksum"
+        );
+        // Normalize only after checking the original wire checksum.
+        let mut packet = [0; 90];
+        packet[..end].copy_from_slice(&body[..end]);
+        packet[88] = xor(&packet[2..88]);
+        Ok(packet)
+    }
+}
+
+struct Feature {
+    layout: Layout,
+    #[cfg(target_os = "macos")]
+    device: crate::mac::Audio,
+    #[cfg(not(target_os = "macos"))]
+    device: hidapi::HidDevice,
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
+    let api = hidapi::HidApi::new()?;
+    let mut choices = api.device_list().filter(|d| {
+        d.vendor_id() == 0x1532
+            && d.product_id() == pid
+            && d.interface_number() == interface
+            // The other Marci collection on interface 2 accepts lighting
+            // frames. Power settings use Consumer Control exclusively.
+            && (pid!=0xf66 || (d.usage_page(),d.usage())==(12,1))
+            && matches!(d.bus_type(), hidapi::BusType::Usb)
+    });
+    let d = choices.next().context("Missing USB control interface")?;
+    ensure!(
+        choices.all(|other| cfg!(target_os = "linux") && other.path() == d.path()),
+        "Ambiguous USB control interface"
+    );
+    d.open_device(&api)
+        .context("Cannot open USB control interface")
+}
+
+pub(super) fn open(pid: u16, layout: Layout) -> Result<Box<dyn Transport>> {
+    if let Protocol::Modern(model) = layout.protocol {
+        return modern::open(pid, model);
+    }
+    #[cfg(target_os = "macos")]
+    let device = if pid == 0xf66 {
+        crate::mac::Audio::open_usage(pid, layout.interface, (12, 1))?
+    } else {
+        crate::mac::Audio::open(pid, layout.interface)?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let device = open_usb(pid, layout.interface)?;
+    Ok(Box::new(Feature { layout, device }))
+}
+
+impl Feature {
+    fn transmit(&self, wire: &[u8; 91]) -> Result<()> {
+        let bytes = &wire[..self.layout.size];
+        #[cfg(target_os = "macos")]
+        self.device.send(bytes)?;
+        #[cfg(not(target_os = "macos"))]
+        self.device.send_feature_report(bytes)?;
+        if matches!(self.layout.protocol, Protocol::Marci) {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        Ok(())
+    }
+}
+
+fn marci_active(reply: &[u8; 90]) -> bool {
+    // getMultipleDeviceWirelessConnectionStatusV2 returns a count,
+    // then triples of connection state and big-endian product ID.
+    reply[..5] == [2, 31, 0, 0, 0]
+        && (4..=80).contains(&reply[5])
+        && reply[6..10] == [0, 0xbf, 1, 1]
+        && reply[10..12] != [0, 0]
+}
+
+impl Transport for Feature {
+    fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+        let wire = self.layout.encode(packet)?;
+        if matches!(self.layout.protocol, Protocol::Marci) && packet[7] < 128 {
+            let mut query = [0; 90];
+            query[1] = 31;
+            query[5..8].copy_from_slice(&[80, 0, 0xbf]);
+            self.transmit(&self.layout.encode(&query)?)?;
+            ensure!(marci_active(&self.recv()?), "No single connected chair");
+        }
+        self.transmit(&wire)
+    }
+    fn recv(&mut self) -> Result<[u8; 90]> {
+        let mut wire = [0; 91];
+        wire[0] = self.layout.id;
+        let bytes = &mut wire[..self.layout.size];
+        #[cfg(target_os = "macos")]
+        let n = self.device.recv(bytes)?;
+        #[cfg(not(target_os = "macos"))]
+        let n = self.device.get_feature_report(bytes)?;
+        ensure!(n == self.layout.size, "Incomplete audio response");
+        self.layout.decode(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headset_frames_reject_other_groups_gain_encodings_and_unused_selectors() {
+        let packet = |data: &[u8]| {
+            let mut p = [0; 90];
+            p[1] = 0x1f;
+            p[5..5 + data.len()].copy_from_slice(data);
+            p
+        };
+        for pid in [0x57d, 0x5b2, 0x5b6, 0x5a4] {
+            let l = layout(pid).unwrap();
+            for req in [
+                &[2, 24, 128, 0, 1][..],
+                &[4, 24, 0, 0, 1, 0, 1],
+                &[2, 24, 143, 0, 0],
+                &[12, 24, 1, 0, 1, 129, 6, 134],
+            ] {
+                assert!(l.encode(&packet(req)).is_ok());
+                assert!(layout(0x570).unwrap().encode(&packet(req)).is_err());
+            }
+            for req in [
+                &[2, 24, 128, 1, 1][..],
+                &[4, 24, 0, 0, 1, 1, 1],
+                &[2, 24, 15, 0, 2],
+                &[12, 24, 1, 0, 1, 128],
+                &[12, 24, 1, 0, 1, 135],
+                &[12, 24, 1, 0, 1, 7],
+                &[3, 24, 3, 0, 2, 4],
+            ] {
+                assert!(l.encode(&packet(req)).is_err());
+            }
+            assert_eq!(
+                l.encode(&packet(&[4, 24, 0, 0, 1, 0, 31])).is_ok(),
+                matches!(pid, 0x5b6 | 0x5a4)
+            );
+        }
+    }
+    #[test]
+    fn speaker_frames_require_the_exact_protocol_and_selector() {
+        let packet = |data: &[u8]| {
+            let mut p = [0; 90];
+            p[1] = 0x1f;
+            p[5..5 + data.len()].copy_from_slice(data);
+            p
+        };
+        for pid in [
+            0x570, 0x5a2, 0xf66, 0x548, 0x55a, 0x55c, 0x55e, 0x54a, 0x56a, 0x532, 0x5a3,
+        ] {
+            let l = layout(pid).unwrap();
+            for frame in [
+                &[2, 8, 0x82, 0, 0][..],
+                &[2, 8, 2, 0, 16],
+                &[11, 8, 0x84, 0],
+                &[11, 8, 4, 0, 60, 196],
+            ] {
+                assert_eq!(
+                    l.encode(&packet(frame)).is_ok(),
+                    matches!(pid, 0x570 | 0x5a2 | 0xf66)
+                );
+            }
+            for frame in [[2, 8, 0x87, 0, 0], [2, 8, 7, 0, 7]] {
+                assert_eq!(
+                    l.encode(&packet(&frame)).is_ok(),
+                    matches!(pid, 0x532 | 0x548 | 0x55a | 0x55c | 0x5a3)
+                );
+            }
+            for (op, selector, max) in [(16, 0, 3), (17, 1, 1), (18, 0, 1)] {
+                for frame in [[2, 8, op | 128, selector, 0], [2, 8, op, selector, max]] {
+                    assert_eq!(l.encode(&packet(&frame)).is_ok(), pid == 0x548);
+                }
+                for bad in [
+                    [2, 8, op | 128, selector, 1],
+                    [2, 8, op, selector, max + 1],
+                    [2, 8, op, 1 - selector, 1],
+                ] {
+                    assert!(l.encode(&packet(&bad)).is_err());
+                }
+            }
+            for bad in [
+                [11, 8, 4, 0, 195],
+                [11, 8, 0x84, 1, 0],
+                [2, 8, 2, 0, 4],
+                [2, 8, 7, 0, 8],
+                [2, 8, 7, 1, 1],
+            ] {
+                assert!(l.encode(&packet(&bad)).is_err());
+            }
+        }
+    }
+    #[test]
+    fn chair_receiver_only_forwards_scoped_dimming_and_known_zone_formats() {
+        let soma = layout(0xf66).unwrap();
+        let mut p = [0; 90];
+        p[1] = 31;
+        for (args, ok) in [
+            (&[5, 7, 0x8b][..], true),
+            (&[5, 7, 11, 0, 1, 1, 44, 20], true),
+            (&[5, 7, 11, 1, 1, 1, 44, 20], false),
+            (&[5, 7, 11, 0, 1, 1, 45, 20], false),
+            (&[5, 7, 11, 0, 1, 1, 44, 101], false),
+            (&[5, 7, 11, 0, 2, 1, 44, 20], false),
+            (&[80, 15, 0x80], true),
+            (&[80, 15, 0x81, 1], true),
+            (&[80, 15, 0x82, 1, 1], true),
+            (&[3, 15, 0x84, 1, 1], true),
+            (&[3, 15, 4, 1, 1, 66], true),
+            (&[3, 15, 4, 1, 0, 66], false),
+            (&[3, 15, 4, 2, 1, 66], false),
+            (&[9, 15, 2, 1, 1, 1, 0, 0, 1, 22, 33, 44], true),
+            (&[9, 15, 2, 1, 1, 1, 0, 0, 2, 22, 33, 44], false),
+            (&[255, 15, 2], false),
+            (&[80, 15, 3], false),
+            (&[80, 15, 0x80, 1], false),
+        ] {
+            p[5..88].fill(0);
+            p[5..5 + args.len()].copy_from_slice(args);
+            assert_eq!(soma.encode(&p).is_ok(), ok, "{args:?}");
+            assert!(layout(0x55e).unwrap().encode(&p).is_err());
+        }
+    }
+    #[test]
+    fn nommo_and_soma_have_distinct_power_selectors_and_timeout_lists() {
+        let nommo = layout(0x55e).unwrap();
+        let soma = layout(0xf66).unwrap();
+        let mut p = [0; 90];
+        p[1] = 31;
+        for (args, n, m) in [
+            ([0, 22, 165, 0, 0, 0], false, true),
+            ([2, 22, 37, 0, 4, 0], false, true),
+            ([2, 22, 37, 1, 7, 0], false, false),
+            ([2, 22, 37, 1, 0, 0], false, false),
+            ([2, 7, 136, 0, 0, 0], true, false),
+            ([3, 7, 136, 0, 0, 0], false, true),
+            ([3, 7, 8, 0, 1, 0], false, true),
+            ([2, 7, 8, 0, 1, 0], true, false),
+            ([2, 7, 8, 1, 1, 0], false, false),
+            ([3, 7, 8, 0, 0, 1], false, false),
+            ([2, 7, 3, 3, 132, 0], true, false),
+            ([2, 7, 3, 4, 176, 0], false, true),
+            ([2, 7, 3, 7, 8, 0], true, true),
+            ([3, 15, 4, 1, 0, 10], false, false),
+        ] {
+            p[5..11].copy_from_slice(&args);
+            assert_eq!(nommo.encode(&p).is_ok(), n);
+            assert_eq!(soma.encode(&p).is_ok(), m);
+        }
+        p[5..11].copy_from_slice(&[80, 0, 191, 0, 0, 0]);
+        assert_eq!(soma.encode(&p).unwrap()[0], 16);
+        assert!(nommo.encode(&p).is_err());
+        p[0] = 2;
+        p[8..12].copy_from_slice(&[1, 1, 15, 102]);
+        assert!(marci_active(&p));
+        for index in [0, 1, 6, 7, 8, 9] {
+            p[index] ^= 1;
+            assert!(!marci_active(&p));
+            p[index] ^= 1;
+        }
+    }
+
+    #[test]
+    fn microphone_dsp_rejects_unknown_presets_directions_and_adjacent_models() {
+        for pid in [0x58e, 0x5a6, 0x56f, 0x56a] {
+            let l = layout(pid).unwrap();
+            let mut p = [0; 90];
+            p[1] = 31;
+            for (args, ok) in [
+                ([2, 8, 2, 1, 16, 0], true),
+                ([2, 8, 2, 1, 10, 0], false),
+                ([2, 8, 2, 0, 9, 0], false),
+                ([3, 8, 22, 1, 6, 1], true),
+                ([3, 8, 22, 1, 6, 2], false),
+                ([3, 8, 22, 1, 7, 1], false),
+                ([3, 8, 22, 1, 0, 1], false),
+                ([2, 8, 30, 1, 101, 0], false),
+            ] {
+                p[5..11].copy_from_slice(&args);
+                assert_eq!(
+                    l.encode(&p).is_ok(),
+                    (ok && matches!(pid, 0x58e | 0x5a6))
+                        || (pid == 0x56f && args == [3, 8, 22, 1, 0, 1]),
+                    "{pid:x} / {args:?}"
+                );
+            }
+            p[5..11].copy_from_slice(&[9, 8, 154, 1, 0, 9]);
+            assert_eq!(l.encode(&p).is_ok(), matches!(pid, 0x58e | 0x5a6));
+            p[9] = 1;
+            assert!(l.encode(&p).is_err());
+            p[9] = 0;
+            p[20] = 1;
+            assert!(l.encode(&p).is_err());
+        }
+    }
+
+    #[test]
+    fn seiren_mini_only_allows_mute_with_the_saved_profile() {
+        let l = layout(0x56a).unwrap();
+        let mut p = [0; 90];
+        p[1] = 31;
+        p[5..10].copy_from_slice(&[2, 8, 136, 1, 0]);
+        let wire = l.encode(&p).unwrap();
+        assert_eq!(wire[0], 7);
+        assert_eq!(wire[63], xor(&p[..62]));
+        for (selector, state, valid) in [(1, 0, true), (1, 1, true), (1, 2, false), (0, 1, false)] {
+            p[7..10].copy_from_slice(&[8, selector, state]);
+            assert_eq!(l.encode(&p).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn kitty_v3_has_brightness_but_no_wireless_or_power_commands() {
+        let kitty = layout(0x5b6).unwrap();
+        let mut packet = [0; 90];
+        packet[1] = 31;
+        for args in [[3, 15, 0x84, 1, 0, 0], [3, 15, 4, 1, 0, 120]] {
+            packet[5..11].copy_from_slice(&args);
+            let wire = kitty.encode(&packet).unwrap();
+            assert_eq!(wire[0], 7);
+            assert_eq!(&wire[6..12], &args);
+            assert_eq!(wire[62], xor(&args));
+            assert!(layout(0x57c).unwrap().encode(&packet).is_err());
+        }
+        for args in [
+            [2, 7, 8, 0, 1, 0],
+            [3, 15, 4, 0, 0, 20],
+            [3, 15, 4, 1, 4, 20],
+        ] {
+            packet[5..11].copy_from_slice(&args);
+            assert!(kitty.encode(&packet).is_err());
+        }
+    }
+
+    #[test]
+    fn kitty_stores_only_valid_cosplay_presets_in_bank_two() {
+        let kitty = layout(0x5b6).unwrap();
+        let mut p = [0; 90];
+        p[1] = 31;
+        p[5..10].copy_from_slice(&[80, 15, 0x82, 2, 0]);
+        assert!(kitty.encode(&p).is_ok());
+        p[5..17].copy_from_slice(&[9, 15, 2, 2, 0, 1, 0, 0, 1, 12, 13, 14]);
+        let wire = kitty.encode(&p).unwrap();
+        assert_eq!(&wire[6..18], &p[5..17]);
+        assert!(layout(0x57c).unwrap().encode(&p).is_err());
+        for (idx, n) in [
+            (8, 1),
+            (8, 0),
+            (9, 1),
+            (10, 0),
+            (10, 4),
+            (11, 1),
+            (12, 2),
+            (13, 2),
+            (17, 1),
+        ] {
+            let mut bad = p;
+            bad[idx] = n;
+            assert!(kitty.encode(&bad).is_err(), "byte {idx}");
+        }
+    }
+
+    #[test]
+    fn valkyrie_has_its_own_64_byte_report_and_command_list() {
+        let headset = layout(0x57c).unwrap();
+        let mut packet = [0; 90];
+        packet[..10].copy_from_slice(&[0, 31, 0, 0, 0, 2, 24, 5, 1, 1]);
+        let mut wire = headset.encode(&packet).unwrap();
+        assert_eq!(&wire[..11], &[7, 0, 31, 0, 0, 0, 2, 24, 5, 1, 1]);
+        assert_eq!(&wire[62..64], &[31, 0]);
+        wire[1] = 2;
+        let reply = headset.decode(&wire[..64]).unwrap();
+        assert_eq!(&reply[5..10], &[2, 24, 5, 1, 1]);
+        assert_eq!(reply[88], 31);
+        assert!(headset.decode(&wire[..65]).is_err());
+        wire[62] ^= 1;
+        assert!(headset.decode(&wire[..64]).is_err());
+        assert!(layout(0x570).unwrap().encode(&packet).is_err());
+        for invalid in [
+            [24, 5, 0, 1],
+            [24, 5, 1, 2],
+            [7, 8, 1, 1],
+            [7, 3, 1, 44],
+            [15, 4, 1, 0],
+        ] {
+            packet[6..10].copy_from_slice(&invalid);
+            assert!(headset.encode(&packet).is_err());
+        }
+    }
+
+    #[test]
+    fn numbered_frames_have_transport_specific_checksums_and_sizes() {
+        let mut packet = [0; 90];
+        packet[..11].copy_from_slice(&[0, 31, 0, 0, 0, 3, 15, 4, 0, 10, 77]);
+        for (pid, id, size, checksum) in [
+            (0x532, 8, 65, 0x4f),
+            (0x548, 8, 65, 0x4f),
+            (0x54a, 7, 91, 0x4f),
+            (0x55c, 7, 91, 0x4f),
+            (0x56f, 7, 65, 0x50),
+        ] {
+            let l = layout(pid).unwrap();
+            let mut wire = l.encode(&packet).unwrap();
+            assert_eq!(&wire[..12], &[id, 0, 31, 0, 0, 0, 3, 15, 4, 0, 10, 77]);
+            assert_eq!(wire[size - 2], checksum);
+            let bytes = &mut wire[..size];
+            assert!(l.decode(&bytes[1..]).is_err());
+            bytes[1] = 2;
+            if pid == 0x56f {
+                bytes[size - 2] ^= 2;
+            }
+            let reply = l.decode(bytes).unwrap();
+            assert_eq!(reply[0], 2);
+            assert_eq!(reply[88], 0x4f);
+            bytes[11] ^= 1;
+            assert!(l.decode(bytes).is_err());
+            bytes[11] ^= 1;
+            bytes[0] = 0;
+            assert!(l.decode(bytes).is_err());
+        }
+    }
+
+    #[test]
+    fn short_reports_never_truncate_writes_or_accept_oversized_replies() {
+        let mut packet = [0; 90];
+        packet[..8].copy_from_slice(&[0, 31, 0, 0, 0, 80, 15, 0x80]);
+        let l = layout(0x532).unwrap();
+        let wire = l.encode(&packet).unwrap();
+        assert!(l.decode(&wire[..65]).is_err());
+        packet[7] = 4;
+        assert!(l.encode(&packet).is_err());
+        packet[5] = 3;
+        packet[62] = 1;
+        assert!(l.encode(&packet).is_err());
+        packet[62] = 0;
+        let clio = layout(0x570).unwrap();
+        assert!(clio.encode(&packet).is_err());
+        packet[5..8].copy_from_slice(&[2, 7, 0x80]);
+        assert!(clio.encode(&packet).is_ok());
+        assert!(l.encode(&packet).is_err());
+        assert!(layout(0x55e).unwrap().encode(&packet).is_err());
+        for id in [0x570, 0x5a2] {
+            let clio = layout(id).unwrap();
+            for (cmd, ok) in [
+                ([3, 7, 8, 0, 1, 0], true),
+                ([3, 7, 8, 1, 1, 0], false),
+                ([2, 7, 3, 3, 132, 0], true),
+                ([2, 7, 3, 0, 1, 0], false),
+            ] {
+                packet[5..11].copy_from_slice(&cmd);
+                assert_eq!(clio.encode(&packet).is_ok(), ok);
+            }
+        }
+    }
+}

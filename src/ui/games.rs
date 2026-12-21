@@ -1,0 +1,728 @@
+use super::file_browser::{Browser, Kind};
+use super::*;
+mod audio;
+mod covers;
+mod gallery;
+mod scan;
+use crate::{
+    catalog::PRODUCTS,
+    games::{Game, Monitor},
+    worker::profiles::Switched,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use switching::{Origin, Selection};
+
+#[derive(Default)]
+struct Draft {
+    name: String,
+    original: Option<String>,
+    rule: Game,
+    error: String,
+    files: Browser,
+    cover: covers::Draft,
+    forget: bool,
+    search: scan::Search,
+}
+struct Held {
+    pid: u16,
+    original: Slot,
+    selected: Slot,
+}
+#[derive(Default)]
+pub(super) struct State {
+    draft: Draft,
+    monitor: Monitor,
+    audio_game: bool,
+    presets: crate::catalog::game_audio::Request,
+    mixes: crate::catalog::game_audio::Rules,
+    covers: covers::Cache,
+    view: gallery::View,
+    order: gallery::Order,
+    // Exactly one opportunity per launch, even if a user subsequently changes
+    // profile. A failed switch is never retried in a background loop.
+    requested: BTreeMap<u16, (String, u16, Slot)>,
+    held: BTreeMap<u16, Held>,
+    overridden: BTreeMap<u16, BTreeSet<String>>,
+}
+impl State {
+    pub(super) fn game_open(&self) -> bool {
+        !self.monitor.failed && !self.monitor.running.is_empty()
+    }
+    pub(super) fn manual(&mut self, model: u16) {
+        self.held.remove(&model);
+        if !self.monitor.running.is_empty() {
+            self.overridden
+                .insert(model, self.monitor.running.iter().cloned().collect());
+        }
+    }
+    pub(super) fn confirmed(&mut self, s: &Selection, r: &Switched) {
+        if matches!(s.origin, Origin::Game(_)) {
+            let initial = self
+                .held
+                .remove(&s.model)
+                .filter(|h| h.pid == s.pid && h.selected == r.previous)
+                .map_or_else(|| r.previous.clone(), |h| h.original);
+            if initial != r.selected {
+                self.held.insert(
+                    s.model,
+                    Held {
+                        pid: s.pid,
+                        original: initial,
+                        selected: r.selected.clone(),
+                    },
+                );
+            }
+        }
+    }
+    fn transitions(
+        &mut self,
+        wanted: BTreeMap<u16, (String, Selection)>,
+        choices: &[Selection],
+    ) -> Vec<Selection> {
+        let mut actions = Vec::new();
+        self.overridden.retain(|_, games| {
+            games.retain(|g| self.monitor.running.contains(g));
+            !games.is_empty()
+        });
+        for model in self
+            .requested
+            .keys()
+            .copied()
+            .chain(wanted.keys().copied())
+            .collect::<BTreeSet<_>>()
+        {
+            if let Some((game, target)) = wanted.get(&model) {
+                if self
+                    .overridden
+                    .get(&model)
+                    .is_some_and(|g| g.contains(game))
+                {
+                    // Older games may still be running behind a newer one.
+                    // Do not let them undo a physical or manual switch.
+                    if let Some(h) = self.held.remove(&model)
+                        && let Some(previous) = choices.iter().find(|s| {
+                            s.model == model && s.pid == h.pid && s.slot.matches(&h.original)
+                        })
+                    {
+                        actions.push(Selection {
+                            origin: Origin::Restore,
+                            from: Some(h.selected),
+                            ..previous.clone()
+                        });
+                    }
+                    self.requested.remove(&model);
+                    continue;
+                }
+                let wanted = (game.clone(), target.pid, target.slot.clone());
+                if self.requested.get(&model) == Some(&wanted) {
+                    continue;
+                }
+                self.requested.insert(model, wanted);
+                let mut selection = target.clone();
+                selection.origin = Origin::Game(game.clone());
+                if let Some(held) = self.held.get(&model).filter(|h| h.pid == target.pid) {
+                    selection.from = Some(held.selected.clone());
+                }
+                actions.push(selection);
+            } else {
+                self.requested.remove(&model);
+                if let Some(h) = self.held.remove(&model) {
+                    let Some(p) = choices.iter().find(|s| s.model == model && s.pid == h.pid)
+                    else {
+                        continue;
+                    };
+                    let name = choices
+                        .iter()
+                        .find(|s| s.model == model && s.pid == h.pid && s.slot.matches(&h.original))
+                        .map(|s| s.name.clone())
+                        .unwrap_or_default();
+                    actions.push(Selection {
+                        model,
+                        pid: p.pid,
+                        name,
+                        slot: h.original,
+                        from: Some(h.selected),
+                        origin: Origin::Restore,
+                    });
+                }
+            }
+        }
+        actions
+    }
+}
+pub(super) fn device_name(model: u16) -> String {
+    PRODUCTS
+        .get(&model)
+        .map_or_else(|| format!("Device {model:04X}"), |p| p.name.to_string())
+}
+impl App {
+    pub(super) fn stored_choices(&self) -> Vec<Selection> {
+        let mut v: Vec<_> = (0..self.library.profiles.len())
+            .filter_map(|i| self.mouse_selection(i))
+            .collect();
+        for pid in self.hardware.connected_models() {
+            let Some(p) = PRODUCTS.get(&pid).filter(|p| !p.dedicated()) else {
+                continue;
+            };
+            if let Some(profiles) = self.library.products.get(&p.model) {
+                for name in profiles.entries.keys() {
+                    if let Some(choice) = self.catalog_selection(p, name) {
+                        v.push(choice);
+                    }
+                }
+            }
+        }
+        v.sort_by_key(|s| (s.model, s.slot.id));
+        v
+    }
+    pub(super) fn poll_games(&mut self, ctx: &Context) {
+        if self.closing || self.stopped {
+            return;
+        }
+        if self.game_links().is_empty()
+            && self.games.requested.is_empty()
+            && self.games.monitor.running.is_empty()
+            && !self.games.audio_game
+            && self.games.presets.is_empty()
+            && self.games.mixes.is_empty()
+            && !self.studio.has_game_links()
+        {
+            return;
+        }
+        let games = self.game_links().clone();
+        self.games.monitor.poll(ctx, &games);
+        if self.assignment_pending()
+            || self.games.monitor.failed
+            || self.macro_update_open()
+            || self.switching_busy()
+            || self.welcome.is_some()
+            || self.recorder.is_some()
+            || self.pending.is_some()
+            || self.confirmation.is_some()
+            || self.pair.busy()
+            || self.desk.games_open
+        {
+            return;
+        }
+        self.update_game_audio();
+        let playing = !self.games.monitor.running.is_empty();
+        if self.games.audio_game != playing {
+            if self.worker.submit(Job::AudioGames(playing)).is_err() {
+                self.worker_stopped();
+                return;
+            }
+            self.games.audio_game = playing;
+        }
+        let choices = self.stored_choices();
+        let mut wanted = BTreeMap::new();
+        for game in &self.games.monitor.running {
+            if let Some(rule) = games.get(game) {
+                for item in &choices {
+                    if rule
+                        .devices
+                        .get(&item.model)
+                        .is_some_and(|k| k.matches(&item.slot))
+                    {
+                        wanted.insert(item.model, (game.clone(), item.clone()));
+                    }
+                }
+            }
+        }
+        for s in self.games.transitions(wanted, &choices) {
+            self.request_switch(s);
+        }
+        self.linked_lighting(&self.games.monitor.running.clone());
+    }
+
+    pub(super) fn edit_game(&mut self, name: Option<String>) {
+        self.games.draft = Draft {
+            rule: name
+                .as_ref()
+                .and_then(|n| self.game_links().get(n))
+                .cloned()
+                .unwrap_or_default(),
+            name: name
+                .as_ref()
+                .map(|n| {
+                    self.game_links()
+                        .get(n)
+                        .map_or_else(|| n.clone(), |game| game.executable(n))
+                })
+                .unwrap_or_default(),
+            original: name.filter(|n| self.game_links().contains_key(n)),
+            ..Default::default()
+        };
+        self.desk.games_open = true;
+    }
+    pub(super) fn drop_games(&mut self, ctx: &Context, paths: Vec<std::path::PathBuf>) {
+        if self.desk.games_open {
+            let d = &mut self.games.draft;
+            if let Some(p) = paths.first() {
+                d.files.close();
+                d.search = Default::default();
+                if Kind::Cover.accepts(p) {
+                    d.cover.choose(ctx, p.clone());
+                } else {
+                    d.name = p.display().to_string();
+                }
+            }
+            return;
+        }
+        if let [p] = paths.as_slice() {
+            if Kind::Cover.accepts(p) {
+                self.info("Choose a game, then drop its cover on the editor.");
+                return;
+            }
+            let mut test = Game::default();
+            let Ok(name) = test.target(&p.display().to_string()) else {
+                self.info("Drop an application or use Add game to select a running program.");
+                return;
+            };
+            let existing = self
+                .game_links()
+                .iter()
+                .find(|(key, g)| {
+                    g.filename(key).eq_ignore_ascii_case(&name)
+                        && g.program.as_ref().is_none_or(|v| {
+                            test.program
+                                .as_ref()
+                                .is_some_and(|p| crate::games::same_path(p, v))
+                        })
+                })
+                .map(|(key, _)| key.clone());
+            self.edit_game(existing);
+            self.games.draft.name = p.display().to_string();
+            return;
+        }
+        let mut games = self.game_links().clone();
+        let mut first = None;
+        let mut skipped = 0;
+        for p in paths {
+            let mut rule = Game::default();
+            let Ok(name) = rule.target(&p.display().to_string()) else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(name) = rule.unique_key(&name, &games) else {
+                skipped += 1;
+                continue;
+            };
+            if games.len() >= 512 {
+                skipped += 1;
+                continue;
+            }
+            games.insert(name.clone(), rule);
+            first.get_or_insert(name);
+        }
+        if first.is_some() && self.save_game_links(games) {
+            self.edit_game(first);
+        }
+        if skipped != 0 {
+            let message =
+                format!("Skipped {skipped} files. Check for duplicates or invalid applications.");
+            if self.desk.games_open {
+                self.games.draft.error = message;
+            } else {
+                self.info(message);
+            }
+        }
+    }
+    pub(super) fn game_dialog(&mut self, ctx: &Context) {
+        let choices = self.stored_choices();
+        let keyboard_profiles = self.linkable_keys(false);
+        let mouse_profiles = self.linkable_keys(true);
+        let mut games = self.game_links().clone();
+        let scenes = self.room_scenes();
+        let mut outputs = self.scene_outputs();
+        outputs.extend(self.games.draft.rule.scenes.keys().copied());
+        let scene_choices: Vec<_> = outputs
+            .into_iter()
+            .map(|target| {
+                let names = scenes
+                    .iter()
+                    .filter(|(_, p)| self.scene_supported(p, target))
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>();
+                let show = target.dedicated().map_or_else(
+                    || self.can_play_target(target),
+                    |t| self.has_profile_target(t),
+                );
+                let label = target
+                    .dedicated()
+                    .map_or_else(|| target.name(), |t| self.profile_device_name(t));
+                (target, names, show, label)
+            })
+            .collect();
+        let mut save = false;
+        let mut remove = false;
+        let mut forget = false;
+        let mut close = false;
+        let cache = &mut self.games.covers;
+        let d = &mut self.games.draft;
+        if let Err(e) = d.cover.poll(ctx) {
+            d.error = format!("Could not load cover. {e:#}");
+        }
+        let modal = Modal::new(Id::new("game-options")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 72.).clamp(280., 560.));
+            heading(ui, "Linked Games");
+            ScrollArea::vertical()
+                .id_salt("linked-games-edit")
+                .max_height((ctx.content_rect().height() - 238.).max(130.))
+                .show(ui, |ui| {
+                    ui.label("Display name");
+                    ui.add(
+                        TextEdit::singleline(&mut d.rule.title)
+                            .hint_text("Use program name")
+                            .desired_width(f32::INFINITY)
+                            .char_limit(64),
+                    );
+                    ui.label("Game or program");
+                    file_browser::path_field(ui, &mut d.name, "Drop an application or enter its file name", ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        if small(ui, if d.search.open() { "Hide games" } else { "Scan for games" })
+                            .on_hover_text(if cfg!(target_os = "linux") {
+                                "Read local Steam installations"
+                            } else {
+                                "Read local Steam and Epic Games installations"
+                            })
+                            .clicked()
+                        {
+                            if d.search.open() {
+                                d.search = Default::default();
+                            } else {
+                                d.scan(ctx);
+                            }
+                        }
+                        for (label, kind) in [
+                            (if d.original.is_some() { "Relocate…" } else { "Browse…" }, Kind::Program),
+                            ("Running programs", Kind::Running),
+                            ("Choose cover…", Kind::Cover),
+                        ] {
+                            if small(ui, if d.files.kind() == Some(kind) { "Hide list" } else { label }).clicked() {
+                                d.search = Default::default();
+                                let origin = (kind == Kind::Program).then(|| std::path::Path::new(&d.name));
+                                d.files.toggle(kind, origin);
+                            }
+                        }
+                        if (d.cover.preview().is_some() || d.rule.cover.is_some()) && small(ui, "Reset cover").clicked() {
+                            d.cover = Default::default();
+                            d.rule.cover = None;
+                        }
+                    });
+                    d.installed(ui);
+                    if d.files.kind() == Some(Kind::Program) {
+                        caption(ui, "Choose the application that stays open while you play.");
+                    }
+                    if let Some(kind) = d.files.kind()
+                        && let Some(path) = d.files.show(ui)
+                    {
+                        d.error.clear();
+                        if kind == Kind::Cover {
+                            d.cover.choose(ctx, path);
+                        } else {
+                            d.name = path.display().to_string();
+                        }
+                    }
+                    if d.cover.pending() {
+                        ui.spinner();
+                    }
+                    if let Some(id) = d.cover.preview().or_else(|| d.rule.cover.and_then(|id| cache.get(ctx, id))) {
+                        ui.image((id, vec2(180., 102.)));
+                    }
+                    caption(ui, "A full path matches one installation. A file name matches any program with that name.");
+                    if d.rule.removed {
+                        caption(ui, "Removed games keep their links paused until you restore them.");
+                    } else {
+                        caption(
+                            ui,
+                            "When the program starts, select a stored profile. On exit, restore the previous slot unless you switched manually.",
+                        );
+                    }
+                    ui.separator();
+                    overline(ui, "DEVICE PROFILES");
+                    if choices.is_empty()
+                        && d.rule.devices.is_empty()
+                        && keyboard_profiles.is_empty()
+                        && mouse_profiles.is_empty()
+                        && d.rule.local_inputs().next().is_none()
+                    {
+                        caption(ui, "Store a profile on a connected device to link it here.");
+                    }
+                    for model in choices.iter().map(|s| s.model).chain(d.rule.devices.keys().copied()).collect::<BTreeSet<_>>() {
+                        let selected = d.rule.devices.get(&model);
+                        let label = match selected {
+                            None => "None".into(),
+                            Some(key) => choices
+                                .iter()
+                                .find(|c| c.model == model && key.matches(&c.slot))
+                                .map_or_else(|| format!("Slot {} · Unavailable", key.id), |c| c.name.clone()),
+                        };
+                        ui.label(device_name(model));
+                        let mut pick = selected.cloned();
+                        ComboBox::from_id_salt(("game-profile", model)).width(320.).selected_text(label).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, None, "None");
+                            for c in choices.iter().filter(|s| s.model == model) {
+                                ui.selectable_value(&mut pick, Some(c.slot.clone()), format!("{} · Slot {}", c.name, c.slot.id));
+                            }
+                        });
+                        if let Some(k) = pick {
+                            d.rule.devices.insert(model, k);
+                        } else {
+                            d.rule.devices.remove(&model);
+                        }
+                    }
+                    for (label, profiles, key) in [
+                        ("Local keyboard profile", &keyboard_profiles, &mut d.rule.keyboard),
+                        ("Local mouse profile", &mouse_profiles, &mut d.rule.mouse),
+                    ] {
+                        if profiles.is_empty() && key.is_none() {
+                            continue;
+                        }
+                        ui.label(label);
+                        let title = |k: &crate::games::LocalKeys| format!("{} · {}", device_name(k.model), k.profile);
+                        ComboBox::from_id_salt(label)
+                            .width(320.0f32.min(ui.available_width()))
+                            .truncate()
+                            .selected_text(key.as_ref().map_or_else(|| "None".into(), title))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(key, None, "None");
+                                for k in profiles {
+                                    ui.selectable_value(key, Some(k.clone()), title(k));
+                                }
+                            });
+                    }
+                    if d.rule.local_inputs().next().is_some() {
+                        caption(
+                            ui,
+                            "Choose the full executable path. Enable the reviewed inputs in Linked Games for this session. They run only while that program has focus.",
+                        );
+                    }
+                    audio::linked(ui, &mut d.rule);
+                    if !scenes.is_empty() || !d.rule.scenes.is_empty() {
+                        ui.separator();
+                        overline(ui, "LIGHTING");
+                        for (target, names, show, label) in &scene_choices {
+                            let mut selected = d.rule.scenes.get(target).cloned();
+                            if !*show && selected.is_none() {
+                                continue;
+                            }
+                            ui.label(*label);
+                            let label = match &selected {
+                                None => "None".into(),
+                                Some(n) if names.contains(n) => n.clone(),
+                                Some(n) => format!("{n} · Unavailable"),
+                            };
+                            ComboBox::from_id_salt(("scene", *target))
+                                .width(ui.available_width())
+                                .selected_text(label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut selected, None, "None");
+                                    for name in names {
+                                        ui.selectable_value(&mut selected, Some(name.clone()), name);
+                                    }
+                                });
+                            if let Some(name) = selected {
+                                d.rule.scenes.insert(*target, name);
+                            } else {
+                                d.rule.scenes.remove(target);
+                            }
+                        }
+                    }
+                });
+            if !d.error.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, &d.error);
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                save = ui
+                    .add_enabled(
+                        !d.cover.pending() && !d.name.trim().is_empty(),
+                        Button::new(if d.rule.removed { "Restore" } else { "Save" }),
+                    )
+                    .clicked();
+                close = command(ui, "Cancel").clicked();
+                if d.original.is_some() {
+                    if d.rule.removed {
+                        if d.forget {
+                            forget = command(ui, "Confirm permanent removal").clicked();
+                        } else {
+                            d.forget = command(ui, "Delete permanently…").clicked();
+                        }
+                    } else {
+                        remove = command(ui, "Remove").clicked();
+                    }
+                }
+            });
+        });
+        if save || remove || forget {
+            if let Some(old) = &d.original {
+                if remove {
+                    if let Some(item) = games.get_mut(old) {
+                        item.removed = true;
+                    }
+                } else {
+                    games.remove(old);
+                }
+            }
+            if save {
+                let mut item = d.rule.clone();
+                item.title = item.title.trim().to_owned();
+                item.removed = false;
+                let same = d
+                    .original
+                    .as_ref()
+                    .filter(|original| d.name == item.executable(original));
+                let name = if let Some(name) = same {
+                    name.clone()
+                } else {
+                    match item
+                        .target(&d.name)
+                        .and_then(|n| item.unique_key(&n, &games))
+                    {
+                        Ok(n) => n,
+                        Err(e) => {
+                            d.error = format!("{e:#}");
+                            return;
+                        }
+                    }
+                };
+                if item.local_inputs().next().is_some() && item.program.is_none() {
+                    d.error =
+                        "Choose the program file before linking a local input profile.".into();
+                    return;
+                }
+                if games.keys().any(|n| n.eq_ignore_ascii_case(&name))
+                    || games.len() >= 512
+                    || !item.valid(&name)
+                {
+                    d.error = "Choose a unique program name, including removed games. The library holds 512 programs.".into();
+                    return;
+                }
+                if let Err(e) = d.cover.save(&mut item) {
+                    d.error = format!("Could not save cover. {e:#}");
+                    return;
+                }
+                games.insert(name, item);
+            }
+            if self.save_game_links(games) {
+                self.desk.games_open = false;
+                self.games.draft = Draft::default();
+            }
+        } else if close || modal.should_close() {
+            self.desk.games_open = false;
+            self.games.draft = Draft::default();
+        }
+    }
+    pub(super) fn linked_devices(&mut self, ui: &mut Ui) {
+        let mut pick = None;
+        self.linked_key_panel(ui);
+        card(ui, |ui| {
+            heading(ui, "Linked profiles");
+            if self.games.monitor.failed {
+                ui.label("Program detection unavailable. Links are paused.");
+            }
+            for (name, rule) in self.game_links().iter().filter(|(_, rule)| !rule.removed) {
+                ui.horizontal_wrapped(|ui| {
+                    if command(ui, rule.title(name))
+                        .on_hover_text(rule.executable(name))
+                        .clicked()
+                    {
+                        pick = Some(Some(name.clone()));
+                    }
+                    if self.games.monitor.running.contains(name) {
+                        ui.colored_label(GREEN, "Running");
+                    }
+                    for n in rule.scenes.values().collect::<BTreeSet<_>>() {
+                        ui.label(format!("Lighting · {n}"));
+                    }
+                    for k in rule.local_inputs() {
+                        ui.label(format!("{} · {}", device_name(k.model), k.profile));
+                    }
+                    for (&model, key) in &rule.devices {
+                        ui.label(format!("{} · Slot {}", device_name(model), key.id));
+                    }
+                });
+            }
+            if command(ui, "Add game or program").clicked() {
+                pick = Some(None);
+            }
+        });
+        if let Some(name) = pick {
+            self.edit_game(name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pick(id: u8) -> Selection {
+        Selection {
+            model: WIRED,
+            pid: DOCK,
+            slot: Slot::named(id, &format!("Slot {id}")),
+            name: format!("Work {id}"),
+            from: None,
+            origin: Origin::Manual,
+        }
+    }
+    fn launch(state: &mut State, game: &str, id: u8, choices: &[Selection]) -> Vec<Selection> {
+        state.transitions(BTreeMap::from([(WIRED, (game.into(), pick(id)))]), choices)
+    }
+    fn switched(state: &mut State, action: &Selection, from: u8) {
+        state.confirmed(
+            action,
+            &Switched {
+                previous: pick(from).slot,
+                selected: action.slot.clone(),
+                active: crate::worker::profiles::Active::Mouse(Box::default()),
+            },
+        );
+    }
+    #[test]
+    fn nested_games_restore_in_order_and_never_retry_a_manual_override() {
+        let choices = [pick(1), pick(2), pick(3)];
+        let mut state = State::default();
+        let first = launch(&mut state, "one", 2, &choices);
+        switched(&mut state, &first[0], 1);
+        assert!(launch(&mut state, "one", 2, &choices).is_empty());
+        let next = launch(&mut state, "two", 3, &choices);
+        assert_eq!(next[0].from.as_ref().unwrap().id, 2);
+        switched(&mut state, &next[0], 2);
+        let back = launch(&mut state, "one", 2, &choices);
+        switched(&mut state, &back[0], 3);
+        let exit = state.transitions(BTreeMap::new(), &choices);
+        assert_eq!(exit[0].origin, Origin::Restore);
+        assert_eq!(exit[0].slot.id, 1);
+        assert_eq!(exit[0].from.as_ref().unwrap().id, 2);
+        let first = launch(&mut state, "one", 2, &choices);
+        switched(&mut state, &first[0], 1);
+        state.manual(WIRED);
+        assert!(launch(&mut state, "one", 2, &choices).is_empty());
+        assert!(state.transitions(BTreeMap::new(), &choices).is_empty());
+    }
+    #[test]
+    fn manual_choice_takes_priority_over_every_game_already_open() {
+        let mut state = State::default();
+        let choices = [pick(1), pick(2), pick(3)];
+        state.monitor.running = vec!["one".into(), "two".into()];
+        let action = launch(&mut state, "two", 3, &choices);
+        switched(&mut state, &action[0], 1);
+        state.manual(WIRED);
+        state.monitor.running.pop();
+        assert!(launch(&mut state, "one", 2, &choices).is_empty());
+        state.monitor.running.clear();
+        assert!(state.transitions(BTreeMap::new(), &choices).is_empty());
+        assert_eq!(launch(&mut state, "one", 2, &choices).len(), 1);
+    }
+    #[test]
+    fn failed_link_and_disconnect_dont_create_a_blind_restore() {
+        let mut state = State::default();
+        let choices = [pick(1), pick(2)];
+        let _ = launch(&mut state, "test", 2, &choices);
+        assert!(state.transitions(BTreeMap::new(), &choices).is_empty());
+        let a = launch(&mut state, "test", 2, &choices);
+        switched(&mut state, &a[0], 1);
+        assert!(state.transitions(BTreeMap::new(), &[]).is_empty());
+    }
+}

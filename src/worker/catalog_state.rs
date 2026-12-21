@@ -1,0 +1,586 @@
+//! Each multi-profile HID device keeps its verified connection. Reading
+//! another product must not transfer an authorization or end a polling rule.
+//! Other backends (for example cameras) keep their single editor lifetime.
+use super::*;
+use crate::catalog::listening::{Field as Audio, Guarded as Latency};
+use crate::catalog::system::{self, banks::Supply, follow};
+use crate::catalog::{PRODUCTS, Session as Editor, onboard, polling::Guarded};
+
+#[derive(Default)]
+pub(super) struct Devices {
+    other: Editor,
+    pub screens: BTreeMap<u16, system::screen::Service>,
+    linked: BTreeMap<u16, Editor>,
+    policies: BTreeMap<(u16, u8), Guarded>,
+    turns: Vec<crate::catalog::turn::Switch>,
+    latency: BTreeMap<u16, Latency>,
+    gaming: BTreeMap<u16, crate::catalog::gaming::Rule>,
+    power: BTreeMap<u16, follow::Rule>,
+    cooling: BTreeMap<u16, system::cooling::session::Rule>,
+    fans: BTreeMap<u16, crate::catalog::vent::session::Rule>,
+    game: bool,
+    presets: crate::catalog::game_audio::Bank,
+}
+
+// Stop one device or drain all devices in key order. Take ownership before
+// restoring settings so a failed restore cannot leave a stale active rule.
+fn take_rule<T>(rules: &mut BTreeMap<u16, T>, only: Option<u16>) -> Option<(u16, T)> {
+    match only {
+        Some(pid) => rules.remove_entry(&pid),
+        None => rules.pop_first(),
+    }
+}
+
+impl Devices {
+    pub fn get(&mut self, pid: u16) -> &mut Editor {
+        if pid == crate::catalog::hanbo::PID
+            || system::dual_power(pid)
+            || Audio::Latency.supported(pid)
+            || PRODUCTS
+                .get(&pid)
+                .and_then(crate::catalog::gaming::control)
+                .is_some()
+            || crate::catalog::turn::capable(pid)
+            || onboard::spec(pid).is_some_and(|s| s.slots > 1)
+            || PRODUCTS.get(&pid).is_some_and(|p| p.switching())
+        {
+            self.linked.entry(pid).or_default()
+        } else {
+            &mut self.other
+        }
+    }
+    pub fn game_presets(
+        &mut self,
+        request: crate::catalog::game_audio::Request,
+        routes: &crate::pairing::radio::Routes,
+    ) -> Vec<crate::catalog::game_audio::Report> {
+        let list = self.presets.select(request, routes);
+        for report in &list {
+            report.refresh(self.get(report.pid));
+        }
+        list
+    }
+    pub fn select_audio(&mut self, change: crate::catalog::Change) -> Result<()> {
+        if matches!(
+            change.control,
+            crate::catalog::Control::GameMode { .. } | crate::catalog::Control::BladeGame
+        ) {
+            let pid = change.pid;
+            let prior = self.gaming.remove(&pid);
+            let game = self.game;
+            if let Some(rule) =
+                crate::catalog::gaming::Rule::select(self.get(pid), prior, change, game)?
+            {
+                self.gaming.insert(pid, rule);
+            }
+            return Ok(());
+        }
+        if change.control != crate::catalog::Control::Listening(Audio::Latency) {
+            self.get(change.pid).apply(change)?;
+            self.presets.manual(change.pid, change.control);
+            return Ok(());
+        }
+        let pid = change.pid;
+        let prior = self.latency.remove(&pid);
+        let game = self.game;
+        if let Some(rule) = Latency::select(self.get(pid), prior, change, game)? {
+            self.latency.insert(pid, rule);
+        }
+        Ok(())
+    }
+    pub fn overlay_audio(&mut self, pid: u16, rows: &mut crate::catalog::Readings) {
+        if let Some(rule) = self.gaming.get(&pid).copied()
+            && !rule.overlay(self.get(pid), rows)
+        {
+            self.gaming.remove(&pid);
+        }
+        if self.latency.get(&pid).is_some_and(|r| !r.overlay(rows)) {
+            self.latency.remove(&pid);
+        }
+    }
+    pub fn audio_games(&mut self, game: bool, send: &impl Fn(Reply)) {
+        if self.game == game {
+            return;
+        }
+        self.game = game;
+        for (pid, mut rule) in std::mem::take(&mut self.gaming) {
+            match rule.transition(self.get(pid), game) {
+                Ok(()) => {
+                    self.gaming.insert(pid, rule);
+                }
+                Err(e) => {
+                    let message = format!("Gaming Mode stopped. Read controls again. {e:#}");
+                    send(Reply::Controls(pid, Err(message.clone())));
+                    send(Reply::Error(message));
+                }
+            }
+        }
+        for (pid, mut rule) in std::mem::take(&mut self.latency) {
+            match rule.transition(self.get(pid), game) {
+                Ok(()) => {
+                    self.latency.insert(pid, rule);
+                }
+                Err(e) => {
+                    let reason = format!(
+                        "Smart Switcher stopped. Refresh headset {pid:04X} to continue. {e:#}"
+                    );
+                    send(Reply::Controls(pid, Err(reason.clone())));
+                    send(Reply::Error(reason));
+                }
+            }
+        }
+    }
+    pub fn battery(
+        &mut self,
+        pid: u16,
+        routes: &crate::pairing::radio::Routes,
+    ) -> Result<(u8, bool)> {
+        self.linked
+            .get_mut(&pid)
+            .unwrap_or(&mut self.other)
+            .battery(pid, routes)
+    }
+    pub fn forget_removed(&mut self, connected: &[u16]) {
+        self.presets.retain(connected);
+        self.linked.retain(|pid, _| connected.contains(pid));
+        self.gaming.retain(|pid, _| connected.contains(pid));
+        self.latency.retain(|pid, _| connected.contains(pid));
+        self.power.retain(|pid, _| connected.contains(pid));
+        self.cooling.retain(|pid, _| connected.contains(pid));
+        self.fans.retain(|pid, _| connected.contains(pid));
+        self.policies.retain(|(pid, _), _| connected.contains(pid));
+        self.turns
+            .retain(|s| connected.contains(&s.rule.target.pid));
+        self.screens.retain(|pid, service| {
+            service.forget(connected);
+            connected.contains(pid) || service.running().is_some()
+        });
+        self.other.forget_removed(connected);
+    }
+    fn status(&self, pid: u16) -> Vec<Status> {
+        self.policies
+            .range((pid, 0)..=(pid, 255))
+            .map(|(_, p)| p.status())
+            .collect()
+    }
+    pub fn reply(&self, pid: u16, message: String) -> Reply {
+        Reply::Polling(pid, self.status(pid), message)
+    }
+    pub fn start(&mut self, rule: Rule) -> Result<()> {
+        let policy = Guarded::start(self.get(rule.pid), rule)?;
+        let key = (rule.pid, policy.status().slot);
+        anyhow::ensure!(
+            !self.policies.contains_key(&key),
+            "Stop switching on this profile first."
+        );
+        self.policies.insert(key, policy);
+        Ok(())
+    }
+    pub fn stop(&mut self, pid: u16, slot: u8) -> Result<()> {
+        if let Some(policy) = self.policies.remove(&(pid, slot)) {
+            policy.finish(self.get(pid))?;
+        }
+        Ok(())
+    }
+    pub fn stop_all(&mut self, only: Option<u16>, send: &impl Fn(Reply)) -> Result<()> {
+        let keys = self
+            .policies
+            .keys()
+            .copied()
+            .filter(|(pid, _)| only.is_none_or(|target| *pid == target))
+            .collect::<Vec<_>>();
+        let mut result = self.pause_turns(only);
+        for report in self.presets.stop(only) {
+            report.refresh(self.get(report.pid));
+            if let Err(e) = report.result {
+                result = Err(anyhow::anyhow!(e));
+            }
+        }
+        let hanbo = crate::catalog::hanbo::PID;
+        if only.is_none_or(|id| id == hanbo)
+            && let Some(c) = self.linked.get_mut(&hanbo)
+            && let Err(e) = c.cooler_tick(true)
+        {
+            result = Err(e);
+        }
+        for (pid, status) in self.screens.values_mut().filter_map(|s| s.stop(only)) {
+            if let Err(message) = &status {
+                result = Err(anyhow::anyhow!("{message}"));
+            }
+            send(Reply::ScreenStatus(pid, status.map(Box::new)));
+        }
+        while let Some((_, rule)) = take_rule(&mut self.fans, only) {
+            if let Err(e) = rule.stop() {
+                result = Err(e);
+            }
+        }
+        while let Some((_, rule)) = take_rule(&mut self.cooling, only) {
+            if let Err(e) = rule.stop() {
+                result = Err(e);
+            }
+        }
+        while let Some((pid, mut rule)) = take_rule(&mut self.power, only) {
+            if let Err(e) = rule.restore(self.get(pid)) {
+                result = Err(e);
+            }
+        }
+        while let Some((pid, rule)) = take_rule(&mut self.gaming, only) {
+            if let Err(e) = rule.finish(self.get(pid)) {
+                result = Err(e.context("Could not restore Gaming Mode"));
+            }
+        }
+        while let Some((pid, rule)) = take_rule(&mut self.latency, only) {
+            if let Err(e) = rule.finish(self.get(pid)) {
+                result = Err(e.context("Could not restore headset latency"));
+            }
+        }
+        for (pid, slot) in keys {
+            if let Err(e) = self.stop(pid, slot) {
+                result = Err(e);
+            }
+            send(self.reply(pid, String::new()));
+        }
+        result
+    }
+    // A deliberate selector change is an opportunity to restore the desktop
+    // rate before leaving a slot. No writes are made to inactive profiles.
+    pub fn prepare(&mut self, job: &Job, send: &impl Fn(Reply)) -> Result<()> {
+        use crate::catalog::{Value, onboard::Request as R};
+        if let Job::Change(c) = job
+            && c.control == crate::catalog::Control::PerformanceMode
+        {
+            anyhow::ensure!(
+                !self.cooling.contains_key(&c.pid),
+                "Stop the current fan rule before changing the performance mode."
+            );
+        }
+        let changed = match job {
+            Job::Switch(t) if !t.mouse => Some(t.pid),
+            Job::Memory(R::Activate(inv, ..)) => Some(inv.pid),
+            Job::Memory(R::Store(plan)) => Some(plan.source.pid),
+            Job::Button(t, Some(_)) => Some(t.pid),
+            _ => None,
+        };
+        if let Some(pid) = changed {
+            let paused = self.pause_turns(Some(pid));
+            if let Job::Button(target, Some(_)) = job {
+                // The button editor supersedes the previous game rule. Wait
+                // for the UI's verified replacement, even on a failed write.
+                self.turns.retain(|s| s.rule.target != *target);
+            }
+            paused?;
+        }
+        let pid = match job {
+            Job::Switch(t) if !t.mouse => t.pid,
+            Job::Memory(R::Activate(inv, ..)) => inv.pid,
+            Job::Memory(R::Store(plan)) => {
+                let pid = plan.source.pid;
+                anyhow::ensure!(
+                    !self.policies.contains_key(&(pid, plan.slot))
+                        && !self.policies.contains_key(&(pid, 0)),
+                    "Stop Smart Polling on the destination profile before saving it."
+                );
+                pid
+            }
+            Job::Change(c) if matches!(c.next, Value::Polling(_)) => {
+                let slot = self.get(c.pid).observed().map_or(0, |(_, i)| i);
+                anyhow::ensure!(
+                    !self.policies.contains_key(&(c.pid, slot)),
+                    "Stop Smart Polling before changing the desktop rate."
+                );
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        let slot = self.get(pid).observed().map_or(0, |(_, i)| i);
+        // A physical change has already left the former slot. A manual
+        // change can still restore its indicator while the old slot is
+        // active. Never write to a different slot to finish an old rule.
+        let destination = match job {
+            Job::Switch(t) if !t.mouse => Some((t.target.id, t.resume_only)),
+            Job::Memory(R::Activate(_, id)) => Some((*id, false)),
+            _ => None,
+        };
+        if let Some((id, already_switched)) = destination
+            && self.gaming.get(&pid).is_some_and(|r| !r.follows(id))
+            && let Some(rule) = self.gaming.remove(&pid)
+            && !already_switched
+            && rule.follows(slot)
+        {
+            rule.finish(self.get(pid))?;
+        }
+        if let Some(policy) = self.policies.get_mut(&(pid, slot)) {
+            let Some(session) = self.linked.get_mut(&pid) else {
+                anyhow::bail!("Read the device again")
+            };
+            if let Err(e) = policy.step(session, Some(false)) {
+                self.policies.remove(&(pid, slot));
+                send(self.reply(pid, format!("Smart Polling stopped. {e:#}")));
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+    pub fn turns_pending(&self) -> bool {
+        !self.turns.is_empty()
+    }
+    pub fn replace_turns(&mut self, rules: Vec<crate::catalog::turn::Rule>, send: &impl Fn(Reply)) {
+        let mut old = std::mem::take(&mut self.turns);
+        for rule in rules {
+            if let Some(i) = old.iter().position(|s| s.rule == rule) {
+                self.turns.push(old.swap_remove(i));
+            } else {
+                self.turns.push(crate::catalog::turn::Switch::new(rule));
+            }
+        }
+        for mut s in old {
+            if let Some(editor) = self.linked.get_mut(&s.rule.target.pid)
+                && let Err(e) = s.finish(editor)
+            {
+                send(Reply::Error(format!(
+                    "Check Perfect 180 on the mouse. {e:#}"
+                )));
+            }
+        }
+    }
+    pub fn pause_turns(&mut self, only: Option<u16>) -> Result<()> {
+        let mut result = Ok(());
+        for s in &mut self.turns {
+            let pid = s.rule.target.pid;
+            if only.is_none_or(|p| p == pid)
+                && let Some(editor) = self.linked.get_mut(&pid)
+                && let Err(e) = s.finish(editor)
+            {
+                result = Err(e);
+            }
+        }
+        result
+    }
+    pub fn focus_turns(&mut self, routes: &crate::pairing::radio::Routes, send: &impl Fn(Reply)) {
+        if self.turns.is_empty() {
+            return;
+        }
+        let focus = foreground::target();
+        self.turns.retain_mut(|s| {
+            let pid = s.rule.target.pid;
+            let editor = self.linked.entry(pid).or_default();
+            let changed = (|| -> Result<()> {
+                if !editor.has_turn_link(pid) {
+                    editor.read_via(pid, routes)?;
+                }
+                s.step(editor, focus.as_ref())
+            })();
+            if let Err(e) = changed {
+                send(Reply::Error(format!(
+                    "Perfect 180 stopped on button {}. {e:#}",
+                    s.rule.target.id
+                )));
+                return false;
+            }
+            true
+        });
+    }
+    pub fn sample_dpi(&mut self, send: &impl Fn(Reply)) {
+        for controller in self
+            .linked
+            .values_mut()
+            .chain(std::iter::once(&mut self.other))
+        {
+            if let Some(dpi) = controller.sample_dpi() {
+                send(Reply::ObservedDpi(dpi));
+            }
+        }
+    }
+    pub fn tick(&mut self, send: &impl Fn(Reply)) {
+        self.tick_power(send);
+        for (pid, result) in self
+            .screens
+            .values_mut()
+            .filter_map(system::screen::Service::tick)
+        {
+            send(Reply::ScreenStatus(pid, result.map(Box::new)));
+        }
+        for session in self.linked.values_mut() {
+            if let Some((pid, slot)) = session.physical_switch() {
+                self.gaming.remove(&pid);
+                send(Reply::CatalogSlot(pid, slot, session.observed_key()));
+            }
+        }
+        if !self.policies.is_empty() {
+            self.rates(foreground::active().map(|(full, _)| full), send);
+        }
+    }
+    fn rates(&mut self, full: Option<bool>, send: &impl Fn(Reply)) {
+        let mut changes = BTreeMap::<u16, String>::new();
+        self.policies.retain(|(pid, _), policy| {
+            let result = self
+                .linked
+                .get_mut(pid)
+                .context("Disconnected")
+                .and_then(|s| policy.step(s, full));
+            match result {
+                Err(e) => {
+                    changes.insert(
+                        *pid,
+                        format!("Smart Polling stopped. Check the rate. {e:#}"),
+                    );
+                    false
+                }
+                Ok(true) => {
+                    changes.entry(*pid).or_default();
+                    true
+                }
+                Ok(false) => true,
+            }
+        });
+        for (pid, msg) in changes {
+            send(self.reply(pid, msg));
+        }
+    }
+}
+
+impl Devices {
+    pub fn power_status(&self) -> follow::Active {
+        self.power
+            .iter()
+            .map(|(&pid, r)| (pid, r.status()))
+            .collect()
+    }
+    pub fn stop_power(&mut self, pid: u16) -> Result<()> {
+        if let Some(mut old) = self.power.remove(&pid) {
+            old.restore(self.get(pid))?;
+        }
+        Ok(())
+    }
+    pub fn power_edit(&mut self, request: follow::Request) -> Result<()> {
+        let pid = request.pid;
+        let prior = self.power.remove(&pid);
+        if let Some(rule) = follow::Rule::change(
+            prior,
+            self.get(pid),
+            request,
+            Supply::sample(),
+            crate::activity::sample(),
+        )? {
+            self.power.insert(pid, rule);
+        }
+        Ok(())
+    }
+    fn tick_power(&mut self, send: &impl Fn(Reply)) {
+        if self.power.is_empty() {
+            return;
+        }
+        let supply = Supply::sample();
+        let sample = crate::activity::sample();
+        self.power.retain(|&pid, rule| {
+            let Some(session) = self.linked.get_mut(&pid) else {
+                return false;
+            };
+            match rule.tick(session, supply, sample) {
+                Ok(changes) => {
+                    if !changes.is_empty() {
+                        send(Reply::PowerChanged(pid, changes));
+                    }
+                    true
+                }
+                Err(e) => {
+                    let more = rule
+                        .restore(session)
+                        .err()
+                        .map_or(String::new(), |e| format!(" {e:#}"));
+                    send(Reply::Error(format!("Power lighting stopped. {e:#}{more}")));
+                    false
+                }
+            }
+        });
+    }
+}
+
+impl Devices {
+    pub fn cooling_edit(&mut self, r: system::cooling::session::Request) -> Result<()> {
+        use system::cooling::session::Rule;
+        let pid = r.pid;
+        if let Some((plan, previous)) = r.plan {
+            anyhow::ensure!(
+                !self.cooling.contains_key(&pid),
+                "Stop following power changes before selecting new settings"
+            );
+            let rule = Rule::start(self.get(pid), pid, r.profile, plan, previous)?;
+            self.cooling.insert(pid, rule);
+        } else if let Some(rule) = self.cooling.remove(&pid) {
+            rule.stop()?;
+        }
+        Ok(())
+    }
+    pub fn tick_cooling(&mut self, send: &impl Fn(Reply)) -> system::cooling::session::Active {
+        if self.cooling.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut active = BTreeMap::new();
+        for (pid, mut rule) in std::mem::take(&mut self.cooling) {
+            match rule.tick() {
+                Ok(()) => {
+                    active.insert(pid, rule.status());
+                    self.cooling.insert(pid, rule);
+                }
+                Err(e) => {
+                    let extra = rule
+                        .stop()
+                        .err()
+                        .map_or(String::new(), |error| format!(" {error:#}"));
+                    send(Reply::Error(format!(
+                        "Automatic fan control stopped. {e:#}.{extra} Read the current fan settings."
+                    )));
+                }
+            }
+        }
+        active
+    }
+}
+
+impl Devices {
+    pub fn fan_edit(&mut self, r: crate::catalog::vent::session::Request) -> Result<()> {
+        use crate::catalog::vent::session::Rule;
+        let pid = r.pid;
+        if r.start.is_some() {
+            anyhow::ensure!(
+                !self.fans.contains_key(&pid),
+                "Stop the current fan session before starting another"
+            );
+            if let Some(rule) = Rule::begin(self.get(pid), r)? {
+                self.fans.insert(pid, rule);
+            }
+        } else if let Some(rule) = self.fans.remove(&pid) {
+            rule.stop()?;
+        }
+        Ok(())
+    }
+    pub fn tick_fans(&mut self, send: &impl Fn(Reply)) -> crate::catalog::vent::session::Active {
+        let mut active = BTreeMap::new();
+        if let Some(c) = self.linked.get_mut(&crate::catalog::hanbo::PID)
+            && let Err(e) = c.cooler_tick(false)
+        {
+            send(Reply::Error(format!(
+                "Radiator control stopped. {e:#}. Check the cooling settings."
+            )));
+        }
+        for (pid, mut rule) in std::mem::take(&mut self.fans) {
+            match rule.tick() {
+                Ok(()) => {
+                    active.insert(pid, rule.status());
+                    self.fans.insert(pid, rule);
+                }
+                Err(e) => {
+                    let result = rule
+                        .stop()
+                        .err()
+                        .map_or(String::new(), |e| format!(" {e:#}"));
+                    send(Reply::Error(format!(
+                        "Fan session stopped. {e:#}.{result} Check the fan settings."
+                    )));
+                }
+            }
+        }
+        active
+    }
+}

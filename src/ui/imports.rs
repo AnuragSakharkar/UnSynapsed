@@ -1,0 +1,531 @@
+//! Database and export parsing never runs on the UI or device worker.
+//! Worker cancellation drops the receiver. A read can never save on its own.
+use super::*;
+mod files;
+use crate::{model::recovery::Recovery, synapse};
+use anyhow::{Context as _, Result, anyhow};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, TryRecvError},
+};
+
+pub(super) struct Pending<T>(Receiver<Result<T>>);
+
+impl<T: Send + 'static> Pending<T> {
+    pub(super) fn spawn(run: impl FnOnce() -> Result<T> + Send + 'static) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("local-import".into())
+            .spawn(move || {
+                let _ = tx.send(run());
+            })?;
+        Ok(Self(rx))
+    }
+    pub(super) fn poll(&self, ctx: &Context) -> Option<Result<T>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Disconnected) => Some(Err(anyhow!("The import stopped. Try again."))),
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+                None
+            }
+        }
+    }
+}
+
+pub(super) enum Source {
+    Macros(Vec<PathBuf>),
+    Profiles,
+    Product(u16),
+}
+
+struct Change {
+    model: &'static Model,
+    before: Library,
+    after: Library,
+    report: String,
+    macros_only: bool,
+}
+
+enum Input {
+    Macros(Vec<PathBuf>),
+    Database(PathBuf, Option<u16>),
+}
+
+impl Source {
+    fn resolve(self, detect: impl FnOnce() -> Option<PathBuf>) -> Result<Input, Option<u16>> {
+        let product = match self {
+            Self::Macros(paths) => return Ok(Input::Macros(paths)),
+            Self::Profiles => None,
+            Self::Product(pid) => Some(pid),
+        };
+        detect()
+            .filter(|dir| dir.join("CURRENT").is_file())
+            .map(|dir| Input::Database(dir, product))
+            .ok_or(product)
+    }
+}
+
+impl Input {
+    fn start(self, library: &Library, model: &'static Model) -> Dialog {
+        let before = library.clone();
+        start(Phase::Reading, move || {
+            self.read(before, model).map(Transfer::Read)
+        })
+    }
+
+    fn read(self, before: Library, model: &'static Model) -> Result<Change> {
+        let macros_only = matches!(self, Self::Macros(_));
+        let (after, report) = match self {
+            Self::Macros(paths) => synapse::merge_preview(&before, synapse::read_group(&paths)?)?,
+            Self::Database(dir, None) => synapse::profiles::import(&dir, &before)?,
+            Self::Database(dir, Some(pid)) => {
+                let p = crate::catalog::PRODUCTS
+                    .get(&pid)
+                    .context("Unknown device")?;
+                synapse::profiles::import_buttons(&dir, p, &before)?
+            }
+        };
+        Ok(Change {
+            model,
+            before,
+            after,
+            report,
+            macros_only,
+        })
+    }
+}
+
+enum Transfer {
+    File(Box<files::Picker>),
+    Checked(Box<Change>),
+    Written(PathBuf),
+    Read(Change),
+    Saved(Change),
+    Preview(Recovery),
+    Restored(Library, PathBuf),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Reading,
+    Writing,
+}
+
+enum Dialog {
+    Profiles(Box<files::Picker>),
+    Confirm(Box<Change>),
+    Written(PathBuf),
+    Folder {
+        product: Option<u16>,
+        path: String,
+        selected: Option<PathBuf>,
+    },
+    Working(Pending<Transfer>, Phase),
+    Review(Box<Recovery>, String),
+    Message(String),
+}
+
+fn start(phase: Phase, run: impl FnOnce() -> Result<Transfer> + Send + 'static) -> Dialog {
+    match Pending::spawn(run) {
+        Ok(task) => Dialog::Working(task, phase),
+        Err(e) => Dialog::Message(format!("Could not start import. {e:#}")),
+    }
+}
+
+#[derive(PartialEq)]
+enum Action {
+    Wait,
+    Close,
+    Restore,
+    CheckFile,
+    SaveFile,
+    OpenFile(PathBuf),
+    Import(PathBuf),
+}
+
+impl Dialog {
+    fn body(&mut self, ui: &mut Ui) -> Action {
+        ui.set_width(492.);
+        match self {
+            Dialog::Profiles(p) => return p.show(ui),
+            Dialog::Confirm(change) => {
+                heading(ui, "Review import");
+                caption(
+                    ui,
+                    "Only your local library will change. Existing profiles and device memory stay in place.",
+                );
+                ScrollArea::vertical()
+                    .max_height(ui.ctx().content_rect().height() * 0.48)
+                    .show(ui, |ui| ui.label(&change.report));
+                ui.separator();
+                return ui
+                    .horizontal(|ui| {
+                        if command(ui, "Cancel").clicked() {
+                            Action::Close
+                        } else if primary(ui, "Import", change.before != change.after) {
+                            Action::SaveFile
+                        } else {
+                            Action::Wait
+                        }
+                    })
+                    .inner;
+            }
+            Dialog::Written(path) => {
+                heading(ui, "Profiles exported");
+                let shown = path.display().to_string();
+                ui.add(Label::new(&shown).wrap());
+                return ui
+                    .horizontal(|ui| {
+                        if command(ui, "Copy path").clicked() {
+                            ui.ctx().copy_text(shown);
+                        }
+                        if command(ui, "Close").clicked() {
+                            Action::Close
+                        } else {
+                            Action::Wait
+                        }
+                    })
+                    .inner;
+            }
+            Dialog::Folder {
+                product,
+                path,
+                selected,
+            } => {
+                heading(ui, "Import Razer profiles");
+                let name = product
+                    .and_then(|id| crate::catalog::PRODUCTS.get(&id))
+                    .map_or("all supported devices", |p| p.name);
+                ui.label(format!("Import profiles and their referenced macros for {name} into your local library. Your device settings stay unchanged."));
+                caption(
+                    ui,
+                    "Drop the copied Synapse 4 database folder containing CURRENT, or paste its path.",
+                );
+                let dropped = ui.ctx().input(|i| match i.raw.dropped_files.as_slice() {
+                    [one] => Some(one.path().to_string_lossy().into_owned()),
+                    _ => None,
+                });
+                let changed = dropped.is_some();
+                if let Some(folder) = dropped {
+                    *path = folder;
+                }
+                if ui
+                    .add(
+                        TextEdit::singleline(path)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Database folder"),
+                    )
+                    .changed()
+                    || changed
+                {
+                    *selected = database_folder(path);
+                }
+                if !path.is_empty() && selected.is_none() {
+                    caption(ui, "Use the full path to the folder that contains CURRENT.");
+                }
+                return ui
+                    .horizontal(|ui| {
+                        if command(ui, "Cancel").clicked() {
+                            Action::Close
+                        } else if primary(ui, "Import", selected.is_some())
+                            && let Some(dir) = selected
+                        {
+                            Action::Import(dir.clone())
+                        } else {
+                            Action::Wait
+                        }
+                    })
+                    .inner;
+            }
+            Dialog::Working(_, phase) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(match phase {
+                        Phase::Writing => "Saving…",
+                        Phase::Reading => "Checking profiles and macros…",
+                    });
+                });
+                if *phase == Phase::Reading && command(ui, "Cancel").clicked() {
+                    return Action::Close;
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(80));
+            }
+            Dialog::Review(_, report) => {
+                heading(ui, "Review library recovery");
+                ui.label("Restore will back up the complete original file beside your library, then replace the library with the readable entries. Your devices will stay unchanged.");
+                ScrollArea::vertical()
+                    .max_height(ui.ctx().content_rect().height() * 0.45)
+                    .show(ui, |ui| ui.label(report.as_str()));
+                ui.separator();
+                return ui
+                    .horizontal(|ui| {
+                        if command(ui, "Cancel").clicked() {
+                            Action::Close
+                        } else if primary(ui, "Back up and restore", true) {
+                            Action::Restore
+                        } else {
+                            Action::Wait
+                        }
+                    })
+                    .inner;
+            }
+            Dialog::Message(message) => {
+                heading(ui, crate::APP_NAME);
+                ScrollArea::vertical()
+                    .max_height(ui.ctx().content_rect().height() * 0.5)
+                    .show(ui, |ui| ui.label(message.as_str()));
+                if command(ui, "Close").clicked() {
+                    return Action::Close;
+                }
+            }
+        }
+        Action::Wait
+    }
+}
+
+fn database_folder(path: &str) -> Option<PathBuf> {
+    let dir = file_browser::input_path(path);
+    (dir.is_absolute() && dir.join("CURRENT").is_file()).then(|| dir.to_owned())
+}
+
+#[derive(Default)]
+pub(super) struct Imports {
+    dialog: Option<Dialog>,
+    deferred: bool,
+}
+
+impl App {
+    pub(super) fn writing_import(&self) -> bool {
+        matches!(
+            self.imports.dialog,
+            Some(Dialog::Working(_, Phase::Writing))
+        )
+    }
+    pub(super) fn import_modal(&self) -> bool {
+        self.welcome.is_some()
+            || self.imports.dialog.is_some()
+            || (self.load_error.is_some() && !self.imports.deferred)
+    }
+
+    pub(super) fn import_source(&mut self, source: Source) {
+        if self.load_error.is_some() {
+            self.imports.deferred = false;
+        } else if !self.import_modal() {
+            self.imports.dialog = Some(match source.resolve(|| synapse::default_store().ok()) {
+                Ok(input) => input.start(&self.library, route(self.pid).model),
+                Err(product) => Dialog::Folder {
+                    product,
+                    path: String::new(),
+                    selected: None,
+                },
+            });
+        }
+    }
+
+    pub(super) fn review_recovery(&mut self) {
+        let model = route(self.pid).model;
+        self.imports.deferred = true;
+        self.imports.dialog = Some(start(Phase::Reading, move || {
+            Recovery::preview(model).map(Transfer::Preview)
+        }));
+    }
+
+    fn accept_step(&mut self, step: Transfer) -> Option<Dialog> {
+        match step {
+            Transfer::File(picker) => Some(Dialog::Profiles(picker)),
+            Transfer::Written(path) => Some(Dialog::Written(path)),
+            Transfer::Checked(change) => Some(Dialog::Confirm(change)),
+            Transfer::Preview(recovery) => {
+                let report = recovery.report();
+                Some(Dialog::Review(Box::new(recovery), report))
+            }
+            Transfer::Restored(lib, backup) => {
+                self.macro_library_changed();
+                self.library = lib;
+                self.load_error = None;
+                self.imports.deferred = false;
+                self.restore_profiles();
+                if !self.dirty() {
+                    self.first_macro();
+                }
+                Some(Dialog::Message(format!(
+                    "Library restored. Original file saved to\n{}",
+                    backup.display()
+                )))
+            }
+            Transfer::Read(change) if change.before != change.after => {
+                if self.load_error.is_some()
+                    || self.library != change.before
+                    || route(self.pid).model.key != change.model.key
+                {
+                    return Some(Dialog::Message(
+                        "The library changed while reading. Try again.".into(),
+                    ));
+                }
+                Some(start(Phase::Writing, move || {
+                    change.after.save(change.model, &change.before)?;
+                    Ok(Transfer::Saved(change))
+                }))
+            }
+            Transfer::Read(change) | Transfer::Saved(change) => {
+                if self.load_error.is_some()
+                    || route(self.pid).model.key != change.model.key
+                    || (self.library != change.before && self.library != change.after)
+                {
+                    return Some(Dialog::Message(
+                        "The library changed. Reopen the app to check the saved entries.".into(),
+                    ));
+                }
+                let first = change.before.macros.len();
+                self.macro_library_changed();
+                self.library = change.after;
+                if change.macros_only {
+                    self.macro_imported(first, change.report);
+                    None
+                } else {
+                    self.restore_imported_profiles(&change.before);
+                    Some(Dialog::Message(change.report))
+                }
+            }
+        }
+    }
+
+    pub(super) fn import_screen(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.imports.dialog.take() else {
+            if let Some(error) = &self.load_error
+                && !self.imports.deferred
+            {
+                let ask = Modal::new(Id::new("library-error")).show(ctx, |ui| {
+                    ui.set_width(468.);
+                    heading(ui, "Local library unavailable");
+                    ui.label(error);
+                    caption(ui, "Review recoverable profiles and macros before making changes. You can return here from Profiles.");
+                    ui.horizontal(|ui| {
+                        if command(ui, "Keep library read-only").clicked() {
+                            self.imports.deferred = true;
+                        }
+                        primary(ui, "Review recovery", true)
+                    })
+                    .inner
+                });
+                if ask.inner {
+                    self.review_recovery();
+                }
+            } else if self.welcome.is_some() {
+                self.welcome_screen(ctx);
+            }
+            return;
+        };
+        let model = route(self.pid).model;
+        let writing = matches!(dialog, Dialog::Working(_, Phase::Writing));
+        if writing && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        let modal = Modal::new(Id::new("library-transfer")).show(ctx, |ui| dialog.body(ui));
+        let restore = modal.inner == Action::Restore;
+        let close = modal.inner == Action::Close;
+        if restore && let Dialog::Review(plan, _) = dialog {
+            self.imports.dialog = Some(start(Phase::Writing, move || {
+                let (library, backup) = plan.restore(model)?;
+                Ok(Transfer::Restored(library, backup))
+            }));
+        } else if !writing && (close || modal.should_close()) {
+            // Process Cancel before a concurrently completed read can start saving.
+            ctx.request_repaint();
+        } else if let Dialog::Profiles(picker) = dialog {
+            if modal.inner != Action::Wait {
+                ctx.request_repaint();
+            }
+            self.imports.dialog = Some(picker.next(modal.inner, &self.library, model));
+        } else if let Action::SaveFile = modal.inner
+            && let Dialog::Confirm(change) = dialog
+        {
+            self.imports.dialog = self.accept_step(Transfer::Read(*change));
+            ctx.request_repaint();
+        } else if let Action::Import(dir) = modal.inner
+            && let Dialog::Folder { product, .. } = &dialog
+        {
+            self.imports.dialog = Some(Input::Database(dir, *product).start(&self.library, model));
+            ctx.request_repaint();
+        } else if let Dialog::Working(task, _) = &dialog
+            && let Some(result) = task.poll(ctx)
+        {
+            self.imports.dialog = match result {
+                Ok(step) => self.accept_step(step),
+                Err(e) => Some(Dialog::Message(format!(
+                    "Could not complete the operation. {e:#}"
+                ))),
+            };
+            ctx.request_repaint();
+        } else {
+            self.imports.dialog = Some(dialog);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bindings::Step as Event;
+
+    #[test]
+    fn profile_import_preserves_the_requested_model_with_a_copied_database() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("Synapse copy");
+        std::fs::create_dir(&folder)?;
+        let pasted = format!("  \"{}\"  ", folder.display());
+        assert!(database_folder(&pasted).is_none());
+        assert!(matches!(Source::Profiles.resolve(|| None), Err(None)));
+        assert!(matches!(
+            Source::Product(0xa7).resolve(|| Some(folder.clone())),
+            Err(Some(0xa7))
+        ));
+        std::fs::write(folder.join("CURRENT"), "MANIFEST-000001\n")?;
+        assert_eq!(database_folder(&pasted), Some(folder.clone()));
+        assert!(database_folder(&folder.join("CURRENT").to_string_lossy()).is_none());
+        for (source, expected) in [
+            (Source::Profiles, None),
+            (Source::Product(0xa7), Some(0xa7)),
+        ] {
+            let input = source.resolve(|| database_folder(&pasted)).unwrap();
+            assert!(
+                matches!(input, Input::Database(ref path, selection) if path == &folder && selection == expected)
+            );
+            // A folder marker alone must never produce a successful or empty import.
+            assert!(input.read(Library::default(), ROUTES[0].model).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn macro_read_worker_stages_drafts_and_resolves_duplicates_without_writing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("macro.json");
+        let seq = Sequence {
+            name: "Draft é".into(),
+            steps: vec![Event::Down(4)],
+        };
+        let draft = serde_json::to_vec(&[&seq])?;
+        std::fs::write(&path, &draft)?;
+        let old = Library {
+            macros: vec![Sequence {
+                name: seq.name.clone(),
+                steps: vec![],
+            }],
+            ..Library::default()
+        };
+        let source = Source::Macros(vec![path.clone()])
+            .resolve(|| panic!("Unexpected database lookup"))
+            .unwrap();
+        let task = Pending::spawn(move || source.read(old, ROUTES[0].model))?;
+        let result = task.0.recv_timeout(Duration::from_secs(5))??;
+        assert_eq!(result.before.macros.len(), 1);
+        assert_eq!(result.after.macros.len(), 2);
+        assert_eq!(result.after.macros[1].name, "Draft é (2)");
+        assert_eq!(result.after.macros[1].steps, seq.steps);
+        assert_eq!(std::fs::read(path)?, draft);
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+}

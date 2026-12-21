@@ -1,0 +1,348 @@
+//! Card placement is shared by wired, receiver and Bluetooth routes. Only a
+//! registered editor can put a control on screen. Layout metadata controls
+//! order, column and the position of a switch, never device access.
+use super::*;
+use crate::launcher::properties::Pane;
+#[cfg(test)]
+use crate::panels::layout::CARDS;
+pub(super) use crate::panels::layout::{Plan, plan};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column {
+    Left,
+    Right,
+    Wide,
+    Center,
+}
+impl Plan {
+    fn place(&self, name: &str) -> Option<(Column, usize)> {
+        [
+            (Column::Wide, &self.wide),
+            (Column::Center, &self.center),
+            (Column::Left, &self.left),
+            (Column::Right, &self.right),
+        ]
+        .into_iter()
+        .find_map(|(c, names)| {
+            names
+                .iter()
+                .position(|s| group_name(s).eq_ignore_ascii_case(group_name(name)))
+                .map(|index| (c, index))
+        })
+    }
+    pub(super) fn with_switch(&self, name: &str) -> bool {
+        self.switches
+            .iter()
+            .any(|s| group_name(s).eq_ignore_ascii_case(group_name(name)))
+    }
+}
+fn actions(name: &str) -> &'static [Pane] {
+    use Pane::*;
+    match name {
+        "Mouse Properties" => &[Mouse],
+        "Keyboard Properties" => &[Keyboard],
+        "Sound Properties" => &[Sound],
+        "Game Controller Properties" => &[Controller],
+        "Mixer Settings" => &[Mixer],
+        "Input Settings" => &[Keyboard, Controller],
+        "External Display" | screens::MONITOR_RATE => &[Display],
+        "Trackpad" if cfg!(target_os = "linux") => &[Trackpad],
+        "Trackpad" => &[Trackpad, Mouse],
+        "Color Profile" | "Laptop Color Profile" => &[Color],
+        _ => &[],
+    }
+}
+fn extras(model: u16, section: &str) -> impl Iterator<Item = &'static str> + '_ {
+    plan(model, section)
+        .into_iter()
+        .flat_map(Plan::names)
+        .filter(move |&name| {
+            !actions(name).is_empty()
+                || instructions::handles(model, section, name)
+                || matches!(
+                    name,
+                    "Sensitivity Matcher" | "Mic Input Source" | screens::report::TITLE
+                )
+                || crate::catalog::game_audio::Field::for_title(name).is_some()
+        })
+}
+
+// Device search includes the local tools and instructions that aren't
+// ordinary firmware fields. Use the same registration as the visible cards.
+pub(in crate::ui) fn matches_extra(p: &Product, query: &str) -> bool {
+    static INDEX: std::sync::LazyLock<BTreeMap<u16, String>> = std::sync::LazyLock::new(|| {
+        PRODUCTS
+            .values()
+            .map(|p| {
+                let words = p
+                    .tabs()
+                    .into_iter()
+                    .flat_map(|tab| extras(p.model, tab))
+                    .collect::<Vec<_>>();
+                (p.pid, words.join("\n").to_lowercase())
+            })
+            .collect()
+    });
+    INDEX.get(&p.pid).is_some_and(|s| s.contains(query))
+}
+
+pub(super) fn supplement(p: &Product, section: &str, groups: &mut Vec<Group>) {
+    for name in extras(p.model, section) {
+        if groups.iter().any(|g| g.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        groups.push(Group {
+            name,
+            hardware: None,
+            fields: Vec::new(),
+            model_fields: Vec::new(),
+        });
+    }
+}
+pub(super) fn has_pane(model: u16, section: &str, name: &str) -> bool {
+    !actions(name).is_empty() && plan(model, section).is_some_and(|plan| plan.place(name).is_some())
+}
+fn title(name: &str) -> &str {
+    match name {
+        "Mixer Settings" | "Input Settings" if cfg!(windows) => "Windows Properties",
+        "Mixer Settings" => "Sound Settings",
+        _ => name,
+    }
+}
+impl App {
+    fn preferences_links(&mut self, ui: &mut Ui, name: &str) {
+        let panes = actions(name);
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 20.;
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(44.), Sense::hover());
+            self.properties_icon(ui, r.center());
+            ui.vertical(|ui| {
+                if panes.len() == 1 {
+                    ui.add_space(10.);
+                }
+                for &pane in panes {
+                    let label = if name == "Trackpad" && pane == Pane::Mouse {
+                        "Open Device Settings"
+                    } else {
+                        pane.label()
+                    };
+                    if ui
+                        .link(RichText::new(label).size(14.).color(INK).underline())
+                        .clicked()
+                        && let Err(e) = pane.open()
+                    {
+                        self.info(format!("Could not open settings. {e}"));
+                    }
+                }
+            });
+        });
+    }
+
+    fn render_card(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        section: &str,
+        g: &Group,
+        form: &mut Form,
+        live: bool,
+    ) {
+        let has = has_pane(p.model, section, g.name);
+        let only_link =
+            has && g.fields.is_empty() && g.hardware.is_none() && !screens::handles(p.pid, g.name);
+        let inset = ((ui.available_width() - 430.) / 4.).clamp(18., 40.) as i8;
+        let padding = Margin::symmetric(inset, 30);
+        Frame::new()
+            .fill(PANEL)
+            .corner_radius(5)
+            .inner_margin(padding)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if only_link {
+                    heading(ui, title(g.name));
+                } else {
+                    self.render_group(ui, p, section, g, form, live);
+                }
+                if g.name == "Volume"
+                    && crate::catalog::levels::outputs::pages::volume_mixer(p.model, section)
+                {
+                    ui.add_space(6.);
+                    if ui
+                        .link(if p.model == 1442 {
+                            "System Volume Mixer"
+                        } else {
+                            "Volume Mixer"
+                        })
+                        .clicked()
+                        && let Err(e) = Pane::Mixer.open()
+                    {
+                        self.info(format!("Could not open the volume mixer. {e}"));
+                    }
+                }
+                if has {
+                    self.preferences_links(ui, g.name);
+                }
+            });
+        ui.add_space((20. - ui.spacing().item_spacing.y).max(0.));
+    }
+    pub(super) fn render_columns(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        section: &str,
+        groups: &[Group],
+        form: &mut Form,
+        live: bool,
+    ) {
+        let cols = Columns::new(plan(p.model, section), groups);
+        let full = ui.available_width();
+        let two = full >= 880. && !cols.left.is_empty() && !cols.right.is_empty();
+        let width = if two {
+            (full - 20.) * 0.5
+        } else {
+            full.min(600.)
+        };
+        let mut render = |ui: &mut Ui, column: &[&Group]| {
+            for &g in column {
+                ui.push_id((section, g.name), |ui| {
+                    self.render_card(ui, p, section, g, form, live)
+                });
+            }
+        };
+        render(ui, &cols.wide);
+        if !cols.center.is_empty() {
+            strip(ui, full.min(600.), |ui| render(ui, &cols.center));
+        }
+        if two {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.;
+                for col in [&cols.left, &cols.right] {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.x = 10.;
+                        render(ui, col)
+                    });
+                }
+            });
+        } else if !cols.left.is_empty() || !cols.right.is_empty() {
+            strip(ui, width, |ui| {
+                render(ui, &cols.left);
+                render(ui, &cols.right);
+            });
+        }
+    }
+}
+fn strip(ui: &mut Ui, width: f32, show: impl FnOnce(&mut Ui)) {
+    let indent = ((ui.available_width() - width) / 2.).max(0.);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        ui.add_space(indent);
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.x = 10.;
+            show(ui);
+        });
+    });
+}
+#[derive(Default)]
+struct Columns<'a> {
+    left: Vec<&'a Group>,
+    right: Vec<&'a Group>,
+    wide: Vec<&'a Group>,
+    center: Vec<&'a Group>,
+}
+impl<'a> Columns<'a> {
+    fn new(reference: Option<&Plan>, groups: &'a [Group]) -> Self {
+        let mut result = Self::default();
+        let mut ranked = groups
+            .iter()
+            .map(|g| (reference.and_then(|layout| layout.place(g.name)), g))
+            .collect::<Vec<_>>();
+        ranked.sort_by_key(|(order, _)| order.map_or(usize::MAX, |(_, i)| i));
+        for (placement, g) in ranked {
+            match placement.map(|x| x.0) {
+                Some(Column::Wide) => result.wide.push(g),
+                Some(Column::Center) => result.center.push(g),
+                Some(Column::Left) => result.left.push(g),
+                None if result.left.len() <= result.right.len() => result.left.push(g),
+                Some(Column::Right) | None => result.right.push(g),
+            }
+        }
+        result
+    }
+}
+
+pub(super) fn switch_title(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
+    let r = ui
+        .horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
+            ui.label(RichText::new(name.to_uppercase()).size(15.).color(GREEN));
+            field_switch(ui, on, "").on_hover_text(name)
+        })
+        .inner;
+    ui.add_space(8.);
+    r
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn device_columns_follow_the_source_and_every_card_survives() {
+        let mut seen = std::collections::BTreeSet::new();
+        for data in CARDS.iter() {
+            assert!(data.names().next().is_some());
+            for &model in &data.models {
+                assert!(PRODUCTS.contains_key(&model));
+                assert!(
+                    seen.insert((model, &data.tab)),
+                    "Duplicate model section {model} {}",
+                    data.tab
+                );
+                for s in &data.switches {
+                    assert!(data.place(s).is_some());
+                }
+            }
+        }
+        let mouse = plan(190, "Performance").unwrap();
+        assert_eq!(mouse.place("Wired Polling Rate"), Some((Column::Right, 0)));
+        assert_eq!(mouse.place("Sensitivity Matcher"), Some((Column::Right, 1)));
+        let mut inputs = vec![];
+        for name in ["Snap Tap", "Gaming Mode", "Keyboard Properties", "Extra"] {
+            inputs.push(Group {
+                name,
+                hardware: None,
+                fields: vec![],
+                model_fields: vec![],
+            });
+        }
+        let sorted = Columns::new(plan(515, "customize"), &inputs);
+        assert_eq!(
+            sorted.left.iter().map(|g| g.name).collect::<Vec<_>>(),
+            ["Gaming Mode", "Snap Tap"]
+        );
+        assert_eq!(
+            sorted.right.iter().map(|g| g.name).collect::<Vec<_>>(),
+            ["Keyboard Properties", "Extra"]
+        );
+        let desktop = plan(190, "Performance").unwrap();
+        assert_eq!(desktop.place("Mouse Properties"), Some((Column::Left, 1)));
+        assert_eq!(
+            desktop.place("Sensitivity Matcher"),
+            Some((Column::Right, 1))
+        );
+        assert!(has_pane(719, "Customize", "Input Settings"));
+        assert!(has_pane(563, "Customize", "Trackpad"));
+        assert!(!has_pane(515, "Customize", "Trackpad"));
+    }
+
+    #[test]
+    fn report_is_searchable_only_on_models_with_the_factory_view() {
+        let models = PRODUCTS
+            .values()
+            .filter(|p| matches_extra(p, "laptop display calibration"))
+            .map(|p| p.model)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(models, [694, 695, 696, 709, 710, 711, 736, 737].into());
+        assert!(matches_extra(&PRODUCTS[&190], "sensitivity matcher"));
+    }
+}

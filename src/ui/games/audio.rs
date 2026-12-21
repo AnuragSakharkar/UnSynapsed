@@ -1,0 +1,271 @@
+//! Reuse the Linked Games library and process monitor for sound and haptics.
+//! Rules only switch a preset. Recording and audio monitoring are never armed
+//! by a game launch.
+use super::*;
+use crate::catalog::{
+    Product,
+    game_audio::{self as audio, Field, Mode},
+};
+
+fn choose(
+    ui: &mut Ui,
+    id: impl eframe::egui::AsIdSalt,
+    current: &Mode,
+    options: &[Mode],
+) -> Option<Mode> {
+    let mut pick = current.clone();
+    ComboBox::from_id_salt(id)
+        .width(ui.available_width().clamp(103., 260.))
+        .truncate()
+        .selected_text(current.label())
+        .show_ui(ui, |ui| {
+            for choice in options {
+                ui.selectable_value(&mut pick, choice.clone(), choice.label());
+            }
+        });
+    (pick != *current).then_some(pick)
+}
+pub(super) fn linked(ui: &mut Ui, g: &mut Game) {
+    if g.audio.is_empty() {
+        return;
+    }
+    ui.separator();
+    overline(ui, "GAME AUDIO");
+    for (&model, set) in &mut g.audio {
+        let Some(p) = PRODUCTS.get(&model) else {
+            continue;
+        };
+        for field in Field::ALL {
+            if set.get(field).is_some() {
+                let choices = field.choices(p);
+                ui.label(format!("{} · {}", p.name, field.column()));
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(pick) = choose(
+                        ui,
+                        ("game-audio", model, field),
+                        set.get(field).unwrap_or(&Mode::Current),
+                        &choices,
+                    ) {
+                        set.set(field, Some(pick));
+                    }
+                    if small(ui, "Remove link").clicked() {
+                        set.set(field, None);
+                    }
+                });
+            }
+        }
+    }
+    g.audio.retain(|_, s| !s.empty());
+}
+impl App {
+    pub(in crate::ui) fn game_tone(&self, model: u16) -> Option<&Mode> {
+        self.games.mixes.get(&model)?.get(audio::Output)
+    }
+    pub(super) fn update_game_audio(&mut self) {
+        let desired = audio::wanted(self.game_links(), &self.games.monitor.running);
+        if self.games.mixes != desired {
+            self.games.mixes = desired;
+            self.follow_game_monitor();
+        }
+        let next = audio::commands(&self.games.mixes, &self.hardware.connected);
+        if self.games.presets != next {
+            if self.worker.submit(Job::GamePresets(next.clone())).is_err() {
+                self.worker_stopped();
+                return;
+            }
+            self.games.presets = next;
+        }
+    }
+    pub(in crate::ui) fn game_preset_results(&mut self, reports: Vec<audio::Report>) {
+        let mut errors = Vec::new();
+        for report in reports {
+            let pid = report.pid;
+            if self.hardware.selected == Some(pid)
+                && self.hardware.connected.contains(&pid)
+                && let Some((_, read, next)) = self
+                    .hardware
+                    .readings
+                    .iter_mut()
+                    .find(|(c, _, _)| *c == report.control)
+            {
+                *next = report.result.as_ref().ok().copied();
+                read.clone_from(&report.result);
+                self.hardware.refresh_preview = true;
+            }
+            if let Err(e) = report.result {
+                errors.push(format!("{} · {e}", device_name(pid)));
+            }
+        }
+        if !errors.is_empty() {
+            self.info(format!("Check the game preset. {}", errors.join("\n")));
+        }
+    }
+    pub(in crate::ui) fn game_profile_card(&mut self, ui: &mut Ui, p: &Product, field: Field) {
+        heading(ui, field.title());
+        let options = field.choices(p);
+        let mut edit = None;
+        let mut add = false;
+        let mut browse = false;
+        let mut linked = Vec::new();
+        let mut other = Vec::new();
+        for (name, g) in self.game_links().iter().filter(|(_, g)| !g.removed) {
+            let display = g.title(name);
+            if let Some(rule) = g.audio.get(&p.model).and_then(|a| a.get(field)) {
+                linked.push((display, name, rule));
+            } else {
+                other.push((display, name, g.filename(name)));
+            }
+        }
+        linked.sort_by_cached_key(|(label, ..)| label.to_lowercase());
+        other.sort_by_cached_key(|(label, ..)| label.to_lowercase());
+        let running = &self.games.monitor.running;
+        let active = running
+            .iter()
+            .rev()
+            .find(|name| linked.iter().any(|(_, n, _)| n == name));
+        let id = ui.id().with(("add-game", p.model, field));
+        let mut picker = ui.data(|d| d.get_temp::<String>(id));
+        let wide = ui.available_width() >= 333.;
+        if wide {
+            ui.columns(2, |cols| {
+                overline(&mut cols[0], "Games & Programs");
+                overline(&mut cols[1], field.column());
+            });
+        } else {
+            caption(ui, field.column());
+        }
+        if !linked.is_empty() {
+            ScrollArea::vertical()
+                .id_salt(("rules", field))
+                .max_height(215.)
+                .show(ui, |ui| {
+                    for (title, name, value) in linked {
+                        ui.push_id(name, |ui| {
+                            let color = if active == Some(name) {
+                                GREEN
+                            } else {
+                                ui.visuals().text_color()
+                            };
+                            let label = |ui: &mut Ui| {
+                                ui.add(Label::new(RichText::new(title).color(color)).truncate())
+                                    .on_hover_text(format!("{title}\n{name}"));
+                            };
+                            let mut controls = |ui: &mut Ui| {
+                                ui.horizontal(|ui| {
+                                    let width = (ui.available_width() - 35.).max(82.);
+                                    ui.allocate_ui_with_layout(
+                                        vec2(width, 24.),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            if let Some(choice) =
+                                                choose(ui, "output", value, &options)
+                                            {
+                                                edit = Some((name.clone(), Some(choice)));
+                                            }
+                                        },
+                                    );
+                                    if small(ui, "×").on_hover_text("Remove this link").clicked() {
+                                        edit = Some((name.clone(), None));
+                                    }
+                                });
+                            };
+                            if wide {
+                                ui.columns(2, |cols| {
+                                    label(&mut cols[0]);
+                                    controls(&mut cols[1]);
+                                });
+                            } else {
+                                label(ui);
+                                controls(ui);
+                            }
+                        });
+                    }
+                });
+        }
+        if command(
+            ui,
+            if picker.is_some() {
+                "Close list"
+            } else {
+                "Add Games & Programs"
+            },
+        )
+        .clicked()
+        {
+            picker = if picker.is_none() {
+                Some(String::new())
+            } else {
+                None
+            };
+        }
+        if let Some(query) = &mut picker {
+            ui.add(
+                TextEdit::singleline(query)
+                    .hint_text("Search Linked Games")
+                    .desired_width(ui.available_width()),
+            );
+            let find = query.to_lowercase();
+            ScrollArea::vertical()
+                .id_salt(("library", field))
+                .max_height(175.)
+                .show(ui, |ui| {
+                    for (title, name, file) in other.iter().filter(|(title, _, file)| {
+                        title.to_lowercase().contains(&find) || file.to_lowercase().contains(&find)
+                    }) {
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 26.],
+                                Button::selectable(false, *title).truncate(),
+                            )
+                            .on_hover_text(*file)
+                            .clicked()
+                        {
+                            edit = Some(((*name).clone(), Some(Mode::Current)));
+                        }
+                    }
+                });
+            ui.horizontal_wrapped(|ui| {
+                add = command(ui, "Browse…").clicked();
+                browse = command(ui, "Running programs").clicked();
+            });
+        }
+        if let Some((name, value)) = edit {
+            let mut games = self.game_links().clone();
+            if let Some(game) = games.get_mut(&name) {
+                let rules = game.audio.entry(p.model).or_default();
+                rules.set(field, value);
+                if rules.empty() {
+                    game.audio.remove(&p.model);
+                }
+                if self.save_game_links(games) {
+                    picker = None;
+                }
+            }
+        }
+        if add || browse {
+            picker = None;
+            self.edit_game(None);
+            let d = &mut self.games.draft;
+            d.rule
+                .audio
+                .entry(p.model)
+                .or_default()
+                .set(field, Some(Mode::Current));
+            d.files
+                .toggle(if add { Kind::Program } else { Kind::Running }, None);
+        }
+        ui.data_mut(|d| {
+            if let Some(query) = picker {
+                d.insert_temp(id, query);
+            } else {
+                d.remove::<String>(id);
+            }
+        });
+        if field.native(p) {
+            caption(
+                ui,
+                "A linked program can recall a device preset. Closing it restores the previous preset unless you changed it.",
+            );
+        }
+    }
+}

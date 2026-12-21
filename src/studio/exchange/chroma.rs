@@ -1,0 +1,438 @@
+//! Synapse 4 Studio exports identify a light by its visual row and column.
+//! Each region can have independent colors and timing. Split only at actual
+//! device or region boundaries, preserving effect order and folder visibility.
+use super::*;
+use crate::catalog::PRODUCTS;
+use serde_json::Value;
+
+fn number(v: &Value) -> Option<u32> {
+    if let Some(x) = v.as_u64() {
+        return u32::try_from(x).ok();
+    }
+    if let Some(s) = v.as_str() {
+        if let Some(s) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            return u32::from_str_radix(s, 16).ok();
+        }
+        return s.parse().ok();
+    }
+    None
+}
+fn rgb(v: &Value) -> Result<Rgb> {
+    let n = number(v)
+        .filter(|&c| c <= 0xFFFFFF)
+        .context("Check the RGB color.")?;
+    Ok([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+fn coordinates(v: &Value) -> Option<[i32; 2]> {
+    let n = |s: &str| {
+        v[s].as_f64()
+            .filter(|x| x.is_finite() && x.abs() <= 100000.)
+            .map(|x| x.round() as i32)
+    };
+    Some([n("x")?, n("y")?])
+}
+fn effect(name: &str) -> Result<Kind> {
+    Ok(match name {
+        "static" => Kind::Static,
+        "wave" => Kind::Wave,
+        "wheel" | "colorwheel" => Kind::Wheel,
+        "fire" => Kind::Fire,
+        "audio" | "audiometer" => Kind::Audio,
+        "spectrum" => Kind::Spectrum,
+        "starlight" => Kind::Starlight,
+        "breathing" => Kind::Breathing,
+        "tidal" => Kind::Tidal,
+        "ripple" => Kind::Ripple,
+        _ => bail!(
+            "Unsupported Studio effect “{}”.",
+            name.chars().take(42).collect::<String>()
+        ),
+    })
+}
+fn params(l: &mut Layer, p: &Value, notes: &mut BTreeSet<String>) -> Result<()> {
+    if p["randomColor"] == true {
+        notes.insert("Random colors use the stored colors.".into());
+    }
+    if matches!(
+        p["playbackStart"].as_str(),
+        Some("onPress" | "onSelectedKeys")
+    ) || p["playbackEnd"] == "toggle"
+    {
+        notes.insert("An input-triggered animation will run on the timeline clock.".into());
+    }
+    if p["playbackEnd"] == "after" {
+        l.motion.cycles = number(&p["cycles"])
+            .filter(|c| (1..=100).contains(c))
+            .context("Invalid repeat count.")? as u8;
+    }
+    if let Some(n) = number(&p["duration"]) {
+        l.motion.period = Some(n);
+    }
+    if let Some(n) = number(&p["speed"]) {
+        l.motion.speed = Some(n.try_into()?);
+        notes.insert("Travel speed uses the local canvas scale.".into());
+    }
+    if let Some(n) = number(&p["width"]) {
+        l.motion.width = n.try_into()?;
+    }
+    if let Some(n) = number(&p["pause"]) {
+        l.motion.pause = n;
+    }
+    l.motion.split = p["split"] == true;
+    if let Some(n) = number(&p["density"]) {
+        l.motion.density = n.try_into()?;
+    }
+    if let Some(n) = p["angle"].as_f64() {
+        l.angle = (n.round().rem_euclid(360.)) as u16;
+    }
+    if l.kind == Kind::Audio {
+        if let Some(n) = p["boost"].as_f64() {
+            l.motion.gain = (n * 100.).round().clamp(1., 200.) as u16;
+        }
+        if p["autoBoost"] == true || !p["decay"].is_null() {
+            notes.insert("Audio Meter uses local playback levels and fixed decay.".into());
+        }
+    }
+    if let Some(values) = p["colorStops"].as_array().filter(|v| !v.is_empty()) {
+        ensure!(values.len() <= 64, "Too many color stops.");
+        l.stops.clear();
+        for stop in values {
+            let time = number(&stop["Stop"])
+                .filter(|v| *v <= 100)
+                .context("Invalid color stop.")? as u16
+                * 10;
+            let color = rgb(&stop["Color"])?;
+            if let Some(old) = l.stops.insert(time, color)
+                && old != color
+            {
+                notes.insert("Two colors at one time use the last color.".into());
+            }
+        }
+        let first = *l.stops.first_key_value().unwrap().1;
+        let last = *l.stops.last_key_value().unwrap().1;
+        l.stops.entry(0).or_insert(first);
+        l.stops.entry(1000).or_insert(last);
+        l.motion.palette = l.kind.has_gradient() || l.kind == Kind::Audio;
+    } else if !p["color"].is_null() {
+        let a = rgb(&p["color"])?;
+        let b = if p["color2"].is_null() {
+            a
+        } else {
+            rgb(&p["color2"])?
+        };
+        l.stops = BTreeMap::from([(0, a), (500, b), (1000, a)]);
+    } else if !l.kind.has_gradient() {
+        notes.insert("Missing colors use the local effect defaults.".into());
+    }
+    l.motion.validate(l.kind)
+}
+
+fn pid(v: &Value) -> Option<u16> {
+    number(&v["productId"]).and_then(|id| id.try_into().ok())
+}
+fn device<'a>(item: &Value, inventory: &'a [Value]) -> Result<&'a Value> {
+    let mut matches = inventory.iter().filter(|v| {
+        if !item["id"].is_null() && item["id"] == v["id"] {
+            return true;
+        }
+        pid(item).is_some() && pid(item) == pid(v) && v["instanceId"] == item["instanceId"]
+    });
+    let d = matches
+        .next()
+        .context("No matching lighting device in the file.")?;
+    ensure!(
+        matches.next().is_none() && pid(item).is_none_or(|p| Some(p) == pid(d)),
+        "Ambiguous lighting device."
+    );
+    Ok(d)
+}
+fn map_to_layer(
+    l: &mut Layer,
+    v: &Value,
+    leds: &[Value],
+    notes: &mut BTreeSet<String>,
+) -> Result<()> {
+    let id = pid(v).context("Missing product ID.")?;
+    let p = PRODUCTS
+        .get(&id)
+        .with_context(|| format!("Unknown product {id:04X}."))?;
+    let model = p.model;
+    let target = Output::model(model);
+    let layout = number(&v["layout"]).unwrap_or(0);
+    let mut variants = layout::variants(model);
+    let (id, map) = u8::try_from(layout)
+        .ok()
+        .and_then(|id| layout::find(model, id).map(|m| (id, m)))
+        .or_else(|| variants.next().filter(|_| variants.next().is_none()))
+        .with_context(|| format!("{} layout {layout} is unavailable.", p.name))?;
+    let mut cells = BTreeSet::new();
+    ensure!(
+        !leds.is_empty() && leds.len() <= 4096,
+        "Choose a nonempty LED region."
+    );
+    for led in leds {
+        let val = |s: &str| {
+            number(&led[s])
+                .filter(|n| *n < 256)
+                .context("Invalid LED coordinates.")
+        };
+        cells.insert(((val("row")? << 8) | val("col")?) as u16);
+    }
+    ensure!(
+        cells.iter().all(|id| map.cells.iter().any(|c| c.id == *id)),
+        "{} contains a light outside layout {id}.",
+        p.name
+    );
+    let all = map.all();
+    cells.retain(|id| all.contains(id));
+    ensure!(!cells.is_empty(), "No visible LEDs in the region.");
+    l.target = Some(target);
+    if map.frames && matches!(target, Output::Product(_)) {
+        l.pixels = Some(layout::Selection { layout: id, cells });
+    } else if cells != all {
+        let ids = map
+            .visible()
+            .filter(|c| cells.contains(&c.id))
+            .map(|c| c.region)
+            .collect::<BTreeSet<_>>();
+        ensure!(
+            !ids.contains(&0)
+                && map
+                    .visible()
+                    .all(|c| cells.contains(&c.id) == ids.contains(&c.region)),
+            "{} supports only whole zones for this effect.",
+            p.name
+        );
+        l.mask = ids;
+    }
+    if !map.frames
+        && !matches!(
+            l.kind,
+            Kind::Static | Kind::Breathing | Kind::Spectrum | Kind::Audio
+        )
+    {
+        notes.insert(format!("{} plays this effect per lighting zone.", p.name));
+    }
+    if v["orientation"].as_f64().is_some_and(|d| d != 0.) {
+        notes.insert("Review the direction on rotated devices.".into());
+    }
+    Ok(())
+}
+fn contents(s: &Value) -> Result<&[Value]> {
+    s.as_array()
+        .map(Vec::as_slice)
+        .context("Missing lighting list.")
+}
+
+struct Reader<'a> {
+    devices: &'a [Value],
+    draft: Timeline,
+    positions: BTreeMap<Output, [i32; 2]>,
+    notes: &'a mut BTreeSet<String>,
+    budget: usize,
+}
+impl Reader<'_> {
+    fn layer(&mut self, v: &Value, folder: Option<&Folder>) -> Result<()> {
+        let kind = effect(v["name"].as_str().context("Missing effect name.")?)?;
+        let title = v["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| kind.label());
+        let regions = contents(&v["regions"])?;
+        ensure!(!regions.is_empty(), "No assigned lights in this layer.");
+        for r in regions {
+            let devices = contents(&r["devices"])?;
+            ensure!(!devices.is_empty(), "The region has no devices.");
+            for item in devices {
+                self.budget = self
+                    .budget
+                    .checked_sub(1)
+                    .context("Too many lighting regions.")?;
+                let result = (|| -> Result<()> {
+                    let d = device(item, self.devices)?;
+                    let mut l = Layer::new(kind, self.draft.length);
+                    l.folder = folder.cloned();
+                    l.name = title.chars().filter(|c| !c.is_control()).take(48).collect();
+                    l.visible = v["visible"] != false;
+                    params(&mut l, &r["params"], self.notes)?;
+                    map_to_layer(&mut l, d, contents(&item["leds"])?, self.notes)?;
+                    l.reverse = v["params"]["counterclockwise"] == true;
+                    if let Some(pos) = coordinates(d) {
+                        if let Some(prior) = self.positions.insert(l.target.unwrap(), pos)
+                            && prior != pos
+                        {
+                            self.notes.insert(
+                                "Instances of the same model share a lighting output.".into(),
+                            );
+                        }
+                        let x = v["params"]["centerPointX2"].as_f64();
+                        let y = v["params"]["centerPointY2"].as_f64();
+                        if let (Some(_), Some(_)) = (x, y) {
+                            self.notes
+                                .insert("Set the effect center on the device canvas.".into());
+                        }
+                    }
+                    self.draft.layers.push(l);
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    self.notes.insert(format!(
+                        "Skipped {}. {e:#}",
+                        title.chars().take(48).collect::<String>()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn finish(mut self, profile: &Value) -> Result<Timeline> {
+        let layers = contents(&profile["layers"])?;
+        ensure!(
+            layers.len() <= 256 && self.devices.len() <= 512,
+            "Too many layers or devices."
+        );
+        for v in layers {
+            if v["type"] == "group" || v["layers"].is_array() {
+                let title = v["title"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("Group");
+                let folder = Folder {
+                    name: self
+                        .draft
+                        .free_name(&title.chars().take(48).collect::<String>()),
+                    visible: v["visible"] != false,
+                };
+                let children = contents(&v["layers"])?;
+                ensure!(children.len() <= 256, "Too many grouped layers.");
+                for child in children {
+                    if let Err(e) = self.layer(child, Some(&folder)) {
+                        self.notes.insert(format!("Skipped a layer. {e:#}"));
+                    }
+                }
+            } else if let Err(e) = self.layer(v, None) {
+                self.notes.insert(format!("Skipped a layer. {e:#}"));
+            }
+        }
+        let layers = &mut self.draft.layers;
+        ensure!(!layers.is_empty(), "No compatible layers in this timeline.");
+        ensure!(
+            layers.len() <= 32,
+            "This scene expands to more than 32 device layers."
+        );
+        if self.positions.len() > 1 {
+            let mut center = [0; 2];
+            let mut scale = 1000;
+            for axis in 0..2 {
+                let a = self.positions.values().map(|v| v[axis]);
+                let (min, max) = (a.clone().min().unwrap(), a.max().unwrap());
+                center[axis] = (min + max) / 2;
+                scale = scale.max((max - min + 1) / 2);
+            }
+            self.draft.positions = self
+                .positions
+                .into_iter()
+                .map(|(target, p)| {
+                    (
+                        target,
+                        std::array::from_fn(|i| ((p[i] - center[i]) * 1000 / scale) as i16),
+                    )
+                })
+                .collect();
+        }
+        self.draft.length = layers
+            .iter()
+            .map(|l| l.period() + l.motion.pause)
+            .max()
+            .unwrap()
+            .clamp(100, 300000);
+        for l in layers {
+            l.end = self.draft.length;
+        }
+        Ok(self.draft)
+    }
+}
+
+pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
+    ensure!(
+        !bytes.starts_with(b"PK"),
+        "Choose a Studio JSON export from Synapse 4. This file uses the older zipped format."
+    );
+    let input: Value = serde_json::from_slice(bytes)?;
+    let profiles = contents(&input["profiles"])?;
+    ensure!(
+        (1..=256).contains(&profiles.len()),
+        "Choose a file with 1 to 256 lighting profiles."
+    );
+    Ok(profiles
+        .iter()
+        .map(|p| {
+            let mut entry = Entry::new(p["title"].as_str().unwrap_or("Timeline"));
+            let result = contents(&p["devices"]).and_then(|devices| {
+                Reader {
+                    devices,
+                    draft: Timeline {
+                        layers: Vec::new(),
+                        ..Timeline::default()
+                    },
+                    positions: Default::default(),
+                    notes: &mut entry.notes,
+                    budget: 1024,
+                }
+                .finish(p)
+            });
+            entry.finish(result);
+            entry
+        })
+        .collect())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn fixture() -> Value {
+        json!({
+            "profiles":[{
+                "title":"Night",
+                "devices":[{"id":"a","productId":619,"layout":1,"instanceId":0}],
+                "layers":[{"type":"group","visible":true,"title":"Keys","layers":[
+                    {"name":"static","title":"Movement","regions":[{"params":{"color":65280},
+                     "devices":[{"id":"a","leds":[{"row":0,"col":0}]}]}]}
+                ]}]
+            }]
+        })
+    }
+    #[test]
+    fn import_uses_local_visual_ids_and_rgb_and_preserves_group_names() {
+        let mut file = fixture();
+        let ix = layout::find(619, 1).unwrap().visible().nth(10).unwrap().id;
+        file["profiles"][0]["layers"][0]["layers"][0]["regions"][0]["devices"][0]["leds"][0] =
+            json!({"row":ix/256,"col":ix%256,"DevicePos":[92,26]});
+        let entries = parse(file.to_string().as_bytes()).unwrap();
+        let e = &entries[0];
+        assert!(e.selected, "{:?}", e.notes);
+        let l = &e.data.as_ref().unwrap().layers[0];
+        assert_eq!(l.name, "Movement");
+        assert_eq!(l.gradient(0), [0, 255, 0]);
+        assert_eq!(l.folder.as_ref().unwrap().name, "Keys");
+        assert_eq!(l.pixels.as_ref().unwrap().cells, BTreeSet::from([ix]));
+    }
+    #[test]
+    fn wrong_layout_and_unknown_effect_do_not_silently_expand_to_every_light() {
+        for (field, value) in [("layout", json!(999)), ("productId", json!(65280))] {
+            let mut file = fixture();
+            file["profiles"][0]["devices"][0][field] = value;
+            assert!(
+                parse(file.to_string().as_bytes()).unwrap()[0]
+                    .data
+                    .is_none()
+            );
+        }
+        let mut file = fixture();
+        file["profiles"][0]["layers"][0]["layers"][0]["name"] = json!("chroma-generate");
+        let e = &parse(file.to_string().as_bytes()).unwrap()[0];
+        assert!(e.data.is_none() && !e.selected && !e.notes.is_empty());
+    }
+}

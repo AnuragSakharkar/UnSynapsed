@@ -1,0 +1,196 @@
+//! Edit each priority table independently. Only an explicit Save can replace
+//! its key list. Reading, changing editor tabs or cancelling is read-only.
+use super::*;
+use std::collections::BTreeMap;
+use table::priority::{FEATURES, Feature, Row, Rule};
+
+#[derive(Default)]
+pub(super) struct Editor {
+    tab: Option<Feature>,
+    capture: pairs::Capture,
+    drafts: BTreeMap<Feature, Rule>,
+}
+fn dropdown(ui: &mut Ui, id: &str, label: &str, n: &mut u8, choices: &BTreeMap<u8, &str>) {
+    ComboBox::from_id_salt(id)
+        .width(136.)
+        .selected_text(*choices.get(n).unwrap_or(&label))
+        .show_ui(ui, |ui| {
+            for (&code, &name) in choices {
+                ui.selectable_value(n, code, name);
+            }
+        });
+}
+fn codes() -> BTreeMap<u8, &'static str> {
+    (4..=231)
+        .filter_map(|v| {
+            let label = key_name(v);
+            (label != "?").then_some((v, label))
+        })
+        .collect()
+}
+
+fn row_ui(
+    ui: &mut Ui,
+    p: &Product,
+    kind: Feature,
+    keys: &BTreeMap<u8, &str>,
+    rule: &mut Rule,
+    capture: &mut pairs::Capture,
+) {
+    let mut remove = None;
+    ui.checkbox(&mut rule.enabled, format!("Enable {}", kind.title()));
+    ui.add_space(5.);
+    if kind == Feature::Tap {
+        capture.show(
+            ui,
+            rule,
+            keys,
+            kind.modes(p.pid),
+            kind.limit(p.pid),
+            |usage| {
+                p.layout().buttons.iter().find_map(|b| {
+                    (crate::synapse::profiles::keyboard_usage(&b.input).ok() == Some(usage))
+                        .then(|| table::address(p, b))
+                        .flatten()
+                })
+            },
+        );
+        return;
+    }
+    for (i, row) in rule.rows.iter_mut().enumerate() {
+        ui.push_id(i, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{}", i + 1));
+                dropdown(ui, "first", "Choose key", &mut row.first, keys);
+                if kind == Feature::Flex {
+                    ui.label("On release");
+                    dropdown(ui, "output", "Choose output", &mut row.second, &codes());
+                }
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            })
+        });
+    }
+    if let Some(i) = remove {
+        rule.rows.remove(i);
+        if rule.rows.is_empty() {
+            rule.enabled = false;
+        }
+    }
+    if rule.rows.len() < kind.limit(p.pid) && ui.button("+ Add key").clicked() {
+        let available: Vec<_> = keys
+            .keys()
+            .copied()
+            .filter(|id| !rule.rows.iter().any(|r| r.first == *id))
+            .collect();
+        if let Some(&first) = available.first() {
+            rule.rows.push(Row {
+                first,
+                second: 0,
+                mode: 0,
+            });
+        }
+    }
+}
+impl Editor {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        values: &Tuning,
+        snapshot: Option<&SwitchState>,
+        ready: bool,
+    ) -> Option<Tuning> {
+        let kinds = FEATURES
+            .into_iter()
+            .filter(|x| x.available(p.pid))
+            .collect::<Vec<_>>();
+        let mut kind = self
+            .tab
+            .filter(|k| kinds.contains(k))
+            .or_else(|| kinds.first().copied())?;
+        let mut edit = None;
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for tab in &kinds {
+                    ui.selectable_value(&mut kind, *tab, tab.title());
+                }
+            });
+            if self.tab != Some(kind) {
+                self.capture.cancel();
+            }
+            self.tab = Some(kind);
+            if let Some(error) = snapshot.and_then(|s| s.unavailable.get(&kind)) {
+                caption(ui, format!("{} couldn’t be read. {error}", kind.title()));
+                return;
+            }
+            ui.add_space(10.);
+            caption(
+                ui,
+                match kind {
+                    Feature::Tap if kind.single(p.pid) => {
+                        "When both keys are held, the most recent press takes priority."
+                    }
+                    Feature::Tap => {
+                        "Choose how each pair behaves when both keys are held. Use each switch in one pair."
+                    }
+                    Feature::Flex => {
+                        "Choose a physical switch and the key to send when that switch is released."
+                    }
+                    Feature::Dual => "Choose up to four priority keys.",
+                },
+            );
+            ui.add_space(8.);
+            let keys: BTreeMap<_, _> = p
+                .layout()
+                .buttons
+                .iter()
+                .filter_map(|b| Some((table::address(p, b)?, b.label.as_str())))
+                .collect();
+            let original = values
+                .priority
+                .get(&kind)
+                .cloned()
+                .unwrap_or_else(|| kind.default_rule(&keys));
+            let mut rule = self
+                .drafts
+                .remove(&kind)
+                .unwrap_or_else(|| original.clone());
+            let mut cancelled = false;
+            ui.push_id(kind, |ui| {
+                ui.add_enabled_ui(ready, |ui| {
+                    row_ui(ui, p, kind, &keys, &mut rule, &mut self.capture);
+                    let valid = rule.validate(kind, p.pid, &keys);
+                    if let Err(e) = &valid {
+                        caption(ui, e.to_string());
+                    }
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui| {
+                        if primary(
+                            ui,
+                            "Save",
+                            rule != original && valid.is_ok() && !self.capture.active(),
+                        ) {
+                            edit = Some(Tuning {
+                                priority: BTreeMap::from([(kind, rule.clone())]),
+                                ..Default::default()
+                            });
+                        }
+                        if ui
+                            .add_enabled(rule != original, Button::new("Cancel"))
+                            .clicked()
+                        {
+                            self.capture.cancel();
+                            cancelled = true;
+                        }
+                    });
+                })
+            });
+            if rule != original && !cancelled && edit.is_none() {
+                self.drafts.insert(kind, rule);
+            }
+        });
+        edit
+    }
+}

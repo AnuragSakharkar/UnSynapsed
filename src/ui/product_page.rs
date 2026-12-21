@@ -1,0 +1,2863 @@
+//! Shared native workspace for the product layouts. Only the transport layer
+//! can opt in to a hardware control. Switching models clears all live reads.
+pub(super) mod actuation;
+mod analog;
+mod controller;
+mod emote;
+mod hand;
+mod magnetic;
+mod maps;
+pub(super) mod memory;
+mod oled;
+mod pad_calibration;
+mod pod;
+mod special;
+mod strokes;
+mod surfaces;
+mod turn;
+use crate::catalog::onboard::{inputs, knob};
+pub(crate) mod settings;
+#[cfg(any(windows, target_os = "linux"))]
+mod video;
+mod wheel;
+use super::*;
+use crate::{
+    catalog::{PRODUCTS, Product, buttons, headset},
+    product::{
+        Assignment, Input, Profiles, defaults,
+        function_row::{self, Row as FunctionRow},
+    },
+};
+// A dedicated page owns its content. Keep dispatch and the catalog audit
+// together so the ordinary card renderer is never used as an empty fallback.
+enum DevicePanel {
+    Emote,
+    Hue,
+    Dock,
+    Room { layout: bool },
+    Stand,
+    Magnetic(crate::catalog::onboard::actuation::magnetic::Kind),
+    Controller(crate::catalog::gamepad::calibration::Spec),
+    Mat(&'static crate::catalog::calibration::surfaces::Spec),
+    Wheel,
+}
+impl DevicePanel {
+    fn resolve(p: &Product, section: &str) -> Option<Self> {
+        use crate::catalog::{
+            calibration::surfaces,
+            gamepad::calibration as pad,
+            onboard::{actuation::magnetic, local::StandInput},
+        };
+        Some(match section {
+            "Lighting" if p.pid == crate::catalog::emote::PID => Self::Emote,
+            "Home" if p.pid == 0x301 => Self::Hue,
+            "Customize" if p.pid == crate::pairing::DOCK_PRO => Self::Dock,
+            "Lighting" if crate::wifi::supported(p.pid) => Self::Room { layout: false },
+            "Customized" if p.pid == crate::wifi::strip::PID => Self::Room { layout: true },
+            "Customize" if p.pid == StandInput::PID => Self::Stand,
+            "Calibration" => {
+                return magnetic::kind(p.pid)
+                    .map(Self::Magnetic)
+                    .or_else(|| pad::spec(p.pid).map(Self::Controller))
+                    .or_else(|| surfaces::spec(p.model).map(Self::Mat));
+            }
+            "Scrolling" if p.model == NAGA_V2 => Self::Wheel,
+            _ => return None,
+        })
+    }
+    fn render(self, app: &mut App, ui: &mut Ui, p: &Product) {
+        match self {
+            Self::Emote => app.display_emote(ui, p),
+            Self::Hue => app.hue_page(ui),
+            Self::Dock => app.dock_pairing_page(ui, p),
+            Self::Room { layout } => app.wifi_page(ui, p.pid, layout),
+            Self::Stand => app.stand_page(ui),
+            Self::Magnetic(kind) => app.magnetic_calibration(ui, p, kind),
+            Self::Controller(spec) => app.controller_calibration(ui, p, spec),
+            Self::Mat(spec) => app.surface_page(ui, p, spec),
+            Self::Wheel => app.haptic_wheel(ui, p),
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct SavedLighting {
+    brightness: bool,
+    effects: bool,
+}
+
+// The modal reads a fresh baseline once. A failed read stays failed until
+// the user explicitly asks for another read. Reads never schedule a write.
+#[derive(Default, Clone, Copy)]
+enum ButtonRead {
+    #[default]
+    Idle,
+    Controls,
+    Assignment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Position {
+    pub pid: u16,
+    section: usize,
+    view: usize,
+    layer: usize,
+    preview: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Page {
+    pid: Option<u16>,
+    section: usize,
+    view: usize,
+    layer: usize,
+    editing: Option<usize>,
+    pub(super) draft: Assignment,
+    depth: Option<strokes::Editor>,
+    pub(super) pad: Option<analog::Editor>,
+    controller: controller::Palette,
+    surfaces: surfaces::Editor,
+    calibration: pad_calibration::Editor,
+    shortcuts: settings::instructions::Selection,
+    report: Option<Box<settings::report::Viewer>>,
+    pod_confirm: Option<crate::catalog::ble::pod::Destination>,
+    magnetic: magnetic::Editor,
+    emote: emote::Editor,
+    pub(super) oled: oled::Editor,
+    // A live read may seed a blank assignment exactly once. Late replies may
+    // never replace a selected profile, Key Binds request or in-progress edit.
+    initial_read: bool,
+    live: Option<(buttons::Target, [u8; 7])>,
+    button_read: ButtonRead,
+    local: settings::Drafts,
+    wheels: wheel::Editor,
+    #[cfg(any(windows, target_os = "linux"))]
+    video: video::Video,
+    pub(super) switches: actuation::Switches,
+    pairs: actuation::pairs::Capture,
+    saved_lighting: SavedLighting,
+    profile_name: String,
+    keymap_name: String,
+    pub(super) preview: bool,
+    manage: bool,
+    memory: memory::Dialog,
+    joystick: Option<crate::catalog::onboard::joystick::State>,
+    joystick_mode: Option<u8>,
+    turn: Option<crate::catalog::turn::Game>,
+    turn_files: super::file_browser::Browser,
+    dial_draft: Option<Option<u8>>,
+    pub(super) grouped: Option<shortcuts::dials::Mode>,
+}
+impl Page {
+    pub(super) fn invalidate_boss(&mut self) {
+        if matches!(
+            self.live,
+            Some((
+                buttons::Target {
+                    shift: true,
+                    id: 4 | 5,
+                    ..
+                },
+                _
+            ))
+        ) {
+            self.live = None;
+        }
+    }
+    pub(super) fn draft_macro(&self) -> Option<String> {
+        self.draft.name.clone()
+    }
+    pub(super) fn position(&self) -> Option<Position> {
+        Some(Position {
+            pid: self.pid?,
+            section: self.section,
+            view: self.view,
+            layer: self.layer,
+            preview: self.preview,
+        })
+    }
+    pub(super) fn return_to(&mut self, pos: Position) {
+        let p = &PRODUCTS[&pos.pid];
+        self.select(p);
+        self.switch(pos.section.min(p.tabs().len().saturating_sub(1)));
+        self.view = pos.view.min(input_views(p).len().saturating_sub(1));
+        self.layer = pos.layer.min(1);
+        self.preview = pos.preview;
+        if self.preview {
+            self.profile_selected();
+        }
+    }
+    pub(super) fn change_view(&mut self, index: usize, layer: usize) {
+        self.view = index;
+        self.layer = layer;
+    }
+    pub(super) fn assigning(&self) -> bool {
+        self.editing.is_some()
+    }
+    pub(super) fn close_assignment(&mut self) {
+        self.editing = None;
+        self.depth = None;
+        self.live = None;
+        self.button_read = ButtonRead::Idle;
+        self.initial_read = false;
+        self.turn = None;
+        self.turn_files = Default::default();
+        self.dial_draft = None;
+        self.grouped = None;
+        self.pad = None;
+    }
+    fn drawer_open(&self, p: &Product) -> bool {
+        self.editing
+            .and_then(|i| p.layout().buttons.get(i))
+            .is_some_and(|input| {
+                input.assignment_allowed(p)
+                    && (self.layer == 0 || inputs::route(p, input).is_none())
+            })
+    }
+    pub(super) fn calibrating_switch(&self) -> bool {
+        self.magnetic.calibrating()
+    }
+    pub(super) fn memory_busy(&self) -> bool {
+        self.memory.open
+    }
+    fn start_assignment(&mut self, index: usize) {
+        self.editing = Some(index);
+        self.depth = None;
+        self.initial_read = true;
+        self.turn = None;
+        self.turn_files = Default::default();
+        self.dial_draft = None;
+        self.grouped = None;
+        self.pad = None;
+        self.live = None;
+        self.button_read = ButtonRead::Controls;
+    }
+
+    fn next_read(&mut self, target: buttons::Target, inspected: bool, unread: bool) -> Option<Job> {
+        match std::mem::take(&mut self.button_read) {
+            ButtonRead::Controls | ButtonRead::Assignment if inspected => {
+                Some(Job::Button(target, None))
+            }
+            ButtonRead::Controls if unread => {
+                self.button_read = ButtonRead::Assignment;
+                Some(Job::Inspect(target.pid))
+            }
+            _ => None,
+        }
+    }
+    pub fn scroll_key(&self) -> (Option<u16>, usize, usize) {
+        (self.pid, self.section, self.view)
+    }
+    pub fn opened(&self, pid: u16) -> bool {
+        self.pid == Some(pid)
+    }
+    pub fn received(
+        &mut self,
+        target: buttons::Target,
+        result: Result<[u8; 7], String>,
+        write: bool,
+    ) -> String {
+        if self.pid != Some(target.pid) {
+            return String::new();
+        }
+        match result {
+            Ok(value) => {
+                self.live = Some((target, value));
+                if write {
+                    "Assignment verified on the mouse.".into()
+                } else {
+                    "Button read from the mouse.".into()
+                }
+            }
+            Err(e) => {
+                self.live = None;
+                if write {
+                    format!("Cannot confirm the change. Read the button again. {e}")
+                } else {
+                    e
+                }
+            }
+        }
+    }
+    fn select(&mut self, p: &Product) {
+        if self.pid != Some(p.pid) {
+            *self = Self {
+                local: std::mem::take(&mut self.local),
+                pid: Some(p.pid),
+                ..Default::default()
+            };
+        }
+    }
+    pub(super) fn forget_profile(&mut self, model: u16, name: &str, active: bool) {
+        self.local.forget_profile(model, name);
+        if model == NAGA_V2 {
+            self.wheels.forget_profile(name);
+        }
+        if active
+            && self
+                .pid
+                .and_then(|pid| PRODUCTS.get(&pid))
+                .is_some_and(|p| p.model == model)
+        {
+            self.profile_selected();
+            self.draft = Assignment::default();
+            self.live = None;
+            self.profile_name.clear();
+        }
+    }
+    pub(super) fn renamed_profile(&mut self, model: u16, old: &str, new: &str) {
+        self.local.rename(model, old, new);
+        if self
+            .pid
+            .and_then(|id| PRODUCTS.get(&id))
+            .is_some_and(|p| p.model == model)
+        {
+            self.wheels.rename(old, new);
+        }
+    }
+    pub(super) fn stop_video(&mut self) {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            self.video = Default::default();
+        }
+    }
+    pub(super) fn disconnected(&mut self, pid: u16) {
+        if !self.opened(pid) {
+            return;
+        }
+        self.stop_video();
+        self.shortcuts = None;
+        self.pod_confirm = None;
+        self.report = None;
+        self.magnetic = Default::default();
+        self.emote = Default::default();
+        self.oled = Default::default();
+        self.invalidate_live();
+        self.memory = Default::default();
+        self.preview = false;
+        self.wheels = Default::default();
+        self.joystick = None;
+        self.joystick_mode = None;
+        self.turn = None;
+        self.turn_files = Default::default();
+        self.dial_draft = None;
+        self.grouped = None;
+        self.pad = None;
+    }
+    pub(super) fn invalidate_live(&mut self) {
+        self.pairs.cancel();
+        self.switches.invalidate();
+        self.live = None;
+        self.button_read = ButtonRead::Idle;
+    }
+    pub(super) fn selected_catalog_profile(&mut self) {
+        self.profile_selected();
+    }
+    fn profile_selected(&mut self) {
+        self.emote = Default::default();
+        self.oled = Default::default();
+        self.surfaces = Default::default();
+        self.calibration = Default::default();
+        self.shortcuts = None;
+        self.pod_confirm = None;
+        self.report = None;
+        self.magnetic = Default::default();
+        self.pairs.cancel();
+        self.switches.invalidate();
+        self.close_assignment();
+        self.saved_lighting = SavedLighting {
+            brightness: true,
+            effects: true,
+        };
+        self.wheels.prefer_saved = true;
+    }
+    fn switch(&mut self, i: usize) {
+        if self.section != i {
+            self.oled.leave();
+            self.shortcuts = None;
+            self.pod_confirm = None;
+            self.report = None;
+            self.magnetic = Default::default();
+        }
+        self.section = i;
+        self.close_assignment();
+        self.manage = false;
+    }
+}
+
+pub(super) fn input_views(p: &Product) -> Vec<&'static str> {
+    let mut views = Vec::new();
+    for b in &p.layout().buttons {
+        if b.editable(p) && !views.contains(&b.view.as_str()) {
+            views.push(b.view.as_str())
+        }
+    }
+    views
+}
+
+// Older catalogs included controls from shared templates. A saved binding
+// must remain removable even when there is no longer a clickable callout.
+fn unavailable_inputs<'a>(
+    p: &Product,
+    profiles: &'a Profiles,
+) -> Vec<(usize, &'a str, &'a Assignment)> {
+    let mut missing = Vec::new();
+    for (layer, assignments) in profiles.entries[&profiles.selected].iter().enumerate() {
+        for (id, a) in assignments {
+            if !p.layout().buttons.iter().any(|b| {
+                b.id == *id
+                    && (b.layer_editable(p, layer == 1) || function_row::alternate(p, b))
+                    && headset::input(p, id).is_none()
+            }) {
+                missing.push((layer, id.as_str(), a));
+            }
+        }
+    }
+    missing
+}
+
+fn short_label(label: &str) -> &str {
+    match label {
+        "Print Screen" | "Prnt Scrn" => "PrtSc",
+        "Scroll Lock" => "ScrLk",
+        "Page Down" => "PgDn",
+        "Page Up" => "PgUp",
+        "Num Lock" => "Num",
+        "Num Enter" => "Enter",
+        "Windows" => "Win",
+        "Right Ctrl" => "R Ctrl",
+        "Right Alt" => "R Alt",
+        "Previous track" => "Prev",
+        "Next track" => "Next",
+        "Play / pause" => "Play",
+        "Mute Volume" => "Mute",
+        "Volume Up" => "Vol+",
+        "Volume Down" => "Vol−",
+        "AI Prompt Master" => "AI",
+        "Alt Key" => "Alt",
+        "Battery Level" => "Batt",
+        "Bluetooth Mode / Profile" => "BT",
+        "Bluetooth Profile 1" => "BT 1",
+        "Bluetooth Profile 2" => "BT 2",
+        "Bluetooth Profile 3" => "BT 3",
+        "Command Dial" => "Dial",
+        "Cycle keymap" => "Map",
+        "Cycle profile" => "Prof",
+        "Game Mode" | "Toggle Gaming Mode" => "Game",
+        "HyperSpeed Mode" => "2.4G",
+        "Keypad" => "Pad",
+        "Num Del" | "Delete" => "Del",
+        "Open Xbox Game Bar" => "Xbox",
+        "Performance Mode" | "Toggle Performance Mode" => "Perf",
+        "Screen Lock" => "Lock",
+        "Toggle Mic Mute" => "Mic",
+        "Toggle Trackpad" => "Trackpad",
+        "Insert" => "Ins",
+        other => other
+            .strip_prefix("Num ")
+            .or_else(|| other.strip_prefix("Side button "))
+            .unwrap_or(other),
+    }
+}
+
+fn keycap_line(
+    ui: &Ui,
+    label: &str,
+    width: f32,
+    stock: bool,
+    ink: Color32,
+) -> std::sync::Arc<Galley> {
+    let width = width - 4.;
+    let full = input_line(ui, label, 12., width, ink);
+    if !full.elided {
+        return full;
+    }
+    // Never substitute a keyboard abbreviation for the user's own macro name.
+    // The tooltip always shows the complete action and physical input.
+    let compact = if stock { short_label(label) } else { label };
+    input_line(ui, compact, 10., width, ink)
+}
+impl App {
+    // Key Binds opens the normal assignment dialog. Only that dialog can
+    // save the draft or start a hardware change.
+    pub(super) fn open_product_assignment(
+        &mut self,
+        p: &Product,
+        profile: &str,
+        index: usize,
+        shift: bool,
+        draft: Assignment,
+    ) -> bool {
+        let Some(input) = p
+            .layout()
+            .buttons
+            .get(index)
+            .filter(|b| self.function_row(p, Some(profile)).editable(p, b, shift))
+        else {
+            return false;
+        };
+        let Some(section) = p.tabs().iter().position(|t| *t == "Customize") else {
+            return false;
+        };
+        let Some(view) = input_views(p).iter().position(|v| *v == input.view) else {
+            return false;
+        };
+        let mut switched = false;
+        if let Some(set) = self.library.products.get(&p.model)
+            && profile != set.selected
+        {
+            if !set.entries.contains_key(profile) {
+                return false;
+            }
+            let mut next = self.library.clone();
+            next.products.entry(p.model).or_default().selected = profile.to_owned();
+            if !self.update_library(next) {
+                return false;
+            }
+            switched = true;
+        }
+        self.open_product(p.pid);
+        if switched {
+            self.product.preview = true;
+            self.product.profile_selected();
+        }
+        self.product.switch(section);
+        self.product.view = view;
+        self.product.layer = usize::from(shift);
+        self.desk.navigator = Default::default();
+        self.reset_assignment_link();
+        self.product.start_assignment(index);
+        self.product.draft = draft;
+        self.product.initial_read = false;
+        true
+    }
+
+    pub(super) fn open_performance(&mut self, p: &Product) {
+        self.open_product(p.pid);
+        if self.page == Screen::Product
+            && let Some(index) = p.tabs().iter().position(|t| *t == "Performance")
+        {
+            self.product.switch(index);
+        }
+    }
+
+    pub(super) fn open_product(&mut self, pid: u16) {
+        if self.defer_assignment(assignment::Leave::Device(pid)) {
+            return;
+        }
+        let Some(p) = PRODUCTS.get(&pid).filter(|p| p.variant != "Shared") else {
+            self.go(Screen::Devices);
+            return;
+        };
+        if let Some(screen) = Screen::dedicated(pid) {
+            self.go(screen);
+            return;
+        }
+        let from_profiles = self.page == Screen::Profiles;
+        let same = self.product.opened(pid);
+        if self.page == Screen::Product && !same {
+            self.remember_location();
+        }
+        self.go(Screen::Product);
+        self.hardware.select(pid);
+        if let Some(pos) = self.desk.positions.get(&pid).copied().filter(|_| !same) {
+            self.product.return_to(pos);
+        } else {
+            self.product.select(p);
+        }
+        self.product.preview = from_profiles;
+        if from_profiles {
+            self.product.profile_selected();
+        }
+        self.hardware.queue_read(pid);
+    }
+    pub(super) fn open_section(&mut self, index: usize) {
+        if self.product.section != index
+            && !self.defer_assignment(assignment::Leave::Section(index))
+        {
+            self.remember_location();
+            self.product.switch(index);
+        }
+    }
+    pub(super) fn product_header(&mut self, ui: &mut Ui, o: Pos2, p: &Product) {
+        self.product.select(p);
+        let tabs = p.tabs();
+        let overview = tabs.len() - 1;
+        // Support and transport details remain reachable through Help.
+        // Reserve the main strip for the original device sections.
+        let visible = &tabs[..overview.max(1)];
+        let labels: Vec<_> = visible.iter().map(|t| t.to_uppercase()).collect();
+        let widths: Vec<_> = labels
+            .iter()
+            .map(|label| {
+                ui.painter()
+                    .layout_no_wrap(label.clone(), FontId::proportional(12.), INK)
+                    .size()
+                    .x
+                    .ceil()
+            })
+            .collect();
+        let text_width = widths.iter().sum::<f32>();
+        let onboard = memory::available(p);
+        let first = if onboard { 355. } else { 315. };
+        let available_width = ui.max_rect().width() - first - 128.;
+        // Leave at least ten points per side inside the rounded tab, plus
+        // four between neighboring buttons. Dense rows use the section menu.
+        let pad = ((available_width - text_width) / visible.len() as f32).clamp(24., 34.);
+        let full = text_width + pad * visible.len() as f32;
+        if full <= available_width + 0.5 {
+            let mut x = ((ui.max_rect().width() - full) * 0.5).max(first);
+            for (i, (name, w)) in labels.iter().zip(widths).enumerate() {
+                let b = rect(o, x, 87., w + pad - 4., 28.);
+                if desktop::tab(ui, b, name, self.product.section == i) {
+                    self.open_section(i);
+                }
+                x += w + pad;
+            }
+        } else {
+            let x = (ui.max_rect().width() * 0.5 - 130.).max(first);
+            let mut menu = child(ui, rect(o, x, 86., 260., 35.), "more-tabs");
+            ComboBox::from_id_salt("section")
+                .width(256.)
+                .selected_text(
+                    RichText::new(tabs[self.product.section].to_uppercase()).color(GREEN),
+                )
+                .show_ui(&mut menu, |ui| {
+                    for (i, &t) in visible.iter().enumerate() {
+                        if ui.selectable_label(i == self.product.section, t).clicked() {
+                            self.open_section(i);
+                        }
+                    }
+                });
+        }
+        if crate::wifi::supported(p.pid) || p.pid == 0x301 {
+            self.light_header(ui, o, p.pid);
+        } else if tabs.len() == 1 && !onboard {
+            if link_at(ui, o + vec2(23., 101.), "Devices & Modules") {
+                self.go(Screen::Devices);
+            }
+        } else {
+            self.artwork.symbol(ui, "layers", o + vec2(21., 101.), 21.);
+            let mut menu = child(ui, rect(o, 43., 86., 231., 33.), "model-profiles");
+            let fallback = Profiles::default();
+            let profiles = self.library.products.get(&p.model).unwrap_or(&fallback);
+            let mut choice = None;
+            let mut preview = false;
+            ComboBox::from_id_salt(("profile", p.model))
+                .width(229.)
+                .truncate()
+                .selected_text(if self.catalog_preview(p.pid) {
+                    format!("{} · Preview", profiles.selected)
+                } else {
+                    profiles.selected.clone()
+                })
+                .show_ui(&mut menu, |ui| {
+                    for name in profiles.entries.keys() {
+                        let id = profiles
+                            .onboard
+                            .iter()
+                            .find_map(|(id, n)| (n == name).then_some(*id));
+                        let label = if id.is_some() && id == self.linked_catalog_slot(p.pid) {
+                            format!("{name}   • Active")
+                        } else if let Some(id) = id {
+                            format!("{name}   · Slot {id}")
+                        } else {
+                            name.clone()
+                        };
+                        if ui
+                            .selectable_label(&profiles.selected == name, label)
+                            .clicked()
+                        {
+                            choice = Some(name.clone())
+                        }
+                    }
+                    if !profiles.onboard.is_empty() && self.hardware.connected.contains(&p.pid) {
+                        ui.separator();
+                        ui.menu_button("Preview without switching", |ui| {
+                            for name in profiles.entries.keys() {
+                                if ui.button(name).clicked() {
+                                    preview = true;
+                                    choice = Some(name.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                });
+            if let Some(name) = choice
+                && !self.defer_assignment(assignment::Leave::ProductProfile(
+                    p.pid,
+                    name.clone(),
+                    preview,
+                ))
+            {
+                if preview {
+                    self.preview_catalog_profile(p, &name);
+                } else {
+                    self.select_catalog_profile(p, &name);
+                }
+            }
+            if desktop::dots(ui, o + vec2(295., 101.)) {
+                self.product.manage = true;
+                self.product.profile_name.clear();
+            }
+        }
+        if onboard {
+            self.artwork.symbol(ui, "memory", o + vec2(333., 101.), 18.);
+            if hit(ui, rect(o, 320., 87., 26., 28.), "model-memory")
+                .on_hover_text("Onboard profiles")
+                .clicked()
+            {
+                self.open_catalog_memory(p);
+            }
+        }
+        let edge = o + vec2(ui.max_rect().width(), 101.);
+        let online = self.hardware.connected.contains(&p.pid);
+        let info = hit(
+            ui,
+            Rect::from_center_size(edge - vec2(19., 0.), Vec2::splat(28.)),
+            ("product-overview", p.pid),
+        );
+        let ink = if self.product.section == overview || info.hovered() {
+            GREEN
+        } else {
+            INK
+        };
+        ui.painter().circle_filled(edge - vec2(19., 0.), 9.5, ink);
+        text(
+            ui,
+            edge - vec2(19., 0.),
+            Align2::CENTER_CENTER,
+            "?",
+            14.,
+            BLACK,
+        );
+        let tip = if self.product.section == overview && overview != 0 {
+            "Back to device controls".to_string()
+        } else {
+            format!(
+                "Device information · {}\nRefresh checks live settings. A click or slider release updates the active device.",
+                p.connection_id()
+            )
+        };
+        if info.on_hover_text(tip).clicked() {
+            self.open_section(if self.product.section == overview {
+                0
+            } else {
+                overview
+            });
+        }
+        if crate::wifi::supported(p.pid) || p.pid == 0x301 {
+            return;
+        }
+        if !self.stopped
+            && let Some(power) = self.hardware.catalog_charge(p.pid)
+        {
+            Self::draw_charge(ui, edge - vec2(49., 0.), Some(power));
+        } else if !online || self.stopped || self.hardware.reading == Some(p.pid) {
+            let state = if !online || self.stopped {
+                "Offline"
+            } else {
+                "Reading…"
+            };
+            text(
+                ui,
+                edge - vec2(43., 0.),
+                Align2::RIGHT_CENTER,
+                state,
+                13.,
+                SOFT,
+            );
+        }
+    }
+    pub(super) fn product_page(&mut self, ui: &mut Ui) {
+        let Some(p) = self
+            .hardware
+            .selected
+            .and_then(|id| PRODUCTS.get(&id))
+            .filter(|p| !p.dedicated() && p.variant != "Shared")
+        else {
+            self.go(Screen::Devices);
+            return;
+        };
+        self.product.select(p);
+        let section = p.tabs()[self.product.section];
+        let mapping = section == "Customize" && p.can_assign();
+        ui.push_id((p.pid, section), |ui| {
+            if let Some(panel) = DevicePanel::resolve(p, section) {
+                panel.render(self, ui, p);
+                return;
+            }
+            if mapping {
+                let old = (self.product.view, self.product.layer);
+                let previous = self.product.editing;
+                self.product_list(ui.ctx(), p);
+                let drawer = self.product.drawer_open(p) || self.desk.buttons.open(p.pid);
+                if drawer {
+                    let mut area = ui.available_rect_before_wrap();
+                    let inset = self.desk.buttons.content_inset(
+                        p.pid,
+                        ui.ctx().content_rect(),
+                        self.product.drawer_open(p),
+                    );
+                    area.min.x += inset;
+                    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                        self.input_layout(ui, p);
+                        self.setting_cards(ui, p, section, true);
+                    });
+                } else {
+                    self.input_layout(ui, p);
+                }
+                if (self.product.view, self.product.layer) != old
+                    && previous == self.product.editing
+                {
+                    if self.defer_assignment(assignment::Leave::View(
+                        self.product.view,
+                        self.product.layer,
+                    )) {
+                        self.product.change_view(old.0, old.1);
+                    } else {
+                        self.close_binding();
+                    }
+                }
+                if drawer {
+                    return;
+                }
+            }
+            if section != "Overview" {
+                if section == "Actuation"
+                    && (crate::catalog::onboard::actuation::supported(p.pid)
+                        || crate::game_keys::response::supported(p.pid))
+                {
+                    self.switch_panel(ui, p, false);
+                } else if section == "Customize"
+                    && (crate::catalog::onboard::actuation::behavior::zones(p.pid)
+                        || crate::catalog::onboard::actuation::modtap::available(p.pid)
+                        || crate::catalog::onboard::actuation::priority_on_customize(p.pid))
+                {
+                    self.switch_panel(ui, p, true);
+                }
+                self.setting_cards(ui, p, section, mapping);
+                return;
+            }
+            ui.add_space(18.);
+            let width = ui.available_width();
+            ui.horizontal_top(|ui| {
+                ui.add_space(22.);
+                ui.vertical(|ui| {
+                    ui.set_width((width - 80.) / 2.);
+                    card(ui, |ui| {
+                        let (b, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 246.), Sense::hover());
+                        if !self.photos.draw(ui, p.model, b.shrink(8.)) {
+                            self.artwork.device_symbol(ui, p.family, b.center(), 85.);
+                        }
+                        ui.add_space(14.);
+                        heading(ui, p.name);
+                        caption(ui, format!("{}  ·  {}", p.family, p.connection_id()));
+                        ui.horizontal_wrapped(|ui| {
+                            for q in PRODUCTS
+                                .values()
+                                .filter(|q| q.model == p.model && q.variant != "Shared")
+                            {
+                                if ui
+                                    .selectable_label(
+                                        q.pid == p.pid,
+                                        format!(
+                                            "{} {:04X}",
+                                            if q.bluetooth { "Bluetooth" } else { q.variant },
+                                            q.pid
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    self.open_product(q.pid);
+                                }
+                            }
+                        });
+                        if command(ui, "Devices & Modules").clicked() {
+                            self.go(Screen::Devices);
+                        }
+                    });
+                });
+                ui.add_space(4.);
+                ui.vertical(|ui| {
+                    ui.set_width((width - 80.) / 2.);
+                    if self.hardware.selected != Some(p.pid) {
+                        return;
+                    }
+                    card(ui, |ui| {
+                        if !self.hardware.message.is_empty() {
+                            ui.label(&self.hardware.message);
+                            ui.separator();
+                        }
+                        self.product_support(ui, p);
+                    });
+                });
+            });
+        });
+        if self.product.pid == Some(p.pid) && self.page == Screen::Product {
+            if self.product.memory.open {
+                self.show_catalog_memory(ui.ctx(), p);
+            } else if self.product.manage {
+                self.product_profiles(ui.ctx(), p);
+            } else if let Some(i) = self.product.editing
+                && self.confirmation.is_none()
+            {
+                self.edit_input(ui.ctx(), p, &p.layout().buttons[i]);
+            }
+        }
+    }
+
+    fn product_support(&mut self, ui: &mut Ui, p: &Product) {
+        heading(ui, "Device support");
+        if crate::wifi::supported(p.pid) {
+            self.wifi_support(ui, p.pid);
+            return;
+        }
+        if p.pid == 0x301 {
+            self.wifi.hue.launcher(ui);
+            return;
+        }
+        let tabs = p.tabs();
+        if memory::available(p) {
+            let slots = crate::catalog::onboard::MODELS[&p.model].slots;
+            let action = if slots > 1 {
+                format!("{slots} onboard profiles")
+            } else {
+                "One onboard profile".to_owned()
+            };
+            if ui.link(action).clicked() {
+                self.open_catalog_memory(p);
+            }
+        } else if tabs.len() == 1 {
+            caption(ui, "This connection supports identification only.");
+        } else {
+            caption(
+                ui,
+                "Local settings stay on this computer. Live controls update the device on selection or slider release after a successful read.",
+            );
+        }
+        for (i, &section) in tabs.iter().enumerate() {
+            if section == "Overview" {
+                continue;
+            }
+            if ui
+                .link(RichText::new(section).underline().color(INK))
+                .clicked()
+            {
+                self.open_section(i);
+            }
+            if section == "Customize" && p.can_assign() {
+                let inputs = p.layout().buttons.iter().filter(|b| {
+                    b.editable(p)
+                        && !matches!(
+                            inputs::route(p, b),
+                            Some(inputs::Route::Fixed | inputs::Route::StickGroup)
+                        )
+                });
+                let count = inputs.clone().count();
+                let physical = inputs
+                    .filter(|b| {
+                        buttons::stored_address(p, b).is_some()
+                            || knob::model(p.pid).is_some_and(|m| m.inputs.contains(&b.id.as_str()))
+                            || buttons::physical(p, &b.input, &b.view).is_some()
+                            || headset::input(p, &b.id).is_some_and(|s| {
+                                p.controls.contains(&crate::catalog::Control::Headset(s))
+                            })
+                    })
+                    .count();
+                caption(
+                    ui,
+                    format!("{count} assignable inputs · {physical} with hardware mapping"),
+                );
+            }
+            if p.model == NAGA_V2 && section == "Scrolling" {
+                caption(
+                    ui,
+                    if crate::wheel::supports_haptics(p.pid) {
+                        "Hardware · Haptic stages, custom curves, acceleration and browser mode"
+                    } else {
+                        "Haptic profiles · Use USB or the receiver to apply"
+                    },
+                );
+                continue;
+            }
+            if section == "Actuation"
+                && (crate::catalog::onboard::actuation::supported(p.pid)
+                    || crate::game_keys::response::supported(p.pid))
+            {
+                use crate::catalog::onboard::actuation as table;
+                let mut features = vec!["Per-key actuation"];
+                if table::rapid(p.pid) {
+                    features.extend(["Rapid Trigger", "Continuous Rapid Trigger"]);
+                }
+                features.extend(
+                    table::priority::FEATURES
+                        .into_iter()
+                        .filter(|item| item.available(p.pid))
+                        .map(|item| item.title()),
+                );
+                caption(ui, format!("Hardware · {}", features.join(" · ")));
+            }
+            let local = settings::local_count(self, p, section);
+            if local > 0 {
+                caption(ui, format!("Local profile settings · {local}"));
+            }
+            let names = p
+                .controls
+                .iter()
+                .filter(|c| c.tab_for(p.pid) == section)
+                .map(|c| c.label())
+                .collect::<Vec<_>>();
+            if !names.is_empty() {
+                caption(ui, format!("Hardware · {}", names.join(" · ")));
+            }
+        }
+        if p.bluetooth {
+            if !p.controls.is_empty() || memory::available(p) {
+                self.bluetooth_scan_button(ui);
+            }
+        } else if !crate::wifi::supported(p.pid) && command(ui, "Rescan USB").clicked() {
+            self.discover();
+        }
+    }
+
+    pub(in crate::ui) fn function_row(&self, p: &Product, name: Option<&str>) -> FunctionRow {
+        if !function_row::supported(p.model) {
+            return FunctionRow::default();
+        }
+        let active = self.library.products.get(&p.model);
+        let selected = active.map(|s| (s, name.unwrap_or(&s.selected)));
+        let live = (!self.product.preview
+            && self.hardware.selected == Some(p.pid)
+            && selected.is_none_or(|(s, n)| s.selected == n))
+        .then(|| {
+            self.hardware
+                .readings
+                .iter()
+                .find_map(|(c, old, _)| match (c, old) {
+                    (
+                        crate::catalog::Control::FunctionRow { .. },
+                        Ok(crate::catalog::Value::Toggle(f)),
+                    ) => Some(*f),
+                    _ => None,
+                })
+        })
+        .flatten();
+        FunctionRow::for_profile(p, selected, live)
+    }
+    fn is_shift_button(&self, p: &Product, key: &Input) -> bool {
+        self.shift_key_at(p, key, self.product.layer == 1, None)
+    }
+    pub(super) fn shift_key_at(
+        &self,
+        p: &Product,
+        key: &Input,
+        shift: bool,
+        profile: Option<&str>,
+    ) -> bool {
+        shift
+            && self.function_row(p, profile).media(p, key, false).is_none()
+            && self
+                .library
+                .products
+                .get(&p.model)
+                .and_then(|s| s.entries.get(profile.unwrap_or(&s.selected)))
+                .and_then(|layers| layers[0].get(&key.id))
+                .map(|a| a.binding.kind)
+                .or_else(|| defaults::binding(p.model, &key.id, false).map(|b| b.kind))
+                == Some(ActionKind::HyperShift)
+    }
+    fn input_details(&self, p: &Product, key: &Input) -> (String, bool, &'static str) {
+        self.action_at(p, key, self.product.layer == 1, None)
+    }
+    fn action_at(
+        &self,
+        p: &Product,
+        key: &Input,
+        shift: bool,
+        profile: Option<&str>,
+    ) -> (String, bool, &'static str) {
+        let row = self.function_row(p, profile);
+        if let Some(label) = row.media(p, key, shift) {
+            return (label.into(), false, "Multimedia");
+        }
+        if self.shift_key_at(p, key, shift, profile) {
+            return ("Hypershift".into(), false, "Modifier");
+        }
+        if let Some(c) = self.pending_combo(p.model, &key.id, shift) {
+            return (format!("{} · Review", c.label()), true, "Keyboard + mouse");
+        }
+        let active = self.library.products.get(&p.model);
+        let layer = active
+            .and_then(|v| v.entries.get(profile.unwrap_or(&v.selected)))
+            .map(|v| &v[usize::from(shift)]);
+        let dynamic = active
+            .filter(|_| !shift)
+            .and_then(|s| s.preferences.get(profile.unwrap_or(&s.selected)))
+            .and_then(crate::game_keys::depth::Mappings::get);
+        let audio = headset::input(p, &key.id);
+        let custom = layer.and_then(|map| map.get(&key.id)).filter(|a| {
+            audio.is_none() && (inputs::route(p, key).is_some() || !row.original(p, key, shift, a))
+        });
+        let stroke = dynamic.and_then(|m| m.0.get(&key.id));
+        let changed = custom.is_some() || stroke.is_some();
+        let value = if let Some(rule) = stroke {
+            format!("{} · {}", rule.title(), rule.summary())
+        } else if let Some(s) = audio {
+            if s == headset::Setting::Single {
+                s.group().to_owned()
+            } else {
+                self.hardware
+                    .readings
+                    .iter()
+                    .find_map(|(c, value, _)| {
+                        (*c == crate::catalog::Control::Headset(s))
+                            .then(|| value.as_ref().ok().map(|v| v.display()))
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| s.group().to_owned())
+            }
+        } else {
+            custom.map_or_else(
+                || hand::default_action(p, key, shift),
+                |a| {
+                    self.linked_action(&a.binding)
+                        .unwrap_or_else(|| a.for_product(p))
+                },
+            )
+        };
+
+        let category = if let Some(rule) = stroke {
+            rule.title()
+        } else if audio.is_some() {
+            "Audio"
+        } else if let Some(a) = custom {
+            a.binding.kind.label()
+        } else {
+            "Default"
+        };
+        (value, changed, category)
+    }
+    fn product_list_rows(&self, p: &Product) -> Vec<assignment::Row> {
+        let mut rows = Vec::new();
+        let views = input_views(p);
+        let left_handed = self.mouse_left_handed(p);
+        for view in &views {
+            let count = p
+                .layout()
+                .buttons
+                .iter()
+                .filter(|b| b.view == *view)
+                .count();
+            let label = if views.len() == 1 {
+                String::new()
+            } else if view.starts_with("Side view") {
+                format!("{count}-button plate")
+            } else {
+                view.to_string()
+            };
+            for (i, key) in p.layout().buttons.iter().enumerate().filter(|(_, b)| {
+                b.view == *view
+                    && self
+                        .function_row(p, None)
+                        .editable(p, b, self.product.layer == 1)
+                    && !self.is_shift_button(p, b)
+            }) {
+                let (output, custom, category) = self.input_details(p, key);
+                rows.push(assignment::Row {
+                    key: i,
+                    view: label.clone(),
+                    input: hand::physical(left_handed, &p.layout().buttons, key)
+                        .label
+                        .clone(),
+                    output,
+                    category: category.into(),
+                    custom,
+                });
+            }
+        }
+        rows
+    }
+    fn product_list(&mut self, ctx: &Context, p: &Product) {
+        if !self.desk.buttons.open(p.pid) {
+            return;
+        }
+        let rows = self.product_list_rows(p);
+        let (chosen, _) = self.desk.buttons.show(
+            ctx,
+            p.pid,
+            self.product.editing.is_some(),
+            self.product.editing,
+            &rows,
+            None,
+        );
+        if let Some(i) = chosen
+            && self.product.editing != Some(i)
+        {
+            self.edit_product_button(i);
+        }
+    }
+    pub(super) fn edit_product_button(&mut self, i: usize) {
+        if self.defer_assignment(assignment::Leave::Input(i)) {
+            return;
+        }
+        let Some(p) = self.product.pid.and_then(|pid| PRODUCTS.get(&pid)) else {
+            return;
+        };
+        let Some(input) = p.layout().buttons.get(i).filter(|b| {
+            self.function_row(p, None)
+                .editable(p, b, self.product.layer == 1)
+                && !self.is_shift_button(p, b)
+        }) else {
+            return;
+        };
+        let Some(view) = input_views(p).iter().position(|v| *v == input.view) else {
+            return;
+        };
+        self.product.view = view;
+        self.catalog_assignment(p, i);
+    }
+    fn catalog_assignment(&mut self, p: &Product, i: usize) {
+        let layer = self
+            .library
+            .products
+            .get(&p.model)
+            .map(|v| &v.entries[&v.selected][self.product.layer]);
+        let draft = assignment_draft(
+            p,
+            &p.layout().buttons[i],
+            self.product.layer == 1,
+            layer,
+            self.function_row(p, None),
+        );
+        self.desk.navigator = Default::default();
+        self.reset_assignment_link();
+        self.product.start_assignment(i);
+        self.product.draft = draft;
+        let b = &p.layout().buttons[i];
+        if inputs::route(p, b).is_none()
+            && !crate::game_keys::assignments::available(p, b)
+            && self.reopen_desktop_macro(
+                &self.product.draft.binding.clone(),
+                self.product.draft.name.clone().as_deref(),
+            )
+        {
+            self.product.initial_read = false;
+        }
+        if let Some(c) = self
+            .pending_combo(p.model, &p.layout().buttons[i].id, self.product.layer == 1)
+            .cloned()
+        {
+            self.product.initial_read = false;
+            let keyboard = c.keyboard.clone();
+            self.product.draft = Assignment {
+                binding: self.review_combo(c).unwrap_or(keyboard),
+                name: None,
+            };
+        }
+        if self.product.layer == 0 {
+            self.product.pad = analog::saved(&self.library, p, &p.layout().buttons[i]);
+            if self.product.pad.is_some() {
+                self.product.initial_read = false;
+            }
+        }
+    }
+    pub(super) fn product_map(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        pick: Option<&mut assignment::MapPick<'_>>,
+    ) -> Option<usize> {
+        let views = input_views(p);
+        let mut current = pick
+            .as_ref()
+            .map_or(self.product.view, |v| v.view)
+            .min(views.len().saturating_sub(1));
+        let view = *views.get(current)?;
+        let profile = pick.as_ref().and_then(|v| v.profile);
+        let layer_index = pick
+            .as_ref()
+            .map_or(self.product.layer, |v| usize::from(v.shift));
+        let shift = layer_index == 1;
+        let side_key = plates::side_id(p.model, view);
+        let diagram = plates::DIAGRAMS
+            .get(&side_key.unwrap_or(p.model))
+            .filter(|_| side_key.is_some() || view == "Top view");
+        let visible = p
+            .layout()
+            .buttons
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.view == view)
+            .collect::<Vec<_>>();
+        let grid = visible.len() > 20
+            || (p.family != "Mouse" && visible.iter().filter(|(_, b)| b.x.is_some()).count() >= 10);
+        let positioned = |b: &Input| {
+            (b.x.is_some() && b.y.is_some() && b.w.is_some() && b.h.is_some())
+                || boards::group(p.model, &b.id).is_some()
+        };
+        let extras = visible.iter().filter(|(_, b)| !positioned(b)).count();
+        let keyboard = grid && extras * 2 < visible.len();
+        let board_height = if p.family == "Keypad" { 488. } else { 406. };
+        let mut missing = 0;
+        let left = visible.iter().filter(|(_, b)| b.side == "left").count();
+        let max_rows = left.max(visible.len() - left);
+        let height = if diagram.is_some() {
+            if p.model == 226 { 422. } else { 368. }
+        } else if keyboard {
+            board_height + extras.div_ceil(8) as f32 * 44.
+        } else if grid {
+            194. + visible.len().div_ceil(12) as f32 * 48.
+        } else {
+            (max_rows as f32 * 47. + 48.).max(332.)
+        };
+        let width = ui.available_width();
+        let (b, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let center = b.center();
+        for y in 1..(height / 22.) as usize {
+            for x in 1..(width / 22.) as usize {
+                let dot = b.min + vec2(x as f32 * 22., y as f32 * 22.);
+                let opacity = (1. - ((dot.x - center.x) / (width / 2.)).powi(2)).max(0.);
+                ui.painter().circle_filled(
+                    dot,
+                    0.95,
+                    Color32::from_gray(37 + (opacity * 24.) as u8),
+                );
+            }
+        }
+        let top_origin = b.center_top() + vec2(0., 20.);
+        let photo = if let Some(view) = diagram {
+            view.bounds(top_origin)
+        } else if grid {
+            Rect::from_center_size(b.center_top() + vec2(0., 91.), vec2(690., 155.))
+        } else {
+            Rect::from_center_size(center, vec2(278., 258.))
+        };
+        if let Some(view) = diagram {
+            for key in &view.underlay {
+                view.labels[key].draw(ui, top_origin, EDGE);
+            }
+        }
+        let drawn = if let Some(id) = side_key {
+            self.sides.draw(ui, id, photo)
+        } else {
+            diagram.is_some()
+                && plates::draw_top(
+                    ui,
+                    &self.artwork,
+                    &mut self.tops,
+                    p.model,
+                    top_origin,
+                    self.hardware.plates.get(&p.pid).copied(),
+                )
+        };
+        if !keyboard && !drawn && !self.photos.draw(ui, p.model, photo) {
+            self.artwork.symbol(ui, "usb", photo.center(), 90.);
+        }
+        let mut bounds = b.with_max_y(b.top() + board_height).shrink2(vec2(20., 8.));
+        if pick.is_none()
+            && keyboard
+            && self.product.shows_controller(p.pid)
+            && !self.desk.buttons.open(p.pid)
+        {
+            self.product
+                .controller
+                .layout(ui, p, &self.library, &mut self.boards, &mut bounds);
+        }
+        let mut board = keyboard
+            .then(|| boards::Board::illustrated(ui, p.model, bounds, &visible, &mut self.boards));
+        let drop = board
+            .as_ref()
+            .filter(|_| pick.is_none())
+            .map(|b| self.controller_drop(ui, p, b))
+            .unwrap_or_default();
+        let image_id = side_key.unwrap_or(p.model);
+        let images = if side_key.is_some() {
+            &self.sides
+        } else {
+            &self.tops
+        };
+        let panel = (drawn && diagram.is_some() && images.has_regions(image_id))
+            .then(|| regions::Surface::new(ui, photo, image_id));
+        let mut rows = [0, 0];
+        let left_handed = self.mouse_left_handed(p);
+        let mut picked = None;
+        let active = self.library.products.get(&p.model);
+        let layer = active
+            .and_then(|v| v.entries.get(profile.unwrap_or(&v.selected)))
+            .map(|layers| &layers[layer_index]);
+        for (n, (i, key)) in visible.iter().enumerate() {
+            if let Some(keys) = &mut board
+                && let Some(group) = boards::group(p.model, &key.id).filter(|g| g.multi())
+            {
+                if key.id == group.inputs[0]
+                    && let Some(index) = group.select(
+                        ui,
+                        keys,
+                        *i,
+                        p,
+                        layer,
+                        (shift, self.function_row(p, profile)),
+                    )
+                {
+                    picked = Some(index);
+                }
+                continue;
+            }
+            let (value, changed, _) = self.action_at(p, key, shift, profile);
+            let physical = hand::physical(left_handed, &p.layout().buttons, key);
+            let group = diagram.and_then(|d| d.groups.get(&physical.id));
+            let callout = diagram.and_then(|d| d.labels.get(group.unwrap_or(&physical.id)));
+            let side = usize::from(group.map_or_else(
+                || callout.map_or(physical.side != "left", |c| c.right()),
+                |g| g != "left",
+            ));
+            let direction = if side == 1 { 1. } else { -1. };
+            let anchor = callout.map(|c| top_origin + c.end());
+            let (r, point) = if keyboard && !positioned(key) {
+                let w = (width - 112.) / 8.;
+                let r = rect(
+                    b.min,
+                    56. + w * (missing % 8) as f32,
+                    board_height + (missing / 8) as f32 * 44.,
+                    w - 5.,
+                    38.,
+                );
+                missing += 1;
+                (r, r.center())
+            } else if let Some(keys) = &board {
+                let r = keys.bounds(*i);
+                (r, r.center())
+            } else if grid {
+                let w = (width - 112.) / 12.;
+                let r = rect(
+                    b.min,
+                    56. + w * (n % 12) as f32,
+                    184. + (n / 12) as f32 * 48.,
+                    w - 5.,
+                    42.,
+                );
+                (r, r.center())
+            } else if diagram.is_some() {
+                let point = if let Some(line) = callout {
+                    let mut start = line.start();
+                    if let Some(group) = group {
+                        // Several gestures share one physical control. Stack
+                        // the labels alongside their single connector.
+                        let groups = &diagram.unwrap().groups;
+                        let controls = visible
+                            .iter()
+                            .filter(|(_, b)| groups.get(&b.id) == Some(group));
+                        let count = controls.clone().count();
+                        let row = controls.map(|(j, _)| j).take_while(|j| *j != i).count();
+                        if group == "bottom" {
+                            start = vec2(50., 266.);
+                        }
+                        start.y += (row as f32 - (count - 1) as f32 / 2.) * 46.;
+                    }
+                    top_origin + start
+                } else {
+                    let row = rows[side];
+                    rows[side] += 1;
+                    // One mouse has a profile action without a physical endpoint.
+                    let y = if side_key.is_none() {
+                        316.
+                    } else {
+                        16. + row as f32 * 50.
+                    };
+                    top_origin + vec2(direction * 135., y)
+                };
+                (
+                    Rect::from_center_size(point + vec2(direction * 174., 0.), vec2(380., 38.)),
+                    point,
+                )
+            } else {
+                let count = if side == 0 {
+                    left
+                } else {
+                    visible.len() - left
+                };
+                let y = center.y + (rows[side] as f32 - (count - 1) as f32 / 2.) * 47.;
+                rows[side] += 1;
+                let point = pos2(center.x + direction * 191., y);
+                let r = Rect::from_center_size(point + vec2(direction * 187., 0.), vec2(418., 38.));
+                (r, point)
+            };
+            let r = r.intersect(b);
+            let function_row = self.function_row(p, profile);
+            let is_shift = self.shift_key_at(p, key, shift, profile);
+            let enabled = !is_shift
+                && if pick.is_some() {
+                    function_row.can_bind(p, key, shift)
+                } else {
+                    function_row.editable(p, key, shift)
+                };
+            let tooltip = format!(
+                "{}   ·   {}\n{}",
+                physical.label,
+                key.input,
+                if enabled {
+                    value.as_str()
+                } else if is_shift {
+                    "This button activates Hypershift."
+                } else {
+                    "Fixed input"
+                }
+            );
+            let shaped = keyboard && positioned(key);
+            let highlighted = pick.as_ref().map_or_else(
+                || {
+                    drop.highlight == Some(*i)
+                        || self.product.editing == Some(*i)
+                        || self.desk.buttons.highlights(p.pid, *i)
+                },
+                |v| v.focus == Some(*i),
+            );
+            let (mut hover, mut plate_click) = if let Some(keys) = board.as_mut().filter(|_| shaped)
+            {
+                keys.draw_key(ui, *i, enabled, changed, tooltip, highlighted)
+            } else {
+                let response = if enabled {
+                    hit(ui, r, ("key", i))
+                } else {
+                    ui.interact(r, ui.id().with(("key", i)), Sense::hover())
+                }
+                .on_hover_text(tooltip);
+                (
+                    (response.hovered() || highlighted) && enabled,
+                    response.clicked(),
+                )
+            };
+            if let Some(surface) = &panel
+                && let Some(polygon) = images.hotspot(image_id, &physical.id, photo)
+            {
+                let (hot, clicked) =
+                    surface.paint_cap(ui, polygon, enabled, changed, hover, || {
+                        format!("{}  ·  {}", physical.label, value)
+                    });
+                hover = hot;
+                plate_click |= clicked;
+            } else if let Some(at) = anchor
+                && group.is_none()
+                && enabled
+            {
+                let cap = hit(ui, Rect::from_center_size(at, Vec2::splat(15.)), ("top", i));
+                hover |= cap.hovered();
+                plate_click |= cap.on_hover_text(&value).clicked();
+            }
+            hover |= highlighted;
+            let col = if !enabled {
+                EDGE
+            } else if changed || hover {
+                GREEN
+            } else {
+                INK
+            };
+            if grid {
+                if !shaped {
+                    ui.painter()
+                        .rect_filled(r, 3, if changed { SELECTED } else { PANEL });
+                    border(ui, r, 3, if hover { GREEN } else { EDGE });
+                }
+                if !shaped || board.as_ref().is_some_and(boards::Board::labels) {
+                    let galley = keycap_line(ui, &value, r.width(), !changed, col);
+                    ui.painter()
+                        .with_clip_rect(ui.clip_rect().intersect(r.shrink(1.)))
+                        .galley(point - galley.size() * 0.5, galley, col);
+                }
+            } else {
+                if let Some(line) = callout {
+                    let ink = if !enabled {
+                        Color32::from_gray(47)
+                    } else if hover {
+                        GREEN
+                    } else {
+                        EDGE
+                    };
+                    let view = diagram.unwrap();
+                    let first = group.is_none_or(|g| {
+                        visible
+                            .iter()
+                            .find(|(_, b)| view.groups.get(&b.id) == Some(g))
+                            .is_some_and(|(index, _)| index == i)
+                    });
+                    if hover || (first && !view.underlay.contains(&key.id)) {
+                        line.draw(ui, top_origin, ink);
+                        if group.is_some_and(|g| g == "bottom") {
+                            border(ui, rect(top_origin, -43.5, 245., 87., 43.), 8, ink);
+                        }
+                    }
+                } else {
+                    let (fill, outline) = customize::keycap_overlay(changed, hover);
+                    ui.painter()
+                        .circle(point, 15., PANEL, Stroke::new(1., EDGE));
+                    ui.painter().circle(point, 15., fill, outline);
+                    let numeral = key
+                        .label
+                        .strip_prefix("Side button ")
+                        .or_else(|| key.label.strip_prefix("Mouse button "))
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| (n + 1).to_string());
+                    text(ui, point, Align2::CENTER_CENTER, numeral, 12., col);
+                }
+                let align = if side == 0 {
+                    Align2::RIGHT_CENTER
+                } else {
+                    Align2::LEFT_CENTER
+                };
+                let label = point + vec2(direction * 37., 0.);
+                let paint = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                let width = if side == 0 {
+                    label.x - r.left()
+                } else {
+                    r.right() - label.x
+                };
+                let draw = |dy, title: &str, size, ink| {
+                    let line = input_line(ui, title, size, width - 4., ink);
+                    let bounds = align.anchor_size(label + vec2(0., dy), line.size());
+                    paint.galley(bounds.min, line, ink);
+                };
+                draw(if changed { -8. } else { 0. }, &value, 14., col);
+                if changed {
+                    draw(10., &physical.label, 11., SOFT);
+                }
+            }
+            if plate_click && enabled {
+                picked = Some(*i);
+            }
+        }
+        if pick.is_none() {
+            if let Some((idx, c)) = drop
+                .target
+                .or_else(|| picked.zip(self.product.controller.selected))
+            {
+                self.assign_control(p, idx, c);
+            } else if let Some(i) = picked
+                && self.product.editing != Some(i)
+            {
+                self.edit_product_button(i);
+            }
+        }
+        if p.model == NAGA_V2 && views.len() > 1 {
+            let (strip, _) = ui.allocate_exact_size(vec2(width, 54.), Sense::hover());
+            for (i, &name) in views.iter().enumerate() {
+                let center =
+                    strip.center() + vec2(60. * (i as f32 - (views.len() - 1) as f32 / 2.), 0.);
+                let thumb = Rect::from_center_size(center, Vec2::splat(50.));
+                let n = p
+                    .layout()
+                    .buttons
+                    .iter()
+                    .filter(|key| key.view == name)
+                    .count();
+                let side = plates::side_id(p.model, name);
+                let resp = hit(ui, thumb, ("side-view", p.model, i));
+                if let Some(id) = side {
+                    if !self.sides.draw(ui, id, thumb.shrink(3.)) {
+                        text(ui, center, Align2::CENTER_CENTER, n, 14., INK);
+                    }
+                } else {
+                    self.artwork.draw(ui, "v2", thumb.shrink2(vec2(9., 3.)));
+                }
+                plates::thumbnail_border(ui, thumb, current == i || resp.hovered());
+                if side.is_some()
+                    && self
+                        .hardware
+                        .plates
+                        .get(&p.pid)
+                        .is_some_and(|&count| usize::from(count) == n)
+                {
+                    plates::attached(ui, thumb.right_bottom() - vec2(13., 13.));
+                }
+                if resp
+                    .on_hover_text(if side.is_some() {
+                        format!("{n}-button plate")
+                    } else {
+                        name.to_owned()
+                    })
+                    .clicked()
+                {
+                    current = i;
+                }
+            }
+        } else if views.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(((width - views.len() as f32 * 124.) * 0.5).max(20.));
+                for (i, &name) in views.iter().enumerate() {
+                    let label = if name.starts_with("Side view") {
+                        format!(
+                            "{} buttons",
+                            p.layout()
+                                .buttons
+                                .iter()
+                                .filter(|key| key.view == name)
+                                .count()
+                        )
+                    } else {
+                        name.to_owned()
+                    };
+                    let active = matches!(p.model, 0x67 | 0x8f)
+                        && name.starts_with("Side view")
+                        && self.hardware.plates.get(&p.pid).is_some_and(|n| {
+                            usize::from(*n)
+                                == p.layout().buttons.iter().filter(|k| k.view == name).count()
+                        });
+                    let resp = ui.selectable_label(current == i, label);
+                    if active {
+                        plates::attached(ui, resp.rect.right_top() + vec2(3., 1.));
+                    }
+                    if resp.clicked() {
+                        current = i;
+                    }
+                }
+            });
+        }
+        if let Some(s) = pick {
+            s.view = current;
+        } else {
+            self.product.view = current;
+        }
+        picked
+    }
+    fn input_layout(&mut self, ui: &mut Ui, p: &Product) {
+        let width = ui.available_width();
+        self.product_map(ui, p, None);
+        let (s, _) = ui.allocate_exact_size(vec2(width, 46.), Sense::hover());
+        let layers = function_row::supported(p.model)
+            || p.layout().buttons.iter().any(|b| b.layer_editable(p, true));
+        self.controller_button(
+            ui,
+            p,
+            s.center() - vec2(if layers { 188. } else { 48. }, 0.),
+        );
+        self.desk.buttons.control(
+            ui,
+            p.pid,
+            Rect::from_center_size(
+                s.center() - vec2(if layers { 140. } else { 0. }, 0.),
+                vec2(38., 27.),
+            ),
+        );
+        if !layers {
+            self.product.layer = 0;
+        } else {
+            segments(
+                ui,
+                Rect::from_center_size(s.center(), vec2(209., 36.)),
+                "button-layers",
+                &["Standard", "Hypershift"],
+                &mut self.product.layer,
+            );
+        }
+        // Keypads can have both analog controller settings and keymaps.
+        // Keep the bank picker next to the diagram on both layers.
+        self.map_bar(ui, p);
+        self.controller_cards(ui, p);
+        if self.playback.contains_key(&p.pid) {
+            self.special_inputs(ui, p);
+        }
+    }
+
+    fn product_profiles(&mut self, ctx: &Context, p: &Product) {
+        let m = Modal::new(Id::new("model-profiles-dialog")).show(ctx, |ui| {
+            ui.set_width(430.);
+            heading(ui, "Local profiles");
+            let existing = self.library.products.get(&p.model).cloned().unwrap_or_default();
+            ui.label(format!("{}   ·   {}", p.name, existing.selected));
+            ui.add(
+                TextEdit::singleline(&mut self.product.profile_name)
+                    .hint_text("Profile name")
+                    .char_limit(80)
+                    .desired_width(416.),
+            );
+            let name = self.product.profile_name.trim().to_owned();
+            let can = !name.is_empty() && !existing.entries.contains_key(&name);
+            ui.horizontal(|ui| {
+                for (i, op) in ["New", "Duplicate", "Rename"].iter().enumerate() {
+                    if ui.add_enabled(can, Button::new(*op)).clicked() {
+                        let mut next = self.library.clone();
+                        let profiles = next.products.entry(p.model).or_default();
+                        if i == 0 {
+                            profiles.entries.insert(name.clone(), Default::default());
+                            profiles.selected = name.clone();
+                        } else {
+                            profiles.copy_active(name.clone(), i == 2);
+                        }
+                        if self.update_library(next) {
+                            self.product.profile_selected();
+                            self.product.preview = i != 2 || self.product.preview;
+                            if i == 2 {
+                                self.product.local.rename(p.model, &existing.selected, &name);
+                                self.product.wheels.rename(&existing.selected, &name);
+                            }
+                            self.product.manage = false;
+                        }
+                    }
+                }
+                if self.library.products.contains_key(&p.model) && command(ui, "Remove").clicked() {
+                    self.product.manage = false;
+                    self.profile_removal = Some((profiles::Group::Catalog(p.model), existing.selected.clone()));
+                }
+            });
+            ui.separator();
+            caption(
+                ui,
+                "Button assignments follow this model across connections. Hardware settings are saved per connection.",
+            );
+            let missing = unavailable_inputs(p, &existing);
+            if !missing.is_empty() {
+                ui.separator();
+                ui.label("Assignments from an older layout");
+                caption(ui, "These controls are unavailable. Clearing an assignment keeps the macro and leaves the device unchanged.");
+                ScrollArea::vertical().max_height(150.).show(ui, |ui| {
+                    for (layer, id, assignment) in missing {
+                        let name = if layer == 0 { "Standard" } else { "Hypershift" };
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Clear").clicked() {
+                                let mut next = self.library.clone();
+                                if let Some(current) = next.products.get_mut(&p.model)
+                                    && let Some(layers) = current.entries.get_mut(&existing.selected)
+                                    && layers[layer].get(id) == Some(assignment)
+                                {
+                                    layers[layer].remove(id);
+                                    self.update_library(next);
+                                }
+                            }
+                            ui.label(format!("{name} · {id} → {}", assignment.label()));
+                        });
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if self.profile_file_buttons(ui, Some(p.pid)) {
+                    self.product.manage = false;
+                }
+            });
+            if crate::synapse::profiles::can_import(p) && command(ui, "Import Razer profiles").clicked() {
+                self.product.manage = false;
+                self.import_source(imports::Source::Product(p.pid));
+            }
+            command(ui, "Close").clicked()
+        });
+        if m.inner || m.should_close() {
+            self.product.manage = false;
+        }
+    }
+
+    fn assignment_kinds(
+        p: &Product,
+        input: &Input,
+        route: Option<inputs::Route>,
+    ) -> Vec<ActionKind> {
+        use ActionKind::*;
+        let spec = crate::catalog::onboard::MODELS.get(&p.model);
+        let mouse = p.family == "Mouse";
+        let host = route.is_none() && crate::game_keys::assignments::available(p, input);
+        let stored = |feature: &str| spec.is_none_or(|s| s.feature(feature));
+        let local = route.is_some();
+        let pulse = route.is_some_and(inputs::Route::pulse)
+            || crate::game_keys::assignments::momentary(p, input);
+        [
+            Shortcut,
+            Mouse,
+            LocalKeymap,
+            Perfect180,
+            Controller,
+            Dpi,
+            DpiClutch,
+            ScrollStage,
+            WheelMode,
+            HyperShift,
+            MacroRepeat,
+            Profile,
+            ProfileSlot,
+            Media,
+            DoubleClick,
+            TurboKey,
+            TurboMouse,
+            Disabled,
+        ]
+        .into_iter()
+        .filter(|&kind| {
+            if host && !defaults::menu(p.model, &input.id).is_some_and(|menu| menu.offers(kind)) {
+                return false;
+            }
+            if local || host {
+                return kind == LocalKeymap && local && crate::product::keymaps::supported(p.model)
+                    || !pulse && host && kind == HyperShift
+                    || matches!(
+                        kind,
+                        Shortcut | Mouse | Media | DoubleClick | MacroRepeat | Disabled
+                    )
+                    || (!pulse && kind.is_turbo());
+            }
+            if !defaults::menu(p.model, &input.id).is_some_and(|menu| {
+                menu.offers(kind)
+                    || (menu.has("APP_SPECIFIC") && matches!(kind, Profile | ProfileSlot))
+            }) {
+                return false;
+            }
+            match kind {
+                Perfect180 => crate::catalog::turn::eligible(p, &input.id, false),
+                Controller => defaults::controller_name(p, 32).is_some(),
+                Dpi => mouse,
+                DpiClutch => {
+                    spec.is_some_and(|s| s.feature("DPI_Clutch"))
+                        && p.controls
+                            .iter()
+                            .any(|c| matches!(c, crate::catalog::Control::Dpi { .. }))
+                }
+                ScrollStage => !defaults::stage_options(p).is_empty(),
+                WheelMode => defaults::has_wheel_mode(p),
+                Profile => spec.is_some_and(|s| SLOTS.iter().any(|&(v, _)| s.permits(v))),
+                ProfileSlot => spec.is_some_and(|s| s.navigation.contains('S')),
+                HyperShift => stored("hyperShiftGroup"),
+                MacroRepeat => stored("macroGroup") && !spec.is_some_and(|s| s.feature("noMacros")),
+                Mouse | TurboMouse | DoubleClick => stored("mouseGroup"),
+                Shortcut | TurboKey => stored("keyboardGroup"),
+                Media => stored("multimediaGroup"),
+                Disabled => stored("disableGroup"),
+                _ => false,
+            }
+        })
+        .collect()
+    }
+    fn select_output(draft: &mut Assignment, p: &Product, kind: ActionKind) {
+        let mut binding = Binding::new(kind);
+        if kind == ActionKind::ScrollStage
+            && let Some(&(stage, _)) = defaults::stage_options(p).first()
+        {
+            binding.value = stage;
+        }
+        if kind == ActionKind::Profile
+            && let Some(s) = crate::catalog::onboard::MODELS.get(&p.model)
+            && let Some(&(id, _)) = SLOTS.iter().find(|(id, _)| s.permits(*id))
+        {
+            binding.value = id;
+        }
+        if kind.is_macro() {
+            binding.value = 0;
+        }
+        *draft = Assignment {
+            binding,
+            name: None,
+        };
+    }
+    pub(super) fn catalog_trigger_can_hold(&self) -> bool {
+        let Some(p) = self.product.pid.and_then(|pid| PRODUCTS.get(&pid)) else {
+            return false;
+        };
+        self.product
+            .editing
+            .and_then(|i| p.layout().buttons.get(i))
+            .is_some_and(|b| {
+                !matches!(b.input.as_str(), "ScrollUp" | "ScrollDown")
+                    && !inputs::route(p, b).is_some_and(inputs::Route::pulse)
+                    && !crate::game_keys::assignments::momentary(p, b)
+            })
+    }
+    fn catalog_button_controls(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        input: &Input,
+        route: Option<inputs::Route>,
+        kinds: &[ActionKind],
+    ) {
+        let previous = self.product.draft.binding.clone();
+        self.catalog_binding_editor(ui, p, input, route, kinds);
+        if self.product.draft.binding.kind == ActionKind::MacroQueue
+            && previous.kind != ActionKind::MacroQueue
+            && route.is_none()
+            && !crate::game_keys::assignments::available(p, input)
+        {
+            self.product.draft.binding = previous;
+            self.select_desktop_macro(
+                self.product.draft.name.clone(),
+                crate::bindings::playback::Playback::Queue,
+            );
+        }
+        if self.product.draft.binding.kind.is_macro()
+            && self.shortcuts.panel().is_none()
+            && ui.link("Configure Macros").clicked()
+        {
+            self.configure_macro(self.product.draft.name.clone());
+        }
+    }
+    fn catalog_binding_editor(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        input: &Input,
+        route: Option<inputs::Route>,
+        kinds: &[ActionKind],
+    ) {
+        if route.is_some()
+            || self.shortcuts.panel().is_some()
+            || !crate::bindings::combined::supported(p.model)
+            || !(kinds.contains(&ActionKind::Shortcut) && kinds.contains(&ActionKind::Mouse))
+        {
+            Self::binding_controls(
+                ui,
+                p,
+                input,
+                &mut self.product.draft,
+                &self.library.macros,
+                route,
+                kinds,
+            );
+            if kinds.contains(&ActionKind::LocalKeymap) {
+                self.local_keymap_choice(ui, p, route.is_some_and(inputs::Route::pulse));
+            }
+            return;
+        }
+        let original = self.product.draft.clone();
+        let old = self.combo_draft(&original);
+        let mut shown = original.clone();
+        if let Some(c) = &old {
+            shown.binding = c.keyboard.clone();
+        }
+        if self
+            .pending_combo(p.model, &input.id, self.product.layer == 1)
+            .is_some()
+        {
+            caption(ui, "Imported shortcut. Review both actions before saving.");
+        }
+        Self::binding_controls(ui, p, input, &mut shown, &self.library.macros, route, kinds);
+        self.product.draft = self.combine_mouse(ui, shown, old, original);
+    }
+    fn binding_controls(
+        ui: &mut Ui,
+        p: &Product,
+        input: &Input,
+        draft: &mut Assignment,
+        macros: &[Sequence],
+        route: Option<inputs::Route>,
+        kinds: &[ActionKind],
+    ) {
+        use ActionKind::*;
+        let local = route.is_some() || crate::game_keys::assignments::available(p, input);
+        let pulse = route.is_some_and(inputs::Route::pulse)
+            || crate::game_keys::assignments::momentary(p, input);
+        let action = &mut draft.binding;
+        let spec = crate::catalog::onboard::MODELS.get(&p.model);
+        let stages = defaults::stage_options(p);
+        let controller = input::CONTROLLER
+            .iter()
+            .filter_map(|&(id, _)| defaults::controller_name(p, id).map(|name| (id, name)))
+            .collect::<Vec<_>>();
+        let clutch = p
+            .controls
+            .iter()
+            .find_map(|c| {
+                if let crate::catalog::Control::Dpi { max, .. } = c {
+                    Some(*max)
+                } else {
+                    None
+                }
+            })
+            .filter(|_| spec.is_some_and(|s| s.feature("DPI_Clutch")));
+        let navigation = SLOTS
+            .iter()
+            .copied()
+            .filter(|(v, _)| spec.is_some_and(|s| s.permits(*v)))
+            .collect::<Vec<_>>();
+        let macro_action = action.kind.is_macro();
+        ComboBox::from_id_salt("action-type")
+            .width(ui.available_width() - 2.)
+            .selected_text(if macro_action {
+                "Macro"
+            } else {
+                action.kind.label()
+            })
+            .show_ui(ui, |ui| {
+                for &kind in kinds {
+                    let label = if kind.is_macro() {
+                        "Macro"
+                    } else {
+                        kind.label()
+                    };
+                    if ui
+                        .selectable_label(
+                            kind == action.kind || kind.is_macro() && macro_action,
+                            label,
+                        )
+                        .clicked()
+                    {
+                        let mut next = Assignment::default();
+                        Self::select_output(&mut next, p, kind);
+                        *action = next.binding;
+                        draft.name = None;
+                    }
+                }
+            });
+        match action.kind {
+            Shortcut | TurboKey => {
+                keyboard::assignment(ui, action, |key| {
+                    !local || crate::catalog::onboard::local::supports_key(key)
+                });
+            }
+            Mouse | TurboMouse | WheelMode | DoubleClick => {
+                assignment::mouse_output(ui, action, kinds)
+            }
+            MacroRepeat | MacroHeld | MacroToggle | MacroQueue => {
+                ComboBox::from_id_salt("local-macro")
+                    .width(ui.available_width() - 2.)
+                    .truncate()
+                    .selected_text(draft.name.as_deref().unwrap_or("Choose a local macro"))
+                    .show_ui(ui, |ui| {
+                        for s in macros {
+                            ui.selectable_value(&mut draft.name, Some(s.name.clone()), &s.name);
+                        }
+                    });
+                let standard = !draft
+                    .name
+                    .as_ref()
+                    .and_then(|n| macros.iter().find(|s| &s.name == n))
+                    .is_some_and(|m| matches!(m.steps.first(), Some(Step::Part(_))));
+                if standard {
+                    playback_options_for(
+                        ui,
+                        action,
+                        !pulse && !matches!(input.input.as_str(), "ScrollUp" | "ScrollDown"),
+                        local || (draft.name.is_some() && kinds.contains(&Shortcut)),
+                    );
+                    if action.kind == MacroQueue && local {
+                        caption(
+                            ui,
+                            "Run queued macros in order while local playback is active.",
+                        );
+                    }
+                } else {
+                    caption(ui, "This macro uses its own press and release behavior.");
+                }
+                if !local {
+                    caption(
+                        ui,
+                        "Save reuses an exact onboard copy. You’ll be asked before a new upload.",
+                    );
+                }
+            }
+            Dpi => choice(ui, "dpi", DPI, &mut action.value),
+            DpiClutch if let Some(max) = clutch => {
+                ui.add(
+                    DragValue::new(&mut action.value)
+                        .range(100..=max)
+                        .suffix(" DPI"),
+                );
+            }
+            ScrollStage => choice(ui, "scroll-stage", &stages, &mut action.value),
+            Perfect180 => (),
+            Controller => choice(ui, "gamepad-output", &controller, &mut action.value),
+            NativeDefault => caption(ui, label(input::SPECIAL, action.value)),
+            Profile if !navigation.is_empty() => {
+                choice(ui, "profile", &navigation, &mut action.value)
+            }
+            ProfileSlot if let Some(s) = spec => {
+                ui.add(
+                    DragValue::new(&mut action.value)
+                        .range(1..=u16::from(s.slots.min(5)))
+                        .prefix("Slot "),
+                );
+            }
+            Media if local => {
+                let available = MEDIA
+                    .iter()
+                    .copied()
+                    .filter(|(code, _)| crate::catalog::onboard::local::supports_media(*code))
+                    .collect::<Vec<_>>();
+                choice(ui, "media", &available, &mut action.value)
+            }
+            Media => choice(ui, "media", MEDIA, &mut action.value),
+            _ => {}
+        }
+        if matches!(action.kind, Shortcut | TurboKey) && kinds.contains(&TurboKey) {
+            assignment::toggle_turbo(ui, action, Shortcut, TurboKey);
+        }
+        if action.kind.is_turbo() {
+            ui.add(
+                DragValue::new(&mut action.count)
+                    .range(1..=if local { 30 } else { 50 })
+                    .clamp_existing_to_range(false)
+                    .suffix(" / sec"),
+            );
+        }
+    }
+
+    fn edit_input(&mut self, ctx: &Context, p: &Product, input: &Input) {
+        if let Some(s) = headset::input(p, &input.id) {
+            let dialog = Modal::new(Id::new("headset-function")).show(ctx, |ui| {
+                ui.set_width(414.);
+                heading(ui, s.group());
+                if p.controls.contains(&crate::catalog::Control::Headset(s)) {
+                    if self.hardware.connected.contains(&p.pid)
+                        && self.hardware.readings.is_empty()
+                        && primary(ui, "Read controls", self.pending.is_none())
+                    {
+                        self.send(Job::Inspect(p.pid));
+                    }
+                    ScrollArea::vertical().max_height(420.).show(ui, |ui| {
+                        self.product_controls(ui, p.pid, Some((s.tab(), s.group())));
+                    });
+                } else if s == headset::Setting::Dial {
+                    caption(
+                        ui,
+                        "Connect the OLED receiver to configure the control knob.",
+                    );
+                } else {
+                    caption(
+                        ui,
+                        "Connect the headset by USB or its receiver to change this assignment.",
+                    );
+                }
+                command(ui, "Close").clicked()
+            });
+            if dialog.inner || dialog.should_close() {
+                self.product.editing = None;
+            }
+            return;
+        }
+        let route = inputs::route(p, input);
+        if !input.assignment_allowed(p) || (route.is_some() && self.product.layer != 0) {
+            self.edit_special(ctx, p, input);
+            return;
+        }
+        let layer = self.product.layer;
+        let dynamic = layer == 0 && crate::game_keys::depth::available(p, input);
+        use crate::game_keys::pad::Port;
+        let ports = [Port::Controller, Port::Joystick]
+            .map(|port| (layer == 0 && port.available(p, input)).then_some(port));
+        if dynamic && self.product.depth.is_some() {
+            self.edit_strokes(ctx, p, input);
+            return;
+        }
+        let target = buttons::physical(p, &input.input, &input.view)
+            .filter(|_| route.is_none())
+            .map(|id| buttons::Target {
+                pid: p.pid,
+                id,
+                shift: layer == 1,
+            });
+        let current = self.library.products.get(&p.model).is_some_and(|profiles| {
+            profiles.entries[&profiles.selected][layer].contains_key(&input.id)
+        });
+        let connected =
+            self.hardware.selected == Some(p.pid) && self.hardware.connected.contains(&p.pid);
+        let inspected = self.hardware.readings.iter().any(|(c, result, _)| {
+            matches!(c, crate::catalog::Control::Dpi { .. })
+                && matches!(result, Ok(crate::catalog::Value::Dpi(..)))
+        });
+        let ready = connected && self.pending.is_none();
+        let mut read = None;
+        if let Some(t) = target
+            && ready
+        {
+            read = self
+                .product
+                .next_read(t, inspected, self.hardware.readings.is_empty());
+        }
+        let baseline = self
+            .product
+            .live
+            .filter(|(t, _)| inspected && connected && Some(*t) == target);
+        let mut save = None;
+        let mut write = None;
+        let preview = self.catalog_preview(p.pid);
+        if current || preview || target.is_none() {
+            self.product.initial_read = false;
+        }
+        if let Some((_, report)) = baseline
+            && std::mem::take(&mut self.product.initial_read)
+            && let Some(binding) = Binding::from_report(&report)
+            && !binding.kind.is_macro()
+            && defaults::allows_extra(p, &input.id, layer == 1, &binding)
+        {
+            self.desk.changes = Default::default();
+            self.product.draft = Assignment {
+                binding,
+                name: None,
+            };
+        }
+        let wheel = (layer == 0)
+            .then(|| shortcuts::dials::Wheel::detect(p, input))
+            .flatten();
+        let kinds = Self::assignment_kinds(p, input, route);
+        let mut cancel = false;
+        let row = self.function_row(p, None);
+        let drawer = assignment::Drawer {
+            id: Id::new(("assign-input", p.pid, &input.id, layer)),
+            current: self.product.draft.binding.clone(),
+            title: &hand::physical(self.mouse_left_handed(p), &p.layout().buttons, input).label,
+            types: &kinds,
+            pid: p.pid,
+            model: p.model,
+            local: route.is_some(),
+            wheel: wheel.map(|w| w.roller),
+            dynamic,
+            ports,
+            restore: route.is_none() && row.factory(p, input, layer == 1).is_some(),
+            menu: defaults::menu(p.model, &input.id),
+        };
+        self.desk.changes.begin(
+            drawer.id,
+            &self.product.draft.binding,
+            self.product.draft.name.as_deref(),
+        );
+        let close = drawer.show(ctx, self, |app, ui, footer, next| {
+            use assignment::{Pick, Tab};
+            if next.is_some() {
+                app.product.grouped = None;
+            }
+            if let Some(Pick::Tab(Tab::Pad(port))) = &next
+                && ports.contains(&Some(*port))
+            {
+                app.product.initial_read = false;
+                app.product.pad = Some(analog::Editor::new(*port, &app.library, p, input));
+            }
+            if let Some(ed) = app.product.pad.take() {
+                cancel = app.pad_editor(ui, footer, p, input, ed);
+                return;
+            }
+            if let Some(group) = wheel {
+                if matches!(next, Some(Pick::Tab(Tab::Wheel(_)))) {
+                    app.product.initial_read = false;
+                    app.product.grouped = Some(app.wheel_mode(p, group));
+                }
+                if let Some(mode) = app.product.grouped {
+                    cancel = app.wheel_editor(ui, footer, p, group, mode);
+                    return;
+                }
+            }
+            let depth = matches!(next, Some(Pick::Tab(Tab::Depth)));
+            if let Some(choice) = next {
+                app.product.initial_read = false;
+                match choice {
+                    Pick::Tab(Tab::Output(kind)) => Self::select_output(&mut app.product.draft, p, kind),
+                    Pick::Tab(Tab::Original) => {
+                        if let Some(default) = row.factory(p, input, layer == 1) {
+                            app.product.draft = default;
+                        }
+                    }
+                    Pick::Set(binding, name) => app.product.draft = Assignment { binding, name },
+                    _ => {}
+                }
+            }
+            if layer == 1 {
+                overline(ui, "Hypershift");
+            }
+            let before = app.product.draft.clone();
+            if dynamic {
+                let saved = strokes::existing(&app.library, p, input);
+                let edit = if saved.is_some() {
+                    "Edit Dynamic Keystroke"
+                } else {
+                    crate::game_keys::depth::TITLE
+                };
+                if depth || command(ui, edit).clicked() {
+                    app.product.depth = Some(strokes::Editor::new(p.model, saved));
+                    app.reset_assignment_link();
+                    app.product.initial_read = false;
+                    return;
+                }
+                if let Some(rule) = saved {
+                    ui.colored_label(GREEN, rule.summary());
+                    caption(ui, "Saving another assignment here will replace this local action.");
+                }
+                ui.separator();
+            }
+            if route.is_none()
+                && let Some(original) = row.factory(p, input, layer == 1)
+                && small(ui, format!("Default · {}", original.for_product(p)))
+                    .on_hover_text("Restore the factory action on Save")
+                    .clicked()
+            {
+                app.reset_assignment_link();
+                app.product.initial_read = false;
+                app.product.draft = original;
+            }
+            let choice = app.assignment_actions(ui, route.is_some(), p.model, &app.product.draft.binding.clone());
+            if let Some(b) = choice {
+                app.product.draft.binding = b;
+                app.product.draft.name = None;
+            }
+            app.catalog_button_controls(ui, p, input, route, &kinds);
+            let turn_valid = app.turn_controls(ui, p, input, layer);
+            let draft = &mut app.product.draft;
+            if *draft != before || app.shortcuts.unfinished() {
+                app.product.initial_read = false;
+            }
+            let local = if route.is_none() && crate::game_keys::assignments::available(p, input) {
+                crate::game_keys::assignments::validate(p, input, draft, &app.library.macros).map(Some)
+            } else {
+                route.map(|r| crate::catalog::onboard::local::validate(r, draft, &app.library.macros)).transpose()
+            };
+            if let Err(e) = &local {
+                caption(ui, format!("{e:#}"));
+            }
+            let action = &draft.binding;
+            let sequence = draft.name.as_ref().and_then(|n| app.library.macros.iter().find(|s| &s.name == n));
+            let valid = if action.kind == ActionKind::MacroQueue {
+                sequence.is_some() && (route.is_some_and(inputs::Route::local) || crate::game_keys::assignments::available(p, input))
+            } else if action.kind == ActionKind::LocalKeymap {
+                layer == 0 && kinds.contains(&ActionKind::LocalKeymap) && crate::bindings::keymaps::Action::from_binding(action).is_some()
+            } else if action.kind.is_macro() {
+                sequence.is_some()
+            } else {
+                action.encode().is_ok() && defaults::allows_extra(p, &input.id, layer == 1, action)
+            };
+            let playback = sequence.map(|s| s.playable(&app.library.macros)).transpose();
+            let live = baseline.filter(|_| !preview && playback.is_ok());
+            let busy = connected && target.is_some() && (app.pending.is_some() || read.is_some());
+            footer.horizontal(|ui| {
+                let label = if live.is_some() { "SAVE" } else { "SAVE LOCALLY" };
+                if ui.add_sized([84., 26.], Button::new("CANCEL")).clicked() {
+                    cancel = true;
+                }
+                let enabled = valid && turn_valid && !busy && local.is_ok() && !app.shortcuts.unfinished();
+                let changed_game = action.kind == ActionKind::Perfect180
+                    && app.product.turn.as_ref().is_some_and(|g| {
+                        *g != app
+                            .library
+                            .products
+                            .get(&p.model)
+                            .and_then(|s| crate::catalog::turn::Game::saved(s, &input.id, layer == 1))
+                            .cloned()
+                            .unwrap_or_default()
+                    });
+                app.desk
+                    .changes
+                    .note(action, draft.name.as_deref(), app.shortcuts.proposed() || changed_game, enabled);
+                if app.desk.changes.requested(
+                    ui.add_enabled(
+                        enabled,
+                        Button::new(RichText::new(label).color(if enabled { BLACK } else { SOFT }))
+                            .min_size(vec2(121., 26.))
+                            .fill(if enabled { GREEN } else { TILE }),
+                    )
+                    .clicked(),
+                    enabled,
+                    layer == 0 && action.kind == ActionKind::HyperShift,
+                ) {
+                    save = Some(true);
+                    if let Some((t, old)) = live {
+                        write = Some(Job::Button(
+                            t,
+                            Some(buttons::Edit {
+                                old,
+                                upload: None,
+                                profile: app.library.products.get(&p.model).map_or_else(|| "Default".into(), |s| s.selected.clone()),
+                                binding: draft.binding.clone(),
+                                sequence: playback.as_ref().ok().and_then(|s| s.as_deref().cloned()),
+                            }),
+                        ));
+                    }
+                }
+            });
+            if current && !busy && ui.link("Clear local assignment").clicked() {
+                save = Some(false);
+            }
+            if let Some(t) = target {
+                ui.separator();
+                overline(ui, "On device");
+                if let Err(e) = &playback {
+                    caption(ui, format!("Local only · {e:#}"));
+                }
+                if let Some((_, bytes)) = baseline {
+                    ui.label(format!("Current  ·  {}", describe(&bytes, |n| format!("Onboard slot {n}"))));
+                    if live.is_some() {
+                        caption(ui, "Save updates this profile and assigns the button on the mouse.");
+                    }
+                } else if !busy {
+                    caption(ui, "Only a local copy can be saved until the button has been read.");
+                }
+                if !inspected {
+                    if primary(ui, "Read controls", ready && !busy) {
+                        app.product.button_read = ButtonRead::Assignment;
+                        read = Some(Job::Inspect(p.pid));
+                    }
+                } else if primary(ui, "Read button", ready && !busy) {
+                    app.product.button_read = ButtonRead::Idle;
+                    read = Some(Job::Button(t, None));
+                }
+                if !app.hardware.message.is_empty() {
+                    caption(ui, &app.hardware.message);
+                }
+            } else if let Some(route) = route {
+                caption(ui, route.description());
+                caption(
+                    ui,
+                    "Test and enable this assignment in Customize → Local playback. It stays on this computer and works while UnSynapsed runs.",
+                );
+                special::windows_filter_hint(ui, route, p.pid);
+                if crate::game_keys::assignments::available(p, input) {
+                    caption(
+                        ui,
+                        "Local button playback can also remap the matching keyboard key in one game without a device filter.",
+                    );
+                }
+            } else if crate::game_keys::assignments::available(p, input) {
+                caption(
+                    ui,
+                    if p.family == "Mouse" {
+                        "Save here, then enable Local button playback in Customize for the selected game."
+                    } else {
+                        "Save here, then enable Local key playback in Customize for the selected game."
+                    },
+                );
+                if layer == 1 {
+                    caption(ui, "Hold a Standard key mapped to Hypershift to use this layer.");
+                }
+            } else if buttons::stored_address(p, input).is_some() {
+                caption(ui, "Save locally, then use Onboard profiles to review and store this assignment.");
+            } else {
+                caption(ui, "Local profile only. This input has no verified hardware mapping.");
+            }
+        });
+        if let Some(set) = save {
+            let mut next = self.library.clone();
+            let profiles = next.products.entry(p.model).or_default();
+            if dynamic || ports.iter().any(Option::is_some) {
+                strokes::replace(profiles, &input.id, None);
+            }
+            let game = if set && self.product.draft.binding.kind == ActionKind::Perfect180 {
+                self.product.turn.take().map(|mut g| {
+                    g.approved_for = None;
+                    g
+                })
+            } else {
+                None
+            };
+            if p.model == crate::product::boss::MODEL
+                && layer == 1
+                && let Some(prefs) = profiles.preferences.get_mut(&profiles.selected)
+            {
+                prefs.remove(&crate::product::boss::marker(&input.id));
+            }
+            shortcuts::combined::forget(profiles, &input.id, layer == 1);
+            crate::catalog::turn::Game::save(profiles, &input.id, layer == 1, game);
+            let assignments = &mut profiles.entries.get_mut(&profiles.selected).unwrap()[layer];
+            if set {
+                assignments.insert(input.id.clone(), self.product.draft.clone());
+                if let Some(inputs::Route::Stick(eight)) = route {
+                    inputs::set_stick_preference(profiles, eight);
+                }
+            } else {
+                assignments.remove(&input.id);
+            }
+            let stored = set.then(|| self.product.draft.binding.clone());
+            if self.commit_button_link(ctx, stored.as_ref(), Some(next)) {
+                self.desk.changes.saved = true;
+                self.product.editing = None;
+                if let Some(job) = write {
+                    self.product.live = None;
+                    let pending = if let Job::Button(t, Some(edit)) = &job
+                        && edit.binding.kind == ActionKind::Perfect180
+                    {
+                        self.library
+                            .products
+                            .get(&p.model)
+                            .and_then(|s| crate::catalog::turn::Pending::stage(*t, &input.id, s))
+                    } else {
+                        None
+                    };
+                    let idle = self.pending.is_none();
+                    self.send(job);
+                    if idle && self.pending.is_some() {
+                        self.pending_turn = pending;
+                    }
+                } else {
+                    self.hardware.message = "Local profile saved. Device unchanged.".into();
+                }
+            }
+        } else if let Some(job) = read {
+            self.product.live = None;
+            self.send(job);
+        }
+        if cancel
+            || (close && !self.defer_assignment(assignment::Leave::Close))
+            || self.product.editing.is_none()
+        {
+            self.product.close_assignment();
+            self.reset_assignment_link();
+        }
+    }
+}
+
+impl App {
+    pub(super) fn current_button_upload(&self, t: buttons::Target, edit: &buttons::Edit) -> bool {
+        let Some(p) = PRODUCTS.get(&t.pid) else {
+            return false;
+        };
+        let Some(saved) = self.library.products.get(&p.model) else {
+            return false;
+        };
+        if !self.product.opened(t.pid)
+            || self.hardware.selected != Some(t.pid)
+            || !self.hardware.connected.contains(&t.pid)
+            || saved.selected != edit.profile
+        {
+            return false;
+        }
+        let Some(a) = saved.entries.get(&saved.selected).and_then(|layers| {
+            p.layout()
+                .buttons
+                .iter()
+                .find(|i| i.enabled && buttons::physical(p, &i.input, &i.view) == Some(t.id))
+                .and_then(|button| layers[usize::from(t.shift)].get(&button.id))
+        }) else {
+            return false;
+        };
+        let Some(seq) = edit.sequence.as_ref() else {
+            return false;
+        };
+        a.binding == edit.binding
+            && a.name.as_ref() == Some(&seq.name)
+            && self
+                .library
+                .macros
+                .iter()
+                .find(|m| m.name == seq.name)
+                .is_some_and(|m| {
+                    m.playable(&self.library.macros)
+                        .is_ok_and(|v| v.as_ref() == seq)
+                })
+    }
+}
+
+fn assignment_draft(
+    p: &Product,
+    input: &Input,
+    shift: bool,
+    layer: Option<&std::collections::BTreeMap<String, Assignment>>,
+    row: FunctionRow,
+) -> Assignment {
+    layer
+        .and_then(|m| m.get(&input.id))
+        .cloned()
+        .or_else(|| {
+            if inputs::route(p, input).is_none() {
+                row.factory(p, input, shift)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn same_name_in_a_different_onboard_profile_remains_a_preview() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let pid = 0xcc;
+        let p = &PRODUCTS[&pid];
+        app.hardware.connected.push(pid);
+        app.hardware.select(pid);
+        app.product.select(p);
+        let set = app.library.products.entry(p.model).or_default();
+        set.onboard.insert(2, set.selected.clone());
+        let mut key = Slot {
+            id: 2,
+            label: "Stored".into(),
+            identity: Some([5; 16]),
+        };
+        set.stored_slots.insert(2, key.clone());
+        assert!(app.catalog_preview(pid));
+        app.catalog_slot(pid, 2, Some(key.clone()));
+        assert!(!app.catalog_preview(pid));
+        app.product.preview = true;
+        assert!(app.catalog_preview(pid));
+        assert!(!app.catalog_inactive(pid, false));
+        app.product.select(&PRODUCTS[&0xa7]);
+        assert!(app.catalog_preview(pid));
+        assert!(!app.catalog_inactive(pid, false));
+        app.product.select(p);
+        app.product.preview = false;
+        key.identity = Some([6; 16]);
+        app.catalog_slot(pid, 2, Some(key));
+        assert!(app.catalog_preview(pid));
+        assert!(app.catalog_inactive(pid, false));
+        assert_eq!(app.linked_catalog_slot(pid), None);
+        assert_eq!(app.active_catalog_slot(pid), Some(2));
+    }
+    #[test]
+    fn opening_a_catalog_binding_only_requests_reads_and_never_retries_automatically() {
+        let mut page = Page::default();
+        let target = buttons::Target {
+            pid: 0xa7,
+            id: 65,
+            shift: true,
+        };
+        page.start_assignment(1);
+        assert!(matches!(
+            page.next_read(target, false, true),
+            Some(Job::Inspect(0xa7))
+        ));
+        assert!(
+            matches!(page.next_read(target, true, false), Some(Job::Button(t, None)) if t == target)
+        );
+        page.received(target, Err("No reply".into()), false);
+        assert!(page.next_read(target, true, false).is_none());
+        page.start_assignment(1);
+        assert!(matches!(
+            page.next_read(target, false, true),
+            Some(Job::Inspect(_))
+        ));
+        assert!(page.next_read(target, false, true).is_none());
+        assert!(page.next_read(target, true, false).is_none());
+    }
+    #[test]
+    fn catalog_tabs_and_keycaps_fit_at_the_workspace_width() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        for p in PRODUCTS.values().filter(|p| p.variant == "Main") {
+            let input = RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 910.)),
+                ..Default::default()
+            };
+            let frame = crate::ui::offscreen_frame(&ctx, input, |ui| {
+                app.product_header(ui, Pos2::ZERO, p);
+                if p.family == "Mouse" {
+                    return;
+                }
+                let keys = p.layout().buttons.iter().enumerate().collect::<Vec<_>>();
+                let board = boards::Board::new(
+                    ui,
+                    p.model,
+                    rect(Pos2::ZERO, 60., 184., 1160., 336.),
+                    &keys,
+                );
+                for (i, key) in keys {
+                    if boards::group(p.model, &key.id).map_or(key.x.is_none(), |g| g.multi()) {
+                        continue;
+                    }
+                    let bounds = board.bounds(i);
+                    let line = keycap_line(ui, &key.label, bounds.width(), true, INK);
+                    assert!(
+                        !line.elided
+                            && line.size().x <= bounds.width() - 3.
+                            && line.size().y <= bounds.height() - 1.,
+                        "{} · {} · {:?} inside {bounds:?}",
+                        p.name,
+                        key.label,
+                        line.size()
+                    );
+                }
+            });
+            let current = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Rect(r) if r.fill == GREEN => Some(r.rect),
+                    _ => None,
+                })
+                .unwrap();
+            let tabs = p.tabs();
+            assert!(
+                frame.shapes.iter().any(
+                    |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="?" && t.pos.x>1120.)
+                ),
+                "Missing Overview shortcut on {}",
+                p.name
+            );
+            for (i, tab) in tabs[..(tabs.len() - 1).max(1)].iter().enumerate() {
+                let name = tab.to_uppercase();
+                let label = frame
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == name => {
+                            Some(Rect::from_min_size(t.pos, t.galley.size()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing {tab} on {}", p.name));
+                assert!(
+                    label.left() > 310. && label.right() < 1120.,
+                    "{} · {tab}",
+                    p.name
+                );
+                if i == 0 {
+                    assert!(
+                        current.shrink2(vec2(9., 3.)).contains_rect(label),
+                        "{} · {tab}",
+                        p.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outlines_exclude_the_empty_area_around_a_tilted_button() {
+        let mut cap = [pos2(3., 1.), pos2(6., 0.), pos2(5., 3.), pos2(1., 4.)];
+        for _ in 0..2 {
+            assert!(plates::inside_cap(&cap, pos2(3., 2.)));
+            assert!(!plates::inside_cap(&cap, pos2(1., 1.)));
+            cap.reverse();
+        }
+    }
+    #[test]
+    fn shared_controller_templates_do_not_create_phantom_buttons() {
+        let p = &PRODUCTS[&0x1013];
+        assert!(!p.can_assign());
+        assert!(p.tabs().contains(&"Customize"));
+        let mut profiles = Profiles::default();
+        let layers = profiles.entries.get_mut(&profiles.selected).unwrap();
+        layers[1].insert("BUTTON_M1".into(), Assignment::default());
+        let missing = unavailable_inputs(p, &profiles);
+        assert_eq!(missing.len(), 1);
+        assert_eq!((missing[0].0, missing[0].1), (1, "BUTTON_M1"));
+    }
+
+    #[test]
+    fn room_tabs_open_their_actual_controls() {
+        for pid in [780, 781, 782, 783, 784, 790, 791] {
+            let tabs = PRODUCTS[&pid].tabs();
+            assert!(tabs.contains(&"Lighting"), "{pid} {tabs:?}");
+            assert_eq!(tabs.contains(&"Customized"), pid == crate::wifi::strip::PID);
+        }
+        assert_eq!(PRODUCTS[&0x301].tabs().first(), Some(&"Home"));
+        assert_eq!(
+            PRODUCTS[&crate::pairing::DOCK_PRO].tabs().first(),
+            Some(&"Customize")
+        );
+    }
+
+    #[test]
+    fn every_editable_control_has_a_reachable_section() {
+        for p in PRODUCTS.values() {
+            let mut page = Page::default();
+            page.select(p);
+            let tabs = p.tabs();
+            assert_eq!(page.section, 0);
+            assert_eq!(tabs.last(), Some(&"Overview"));
+            for tab in &tabs[..tabs.len() - 1] {
+                assert!(
+                    (*tab == "Customize" && p.can_assign())
+                        || DevicePanel::resolve(p, tab).is_some()
+                        || (*tab == "Demo"
+                            && crate::catalog::levels::surround::demo(p.pid).is_some())
+                        || p.controls.iter().any(|c| c.tab_for(p.pid) == *tab)
+                        || crate::panels::for_tab(p.model, tab)
+                            .iter()
+                            .any(|g| !g.fields.is_empty()
+                                || crate::catalog::system::screen::handles(p.pid, &g.title)),
+                    "{:04X} {tab}",
+                    p.pid
+                );
+            }
+            for c in &p.controls {
+                assert!(tabs.contains(&c.tab_for(p.pid)));
+            }
+            if !p.layout().buttons.is_empty() {
+                assert!(tabs.contains(&"Customize"));
+            }
+        }
+    }
+}

@@ -1,0 +1,283 @@
+//! The stand has two physical sensor events. Rules are an optional local
+//! service. They do not write firmware or start when a profile is imported.
+use super::*;
+use crate::catalog::onboard::local::{StandEvent, StandInput};
+use crate::foreground::Target as Window;
+use crate::product::Preference;
+use config::{Action, BINDING, Kind, Rules, eligible, hash};
+use std::{collections::VecDeque, time::Instant};
+
+mod config;
+mod monitor;
+mod run;
+mod view;
+pub(in crate::ui) use config::Book;
+const PID: u16 = StandInput::PID;
+#[derive(Default)]
+pub(super) struct State {
+    watcher: Option<monitor::Watch>,
+    audio: monitor::Audio,
+    queue: VecDeque<Task>,
+    message: String,
+    editor: Option<view::Editor>,
+}
+impl State {
+    pub(super) fn is_active(&self, id: &str) -> bool {
+        self.watcher
+            .as_ref()
+            .is_some_and(|w| w.id == id && w.ready && w.error.is_none())
+    }
+    fn stop(&mut self) {
+        self.queue.clear();
+        self.watcher = None;
+        self.audio = Default::default();
+        self.message.clear();
+    }
+}
+struct Task {
+    time: Instant,
+    event: StandEvent,
+    window: Option<Window>,
+    kind: Kind,
+    action: Action,
+}
+impl App {
+    fn stand_key(&self) -> Option<&str> {
+        let profiles = self.library.products.get(&PID)?;
+        let Preference::Choice(id) = profiles.preferences.get(&profiles.selected)?.get(BINDING)?
+        else {
+            return None;
+        };
+        Some(id)
+    }
+    pub(super) fn active_stand_id(&self) -> Option<&str> {
+        if !self.hardware.connected.contains(&PID) || self.catalog_preview(PID) {
+            return None;
+        }
+        let id = self.stand_key()?;
+        self.stand_book()
+            .0
+            .get(id)?
+            .0
+            .iter()
+            .any(|item| item.enabled)
+            .then_some(id)
+    }
+    fn stand_rules(&self) -> Rules {
+        self.stand_key()
+            .and_then(|id| self.stand_book().0.get(id))
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn store_stand(&mut self, rules: Rules) -> bool {
+        let profile = self.library.products.get(&PID).map_or_else(
+            || crate::product::Profiles::default().selected,
+            |p| p.selected.clone(),
+        );
+        self.save_stand_rules(&profile, rules)
+    }
+    fn save_stand_rules(&mut self, profile: &str, rules: Rules) -> bool {
+        if !rules.valid() {
+            self.info("Choose an action for at least one side.");
+            return false;
+        }
+        let mut next = self.library.clone();
+        let profiles = next.products.entry(PID).or_default();
+        let mut book = self.stand_book().clone();
+        book.0.retain(|k, _| {
+            profiles
+                .preferences
+                .values()
+                .any(|p| matches!(p.get(BINDING),Some(Preference::Choice(id))if k==id))
+        });
+        let prefs = profiles.preferences.entry(profile.to_owned()).or_default();
+        if rules.0.is_empty() {
+            prefs.remove(BINDING);
+        } else {
+            let Some(id) = hash(&rules) else { return false };
+            book.0.insert(id.clone(), rules);
+            prefs.insert(BINDING.into(), Preference::Choice(id));
+        }
+        // Keep the previous rules until both the preferences and library save.
+        // A failed library write can then still resolve the old binding.
+        if !self.save_stand_book(book) || !self.update_library(next) {
+            return false;
+        }
+        if self.library.products[&PID].selected == profile {
+            self.shortcuts.stand.stop();
+            self.shortcuts.stand.editor = None;
+        }
+        true
+    }
+    pub(super) fn poll_stand(&mut self, ctx: &Context, blocked: bool) {
+        let current = self.active_stand_id().map(str::to_owned);
+        let visible = self.page == Screen::Product && self.hardware.selected == Some(PID);
+        let stand = &mut self.shortcuts.stand;
+        if !visible {
+            stand.editor = None;
+        }
+        if stand
+            .watcher
+            .as_ref()
+            .is_some_and(|w| Some(&w.id) != current.as_ref())
+        {
+            stand.stop()
+        }
+        stand.audio.poll(ctx);
+        let Some(id) = current else { return };
+        let blocked = blocked
+            || stand.editor.is_some()
+            || self.stopped
+            || self.closing
+            || self.editor.game_take.is_some();
+        let watcher = stand
+            .watcher
+            .get_or_insert_with(|| monitor::Watch::start(ctx.clone(), id));
+        let next = watcher.read(blocked);
+        if blocked || watcher.error.is_some() {
+            stand.queue.clear();
+            return;
+        }
+        if let Some(event) = next {
+            let label = if event == StandEvent::Lift {
+                "Headset lifted"
+            } else {
+                "Headset placed back"
+            };
+            let time = Instant::now();
+            let window = crate::foreground::target();
+            let mut queue = self
+                .stand_rules()
+                .actions(event)
+                .map(|(kind, action)| Task {
+                    time,
+                    event,
+                    window: window.clone(),
+                    kind,
+                    action: action.clone(),
+                })
+                .collect::<Vec<_>>();
+            // Run focus-sensitive operations first. Each item still checks
+            // the foreground window that received the stand event.
+            queue.sort_by_key(|q| match q.kind {
+                Kind::Macro => 0,
+                Kind::Shortcut => 1,
+                Kind::Mic | Kind::Playback => 2,
+                Kind::Game => 3,
+                Kind::Chroma => 4,
+            });
+            let stand = &mut self.shortcuts.stand;
+            stand.queue = queue.into();
+            stand.message = label.into();
+        }
+        let stand = &mut self.shortcuts.stand;
+        let Some(task) = stand.queue.front() else {
+            return;
+        };
+        if task.time.elapsed() > Duration::from_secs(2) {
+            stand.queue.clear();
+            stand.message = "Device was busy. Try the action again.".into();
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(20));
+        if task
+            .kind
+            .flow()
+            .is_some_and(|flow| stand.audio.pending(flow))
+            || (matches!(task.kind, Kind::Shortcut | Kind::Chroma) && self.pending.is_some())
+        {
+            return;
+        }
+        let task = stand.queue.pop_front().unwrap();
+        if let Err(e) = self.perform_stand(ctx, task) {
+            self.shortcuts.stand.message = format!("{e:#}");
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::ui) struct StandLink {
+    pub pid: u16,
+    pub profile: String,
+    pub label: &'static str,
+    original: String,
+    side: usize,
+}
+
+impl App {
+    pub(in crate::ui) fn unlink_stand_macro(&mut self, link: &StandLink, name: &str) -> bool {
+        if self.stand_macro_links(name).contains(link)
+            && let Some(mut rules) = self.stand_book().0.get(&link.original).cloned()
+            && let Some(item) = rules.0.iter_mut().find(|r| r.kind == Kind::Macro)
+        {
+            item.events[link.side] = None;
+            rules.0.retain(|i| i.events.iter().any(Option::is_some));
+            return self.save_stand_rules(&link.profile, rules);
+        }
+        self.info("That stand assignment changed. Reopen Key Binds to review it.");
+        false
+    }
+    pub(in crate::ui) fn stand_macro_links(&self, name: &str) -> Vec<StandLink> {
+        let Some(profiles) = self.library.products.get(&PID) else {
+            return vec![];
+        };
+        let mut links = vec![];
+        for (profile, settings) in &profiles.preferences {
+            if let Some(Preference::Choice(id)) = settings.get(BINDING)
+                && let Some(r) = self.stand_book().0.get(id)
+            {
+                for item in &r.0 {
+                    for (i, e) in item.events.iter().enumerate() {
+                        if matches!(e,Some(Action::Macro(n,_))if n==name) {
+                            links.push(StandLink {
+                                pid: PID,
+                                profile: profile.clone(),
+                                original: id.clone(),
+                                side: i,
+                                label: if i == 0 {
+                                    "Lifting a headset"
+                                } else {
+                                    "Placing a headset back"
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        links
+    }
+    pub(super) fn rename_stand_macro(&mut self, old: &str, new: &str) {
+        let mut next = self.library.clone();
+        let Some(profiles) = next.products.get_mut(&PID) else {
+            return;
+        };
+        let mut book = self.stand_book().clone();
+        let mut changed = false;
+        for prefs in profiles.preferences.values_mut() {
+            if let Some(Preference::Choice(id)) = prefs.get_mut(BINDING)
+                && let Some(mut rules) = book.0.get(id).cloned()
+            {
+                for item in &mut rules.0 {
+                    for action in item.events.iter_mut().flatten() {
+                        if let Action::Macro(n, _) = action
+                            && n == old
+                        {
+                            new.clone_into(n);
+                        }
+                    }
+                }
+                if let Some(updated) = hash(&rules)
+                    && *id != updated
+                {
+                    book.0.insert(updated.clone(), rules);
+                    *id = updated;
+                    changed = true;
+                }
+            }
+        }
+        if changed && self.save_stand_book(book) {
+            self.update_library(next);
+        }
+    }
+}

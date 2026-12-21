@@ -1,0 +1,356 @@
+use super::*;
+use crate::link::Transport;
+use std::{cell::RefCell, rc::Rc};
+
+const WHEEL: Mode = Mode::Buttons {
+    special: false,
+    media_wheel: true,
+};
+const KEY: Mode = Mode::Buttons {
+    special: true,
+    media_wheel: false,
+};
+
+#[derive(Default)]
+struct State {
+    mode: u8,
+    report: u8,
+    mapping: u8,
+    keyboard_slot: u8,
+    keyboard_usage: u8,
+    changes: Vec<(u8, u8)>,
+    fail: u8,
+    writes: Vec<u8>,
+    lose_enter_ack: bool,
+    pad: [u8; 2],
+    lose_pad_ack: u8,
+}
+struct Keyboard {
+    state: Rc<RefCell<State>>,
+    reply: [u8; 90],
+}
+
+impl Transport for Keyboard {
+    fn send(&mut self, command: &[u8; 90]) -> Result<()> {
+        let mut state = self.state.borrow_mut();
+        assert!(matches!(command[1], 0 | 128 | 0x1f | 0x3f | 0xff));
+        self.reply = *command;
+        if command[6] == 5 {
+            match command[7] {
+                0x84 => self.reply[8] = state.keyboard_slot,
+                0x88 => {}
+                _ => panic!("Profile write in temporary session"),
+            }
+        } else if command[6] == 2 {
+            let op = command[7];
+            match (op, &command[8..8 + usize::from(command[5])]) {
+                (0xa5, [id @ (0x5c | 0xd1), 0]) => {
+                    self.reply[9] = state.pad[usize::from(*id == 0xd1)]
+                }
+                (0x25, [id @ (0x5c | 0xd1), value @ 0..=1]) => {
+                    assert_eq!(command[1], 0);
+                    state.pad[usize::from(*id == 0xd1)] = *value;
+                    state.changes.push((*id, *value));
+                    if state.lose_pad_ack == *id {
+                        state.lose_pad_ack = 0;
+                        bail!("Lost button reply");
+                    }
+                }
+                (0x8d, [1, 31, 0, ..]) => {
+                    self.reply[11..15].copy_from_slice(&[2, 2, 0, state.keyboard_usage])
+                }
+                (0xb8, [0]) => self.reply[8] = state.report,
+                (0xb9, [1, 0]) => self.reply[9] = state.mapping,
+                (0x38, [value @ 0..=1]) => {
+                    state.report = *value;
+                    state.changes.push((op, *value));
+                }
+                (0x39, [1, value @ 0..=2]) => {
+                    state.mapping = *value;
+                    state.changes.push((op, *value));
+                }
+                _ => panic!("Unexpected keypad control"),
+            }
+            if state.fail == op {
+                state.fail = 0;
+                bail!("Lost acknowledgement")
+            }
+        } else {
+            assert_eq!(&command[5..7], &[2, 0]);
+            assert_eq!(command[9], 0);
+            match command[7] {
+                0x84 => self.reply[8] = state.mode,
+                4 => {
+                    assert!(matches!(command[8], 0 | 3));
+                    state.mode = command[8];
+                    state.writes.push(command[8]);
+                    if state.lose_enter_ack && command[8] == 3 {
+                        anyhow::bail!("lost acknowledgement");
+                    }
+                }
+                _ => panic!("a temporary input session must never write a profile"),
+            }
+        }
+        self.reply[0] = 2;
+        self.reply[88] = self.reply[2..88].iter().fold(0, |a, v| a ^ v);
+        Ok(())
+    }
+    fn recv(&mut self) -> Result<[u8; 90]> {
+        Ok(self.reply)
+    }
+}
+fn link(pid: u16, initial: u8) -> (Link, Rc<RefCell<State>>) {
+    let state = Rc::new(RefCell::new(State {
+        mode: initial,
+        ..Default::default()
+    }));
+    let io = Box::new(Keyboard {
+        state: state.clone(),
+        reply: [0; 90],
+    });
+    (Link { pid, io }, state)
+}
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+#[test]
+fn cooling_buttons_are_independent_and_do_not_touch_the_driver_or_fans() -> Result<()> {
+    use cooling::Button::*;
+    let mut buttons = cooling::Buttons::default();
+    let (dev, state) = link(cooling::PID, 0);
+    buttons.add(Fan);
+    let mut session = Temporary::enter(dev, Mode::Cooling(buttons), deadline())?;
+    session.verify()?;
+    assert_eq!(state.borrow().pad, [0, 1]);
+    session.finish()?;
+    assert_eq!(state.borrow().pad, [0, 0]);
+    assert_eq!(state.borrow().changes, [(0xd1, 1), (0xd1, 0)]);
+    assert!(state.borrow().writes.is_empty());
+
+    buttons.add(Lighting);
+    let (dev, state) = link(cooling::PID, 3);
+    state.borrow_mut().pad = [1, 0];
+    let mut session = Temporary::enter(dev, Mode::Cooling(buttons), deadline())?;
+    assert_eq!(state.borrow().pad, [1, 1]);
+    state.borrow_mut().pad = [0, 1];
+    assert!(session.verify().is_err());
+    drop(session);
+    assert_eq!(state.borrow().pad, [0, 0]);
+    assert_eq!(state.borrow().changes, [(0xd1, 1), (0xd1, 0)]);
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn cooling_buttons_restore_even_on_a_lost_second_reply() {
+    let mut buttons = cooling::Buttons::default();
+    buttons.add(cooling::Button::Lighting);
+    buttons.add(cooling::Button::Fan);
+    let mode = Mode::Cooling(buttons);
+    let (dev, state) = link(cooling::PID, 0);
+    state.borrow_mut().lose_pad_ack = 0xd1;
+    assert!(Temporary::enter(dev, mode, deadline()).is_err());
+    assert_eq!(state.borrow().pad, [0, 0]);
+    assert_eq!(
+        state.borrow().changes,
+        [(0x5c, 1), (0xd1, 1), (0xd1, 0), (0x5c, 0)]
+    );
+    for (pid, bad) in [(0x2c4, 0), (cooling::PID, 7)] {
+        let (dev, state) = link(pid, 0);
+        state.borrow_mut().pad[1] = bad;
+        assert!(Temporary::enter(dev, mode, deadline()).is_err());
+        assert!(state.borrow().changes.is_empty());
+        assert!(state.borrow().writes.is_empty());
+    }
+}
+
+#[test]
+fn only_a_verified_standalone_keyboard_can_be_switched() {
+    for (pid, initial) in [(0x2c4, 3), (0x2c4, 7), (0x2eb, 0), (0x00f1, 0), (0xffff, 0)] {
+        let (dev, state) = link(pid, initial);
+        assert!(Temporary::enter(dev, WHEEL, deadline()).is_err());
+        assert!(state.borrow().writes.is_empty());
+    }
+    let (device, state) = link(0x2c4, 0);
+    assert!(Temporary::enter(device, WHEEL, Instant::now()).is_err());
+    assert!(state.borrow().writes.is_empty());
+}
+
+#[test]
+fn stop_and_failed_ack_return_to_the_original_mode_using_the_same_transport() -> Result<()> {
+    for pid in [0x2b3, 0x2c4] {
+        let (dev, state) = link(pid, 0);
+        let lease = Temporary::enter(dev, WHEEL, deadline())?;
+        assert_eq!(state.borrow().writes, [3]);
+        drop(lease);
+        assert_eq!(state.borrow().writes, [3, 0]);
+        assert_eq!(state.borrow().mode, 0);
+
+        let (dev, state) = link(pid, 0);
+        state.borrow_mut().lose_enter_ack = true;
+        assert!(Temporary::enter(dev, WHEEL, deadline()).is_err());
+        assert_eq!(state.borrow().writes, [3, 0]);
+        assert_eq!(state.borrow().mode, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn restoring_an_already_restored_keyboard_is_read_only() -> Result<()> {
+    let (dev, state) = link(0x2c4, 0);
+    let mut lease = Temporary::enter(dev, WHEEL, deadline())?;
+    state.borrow_mut().mode = 0;
+    lease.finish()?;
+    drop(lease);
+    assert_eq!(state.borrow().writes, [3]);
+    Ok(())
+}
+
+#[test]
+fn all_special_key_routes_share_one_temporary_switch_and_borrow_existing_mode() -> Result<()> {
+    let mut models = std::collections::BTreeSet::new();
+    let mut connections = 0;
+    for p in PRODUCTS.values().filter(|p| {
+        inputs::mode_tx(p.pid).is_some()
+            && p.layout()
+                .buttons
+                .iter()
+                .any(|b| inputs::route(p, b) == Some(Route::Special))
+    }) {
+        models.insert(p.model);
+        connections += 1;
+        for initial in [0, 3] {
+            let (dev, state) = link(p.pid, initial);
+            let mut session = Temporary::enter(dev, KEY, deadline())?;
+            session.verify()?;
+            assert_eq!(state.borrow().mode, 3);
+            session.finish()?;
+            assert_eq!(state.borrow().mode, initial);
+            assert_eq!(
+                state.borrow().writes,
+                if initial == 3 { vec![] } else { vec![3, 0] }
+            );
+        }
+    }
+    assert_eq!(models.len(), 27);
+    assert!(connections > models.len());
+    let (dev, state) = link(0x292, 0);
+    let selection = Mode::Buttons {
+        special: true,
+        media_wheel: true,
+    };
+    let shared = Temporary::enter(dev, selection, deadline())?;
+    drop(shared);
+    assert_eq!(state.borrow().writes, [3, 0]);
+    Ok(())
+}
+
+#[test]
+fn digital_stick_round_trips_all_modes_without_writing_assignments() -> Result<()> {
+    for original in 0..=2 {
+        for driver in [0, 3] {
+            for eight in [false, true] {
+                let (dev, state) = link(joystick::PID, driver);
+                state.borrow_mut().report = u8::from(original != 0);
+                state.borrow_mut().mapping = original;
+                let mut session = Temporary::enter(dev, Mode::Stick { eight }, deadline())?;
+                session.verify()?;
+                assert_eq!(state.borrow().report, 1);
+                let target = if eight { 2 } else { 1 };
+                assert_eq!(state.borrow().mapping, target);
+                session.finish()?;
+                let s = state.borrow();
+                assert_eq!(
+                    (s.mode, s.report, s.mapping),
+                    (driver, u8::from(original != 0), original)
+                );
+                assert_eq!(
+                    s.changes.len(),
+                    if target == original {
+                        0
+                    } else if original == 0 {
+                        4
+                    } else {
+                        2
+                    }
+                );
+                assert_eq!(s.writes.len(), if driver == 0 { 2 } else { 0 });
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn stick_mode_errors_restore_both_settings_and_never_guess_mixed_state() {
+    let target = Mode::Stick { eight: true };
+    for op in [0xb8, 0xb9, 0x38, 0x39] {
+        let (dev, state) = link(joystick::PID, 0);
+        state.borrow_mut().fail = op;
+        assert!(Temporary::enter(dev, target, deadline()).is_err());
+        let s = state.borrow();
+        assert_eq!((s.report, s.mapping, s.mode), (0, 0, 0));
+    }
+    for (pid, mode) in [
+        (joystick::PID, KEY),
+        (0x292, target),
+        (0x28d, KEY),
+        (joystick::PID, target),
+    ] {
+        let (dev, state) = link(pid, 0);
+        state.borrow_mut().report = 1;
+        assert!(Temporary::enter(dev, mode, deadline()).is_err());
+        assert!(state.borrow().writes.is_empty() && state.borrow().changes.is_empty());
+    }
+}
+
+#[test]
+fn a_changed_mode_invalidates_playback_without_reverting_an_external_stick_setting() -> Result<()> {
+    let (dev, state) = link(joystick::PID, 0);
+    let session = Temporary::enter(dev, Mode::Stick { eight: true }, deadline())?;
+    let health = Arc::new(Mutex::new(Ok(Instant::now())));
+    let guard = Guard {
+        pid: joystick::PID,
+        host: None,
+        health: health.clone(),
+    };
+    let mut modes = Modes::default();
+    modes.0.insert(joystick::PID, (session, health));
+    modes.tick();
+    guard.check()?;
+    state.borrow_mut().mapping = 1;
+    modes.tick();
+    assert!(guard.check().is_err());
+    let (mut session, _) = modes.0.remove(&joystick::PID).unwrap();
+    assert!(session.finish().is_err());
+    drop(session);
+    assert_eq!(state.borrow().mapping, 1);
+    assert_eq!(state.borrow().mode, 0);
+    Ok(())
+}
+
+#[test]
+fn depth_test_reads_assignment_and_restores_mode_on_profile_change() -> Result<()> {
+    let mut keys = travel::Selection::default();
+    keys.include(31);
+    let enter = |usage| {
+        let (device, state) = link(719, 0);
+        state.borrow_mut().keyboard_slot = 1;
+        state.borrow_mut().keyboard_usage = usage;
+        let result = Temporary::enter(device, Mode::Travel(keys), deadline());
+        (result, state)
+    };
+    let (fail, state) = enter(5);
+    assert!(fail.is_err());
+    assert!(state.borrow().writes.is_empty());
+    let (ok, state) = enter(4);
+    let mut session = ok?;
+    assert_eq!(state.borrow().writes, [3]);
+    session.verify()?;
+    state.borrow_mut().keyboard_slot = 2;
+    assert!(session.verify().is_err());
+    session.finish()?;
+    assert_eq!(state.borrow().writes, [3, 0]);
+    Ok(())
+}

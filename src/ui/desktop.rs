@@ -1,0 +1,1223 @@
+//! Native window chrome, device selection and dashboard.
+use super::navigation::Workspace;
+use super::*;
+use crate::catalog::PRODUCTS;
+use eframe::emath::GuiRounding;
+
+mod preferences;
+mod tabs;
+
+#[derive(Default)]
+pub(super) struct Desktop {
+    back: Vec<Location>,
+    forward: Vec<Location>,
+    pub(super) positions: std::collections::BTreeMap<u16, product_page::Position>,
+    collapsed: [bool; 2],
+    pub message: Option<String>,
+    pub(super) guide: Option<guides::Guide>,
+    pub hide_notices: bool,
+    prefs: preferences::State,
+    pub games_open: bool,
+    pub game_filter: String,
+    pub scanned: bool,
+    pub assignment: bool,
+    pub buttons: assignment::List,
+    pub navigator: assignment::Navigator,
+    pub changes: assignment::Changes,
+    pub banner_closed: bool,
+    pub advanced: bool,
+    pub dock: Profile,
+    pub more: bool,
+    pub matcher: matcher::State,
+    pub last_status: String,
+    pub until: f64,
+}
+// Preserve the order and aspect ratios of bundled dashboard pictures.
+// All connections still use the inventory and catalog for their identity.
+const CARD_ART: &[(u16, &str, Vec2)] = &[
+    (NAGA_V2, "v2", vec2(91., 128.)),
+    (DOCK, "dock", vec2(128., 138.)),
+    (WIRED, "v3", vec2(91., 128.)),
+];
+
+fn device_title(name: &str) -> String {
+    format!("RAZER {}", name.to_uppercase())
+}
+
+const MODULES: [&str; 4] = [
+    "ADD WIFI DEVICE",
+    "UnSynapsed PROFILE MIGRATION",
+    "LINKED GAMES",
+    "MACRO",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Tile {
+    Product(u16, Option<usize>),
+    Module(usize),
+}
+
+// A verified dock route can supply a mouse without a separate USB endpoint.
+// Keep the catalog editor separate when a model also has a dedicated editor.
+fn device_pids(browser: &hardware::Browser) -> Vec<u16> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ids = browser.connected_models();
+    ids.retain_mut(|pid| {
+        let Some(p) = PRODUCTS.get(pid).filter(|p| p.variant != "Shared") else {
+            return true;
+        };
+        let dedicated = p.dedicated();
+        if !seen.insert((p.model, dedicated)) {
+            return false;
+        }
+        if !dedicated && let Some(preferred) = browser.profile_connection(p.model) {
+            *pid = preferred;
+        }
+        true
+    });
+    ids.sort_by_key(|pid| {
+        let model = PRODUCTS.get(pid).map(|p| p.model);
+        CARD_ART
+            .iter()
+            .position(|(id, ..)| Some(*id) == model)
+            .unwrap_or(usize::MAX)
+    });
+    ids
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Location {
+    page: Screen,
+    device: Option<product_page::Position>,
+    macro_tab: usize,
+}
+
+impl App {
+    fn location(&self) -> Location {
+        Location {
+            page: self.page,
+            device: (self.page == Screen::Product)
+                .then(|| self.product.position())
+                .flatten(),
+            macro_tab: if self.page == Screen::Macro {
+                self.editor.view
+            } else {
+                0
+            },
+        }
+    }
+    fn keep_position(&mut self) -> Location {
+        let current = self.location();
+        if let Some(pos) = current.device {
+            self.desk.positions.insert(pos.pid, pos);
+        }
+        current
+    }
+    pub(super) fn remember_location(&mut self) {
+        let current = self.keep_position();
+        if self.desk.back.last() != Some(&current) {
+            if self.desk.back.len() == 256 {
+                self.desk.back.remove(0);
+            }
+            self.desk.back.push(current);
+        }
+        self.desk.forward.clear();
+    }
+    pub(super) fn go(&mut self, page: Screen) {
+        if self.page != page {
+            if self.defer_assignment(assignment::Leave::Page(page)) {
+                return;
+            }
+            self.remember_location();
+            self.product.close_assignment();
+            self.reset_assignment_link();
+            self.product.stop_video();
+            self.product.oled.leave();
+            self.page = page;
+            self.desk.assignment = false;
+            self.desk.buttons.close();
+            self.desk.more = false;
+        }
+    }
+    pub(super) fn info(&mut self, s: impl Into<String>) {
+        self.desk.message = Some(s.into());
+    }
+    pub(super) fn jump(&mut self, forward: bool) {
+        if self.defer_assignment(assignment::Leave::Back(forward)) {
+            return;
+        }
+        if self.recorder.is_some() || self.editor.game_take.is_some() {
+            return;
+        }
+        let current = self.keep_position();
+        let (a, b) = if forward {
+            (&mut self.desk.forward, &mut self.desk.back)
+        } else {
+            (&mut self.desk.back, &mut self.desk.forward)
+        };
+        if let Some(location) = a.pop() {
+            b.push(current);
+            self.product.close_assignment();
+            self.reset_assignment_link();
+            self.product.stop_video();
+            self.product.oled.leave();
+            self.page = location.page;
+            if let Some(pos) = location.device {
+                self.hardware.select(pos.pid);
+                self.product.return_to(pos);
+                self.hardware.queue_read(pos.pid);
+            }
+            if self.page == Screen::Macro {
+                self.editor.view = location.macro_tab;
+            }
+            self.desk.assignment = false;
+            self.desk.buttons.close();
+            self.desk.more = false;
+        }
+    }
+    pub(super) fn header(&mut self, ui: &mut Ui) {
+        if self.onboard.is_none() {
+            self.desktop_input(ui);
+        }
+        let r = ui.max_rect();
+        let o = r.min;
+        let w = r.width();
+        let ctx = ui.ctx().clone();
+        ui.painter().rect_filled(r, 0, BG);
+        ui.painter().rect_filled(rect(o, 0., 0., w, 40.), 0, BLACK);
+        ui.painter().rect_filled(rect(o, 0., 124., w, 2.), 0, BLACK);
+        let x = self.workspace_tabs(ui, o, w);
+        let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let drag = ui.interact(
+            rect(o, x, 0., w - x - 144., 40.),
+            ui.id().with("drag"),
+            Sense::click_and_drag(),
+        );
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+        } else if drag.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        for i in 0..3 {
+            let b = rect(o, w - 144. + 48. * i as f32, 0., 48., 39.);
+            let res = hit(ui, b, ("window", i));
+            if res.hovered() {
+                ui.painter().rect_filled(
+                    b,
+                    0,
+                    if i == 2 {
+                        Color32::from_rgb(190, 42, 40)
+                    } else {
+                        BG
+                    },
+                );
+            }
+            let c = b.center();
+            let d = vec2(6., 6.);
+            match i {
+                0 => line(ui, c - vec2(6., 0.), c + vec2(6., 0.), SOFT),
+                1 => {
+                    if max {
+                        border(
+                            ui,
+                            Rect::from_center_size(c + vec2(2., -2.), Vec2::splat(11.)),
+                            0,
+                            SOFT,
+                        );
+                    }
+                    border(ui, Rect::from_center_size(c, Vec2::splat(12.)), 0, SOFT);
+                }
+                _ => {
+                    line(ui, c - d, c + d, SOFT);
+                    line(ui, c + vec2(-6., 6.), c + vec2(6., -6.), SOFT);
+                }
+            }
+            if res.clicked() {
+                match i {
+                    0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!max)),
+                    _ => self.close_window(&ctx),
+                }
+            }
+        }
+        for i in 0..2 {
+            let c = o + vec2(18. + i as f32 * 40., 60.);
+            let res = hit(
+                ui,
+                Rect::from_center_size(c, Vec2::splat(30.)),
+                ("history", i),
+            );
+            let available = if i == 0 {
+                !self.desk.back.is_empty()
+            } else {
+                !self.desk.forward.is_empty()
+            };
+            let col = if !available {
+                EDGE
+            } else if res.hovered() {
+                GREEN
+            } else {
+                INK
+            };
+            let dx = if i == 0 { 2.5 } else { -2.5 };
+            for dy in [-5., 5.] {
+                ui.painter()
+                    .line_segment([c + vec2(dx, dy), c - vec2(dx, 0.)], Stroke::new(2., col));
+            }
+            if res.clicked() {
+                self.jump(i == 1);
+            }
+        }
+        self.artwork.symbol(ui, "refresh", o + vec2(98., 60.), 19.);
+        if hit(ui, rect(o, 83., 45., 30., 30.), "refresh")
+            .on_hover_text(match self.page {
+                Screen::Macro => "Refresh the macro library",
+                Screen::Games | Screen::LinkedDevices => "Scan for installed games",
+                _ => "Refresh devices and live settings. Keeps unsaved edits.",
+            })
+            .clicked()
+        {
+            match self.page {
+                Screen::Macro => self.refresh_macros(),
+                Screen::Games | Screen::LinkedDevices => self.scan_games(ui.ctx()),
+                _ => {
+                    if !self.refresh_light(ui.ctx()) {
+                        self.refresh_devices()
+                    }
+                }
+            }
+        }
+        // A tab click may have selected a new connection this frame.
+        let active = self
+            .hardware
+            .selected
+            .and_then(|pid| crate::catalog::PRODUCTS.get(&pid));
+        let title = match self.page.group() {
+            Workspace::Product => {
+                active.map_or_else(|| "DEVICES & MODULES".into(), |p| device_title(p.name))
+            }
+            Workspace::Dock => device_title(self.profile_device_name(Target::Dock)),
+            Workspace::Mouse => device_title(self.profile_device_name(Target::Mouse)),
+            Workspace::Dashboard => crate::APP_NAME.into(),
+            Workspace::Macros => "MACRO".into(),
+            Workspace::Games => "LINKED GAMES".into(),
+            Workspace::Settings => "SETTINGS".into(),
+        };
+        let title = text(
+            ui,
+            o + vec2(w / 2., 60.),
+            Align2::CENTER_CENTER,
+            title,
+            14.,
+            SOFT,
+        );
+        // Keep temporary system-wide changes visible on every page. Measure
+        // against the actual title so long model names never cover Stop.
+        let mut start = o + vec2(135., 60.);
+        let count = usize::from(self.surround.is_some())
+            + usize::from(self.mixer.session.is_some())
+            + usize::from(self.game_keys.blocks.is_some());
+        let wide = title.left() - start.x > 115. * count as f32;
+        if let Some(s) = &self.mixer.session {
+            if stop_session(
+                ui,
+                start,
+                wide,
+                if s.started() {
+                    "Mixer live"
+                } else {
+                    "Opening…"
+                },
+                "Stop Stream Mixer and close audio inputs",
+            ) {
+                s.stop();
+            }
+            start.x += if wide { 115. } else { 36. };
+        }
+        if let Some(s) = &self.surround {
+            let label = if !s.opened() {
+                "Opening…"
+            } else if s.mode == crate::catalog::levels::surround::Mode::Mic {
+                "Mic preview"
+            } else {
+                "Surround"
+            };
+            if stop_session(ui, start, wide, label, "Stop audio preview or routing") {
+                s.stop();
+            }
+            start.x += if wide { 115. } else { 36. };
+        }
+        if let Some(block) = &self.game_keys.blocks {
+            let label = if block.active() {
+                "Key blocking"
+            } else {
+                "Waiting"
+            };
+            let hint = format!(
+                "Stop blocking shortcuts on all keyboards · {}",
+                block.keys.description()
+            );
+            if stop_session(ui, start, wide, label, &hint) {
+                self.game_keys.blocks = None;
+            }
+        }
+        for (i, s) in ["grid", "gear", "home"].into_iter().enumerate() {
+            let c = o + vec2(w - 108. + i as f32 * 44., 60.);
+            self.artwork.symbol(ui, s, c, [26., 18., 20.][i]);
+            if hit(
+                ui,
+                Rect::from_center_size(c, Vec2::splat(29.)),
+                ("utility", i),
+            )
+            .on_hover_text(["Devices & Modules", "Settings", "Local profiles"][i])
+            .clicked()
+            {
+                self.go([Screen::Devices, Screen::Settings, Screen::Profiles][i]);
+            }
+        }
+        let group = self.page.group();
+        let mut tabs = vec![];
+        match group {
+            Workspace::Product => {
+                if let Some(p) = active {
+                    self.product_header(ui, o, p);
+                }
+                return;
+            }
+            Workspace::Dashboard => tabs.extend([
+                (Screen::Dashboard, "DASHBOARD", 90.),
+                (Screen::GamerRoom, "GAMER ROOM", 98.),
+                (Screen::Devices, "DEVICES & MODULES", 136.),
+                (Screen::Shortcuts, "APP SHORTCUTS", 120.),
+            ]),
+            Workspace::Macros => {
+                self.macro_header(ui, o);
+                return;
+            }
+            Workspace::Games => {
+                tabs.extend([
+                    (Screen::Games, "GAMES", 61.),
+                    (Screen::LinkedDevices, "DEVICES", 74.),
+                ]);
+                self.game_header(ui, o);
+            }
+
+            Workspace::Settings => {
+                tabs.extend([
+                    (Screen::Settings, crate::APP_NAME, 104.),
+                    (Screen::General, "GENERAL", 75.),
+                ]);
+                tabs.push((Screen::Profiles, "PROFILES", 85.));
+            }
+            Workspace::Dock => tabs.extend([
+                (Screen::Pairing, "PAIRING", 90.),
+                (Screen::DockLighting, "LIGHTING", 75.),
+            ]),
+            Workspace::Mouse => {
+                tabs.extend([
+                    (Screen::Customize, "CUSTOMIZE", 85.),
+                    (Screen::Performance, "PERFORMANCE", 105.),
+                ]);
+                if self.page == Screen::Scrolling {
+                    tabs.push((Screen::Scrolling, "SCROLLING", 90.));
+                }
+                tabs.extend([
+                    (Screen::Lighting, "LIGHTING", 75.),
+                    (Screen::Power, "POWER", 61.),
+                    (Screen::Calibration, "CALIBRATION", 96.),
+                ]);
+            }
+        }
+        for (_, title, width) in &mut tabs {
+            let text = ui
+                .painter()
+                .layout_no_wrap((*title).into(), FontId::proportional(12.), INK);
+            *width = f32::max(*width, text.size().x.ceil() + 20.);
+        }
+        let total = tabs.iter().map(|t| t.2 + 20.).sum::<f32>() - 20.;
+        let mut x = ((w - total) / 2.).max(357.);
+        for (page, t, width) in tabs {
+            if tab(ui, rect(o, x, 87., width, 28.), t, self.page == page) {
+                self.go(page);
+            }
+            x += width + 20.;
+        }
+        if matches!(group, Workspace::Mouse | Workspace::Dock) {
+            self.artwork.symbol(ui, "layers", o + vec2(21., 101.), 21.);
+            self.selector(
+                ui,
+                o,
+                if group == Workspace::Dock {
+                    Target::Dock
+                } else {
+                    Target::Mouse
+                },
+            );
+            if dots(ui, o + vec2(297., 101.)) {
+                self.desk.more = !self.desk.more;
+            }
+            if group == Workspace::Mouse && self.supports_onboard() {
+                self.artwork.symbol(ui, "memory", o + vec2(333., 101.), 18.);
+                if hit(ui, rect(o, 320., 87., 26., 28.), "onboard")
+                    .on_hover_text("Onboard profiles")
+                    .clicked()
+                {
+                    self.open_onboard();
+                }
+            }
+            if group == Workspace::Mouse {
+                Self::draw_charge(ui, o + vec2(w - 45., 101.), self.mouse_charge());
+            }
+            self.artwork
+                .symbol(ui, "help", o + vec2(w - 21., 101.), 20.);
+            if hit(ui, rect(o, w - 32., 90., 22., 22.), "help").clicked() {
+                let help = if group == Workspace::Dock {
+                    "Selecting a dock profile loads its lighting. Change a control to save that setting or use … → Apply full profile for all the lighting settings."
+                } else if self.mouse_preview() {
+                    "Preview keeps changes on this computer. Select a linked profile to activate its onboard slot. Use the memory icon to review what is stored on the mouse."
+                } else if !self.library.onboard.is_empty() {
+                    "Choosing a linked profile switches its onboard slot when connected. Choose Preview without switching to edit a local copy. Use the memory icon to review stored settings."
+                } else {
+                    "Choose a profile to edit it. Changes to individual settings save as you edit. Use … → Apply full profile to review and write the complete profile."
+                };
+                self.info(
+                    [help, &self.msg, &self.notice]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n"),
+                );
+            }
+        }
+    }
+    fn mouse_charge(&self) -> Option<(u8, bool)> {
+        if self.stopped {
+            None
+        } else if self.online {
+            self.snap.battery.map(|n| (n, self.snap.charging))
+        } else {
+            ROUTES.iter().find_map(|r| self.hardware.route_charge(r.id))
+        }
+    }
+
+    fn card_status(&self, pid: u16) -> &str {
+        // Keep saved selections visible even while previewing an unsaved edit.
+        match Screen::dedicated(pid) {
+            Some(Screen::Pairing) => self.selected_profile(Target::Dock).map_or_else(
+                || {
+                    if self.online && route(self.pid).paired().is_some() {
+                        "On dock"
+                    } else {
+                        "Offline"
+                    }
+                },
+                |p| p.name.as_str(),
+            ),
+            Some(_) => self
+                .selected_profile(Target::Mouse)
+                .map_or(if self.online { "On mouse" } else { "Offline" }, |p| {
+                    p.name.as_str()
+                }),
+            None => PRODUCTS.get(&pid).map_or("USB device", |p| {
+                self.library
+                    .products
+                    .get(&p.model)
+                    .map_or(p.family, |set| &set.selected)
+            }),
+        }
+    }
+
+    pub(super) fn draw_charge(ui: &Ui, at: Pos2, power: Option<(u8, bool)>) {
+        let (level, charging) = power.map_or((None, false), |(n, c)| (Some(n), c));
+        let n = level.map_or_else(|| "—".to_owned(), |n| format!("{n}%"));
+        text(ui, at - vec2(14., 0.), Align2::RIGHT_CENTER, n, 14., INK);
+        let color = if level.is_some() { GREEN } else { EDGE };
+        let p = ui.painter();
+        let center = at.round_to_pixels(ui.pixels_per_point());
+        p.rect_filled(
+            Rect::from_center_size(center - vec2(0., 9.), vec2(4., 4.)),
+            0.6,
+            color,
+        );
+        p.rect_filled(Rect::from_center_size(center, vec2(10., 18.)), 1.4, color);
+        if level.is_some() && charging {
+            // The bolt is concave. Overlap the two halves at the waist to
+            // avoid a seam, and keep the tips inside the battery at any DPI.
+            for direction in [-1., 1.] {
+                let points = [vec2(1.65, -5.8), vec2(0.25, 0.9), vec2(-3., 0.9)];
+                p.add(Shape::convex_polygon(
+                    points.map(|v| center + v * direction).to_vec(),
+                    BLACK,
+                    Stroke::NONE,
+                ));
+            }
+        }
+    }
+
+    pub(super) fn overview(&mut self, ui: &mut Ui) {
+        let w = ui.available_width();
+        let tile = (w - 120.) / 4.;
+        let o = ui.cursor().min;
+        let mut y = 14.;
+        let mut devices: Vec<_> = device_pids(&self.hardware)
+            .into_iter()
+            .map(|pid| Tile::Product(pid, None))
+            .collect();
+        devices.extend(
+            self.wifi
+                .lights
+                .iter()
+                .enumerate()
+                .map(|(i, light)| Tile::Product(light.pid, Some(i))),
+        );
+        let modules: [Tile; MODULES.len()] = std::array::from_fn(Tile::Module);
+        for (section, label) in ["DEVICES", "MODULES"].into_iter().enumerate() {
+            let b = rect(o, 30., y, 160., 27.);
+            let at = b.left_center() + vec2(5., 0.);
+            let open = !self.desk.collapsed[section];
+            let d = if open { vec2(0., 3.) } else { vec2(3., 0.) };
+            let e = vec2(d.y, -d.x) * 1.6;
+            ui.painter().add(Shape::convex_polygon(
+                vec![at - d + e, at - d - e, at + d],
+                SOFT,
+                Stroke::NONE,
+            ));
+            label_at(ui, o, 50., y + 13., label);
+            if hit(ui, b, label).clicked() {
+                self.desk.collapsed[section] = open;
+            }
+            y += 32.;
+            if !open {
+                continue;
+            }
+            let items = if section == 0 {
+                devices.as_slice()
+            } else {
+                modules.as_slice()
+            };
+            if items.is_empty() {
+                let hint = if self.scan.is_some() {
+                    "Scanning for devices…"
+                } else {
+                    "No devices detected. Browse the catalog in Devices & Modules."
+                };
+                label_at(ui, o, 50., y + 13., hint);
+                y += 44.;
+                continue;
+            }
+            for (slot, &item) in items.iter().enumerate() {
+                let r = rect(
+                    o,
+                    30. + (tile + 20.) * (slot % 4) as f32,
+                    y + (slot / 4) as f32 * 240.,
+                    tile,
+                    220.,
+                );
+                let response = hit(ui, r, ("dashboard", item));
+                ui.painter().rect_filled(r, 5, PANEL);
+                if response.hovered() {
+                    border(ui, r, 5, GREEN);
+                }
+                let center = r.center_top() + vec2(0., 76.);
+                if let Tile::Product(pid, saved) = item {
+                    let light = saved.map(|idx| self.wifi.lights[idx]);
+                    let product = PRODUCTS.get(&pid);
+                    let art = product.and_then(|p| {
+                        CARD_ART.iter().find(|(model, ..)| {
+                            *model == p.model && PRODUCTS[model].dedicated() == p.dedicated()
+                        })
+                    });
+                    let charge_at = r.right_top() + vec2(-23., 24.);
+                    match Screen::dedicated(pid) {
+                        Some(Screen::Pairing) => {}
+                        Some(_) => Self::draw_charge(ui, charge_at, self.mouse_charge()),
+                        None if light.is_none() => {
+                            let power = if self.stopped {
+                                None
+                            } else {
+                                self.hardware.catalog_charge(pid)
+                            };
+                            if power.is_some()
+                                || product.is_some_and(|p| p.battery_control().is_some())
+                            {
+                                Self::draw_charge(ui, charge_at, power);
+                            }
+                        }
+                        None => {}
+                    }
+                    if let Some(&(model, key, size)) = art {
+                        self.artwork
+                            .draw(ui, key, Rect::from_center_size(center, size));
+                        text(
+                            ui,
+                            center + vec2(0., 82.),
+                            Align2::CENTER_CENTER,
+                            device_title(PRODUCTS[&model].name),
+                            14.,
+                            INK,
+                        );
+                    } else {
+                        let name = if let Some(p) = product {
+                            if !self.photos.draw(
+                                ui,
+                                p.model,
+                                Rect::from_center_size(center, vec2(tile - 48., 108.)),
+                            ) {
+                                self.artwork.device_symbol(ui, p.family, center, 64.);
+                            }
+                            p.name
+                        } else {
+                            ui.painter().circle(center, 44., BG, Stroke::new(1., EDGE));
+                            text(
+                                ui,
+                                center,
+                                Align2::CENTER_CENTER,
+                                format!("{pid:04X}"),
+                                20.,
+                                GREEN,
+                            );
+                            "Unknown device"
+                        };
+                        let galley = ui.painter().layout(
+                            name.to_uppercase(),
+                            FontId::proportional(14.),
+                            INK,
+                            tile - 20.,
+                        );
+                        ui.painter().galley(
+                            center + vec2(-galley.size().x / 2., 61. - galley.size().y / 2.),
+                            galley,
+                            INK,
+                        );
+                    }
+                    let status = light.map_or_else(
+                        || self.card_status(pid).to_owned(),
+                        |l| format!("Saved Wi-Fi light · {}", l.suffix()),
+                    );
+                    card_profile(
+                        ui,
+                        &response,
+                        r,
+                        &status,
+                        if art.is_some() { 12. } else { 13. },
+                    );
+                    if response.clicked() {
+                        if let Some(l) = light {
+                            self.open_light(ui.ctx(), l);
+                        } else {
+                            self.open_product(pid);
+                        }
+                    }
+                } else if let Tile::Module(i) = item {
+                    let (icon, page) = [
+                        ("wifi", Screen::GamerRoom),
+                        ("profiles", Screen::Profiles),
+                        ("games", Screen::Games),
+                        ("macro", Screen::Macro),
+                    ][i];
+                    self.artwork.symbol(ui, icon, center, 101.);
+                    let title = ui.painter().layout(
+                        MODULES[i].to_string(),
+                        FontId::proportional(14.),
+                        INK,
+                        tile - 16.,
+                    );
+                    ui.painter().galley(
+                        center + vec2(-title.size().x / 2., 82. - title.size().y / 2.),
+                        title,
+                        INK,
+                    );
+                    if response.clicked() {
+                        if i == 0 {
+                            self.wifi.open = true;
+                        } else {
+                            self.go(page);
+                        }
+                    }
+                }
+            }
+            y += 240. * items.len().div_ceil(4) as f32 - if section == 0 { 5. } else { 0. };
+        }
+        ui.allocate_space(vec2(w, y));
+    }
+
+    fn game_header(&mut self, ui: &mut Ui, o: Pos2) {
+        if hit(ui, rect(o, 7., 85., 31., 32.), "add-game")
+            .on_hover_text("Add a game or program")
+            .clicked()
+        {
+            self.edit_game(None);
+        }
+        text(
+            ui,
+            o + vec2(22., 102.),
+            Align2::CENTER_CENTER,
+            "+",
+            27.,
+            INK,
+        );
+        self.artwork.symbol(ui, "games", o + vec2(59., 102.), 19.);
+        if hit(ui, rect(o, 42., 85., 31., 32.), "game-device")
+            .on_hover_text("Scan for installed games")
+            .clicked()
+        {
+            self.scan_games(ui.ctx());
+        }
+        let mut filter = child(ui, rect(o, 80., 88., 174., 28.), "filter");
+        filter.add(
+            TextEdit::singleline(&mut self.desk.game_filter)
+                .hint_text("Search")
+                .desired_width(164.),
+        );
+        let right = ui.max_rect().right_top();
+        self.game_gallery_menus(ui, right);
+    }
+    fn polling_devices(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            heading(ui, "Full-screen polling");
+            let mut found = false;
+            for pid in self.hardware.connected_models() {
+                if let Some(p) = PRODUCTS.get(&pid).filter(|p| p.switching()) {
+                    found = true;
+                    if command(ui, format!("{} · Performance", p.name)).clicked() {
+                        self.open_performance(p);
+                    }
+                }
+            }
+            if !found {
+                caption(
+                    ui,
+                    "Connect a device that supports switching polling rates for full-screen apps.",
+                );
+            }
+            if command(ui, "Devices & Modules").clicked() {
+                self.go(Screen::Devices);
+            }
+        });
+    }
+    pub(super) fn settings(&mut self, ui: &mut Ui) {
+        match self.page {
+            Screen::LinkedDevices => {
+                self.linked_devices(ui);
+                if !self.has_profile_target(Target::Mouse) {
+                    self.polling_devices(ui);
+                    return;
+                }
+                card(ui, |ui| {
+                    heading(ui, "Full-screen polling");
+                    ui.checkbox(&mut self.p.smart, "Smart Polling Rate Switcher");
+                    caption(
+                        ui,
+                        "Enter full-screen game executable names, separated by commas. Leave blank to match all full-screen apps.",
+                    );
+                    ui.add(
+                        TextEdit::singleline(&mut self.p.games)
+                            .desired_width(ui.available_width())
+                            .hint_text("game.exe, another.exe"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Polling rate in game");
+                        hz_menu(
+                            ui,
+                            "games",
+                            self.p.edit_rate(self.pid, true),
+                            route(self.pid).rates,
+                        );
+                    });
+                })
+            }
+            Screen::GamerRoom => self.gamer_room(ui),
+            Screen::Shortcuts => self.shortcuts(ui),
+            _ => {
+                card(ui, |ui| {
+                    heading(ui, "Connection status");
+                    if self.online {
+                        let active = route(self.pid);
+                        ui.label(format!("{}   •   {}", active.model.name, active.name));
+                    }
+                    ui.label(&self.msg);
+                    caption(ui, &self.notice);
+                    if self.online {
+                        ui.label(format!(
+                            "Onboard profile {}    •    {} × {} DPI    •    {} Hz",
+                            self.snap.slot,
+                            self.snap.dpi[0],
+                            self.snap.dpi[1],
+                            self.snap.hz.unwrap_or(self.p.hz)
+                        ));
+                    }
+                    ui.add_enabled_ui(self.pending.is_none(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if command(ui, "Auto detect").clicked() {
+                                self.detect_devices()
+                            }
+                            for r in ROUTES {
+                                if !self.hardware.connected.contains(&r.pid)
+                                    || (r.paired().is_some()
+                                        && !self.hardware.paired_routes.contains(&r.id))
+                                {
+                                    continue;
+                                }
+                                let label = if r.paired().is_some() {
+                                    "Paired dock"
+                                } else {
+                                    r.name
+                                };
+                                if command(ui, label).clicked() {
+                                    self.send(Job::Open(r.id));
+                                }
+                            }
+                        });
+                    });
+                    if let Some(e) = &self.load_error {
+                        ui.colored_label(GREEN, e);
+                    }
+                });
+                card(ui, |ui| {
+                    heading(ui, "About");
+                    ui.label("UnSynapsed is an open-source control panel for Razer devices.");
+                    caption(
+                        ui,
+                        "Profiles and macros stay on this computer. UnSynapsed runs without a cloud login, automatic update checks or telemetry.",
+                    );
+                    if command(ui, "Import or export macros").clicked() {
+                        self.go(Screen::Macro);
+                        self.open_files();
+                    }
+                    ui.collapsing("Headphone audio measurements", |ui| {
+                        ui.label("Bill Gardner and Keith Martin, HRTF Measurements of a KEMAR Dummy-Head Microphone. Copyright 1994 MIT Media Laboratory.");
+                    });
+                    ui.collapsing("Unicode character data", |ui| {
+                        ui.label(include_str!("../../assets/unicode-license.txt"));
+                    });
+                });
+            }
+        }
+    }
+}
+fn stop_session(ui: &mut Ui, center: Pos2, wide: bool, label: &str, hint: &str) -> bool {
+    let mut area = Rect::from_center_size(center, Vec2::splat(28.));
+    if wide {
+        let label = text(
+            ui,
+            center + vec2(17., 0.),
+            Align2::LEFT_CENTER,
+            label,
+            13.,
+            GREEN,
+        );
+        area = area.union(label);
+    }
+    let button = hit(ui, area, ("session-stop", center.x.to_bits())).on_hover_text(hint);
+    let color = if button.hovered() {
+        Color32::WHITE
+    } else {
+        GREEN
+    };
+    ui.painter()
+        .circle_stroke(center, 10., Stroke::new(1.5, color));
+    ui.painter()
+        .rect_filled(Rect::from_center_size(center, Vec2::splat(8.)), 1, color);
+    button.clicked()
+}
+fn card_profile(ui: &Ui, response: &Response, r: Rect, status: &str, size: f32) {
+    let row = input_line(ui, status, size, r.width() - 24., GREEN);
+    if row.elided {
+        response.clone().on_hover_text(status);
+    }
+    let at = r.center_top() + vec2(-row.size().x / 2., 175. - row.size().y / 2.);
+    ui.painter().galley(at, row, GREEN);
+}
+
+pub(super) fn tab(ui: &mut Ui, b: Rect, t: &str, current: bool) -> bool {
+    let resp = hit(ui, b, ("section", t));
+    if current {
+        ui.painter().rect_filled(b, 16, GREEN);
+    }
+    text(
+        ui,
+        b.center(),
+        Align2::CENTER_CENTER,
+        t,
+        12.,
+        if current {
+            BLACK
+        } else if resp.hovered() {
+            INK
+        } else {
+            SOFT
+        },
+    );
+    resp.clicked()
+}
+pub(super) fn dots(ui: &mut Ui, c: Pos2) -> bool {
+    let res = hit(ui, Rect::from_center_size(c, Vec2::splat(28.)), "more");
+    for x in [-6., 0., 6.] {
+        ui.painter()
+            .circle_filled(c + vec2(x, 0.), 2., if res.hovered() { GREEN } else { INK });
+    }
+    res.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::Inventory;
+
+    fn labels(ctx: &Context, app: &mut App) -> Vec<String> {
+        crate::ui::offscreen_frame(
+            ctx,
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 940.)),
+                ..Default::default()
+            },
+            |ui| {
+                let r = ui.max_rect();
+                app.header(&mut child(ui, r.with_max_y(r.top() + 126.), "header"));
+                if app.page == Screen::Dashboard {
+                    app.overview(&mut child(ui, r.with_min_y(r.top() + 126.), "body"));
+                }
+            },
+        )
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn wide_macro_workspace_centers_controls_and_click_targets_together() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.page = Screen::Macro;
+        let mut frame = |events| {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(rect(Pos2::ZERO, 0., 0., 2560., 1440.)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let r = ui.max_rect();
+                    app.header(&mut child(ui, r.with_max_y(126.), "header"));
+                    app.macros(&mut child(ui, r.with_min_y(126.), "body"));
+                },
+            )
+        };
+        let output = frame(vec![]);
+        let label = |name: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == name => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!((label("MY MACROS").x + label("KEY BINDS").x - 2560.).abs() < 2.);
+        let pos = label("DELAY");
+        assert!((728.0..978.0).contains(&pos.x));
+        frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert!(matches!(app.seq.steps.as_slice(), [Step::Delay(_)]));
+    }
+
+    fn paired_app(ctx: &Context, profiles: &[(Target, &str)]) -> App {
+        let mut app = App::workspace(ctx);
+        app.pid = DOCK;
+        app.online = true;
+        app.hardware.refresh(
+            Ok(Inventory {
+                usb: vec![DOCK],
+                paired_routes: [DOCK].into(),
+                ..Default::default()
+            }),
+            true,
+        );
+        for &(target, name) in profiles {
+            app.library.profiles.push(Profile {
+                target,
+                name: name.into(),
+                ..Default::default()
+            });
+            app.library.selected.insert(target, name.into());
+        }
+        app
+    }
+
+    #[test]
+    fn cards_follow_saved_selections_across_reconnect_and_ignore_unsaved_names() {
+        let ctx = Context::default();
+        let mut app = paired_app(
+            &ctx,
+            &[
+                (Target::Mouse, "First Game"),
+                (Target::Mouse, "Other Game"),
+                (Target::Dock, "DeSk"),
+            ],
+        );
+        app.show_device_settings();
+        let names = labels(&ctx, &mut app);
+        assert!(names.iter().any(|n| n == "Other Game"));
+        assert!(names.iter().any(|n| n == "DeSk"));
+        assert!(names.iter().all(|n| n != "On mouse" && n != "On dock"));
+        app.p.name = "Unsaved".into();
+        app.library
+            .selected
+            .insert(Target::Mouse, "First Game".into());
+        let names = labels(&ctx, &mut app);
+        assert!(names.iter().any(|n| n == "First Game"));
+        assert!(names.iter().all(|n| n != "Unsaved" && n != "Other Game"));
+        // A removed selection must never match a different device's profile.
+        app.library
+            .selected
+            .insert(Target::Dock, "First Game".into());
+        app.library.selected.remove(&Target::Mouse);
+        let names = labels(&ctx, &mut app);
+        assert!(names.iter().any(|n| n == "On dock"));
+        assert!(names.iter().any(|n| n == "On mouse"));
+    }
+
+    #[test]
+    fn device_headers_follow_the_cards_after_a_live_read() {
+        let ctx = Context::default();
+        let mut app = paired_app(
+            &ctx,
+            &[(Target::Mouse, "mIxEd Case"), (Target::Dock, "Desk")],
+        );
+        let library = app.library.clone();
+        app.show_device_settings();
+        let mut next = app.snap.clone();
+        next.profile.sleep = 600;
+        app.refresh_settings(next, crate::worker::KeyRead::Unchanged);
+        let draft = app.p.clone();
+        let dock = app.desk.dock.clone();
+        for page in [
+            Screen::Pairing,
+            Screen::DockLighting,
+            Screen::Customize,
+            Screen::Performance,
+            Screen::Lighting,
+            Screen::Power,
+            Screen::Calibration,
+        ] {
+            app.page = page;
+            let (expected, other) = if matches!(page, Screen::Pairing | Screen::DockLighting) {
+                ("Desk", "mIxEd Case")
+            } else {
+                ("mIxEd Case", "Desk")
+            };
+            // Render only the header so a dashboard label can't mask a broken selector.
+            let names = labels(&ctx, &mut app);
+            assert!(names.iter().any(|n| n == expected), "{page:?}: {names:?}");
+            assert!(
+                names
+                    .iter()
+                    .all(|n| n != other && n != "On mouse" && n != "On dock")
+            );
+        }
+        assert_eq!(app.p.sleep, 600);
+        assert_eq!(app.p, draft);
+        assert_eq!(app.desk.dock, dock);
+        assert!(app.library == library);
+        assert!(!app.needs_apply(Section::All));
+    }
+
+    #[test]
+    fn dashboard_and_tabs_follow_inventory_even_with_a_saved_v2_profile() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.library.products.entry(0xa7).or_default();
+        let mut scan = Inventory {
+            usb: vec![DOCK],
+            paired_routes: [DOCK].into(),
+            ..Default::default()
+        };
+        app.hardware.refresh(Ok(scan.clone()), true);
+        let start = labels(&ctx, &mut app);
+        assert!(start.iter().all(|name| !name.contains("NAGA V2 PRO")));
+        scan.usb.push(0xa7);
+        app.hardware.refresh(Ok(scan.clone()), false);
+        app.hardware.select(0xa7);
+        let attached = labels(&ctx, &mut app);
+        for name in ["NAGA V2 PRO", "RAZER NAGA V2 PRO"] {
+            assert!(attached.iter().any(|s| s == name));
+        }
+        scan.usb.pop();
+        app.hardware.refresh(Ok(scan), false);
+        let detached = labels(&ctx, &mut app);
+        assert!(detached.iter().all(|name| !name.contains("NAGA V2 PRO")));
+        for name in [
+            "MOUSE DOCK V2 PRO",
+            "NAGA V3 PRO",
+            "RAZER MOUSE DOCK V2 PRO",
+            "RAZER NAGA V3 PRO",
+        ] {
+            assert!(detached.iter().any(|s| s == name), "{name}");
+        }
+        assert_eq!(app.hardware.selected, Some(0xa7));
+        assert!(app.library.products.contains_key(&0xa7));
+    }
+
+    #[test]
+    fn charging_bolt_follows_the_flag_even_at_one_hundred_percent() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let bolts = |app: &App| {
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                App::draw_charge(ui, pos2(100., 32.), app.mouse_charge());
+            });
+            frame.shapes.iter().filter(|s| {
+                matches!(&s.shape, Shape::Path(p) if p.fill == BLACK && p.points.len() == 3)
+            }).count()
+        };
+        app.hardware.refresh(
+            Ok(Inventory {
+                usb: vec![DOCK],
+                paired_routes: [DOCK].into(),
+                battery: [(DOCK, (100, true))].into(),
+                ..Default::default()
+            }),
+            false,
+        );
+        assert_eq!(bolts(&app), 2);
+        app.online = true;
+        app.snap.battery = Some(100);
+        for active in [false, true, false] {
+            app.snap.charging = active;
+            assert_eq!(bolts(&app), if active { 2 } else { 0 });
+        }
+        app.snap.battery = None;
+        assert_eq!(bolts(&app), 0);
+    }
+
+    #[test]
+    fn a_bare_dock_never_invents_a_mouse_and_multiple_transports_share_one_tile() {
+        let mut browser = hardware::Browser::default();
+        assert!(device_pids(&browser).is_empty());
+        browser.discovered(Ok(vec![DOCK]));
+        assert_eq!(device_pids(&browser), [DOCK]);
+        browser.discovered(Ok(vec![0x46, DOCK, WIRED, DONGLE, 0xa8, NAGA_V2]));
+        assert_eq!(device_pids(&browser), [NAGA_V2, DOCK, WIRED, 0x46]);
+        browser.select(0xa8);
+        assert_eq!(device_pids(&browser), [0xa8, DOCK, WIRED, 0x46]);
+        browser.discovered(Ok(vec![0xe9, DONGLE]));
+        assert_eq!(device_pids(&browser).len(), 2);
+        assert_eq!(Screen::dedicated(0xe9), None);
+        assert_eq!(Screen::dedicated(DONGLE), Some(Screen::Customize));
+    }
+}

@@ -1,0 +1,91 @@
+use super::{Sensor, Temperatures, deci};
+use std::{fs, path::Path};
+
+pub(super) fn sample(sensor: Sensor, root: &Path) -> Temperatures {
+    let text = |p: &Path| fs::read_to_string(p).ok().map(|s| s.trim().to_string());
+    let mut cpu = None;
+    let mut gpu = None;
+    let mut gpu_count = 0;
+    for entry in fs::read_dir(root).into_iter().flatten().flatten().take(128) {
+        let path = entry.path();
+        let Some(name) = text(&path.join("name")) else {
+            continue;
+        };
+        let is_cpu = matches!(name.as_str(), "coretemp" | "k10temp");
+        if !(is_cpu && sensor.cpu()
+            || matches!(name.as_str(), "nvidia" | "nouveau") && sensor.gpu())
+        {
+            continue;
+        }
+        let mut hottest = None;
+        for item in fs::read_dir(&path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(512)
+        {
+            let n = item.file_name();
+            let Some(n) = n.to_str() else { continue };
+            let Some(ch) = n.strip_suffix("_input").filter(|n| n.starts_with("temp")) else {
+                continue;
+            };
+            let label = text(&path.join(format!("{ch}_label"))).unwrap_or_default();
+            let valid = match name.as_str() {
+                "coretemp" => label.starts_with("Package id "),
+                "k10temp" => matches!(label.as_str(), "Tctl" | "Tdie"),
+                _ => {
+                    ch == "temp1" && matches!(label.as_str(), "" | "GPU" | "GPU Core" | "GPU core")
+                }
+            };
+            if valid
+                && let Some(n) = text(&item.path())
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .and_then(|n| deci(f64::from(n) / 1000.))
+            {
+                hottest = Some(hottest.map_or(n, |prev: u16| prev.max(n)));
+            }
+        }
+        if is_cpu {
+            cpu = cpu.max(hottest);
+        } else {
+            gpu_count += 1;
+            gpu = hottest;
+        }
+    }
+    Temperatures {
+        cpu,
+        gpu: if gpu_count == 1 { gpu } else { None },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filters_unrelated_thermal_zones_and_rejects_ambiguous_discrete_adapters()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        for (i, name, label, milli) in [
+            (0, "coretemp", "Package id 0", 61700),
+            (1, "coretemp", "Core 0", 90100),
+            (2, "nvidia", "", 54000),
+            (3, "acpitz", "", 42000),
+        ] {
+            let p = root.path().join(i.to_string());
+            fs::create_dir(&p)?;
+            fs::write(p.join("name"), name)?;
+            fs::write(p.join("temp1_label"), label)?;
+            fs::write(p.join("temp1_input"), milli.to_string())?;
+        }
+        assert_eq!(
+            sample(Sensor::Both, root.path()),
+            Temperatures {
+                cpu: Some(617),
+                gpu: Some(540)
+            }
+        );
+        fs::write(root.path().join("3/name"), "nouveau")?;
+        assert_eq!(sample(Sensor::Gpu, root.path()), Temperatures::default());
+        Ok(())
+    }
+}

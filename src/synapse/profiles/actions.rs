@@ -1,0 +1,557 @@
+//! Translate Synapse actions once for both the dedicated and catalog editors.
+//! Keep macro GUIDs until conversion, so a renamed or colliding macro retains
+//! its original sequence even when two Synapse records have the same name.
+use super::*;
+
+fn modifier(s: &str) -> Option<u8> {
+    let name = s
+        .strip_prefix("KEY_")
+        .unwrap_or(s)
+        .to_ascii_uppercase()
+        .replace('_', "");
+    Some(match name.as_str() {
+        "CTRL" | "CONTROL" | "LEFTCTRL" | "LEFTCONTROL" => 0,
+        "SHIFT" | "LEFTSHIFT" => 1,
+        "ALT" | "LEFTALT" => 2,
+        "WIN" | "WINDOWS" | "LEFTWIN" | "LEFTWINDOWS" | "LEFTGUI" | "GUI" => 3,
+        "RIGHTCTRL" | "RIGHTCONTROL" => 4,
+        "RIGHTSHIFT" => 5,
+        "RIGHTALT" => 6,
+        "RIGHTWIN" | "RIGHTWINDOWS" | "RIGHTGUI" => 7,
+        _ => return None,
+    })
+}
+
+pub(super) fn shortcut(keyboard: &Value) -> Result<Binding> {
+    let mut mods = 0;
+    for item in match keyboard.get("modifiers") {
+        Some(value) => value.as_array().context("Invalid modifiers")?.as_slice(),
+        None => &[],
+    } {
+        let bit = item
+            .as_str()
+            .and_then(modifier)
+            .context("Unknown modifier")?;
+        mods |= 1 << bit;
+    }
+    // Some profiles store the USB usage directly (page 7 is keyboard).
+    if keyboard["key"].is_object() {
+        let key = &keyboard["key"];
+        let number = |value: &Value| {
+            value
+                .as_str()
+                .and_then(|s| s.parse::<u8>().ok())
+                .or_else(|| num::<u8>(value).ok())
+        };
+        ensure!(
+            number(&key["pageID"]) == Some(7)
+                && (key["flag"].is_null() || number(&key["flag"]) == Some(0)),
+            "Unsupported HID key"
+        );
+        let value = number(&key["HID"]).context("Invalid key usage")?;
+        return Ok(Binding {
+            value: value.into(),
+            mods,
+            ..Default::default()
+        });
+    }
+    let usage = keyboard_usage(keyboard["key"].as_str().context("Missing key")?)?;
+    Ok(Binding {
+        value: usage.into(),
+        mods,
+        ..Default::default()
+    })
+}
+
+pub(crate) fn keyboard_usage(input: &str) -> Result<u8> {
+    let key = input.strip_prefix("KEY_").context("Missing key")?;
+    let usage = match key {
+        "ESC" => 41,
+        "SPACEBAR" => 44,
+        "HYPEN" | "HYPHEN" | "MINUS" => 45,
+        "EQUAL" => 46,
+        "OPEN_SQUARE_BRACKET" | "OPEN_BRACKET" => 47,
+        "CLOSE_SQUARE_BRACKET" | "CLOSE_BRACKET" => 48,
+        "BACKSLASH" => 49,
+        "NON_US_POUND" => 50,
+        "SEMICOLON" => 51,
+        "APOSTROPHE" | "QUOTE" => 52,
+        "TILDE" => 53,
+        "COMMA" => 54,
+        "PERIOD" => 55,
+        "SLASH" => 56,
+        "RIGHT_ARROW" => 79,
+        "LEFT_ARROW" => 80,
+        "DOWN_ARROW" => 81,
+        "UP_ARROW" => 82,
+        "NUMPAD_NUM_LOCK" => 83,
+        "NUMPAD_SLASH" => 84,
+        "NUMPAD_ASTERISK" => 85,
+        "NUMPAD_DASH" => 86,
+        "NUMPAD_PLUS" => 87,
+        "NUMPAD_PERIOD" => 99,
+        "NON_US_BACKSLASH" => 100,
+        "APPLICATION" => 101,
+        _ => key_id(&key.replace("NUMPAD_", "PAD ").replace('_', " "))
+            .or_else(|| modifier(key).map(|id| 224 + id))
+            .context("Unknown key")?,
+    };
+    Ok(usage)
+}
+
+fn turbo(mut binding: Binding, group: &Value) -> Result<Binding> {
+    let turbo = group.get("turboMode").unwrap_or(group);
+    if ["isTurbo", "isTurboEnabled"]
+        .iter()
+        .any(|&key| turbo[key] == true || turbo[key] == "true")
+    {
+        binding.kind = match binding.kind {
+            ActionKind::Mouse => ActionKind::TurboMouse,
+            ActionKind::Shortcut => ActionKind::TurboKey,
+            _ => bail!("Unsupported turbo assignment"),
+        };
+        binding.count = match turbo.get("keysPerSecond") {
+            Some(Value::String(rate)) => rate.parse::<u8>().context("Invalid turbo rate")?,
+            Some(rate) => num(rate)?,
+            None if binding.kind == ActionKind::TurboMouse => 7,
+            None => bail!("Missing turbo rate"),
+        };
+    }
+    Ok(binding)
+}
+
+pub(super) fn combined(row: &Value) -> Option<crate::bindings::combined::Combined> {
+    if row["outputType"] != "keyboardGroup" {
+        return None;
+    }
+    let k = &row["keyboardGroup"];
+    if k["mouseGroup"].is_null() {
+        return None;
+    }
+    let keyboard = turbo(shortcut(k).ok()?, k).ok()?;
+    let mouse =
+        action(&serde_json::json!({"outputType":"mouseGroup","mouseGroup":k["mouseGroup"]}))
+            .ok()?
+            .binding;
+    let c = crate::bindings::combined::Combined { keyboard, mouse };
+    c.valid().then_some(c)
+}
+fn action(row: &Value) -> Result<Assignment> {
+    let simple = |kind, value| Binding {
+        kind,
+        value,
+        ..Binding::default()
+    };
+    let binding = match row["outputType"].as_str() {
+        Some("keyboardGroup") => {
+            let k = &row["keyboardGroup"];
+            ensure!(
+                k["mouseGroup"].is_null(),
+                "This action combines a keyboard and a mouse command."
+            );
+            turbo(shortcut(k)?, k)?
+        }
+        Some("macroGroup") => {
+            let m = &row["macroGroup"];
+            let guid = m["guid"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("Missing macro GUID")?;
+            let (kind, count) = match m["macroPlaybackOption"].as_str() {
+                Some("Once" | "Sequence" | "Phased" | "PhasedMacro") => {
+                    (ActionKind::MacroRepeat, 1)
+                }
+                Some("Queue") => (ActionKind::MacroQueue, 1),
+                Some("Repeat" | "NTimes") => {
+                    (ActionKind::MacroRepeat, num::<u8>(&m["repeatCount"])?)
+                }
+                Some("WhilePressed" | "ContinuousHeld") => (ActionKind::MacroHeld, 1),
+                Some("Toggle" | "ContinuousToggle") => (ActionKind::MacroToggle, 1),
+                _ => bail!("Unknown macro playback option"),
+            };
+            ensure!(count != 0, "Invalid repeat count");
+            return Ok(Assignment {
+                binding: Binding {
+                    kind,
+                    count,
+                    value: 0,
+                    mods: 0,
+                },
+                name: Some(guid.to_owned()),
+            });
+        }
+        Some("disableGroup") => Binding::new(ActionKind::Disabled),
+        Some("hyperShiftGroup") => Binding::new(ActionKind::HyperShift),
+        Some("scrollingGroup") => simple(
+            ActionKind::ScrollStage,
+            match row["scrollingGroup"]["scrollingAssignment"].as_str() {
+                Some("SCROLL_Up") => 2,
+                Some("SCROLL_Down") => 3,
+                Some("SCROLL_CycleUp") => 4,
+                Some("SCROLL_CycleDown") => 5,
+                _ => bail!("Unsupported scroll wheel stage"),
+            },
+        ),
+        Some("controllerGroup") => {
+            let group = &row["controllerGroup"];
+            let analog = &group["controllerMode"]["isAnalog"];
+            ensure!(
+                analog.is_null() || analog == false,
+                "Analog controller mapping"
+            );
+            simple(
+                ActionKind::Controller,
+                group["controllerAssignment"]
+                    .as_str()
+                    .and_then(crate::bindings::input::controller_id)
+                    .context("Unsupported controller function")?,
+            )
+        }
+        Some("mouseGroup") => {
+            let m = &row["mouseGroup"];
+            let button = match m["mouseAssignment"].as_str() {
+                Some("Click" | "LeftClick") => simple(ActionKind::Mouse, 1),
+                Some("Menu" | "RightClick") => simple(ActionKind::Mouse, 2),
+                Some("ScrollButton" | "ScrollClick") => simple(ActionKind::Mouse, 3),
+                Some("Previous") => simple(ActionKind::Mouse, 4),
+                Some("Next") => simple(ActionKind::Mouse, 5),
+                Some("ScrollUp") => simple(ActionKind::Mouse, 9),
+                Some("ScrollDown") => simple(ActionKind::Mouse, 10),
+                Some("ScrollLeft") => simple(ActionKind::Mouse, 104),
+                Some("ScrollRight") => simple(ActionKind::Mouse, 105),
+                Some(
+                    key @ ("RepeatScrollUp" | "RepeatScrollDown" | "RepeatScrollLeft"
+                    | "RepeatScrollRight"),
+                ) => Binding {
+                    count: 7,
+                    ..simple(
+                        ActionKind::TurboMouse,
+                        match key {
+                            "RepeatScrollUp" => 9,
+                            "RepeatScrollDown" => 10,
+                            "RepeatScrollLeft" => 104,
+                            _ => 105,
+                        },
+                    )
+                },
+                Some("DoubleClick") => Binding::new(ActionKind::DoubleClick),
+                Some("ScrollModeSwitch") => Binding::new(ActionKind::WheelMode),
+                _ => bail!("Unsupported mouse function"),
+            };
+            if button.kind == ActionKind::TurboMouse {
+                button
+            } else {
+                turbo(button, m)?
+            }
+        }
+        Some("multimediaGroup") => simple(
+            ActionKind::Media,
+            match row["multimediaGroup"]["multimediaAssignment"].as_str() {
+                Some("MuteVolume") => 0xe2,
+                Some("VolumeUp") => 0xe9,
+                Some("VolumeDown") => 0xea,
+                Some("Play") => 0xcd,
+                Some("NextTrack") => 0xb5,
+                Some("PrevTrack") => 0xb6,
+                Some("Stop" | "MediaStop") => 0xb7,
+                Some("MediaEject") => 0xb8,
+                Some("CycleApps") => 0x29f,
+                Some("SpotlightSearch") => 0x221,
+                Some("DisplayBrightnessUp") => 0x6f,
+                Some("DisplayBrightnessDown") => 0x70,
+                _ => bail!("Unsupported media function"),
+            },
+        ),
+        Some("profileNavigationGroup")
+            if row["profileNavigationGroup"]["profileNavigationAssignment"] == "Specific" =>
+        {
+            simple(
+                ActionKind::ProfileSlot,
+                num(&row["profileNavigationGroup"]["profileId"])?,
+            )
+        }
+        Some("profileNavigationGroup") => simple(
+            ActionKind::Profile,
+            match row["profileNavigationGroup"]["profileNavigationAssignment"].as_str() {
+                Some("NextProfile" | "Up") => 1,
+                Some("PreviousProfile" | "Down") => 2,
+                Some("CycleUp") => 4,
+                Some("CycleDown") => 5,
+                _ => bail!("Unsupported profile navigation"),
+            },
+        ),
+        Some("sensitivityGroup") => {
+            let s = &row["sensitivityGroup"];
+            match s["sensitivityAssignment"].as_str() {
+                Some("DPI_Up") => simple(ActionKind::Dpi, 1),
+                Some("DPI_Down") => simple(ActionKind::Dpi, 2),
+                Some("DPI_CycleUp") => simple(ActionKind::Dpi, 6),
+                Some("DPI_CycleDown") => simple(ActionKind::Dpi, 7),
+                Some("DPI_Clutch") => {
+                    ensure!(
+                        s["x"] == s["y"] || s["independent"] == false,
+                        "Independent DPI clutch"
+                    );
+                    simple(ActionKind::DpiClutch, num(&s["x"])?)
+                }
+                _ => bail!("Unsupported sensitivity function"),
+            }
+        }
+        _ => bail!("Unsupported assignment {}", row["outputType"]),
+    };
+    binding.encode()?;
+    Ok(Assignment {
+        binding,
+        name: None,
+    })
+}
+
+pub(super) fn resolve_macro(
+    guid: &str,
+    macros: &[Value],
+    names: &mut BTreeMap<String, String>,
+    out: &mut Library,
+) -> Result<String> {
+    if let Some(local) = names.get(guid) {
+        return Ok(local.clone());
+    }
+    let mut matches = macros.iter().filter(|entry| entry["guid"] == guid);
+    let record = matches.next().context("Missing macro")?;
+    ensure!(matches.next().is_none(), "Ambiguous macro GUID");
+    let local = import_macro(record, macros, names, out)?;
+    names.insert(guid.into(), local.clone());
+    Ok(local)
+}
+
+/// Follow only this assignment's source GUIDs. Collect every reachable
+/// record before merging so a failed child cannot leave a partial import.
+pub(super) fn import_macro(
+    record: &Value,
+    macros: &[Value],
+    names: &mut BTreeMap<String, String>,
+    out: &mut Library,
+) -> Result<String> {
+    let mut todo = vec![record];
+    let mut visited = std::collections::BTreeSet::new();
+    if let Some(guid) = record["guid"].as_str() {
+        visited.insert(guid);
+    }
+    let mut drafts = Vec::new();
+    let mut modes = crate::model::folders::Folders::default();
+    let mut children = BTreeMap::new();
+    while let Some(m) = todo.pop() {
+        let name = m["name"].as_str().context("Unnamed macro")?;
+        let seq = from_engine(name, m, macros).with_context(|| format!("Macro “{name}”"))?;
+        // from_engine verified each source GUID and its unique target name.
+        let raw = crate::synapse::uses_editor(m);
+        let groups = if raw {
+            &[(None, "macroEvents")][..]
+        } else {
+            crate::synapse::engine_groups(crate::synapse::record_layout(m)?)
+        };
+        let source = if raw { m } else { &m["appEngine"] };
+        for &(_, key) in groups {
+            for event in source[key].as_array().context("Missing events")? {
+                if if raw {
+                    event["Type"] == 7
+                } else {
+                    event["type"] == "macro"
+                } {
+                    let id = event["guid"]
+                        .as_str()
+                        .context("Missing nested macro GUID")?;
+                    if visited.insert(id) {
+                        let child = macros
+                            .iter()
+                            .find(|v| v["guid"] == id)
+                            .context("Missing nested macro")?;
+                        children
+                            .insert(id, child["name"].as_str().context("Unnamed nested macro")?);
+                        todo.push(child);
+                    }
+                }
+            }
+        }
+        modes.set_delay_mode(name, crate::synapse::delay_mode(m));
+        drafts.push(seq);
+    }
+    let first = out.macros.len();
+    let local = out.merge_group(&drafts)?;
+    out.folders
+        .import(&modes, &out.macros[first..], Some(&local));
+    for (id, original) in children {
+        names.insert(id.into(), local[original].clone());
+    }
+    Ok(local[drafts[0].name.as_str()].clone())
+}
+
+/// An assignment can specify a multipart playback mode independently
+/// of the macro file. Never turn a missing phase list into one long press.
+pub(super) fn check_playback(group: &Value, name: &str, library: &Library) -> Result<()> {
+    use crate::bindings::parts::{Layout, layout};
+    let expected = match group["macroPlaybackOption"].as_str() {
+        Some("Sequence") => Layout::Sequence,
+        Some("Phased" | "PhasedMacro") => Layout::Phased,
+        Some(
+            "Queue" | "ContinuousHeld" | "ContinuousToggle" | "NTimes" | "Repeat" | "WhilePressed"
+            | "Toggle",
+        ) => Layout::Standard,
+        _ => return Ok(()),
+    };
+    let m = library
+        .macros
+        .iter()
+        .find(|m| m.name == name)
+        .context("Missing macro")?;
+    ensure!(
+        layout(&m.steps)? == expected,
+        "“{name}” has a different playback type. Check its original macro events."
+    );
+    Ok(())
+}
+
+pub(super) fn assignment(
+    row: &Value,
+    macros: &[Value],
+    names: &mut BTreeMap<String, String>,
+    out: &mut Library,
+) -> Result<Assignment> {
+    let mut item = action(row)?;
+    if let Some(guid) = item.name.as_mut() {
+        *guid = resolve_macro(guid, macros, names, out)?;
+        check_playback(&row["macroGroup"], guid, out)?;
+    }
+    Ok(item)
+}
+
+// These IDs are switch addresses, not the output's action codes. The same
+// inputID can appear on different side plates with different physical IDs.
+fn physical(panel: Option<&str>, id: &str) -> Result<u16> {
+    match panel {
+        None => Ok(match id {
+            "LeftClick" => 1,
+            "RightClick" => 2,
+            "ScrollButton" => 3,
+            "ScrollUp" => 9,
+            "ScrollDown" => 10,
+            "DKM_M_01" => 11,
+            "DKM_M_02" => 12,
+            "DKM_SB_01" => 14,
+            "RepeatScrollLeft" | "ScrollLeft" => 52,
+            "RepeatScrollRight" | "ScrollRight" => 53,
+            "DKM_HYPERSHIFT" => naga_v3_pro::RING_FINGER.into(),
+            "DKM_M_106" => 106,
+            "DKM_SB_210" => 128,
+            _ => bail!("Unknown body switch {id}"),
+        }),
+        Some("2ButtonSide") => match id {
+            "Button4" => Ok(4),
+            "Button5" => Ok(5),
+            _ => bail!("Invalid two-button input"),
+        },
+        Some(panel) => {
+            let (start, count) = match panel {
+                "6ButtonSide" => (80, 6),
+                "12ButtonSide" => (64, 12),
+                _ => bail!("Unsupported plate {panel}"),
+            };
+            let i = match id.strip_prefix("KEY_").context("Unknown side key")? {
+                "0" => 10,
+                "MINUS" | "HYPEN" | "HYPHEN" => 11,
+                "EQUAL" => 12,
+                number => number.parse::<u16>()?,
+            };
+            ensure!((1..=count).contains(&i), "Invalid side button");
+            Ok(start + i - 1)
+        }
+    }
+}
+
+pub(super) fn map_rows(p: &mut Profile, panel: Option<&str>, rows: &Value) -> Result<()> {
+    for row in rows.as_array().context("Invalid button assignments")? {
+        let id = row["inputID"].as_str().context("Unknown button")?;
+        let shift = match row.get("isHyperShift") {
+            None => false,
+            Some(value) => value.as_bool().context("Invalid layer")?,
+        };
+        let key = physical(panel, id)? + if shift { 256 } else { 0 };
+        ensure!(key != 1, "Primary click is protected");
+        ensure!(!p.maps.contains_key(&key), "Duplicate button");
+        let assignment = action(row).with_context(|| format!("Button {id}"))?;
+        ensure!(
+            !matches!(
+                assignment.binding.kind,
+                ActionKind::Controller | ActionKind::NativeDefault
+            ),
+            "Invalid mouse assignment on {id}"
+        );
+        if let Some(guid) = assignment.name {
+            p.macro_names.insert(key, guid);
+        }
+        p.maps.insert(key, assignment.binding);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn controller_assignment_aliases_and_analog_exclusion() {
+        for (id, key) in [
+            (32, "A_BUTTON"),
+            (32, "CROSS_BUTTON"),
+            (17, "BUTTON_M2"),
+            (59, "TOUCHPAD_BUTTON"),
+            (135, "RIGHT_JS_RIGHT"),
+        ] {
+            let mut row = json!({"outputType":"controllerGroup","controllerGroup":{"controllerAssignment":key}});
+            let binding = action(&row).unwrap().binding;
+            assert_eq!(binding.encode().unwrap(), [16, 1, id, 0, 0, 0, 0]);
+            row["controllerGroup"]["controllerMode"] = json!({"isAnalog":true});
+            assert!(action(&row).is_err());
+        }
+    }
+    #[test]
+    fn profile_and_wheel_actions_have_distinct_payloads() {
+        for (group, entry, command) in [
+            (
+                "scrollingGroup",
+                json!({"scrollingAssignment":"SCROLL_CycleUp"}),
+                [18, 1, 4, 0, 0, 0, 0],
+            ),
+            (
+                "mouseGroup",
+                json!({"mouseAssignment":"ScrollModeSwitch"}),
+                [18, 1, 1, 0, 0, 0, 0],
+            ),
+            (
+                "mouseGroup",
+                json!({"mouseAssignment":"RepeatScrollRight"}),
+                [14, 3, 105, 0, 142, 0, 0],
+            ),
+            (
+                "mouseGroup",
+                json!({"mouseAssignment":"ScrollLeft","turboMode":{"isTurbo":true,"keysPerSecond":"50"}}),
+                [14, 3, 104, 0, 20, 0, 0],
+            ),
+            (
+                "profileNavigationGroup",
+                json!({"profileNavigationAssignment":"Specific","profileId":3}),
+                [7, 2, 3, 3, 0, 0, 0],
+            ),
+            (
+                "multimediaGroup",
+                json!({"multimediaAssignment":"DisplayBrightnessUp"}),
+                [10, 2, 0, 111, 0, 0, 0],
+            ),
+        ] {
+            let mut row = json!({"outputType":group});
+            row[group] = entry;
+            let b = action(&row).unwrap().binding;
+            assert_eq!(b.encode().unwrap(), command);
+            assert_eq!(Binding::from_report(&command), Some(b));
+        }
+    }
+}

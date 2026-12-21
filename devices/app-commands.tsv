@@ -1,0 +1,279 @@
+# Application ID, display name, layout (K keyboard / M mouse), modifier bits, HID usage, command
+afterfx	Adobe After Effects	KM	1	29	Undo
+afterfx	Adobe After Effects	KM	3	29	Redo
+afterfx	Adobe After Effects	M	2	37	Add marker
+afterfx	Adobe After Effects	KM	1	7	Duplicate layers
+afterfx	Adobe After Effects	KM	3	6	Precompose layers
+afterfx	Adobe After Effects	M	5	80	Move playhead to start
+afterfx	Adobe After Effects	M	5	79	Move playhead to end
+afterfx	Adobe After Effects	KM	1	14	Open composition settings
+afterfx	Adobe After Effects	K	1	6	Copy
+afterfx	Adobe After Effects	K	1	25	Paste
+afterfx	Adobe After Effects	K	2	56	Fit to composition in viewer
+afterfx	Adobe After Effects	K	1	23	Select text tool
+afterfx	Adobe After Effects	K	1	28	New solid
+afterfx	Adobe After Effects	K	3	11	Toggle layer controls
+afterfx	Adobe After Effects	K	4	47	Trim layer in to current time
+afterfx	Adobe After Effects	K	4	48	Trim layer out to current time
+afterfx	Adobe After Effects	K	3	7	Split layer
+afterfx	Adobe After Effects	K	0	39	Preview from RAM
+illustrator	Adobe Illustrator	M	1	28	Toggle outline preview
+illustrator	Adobe Illustrator	M	1	15	New layer
+illustrator	Adobe Illustrator	M	7	22	Save for web
+illustrator	Adobe Illustrator	M	5	31	Lock selection
+illustrator	Adobe Illustrator	M	5	13	Join paths
+illustrator	Adobe Illustrator	M	3	11	Hide artboards
+illustrator	Adobe Illustrator	M	1	7	Repeat transforming
+illustrator	Adobe Illustrator	KM	1	29	Undo
+illustrator	Adobe Illustrator	KM	3	29	Redo
+illustrator	Adobe Illustrator	M	1	27	Cut
+illustrator	Adobe Illustrator	KM	1	6	Copy
+illustrator	Adobe Illustrator	KM	1	25	Paste
+illustrator	Adobe Illustrator	KM	1	9	Paste in front
+illustrator	Adobe Illustrator	KM	1	5	Paste in back
+illustrator	Adobe Illustrator	M	3	25	Paste in place
+illustrator	Adobe Illustrator	M	7	25	Paste on all artboards
+illustrator	Adobe Illustrator	M	1	12	Check spelling
+illustrator	Adobe Illustrator	M	3	14	Open color settings
+illustrator	Adobe Illustrator	M	7	14	Open keyboard shortcuts
+illustrator	Adobe Illustrator	M	1	14	Open preferences
+illustrator	Adobe Illustrator	K	1	22	Save
+illustrator	Adobe Illustrator	K	1	10	Group
+illustrator	Adobe Illustrator	K	3	10	Ungroup
+illustrator	Adobe Illustrator	K	1	87	Zoom in
+illustrator	Adobe Illustrator	K	1	86	Zoom out
+illustrator	Adobe Illustrator	K	1	39	Fit artboard in window
+illustrator	Adobe Illustrator	K	1	47	Send backward
+illustrator	Adobe Illustrator	K	1	48	Bring forward
+illustrator	Adobe Illustrator	K	2	18	Artboard tool
+photoshop	Adobe Photoshop	M	5	29	Toggle last state
+photoshop	Adobe Photoshop	M	3	29	Redo
+photoshop	Adobe Photoshop	M	7	8	Merge visible layers
+photoshop	Adobe Photoshop	M	5	10	Toggle clipping mask
+photoshop	Adobe Photoshop	M	7	17	New layer
+photoshop	Adobe Photoshop	M	5	12	Image size
+photoshop	Adobe Photoshop	KM	1	23	Free transform
+photoshop	Adobe Photoshop	M	7	22	Save for web
+photoshop	Adobe Photoshop	M	7	14	Keyboard shortcuts
+photoshop	Adobe Photoshop	M	7	23	Reapply
+photoshop	Adobe Photoshop	M	1	7	Deselect all
+photoshop	Adobe Photoshop	KM	1	29	Undo
+photoshop	Adobe Photoshop	KM	3	29	Redo last action
+photoshop	Adobe Photoshop	M	0	80	Rotate brush 1° left
+photoshop	Adobe Photoshop	M	0	79	Rotate brush 1° right
+photoshop	Adobe Photoshop	M	2	80	Rotate brush 15° left
+photoshop	Adobe Photoshop	M	2	79	Rotate brush 15° right
+photoshop	Adobe Photoshop	KM	1	13	New layer via copy
+photoshop	Adobe Photoshop	M	3	13	New layer via cut
+photoshop	Adobe Photoshop	M	5	19	Close all documents
+photoshop	Adobe Photoshop	M	2	43	Navigate between fields
+photoshop	Adobe Photoshop	K	1	6	Copy
+photoshop	Adobe Photoshop	K	1	25	Paste
+photoshop	Adobe Photoshop	K	1	22	Save
+photoshop	Adobe Photoshop	K	3	17	New layer
+photoshop	Adobe Photoshop	K	1	17	Open document
+photoshop	Adobe Photoshop	K	1	87	Zoom in
+photoshop	Adobe Photoshop	K	1	86	Zoom out
+photoshop	Adobe Photoshop	K	1	39	Fit on screen
+photoshop	Adobe Photoshop	K	1	8	Merge layers
+photoshop	Adobe Photoshop	K	1	10	Group
+photoshop	Adobe Photoshop	K	3	10	Ungroup
+photoshop	Adobe Photoshop	K	1	43	Switch between open documents
+adobepremierepro	Adobe Premiere Pro	M	2	32	Toggle source program panels
+adobepremierepro	Adobe Premiere Pro	M	1	22	Save project
+adobepremierepro	Adobe Premiere Pro	M	2	31	Toggle reference monitor
+adobepremierepro	Adobe Premiere Pro	M	1	14	Cut clip
+adobepremierepro	Adobe Premiere Pro	M	2	7	Apply default transitions
+adobepremierepro	Adobe Premiere Pro	M	3	8	Export frame
+adobepremierepro	Adobe Premiere Pro	M	1	16	Export media
+adobepremierepro	Adobe Premiere Pro	M	5	82	Nudge clip up
+adobepremierepro	Adobe Premiere Pro	M	5	81	Nudge clip down
+adobepremierepro	Adobe Premiere Pro	M	5	80	Nudge clip left
+adobepremierepro	Adobe Premiere Pro	M	5	79	Nudge clip right
+adobepremierepro	Adobe Premiere Pro	M	5	22	Toggle safe margins
+adobepremierepro	Adobe Premiere Pro	KM	1	29	Undo
+adobepremierepro	Adobe Premiere Pro	KM	3	29	Redo
+adobepremierepro	Adobe Premiere Pro	M	1	27	Cut
+adobepremierepro	Adobe Premiere Pro	M	1	6	Copy
+adobepremierepro	Adobe Premiere Pro	M	1	25	Paste
+adobepremierepro	Adobe Premiere Pro	M	1	4	Select all
+adobepremierepro	Adobe Premiere Pro	M	1	87	Zoom in
+adobepremierepro	Adobe Premiere Pro	M	1	86	Zoom out
+adobepremierepro	Adobe Premiere Pro	M	1	10	Group
+adobepremierepro	Adobe Premiere Pro	M	1	23	Ungroup
+adobepremierepro	Adobe Premiere Pro	M	3	26	Close
+adobepremierepro	Adobe Premiere Pro	M	3	56	Duplicate
+adobepremierepro	Adobe Premiere Pro	K	0	12	Mark in
+adobepremierepro	Adobe Premiere Pro	K	0	18	Mark out
+adobepremierepro	Adobe Premiere Pro	K	0	51	Lift clip
+adobepremierepro	Adobe Premiere Pro	K	0	52	Extract clip
+adobepremierepro	Adobe Premiere Pro	K	0	81	Go to next edit point
+adobepremierepro	Adobe Premiere Pro	K	0	82	Go to previous edit point
+adobepremierepro	Adobe Premiere Pro	K	0	17	Rolling edit tool
+adobepremierepro	Adobe Premiere Pro	K	0	21	Rate stretch tool
+adobepremierepro	Adobe Premiere Pro	K	0	28	Slip tool
+adobepremierepro	Adobe Premiere Pro	K	0	24	Slide tool
+adobepremierepro	Adobe Premiere Pro	K	1	17	New sequence
+adobepremierepro	Adobe Premiere Pro	K	2	76	Ripple delete
+adobepremierepro	Adobe Premiere Pro	K	1	14	Add edit
+resolve	DaVinci Resolve	K	1	12	Import media
+resolve	DaVinci Resolve	K	1	29	Undo
+resolve	DaVinci Resolve	K	3	29	Redo
+resolve	DaVinci Resolve	K	2	30	Switch to media page
+resolve	DaVinci Resolve	K	2	31	Switch to cut page
+resolve	DaVinci Resolve	K	2	34	Switch to fusion page
+resolve	DaVinci Resolve	K	2	36	Switch to Fairlight page
+resolve	DaVinci Resolve	K	2	33	Switch to edit page
+resolve	DaVinci Resolve	K	0	81	Go to next edit/clip
+resolve	DaVinci Resolve	K	0	82	Go to previous edit/clip
+resolve	DaVinci Resolve	K	0	17	Toggle snapping
+resolve	DaVinci Resolve	K	0	44	Play/pause
+resolve	DaVinci Resolve	K	0	27	Add edit point
+resolve	DaVinci Resolve	K	2	35	Switch to color page
+excel	Excel	M	1	6	Copy
+excel	Excel	M	1	27	Cut
+excel	Excel	M	1	25	Paste
+excel	Excel	KM	1	29	Undo
+excel	Excel	KM	1	28	Redo
+excel	Excel	M	1	4	Select all
+excel	Excel	M	3	46	Insert cells
+excel	Excel	M	1	45	Delete cells
+excel	Excel	M	1	87	Insert
+excel	Excel	M	1	86	Delete
+excel	Excel	M	5	25	Paste special
+excel	Excel	M	3	15	Toggle filter
+excel	Excel	KM	2	59	Insert comment
+excel	Excel	K	1	9	Find
+excel	Excel	K	0	61	Repeat last action
+excel	Excel	K	1	7	Fill down
+excel	Excel	K	1	14	Insert hyperlink
+excel	Excel	K	1	30	Format cells
+excel	Excel	K	1	11	Replace
+excel	Excel	K	3	87	Insert row or column
+excel	Excel	K	1	86	Delete row or column
+excel	Excel	K	2	68	Insert new worksheet
+excel	Excel	K	2	46	Auto sum
+firefox	Firefox	K	1	15	Focus the address bar
+firefox	Firefox	K	1	7	Bookmark current page
+firefox	Firefox	K	1	24	View page source
+firefox	Firefox	K	1	11	Open history
+firefox	Firefox	K	0	68	Toggle fullscreen mode
+firefox	Firefox	K	1	13	Open downloads
+firefox	Firefox	K	3	18	Open bookmark manager
+firefox	Firefox	K	1	23	Open new tab
+firefox	Firefox	K	4	80	Navigate back
+firefox	Firefox	K	4	79	Navigate forward
+firefox	Firefox	K	3	23	Reopen closed tab
+firefox	Firefox	K	3	13	Open developer tools
+firefox	Firefox	K	1	43	Switch next tab
+firefox	Firefox	K	3	43	Switch previous tab
+firefox	Firefox	K	1	26	Close current tab
+chrome	Google Chrome	M	3	17	New incognito window
+chrome	Google Chrome	KM	1	23	Open new tab
+chrome	Google Chrome	KM	3	23	Reopen closed tab
+chrome	Google Chrome	M	3	5	Toggle bookmarks bar
+chrome	Google Chrome	KM	3	13	Open developer tools
+chrome	Google Chrome	M	3	76	Clear browsing data
+chrome	Google Chrome	KM	1	43	Switch next tab
+chrome	Google Chrome	KM	3	43	Switch previous tab
+chrome	Google Chrome	KM	1	26	Close current tab
+chrome	Google Chrome	M	3	26	Close current window
+chrome	Google Chrome	M	3	53	Switch between windows
+chrome	Google Chrome	K	1	15	Focus the address bar
+chrome	Google Chrome	K	1	7	Bookmark current page
+chrome	Google Chrome	K	1	24	View page source
+chrome	Google Chrome	K	1	11	Open history
+chrome	Google Chrome	K	0	68	Toggle fullscreen mode
+chrome	Google Chrome	K	1	13	Open downloads
+chrome	Google Chrome	K	3	18	Open bookmark manager
+chrome	Google Chrome	K	4	80	Navigate back
+chrome	Google Chrome	K	4	79	Navigate forward
+msedge	Microsoft Edge	M	3	17	New incognito window
+msedge	Microsoft Edge	KM	1	23	Open new tab
+msedge	Microsoft Edge	KM	3	23	Reopen closed tab
+msedge	Microsoft Edge	M	3	5	Toggle bookmarks bar
+msedge	Microsoft Edge	KM	3	13	Open developer tools
+msedge	Microsoft Edge	M	3	76	Clear browsing data
+msedge	Microsoft Edge	KM	1	43	Switch next tab
+msedge	Microsoft Edge	KM	3	43	Switch previous tab
+msedge	Microsoft Edge	KM	1	26	Close current tab
+msedge	Microsoft Edge	M	3	26	Close current window
+msedge	Microsoft Edge	K	1	15	Focus the address bar
+msedge	Microsoft Edge	K	1	7	Bookmark current page
+msedge	Microsoft Edge	K	1	24	View page source
+msedge	Microsoft Edge	K	1	11	Open history
+msedge	Microsoft Edge	K	0	68	Toggle fullscreen mode
+msedge	Microsoft Edge	K	1	13	Open downloads
+msedge	Microsoft Edge	K	3	18	Open bookmark manager
+msedge	Microsoft Edge	K	4	80	Navigate back
+msedge	Microsoft Edge	K	4	79	Navigate forward
+msteams	Microsoft Teams	M	1	17	Compose new message
+msteams	Microsoft Teams	M	1	8	Go to search
+msteams	Microsoft Teams	M	1	30	Open activity
+msteams	Microsoft Teams	M	1	31	Open chat
+msteams	Microsoft Teams	M	1	32	Open Teams
+msteams	Microsoft Teams	KM	1	33	Open calendar
+msteams	Microsoft Teams	M	3	4	Accept video call
+msteams	Microsoft Teams	M	3	22	Accept audio call
+msteams	Microsoft Teams	M	3	7	Decline video call
+msteams	Microsoft Teams	M	6	4	Start audio call
+msteams	Microsoft Teams	M	6	25	Start video call
+msteams	Microsoft Teams	M	3	11	End audio call
+msteams	Microsoft Teams	M	3	11	End video call
+msteams	Microsoft Teams	KM	3	16	Toggle mute
+msteams	Microsoft Teams	KM	3	14	Raise or lower your hand
+msteams	Microsoft Teams	K	1	54	Open settings
+msteams	Microsoft Teams	K	1	30	Open activity tab
+msteams	Microsoft Teams	K	1	31	Open chat tab
+msteams	Microsoft Teams	K	1	32	Open Teams tab
+msteams	Microsoft Teams	K	1	34	Open calls
+msteams	Microsoft Teams	K	1	53	Open apps flyout
+msteams	Microsoft Teams	K	3	18	Toggle video
+msteams	Microsoft Teams	K	3	19	Toggle participants panel
+msteams	Microsoft Teams	K	3	6	Toggle meeting chat panel
+msteams	Microsoft Teams	K	3	9	Toggle fullscreen mode
+msteams	Microsoft Teams	K	3	20	End meeting/leave call
+msteams	Microsoft Teams	K	3	9	Open filter
+powerpnt	PowerPoint	M	1	6	Copy
+powerpnt	PowerPoint	M	1	27	Cut
+powerpnt	PowerPoint	M	1	25	Paste
+powerpnt	PowerPoint	KM	1	29	Undo
+powerpnt	PowerPoint	KM	1	28	Redo
+powerpnt	PowerPoint	M	1	4	Select all
+powerpnt	PowerPoint	M	0	62	Start slideshow
+powerpnt	PowerPoint	KM	1	7	Duplicate slide or object
+powerpnt	PowerPoint	KM	1	16	Insert new slide
+powerpnt	PowerPoint	M	1	23	Open font dialog
+powerpnt	PowerPoint	M	3	47	Send to back
+powerpnt	PowerPoint	M	3	48	Bring to front
+powerpnt	PowerPoint	M	4	62	Toggle presenter view
+powerpnt	PowerPoint	K	1	10	Group
+powerpnt	PowerPoint	K	1	58	Toggle ribbon
+powerpnt	PowerPoint	K	3	10	Ungroup
+powerpnt	PowerPoint	K	1	5	Bold
+powerpnt	PowerPoint	K	1	12	Italicize
+powerpnt	PowerPoint	K	0	63	Cycle through panes
+powerpnt	PowerPoint	K	0	5	Black screen toggle
+powerpnt	PowerPoint	K	0	26	White screen toggle
+powerpnt	PowerPoint	K	5	16	Insert comment
+powerpnt	PowerPoint	K	1	24	Underline
+winword	Word	KM	1	6	Copy
+winword	Word	KM	1	27	Cut
+winword	Word	KM	1	25	Paste
+winword	Word	KM	1	29	Undo
+winword	Word	KM	1	28	Redo
+winword	Word	M	1	4	Select all
+winword	Word	KM	1	9	Find
+winword	Word	KM	1	11	Replace
+winword	Word	M	1	5	Bold
+winword	Word	M	1	12	Italicize
+winword	Word	M	5	16	Insert comment
+winword	Word	K	1	16	Indent paragraph
+winword	Word	K	1	20	Remove paragraph formatting
+winword	Word	K	1	23	Add hanging indent
+winword	Word	K	1	14	Insert hyperlink
+winword	Word	K	5	9	Insert footnote
+winword	Word	K	5	7	Insert endnote
+winword	Word	K	5	16	Add comment
+winword	Word	K	1	10	Go to
+winword	Word	K	1	19	Print

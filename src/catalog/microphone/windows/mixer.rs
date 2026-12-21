@@ -1,0 +1,398 @@
+//! Capture and render endpoints on the selected physical USB adapter. This
+//! path also permits OS-provided gain, never advertises it as device memory.
+use super::*;
+use crate::catalog::{
+    levels::{Change, Channel, Edit, Flow, MicAction},
+    usb_windows,
+};
+use windows_sys::Win32::Media::Audio::eRender;
+
+const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 14,
+};
+
+fn title(device: &Com<Device>) -> Option<String> {
+    // SAFETY: OpenPropertyStore returns IPropertyStore on this apartment.
+    // Always release any storage returned by GetValue.
+    unsafe {
+        let properties = Com::<Properties>::acquire("Endpoint properties", |out| {
+            (device.vtable().methods.open_properties)(device.raw(), 0, out)
+        })
+        .ok()?;
+        let mut value = PROPVARIANT::default();
+        let mut text = [0; 512];
+        let status =
+            (properties.vtable().methods.get_value)(properties.raw(), &FRIENDLY_NAME, &mut value);
+        let read = status >= 0
+            && value.Anonymous.Anonymous.vt == VT_LPWSTR
+            && PropVariantToString(&value, text.as_mut_ptr(), text.len() as u32) >= 0;
+        PropVariantClear(&mut value);
+        if !read {
+            return None;
+        }
+        let end = text.iter().position(|u| *u == 0)?;
+        String::from_utf16(&text[..end])
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    }
+}
+fn identity(device: &Com<Device>) -> Result<String> {
+    // SAFETY: IMMDevice::GetId returns a COM-task-allocated null-terminated
+    // string. Use it as an opaque ID, and release it before returning.
+    unsafe {
+        let mut p = ptr::null_mut();
+        check(
+            (device.vtable().methods.get_id)(device.raw(), &mut p),
+            "Endpoint ID",
+        )?;
+        ensure!(!p.is_null(), "Missing audio endpoint ID");
+        let mut len = 0;
+        while len < 2048 && *p.add(len) != 0 {
+            len += 1;
+        }
+        let id = String::from_utf16(std::slice::from_raw_parts(p, len));
+        CoTaskMemFree(p.cast());
+        ensure!((1..2048).contains(&len), "Invalid endpoint ID");
+        Ok(id?)
+    }
+}
+fn single(pid: u16) -> Result<()> {
+    ensure!(
+        usb_windows::physical(|_| true)?
+            .iter()
+            .filter(|&&id| id == pid)
+            .count()
+            == 1,
+        "Connect just one USB audio device of this model."
+    );
+    Ok(())
+}
+fn volume(device: &Com<Device>) -> Result<Com<Volume>> {
+    // SAFETY: IID_VOLUME requests precisely the IAudioEndpointVolume
+    // prefix declared in the parent module.
+    unsafe {
+        Com::acquire("Audio volume", |out| {
+            (device.vtable().methods.activate)(
+                device.raw(),
+                &IID_VOLUME,
+                CLSCTX_ALL,
+                ptr::null_mut(),
+                out,
+            )
+        })
+    }
+}
+fn sample(device: &Com<Device>, v: &Com<Volume>, instance: &str, flow: Flow) -> Result<Channel> {
+    let id = format!("{}|{}", instance, identity(device)?);
+    let mut level = f32::NAN;
+    let mut mute = 0;
+    let mut state = 0;
+    // SAFETY: these getters write one DWORD, FLOAT or BOOL to a local.
+    unsafe {
+        check(
+            (device.vtable().methods.get_state)(device.raw(), &mut state),
+            "Audio state",
+        )?;
+        ensure!(state == DEVICE_STATE_ACTIVE, "Audio endpoint is inactive");
+        let levels = if (v.vtable().methods.get_scalar)(v.raw(), &mut level) >= 0
+            && (0.0..=1.0).contains(&level)
+        {
+            vec![level]
+        } else {
+            vec![]
+        };
+        let muted = ((v.vtable().methods.get_mute)(v.raw(), &mut mute) >= 0).then_some(mute != 0);
+        ensure!(!levels.is_empty() || muted.is_some(), "No active levels");
+        Ok(Channel {
+            id,
+            label: title(device).unwrap_or_else(|| flow.label().to_owned()),
+            levels,
+            muted,
+        })
+    }
+}
+fn adapters(
+    pid: u16,
+    flow: Flow,
+    mut visit: impl FnMut(&Com<Enumerator>, &Com<Device>, &str) -> Result<()>,
+) -> Result<()> {
+    single(pid)?;
+    let (_apartment, devices) = enumerator()?;
+    let direction = direction(flow);
+    // SAFETY: as in the hardware microphone session, only active
+    // IMMDevice objects from the requested direction are queried.
+    unsafe {
+        let list = Com::<Collection>::acquire("System audio channels", |out| {
+            (devices.vtable().methods.enumerate)(devices.raw(), direction, DEVICE_STATE_ACTIVE, out)
+        })?;
+        let mut count = 0;
+        check(
+            (list.vtable().methods.count)(list.raw(), &mut count),
+            "Audio endpoint count",
+        )?;
+        for index in 0..count {
+            let device = Com::<Device>::acquire("Audio channel", |out| {
+                (list.vtable().methods.item)(list.raw(), index, out)
+            })?;
+            if let Ok(path) = adapter_id(&devices, &device)
+                && usb_windows::product(&path, |_| true).is_some_and(|(n, _)| n == pid)
+            {
+                visit(&devices, &device, &path)?;
+            }
+        }
+    }
+    Ok(())
+}
+pub(in crate::catalog) fn list(pid: u16, flow: Flow) -> Result<Vec<Channel>> {
+    let mut found = Vec::new();
+    adapters(pid, flow, |_, dev, path| {
+        if let Ok(v) = volume(dev)
+            && let Ok(row) = sample(dev, &v, path, flow)
+        {
+            found.push(row)
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+pub(in crate::catalog) fn write(pid: u16, flow: Flow, edit: &Edit) -> Result<()> {
+    let mut changed = false;
+    adapters(pid, flow, |devices, dev, path| {
+        if edit.before.id != format!("{}|{}", path, identity(dev)?) {
+            return Ok(());
+        }
+        ensure!(
+            !changed && adapter_id(devices, dev)? == path,
+            "USB audio channel changed"
+        );
+        let v = volume(dev)?;
+        single(pid)?;
+        edit.verify(&sample(dev, &v, path, flow)?)?;
+        apply(&v, edit.change)?;
+        changed = true;
+        Ok(())
+    })?;
+    ensure!(changed, "Audio channel disconnected");
+    Ok(())
+}
+
+fn apply(v: &Com<Volume>, change: Change) -> Result<()> {
+    // SAFETY: same verified active endpoint and interface as the read.
+    // Set exactly one scalar or mute. The event context is optional.
+    unsafe {
+        match change {
+            Change::Mute(m) => check(
+                (v.vtable().methods.set_mute)(v.raw(), i32::from(m), ptr::null()),
+                "Change endpoint mute",
+            ),
+            Change::Volume(n) => check(
+                (v.vtable().methods.set_scalar)(v.raw(), f32::from(n) / 100., ptr::null()),
+                "Set endpoint level",
+            ),
+        }
+    }
+}
+
+pub(in crate::catalog) fn toggle_both() -> Result<bool> {
+    use windows_sys::Win32::Media::Audio::eMultimedia;
+    let (_apartment, devices) = enumerator()?;
+    let read = |flow| -> Result<_> {
+        // SAFETY: a successful default_endpoint returns one owned reference.
+        let dev = unsafe {
+            Com::<Device>::acquire("Default audio device", |out| {
+                (devices.vtable().methods.default_endpoint)(
+                    devices.raw(),
+                    direction(flow),
+                    eMultimedia,
+                    out,
+                )
+            })?
+        };
+        let v = volume(&dev)?;
+        let muted = sample(&dev, &v, "default", flow)?
+            .muted
+            .context("No mute control")?;
+        Ok((dev, v, muted))
+    };
+    let mic = read(Flow::Capture)?;
+    let output = read(Flow::Playback)?;
+    crate::catalog::levels::sync_mute(mic.2, output.2, |flow, mute| {
+        let (device, v, before) = if flow == Flow::Playback {
+            &output
+        } else {
+            &mic
+        };
+        ensure!(
+            identity(device)? == endpoint_default(flow, &devices, eMultimedia)?
+                && sample(device, v, "default", flow)?.muted == Some(*before),
+            "Default audio device changed"
+        );
+        apply(v, Change::Mute(mute))?;
+        ensure!(
+            sample(device, v, "default", flow)?.muted == Some(mute),
+            "Could not confirm mute"
+        );
+        Ok(())
+    })
+}
+pub(in crate::catalog) fn microphone(action: MicAction) -> Result<Change> {
+    use windows_sys::Win32::Media::Audio::eMultimedia;
+    let (_apartment, devices) = enumerator()?;
+    // SAFETY: IMMDeviceEnumerator returns one reference to the active
+    // capture endpoint. No audio client/stream is created.
+    let dev = unsafe {
+        Com::<Device>::acquire("Default microphone", |out| {
+            (devices.vtable().methods.default_endpoint)(devices.raw(), eCapture, eMultimedia, out)
+        })?
+    };
+    let v = volume(&dev)?;
+    let before = sample(&dev, &v, "default", Flow::Capture)?;
+    let change = action.desired(before.percent(), before.muted)?;
+    apply(&v, change)?;
+    let after = sample(&dev, &v, "default", Flow::Capture)?;
+    ensure!(after.id == before.id, "Default microphone changed");
+    match change {
+        Change::Mute(m) => ensure!(
+            after.muted == Some(m),
+            "The microphone did not change mute state"
+        ),
+        Change::Volume(_) => {
+            return after
+                .percent()
+                .map(Change::Volume)
+                .context("Could not confirm microphone volume");
+        }
+    }
+    Ok(change)
+}
+
+fn direction(flow: Flow) -> i32 {
+    match flow {
+        Flow::Playback => eRender,
+        Flow::Capture => eCapture,
+    }
+}
+fn endpoint_default(flow: Flow, devices: &Com<Enumerator>, role: i32) -> Result<String> {
+    // SAFETY: an IMMDeviceEnumerator with a documented direction and role returns
+    // one owned IMMDevice reference on success.
+    let device = unsafe {
+        Com::<Device>::acquire("Default audio device", |out| {
+            (devices.vtable().methods.default_endpoint)(devices.raw(), direction(flow), role, out)
+        })?
+    };
+    identity(&device)
+}
+pub(in crate::catalog) fn endpoints(
+    flow: Flow,
+) -> Result<crate::catalog::levels::outputs::Endpoints> {
+    use windows_sys::Win32::Media::Audio::eMultimedia;
+    let (_apartment, devices) = enumerator()?;
+    let mut items = Vec::new();
+    // SAFETY: enumerate active endpoints for this direction only, with each COM
+    // reference bound to the calling thread and released before teardown.
+    unsafe {
+        let list = Com::<Collection>::acquire("Audio devices", |out| {
+            (devices.vtable().methods.enumerate)(
+                devices.raw(),
+                direction(flow),
+                DEVICE_STATE_ACTIVE,
+                out,
+            )
+        })?;
+        let mut count = 0;
+        check(
+            (list.vtable().methods.count)(list.raw(), &mut count),
+            "Audio device count",
+        )?;
+        ensure!(count <= 1024, "Unexpected audio device count.");
+        for i in 0..count {
+            let d = Com::<Device>::acquire("Audio device", |out| {
+                (list.vtable().methods.item)(list.raw(), i, out)
+            })?;
+            let product = adapter_id(&devices, &d)
+                .ok()
+                .and_then(|s| usb_windows::product(&s, |_| true))
+                .map(|p| p.0);
+            items.push((identity(&d)?, title(&d).unwrap_or_default(), product));
+        }
+    }
+    Ok((endpoint_default(flow, &devices, eMultimedia)?, items))
+}
+
+// The SDK exposes endpoint enumeration but no setter. Pin the precise
+// IPolicyConfig IID and prefix for this optional user-selected action.
+// No registry edits, driver installation or alternate vtable fallback.
+#[repr(C)]
+struct Policy {
+    mix: usize,
+    get_format: unsafe extern "system" fn(Raw, *const u16, i32, *mut *mut u8) -> HRESULT,
+    reset: usize,
+    set_format: unsafe extern "system" fn(Raw, *const u16, *mut u8, *mut u8) -> HRESULT,
+    periods_modes_and_properties: [usize; 6],
+    set_default: unsafe extern "system" fn(Raw, *const u16, i32) -> HRESULT,
+}
+
+mod sampling;
+pub(in crate::catalog) use sampling::sampling;
+fn policy_client() -> Result<Com<Policy>> {
+    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    const CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const POLICY: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+    // SAFETY: the policy client provides exactly the requested IID or
+    // fails. The outer is null and the reference stays in this apartment.
+    unsafe {
+        Com::<Policy>::acquire("Windows audio policy is unavailable", |out| {
+            CoCreateInstance(&CLIENT, ptr::null_mut(), CLSCTX_INPROC_SERVER, &POLICY, out)
+        })
+    }
+}
+pub(in crate::catalog) fn switch_endpoint(flow: Flow, current: &str, target: &str) -> Result<()> {
+    use windows_sys::Win32::Media::Audio::{eConsole, eMultimedia};
+    let (_apartment, devices) = enumerator()?;
+    let policy = policy_client()?;
+    let set = |name: &str, role: i32| -> Result<()> {
+        let id = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+        // SAFETY: SetDefaultEndpoint is method 11 after IUnknown. The ID
+        // is a live, NUL-terminated IMMDevice ID, held through the call.
+        unsafe {
+            check(
+                (policy.vtable().methods.set_default)(policy.raw(), id.as_ptr(), role),
+                "Default audio device",
+            )?;
+        }
+        ensure!(
+            endpoint_default(flow, &devices, role)? == name,
+            "Windows did not confirm that audio device."
+        );
+        Ok(())
+    };
+    let (active, outputs) = endpoints(flow)?;
+    ensure!(
+        active == current && outputs.iter().any(|(id, _, _)| id == target),
+        "Audio devices changed."
+    );
+    // Keep distinct roles independent. Only adjust the selected direction.
+    // Leave communications and any concurrent manual changes alone.
+    let together = endpoint_default(flow, &devices, eConsole).as_deref().ok() == Some(current);
+    ensure!(
+        endpoint_default(flow, &devices, eMultimedia)? == current,
+        "Default audio device changed."
+    );
+    set(target, eMultimedia)?;
+    if together
+        && endpoint_default(flow, &devices, eConsole).as_deref().ok() == Some(current)
+        && let Err(e) = set(target, eConsole)
+    {
+        if endpoint_default(flow, &devices, eMultimedia)
+            .ok()
+            .as_deref()
+            == Some(target)
+        {
+            set(current, eMultimedia)
+                .with_context(|| format!("{e:#}. Could not confirm the old audio device."))?;
+        }
+        return Err(e);
+    }
+    Ok(())
+}

@@ -1,0 +1,305 @@
+//! Explicit Aether override. Each lamp has one connection and one owner.
+//! A saved device alone never starts a connection or a lighting effect.
+use super::*;
+use crate::studio::Timeline;
+use std::{
+    net::UdpSocket,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+mod frames;
+mod playback;
+use frames::Canvas;
+pub use frames::compatible;
+use playback::Player;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub bends: strip::Layout,
+    pub display: bool,
+    pub idle: bool,
+    pub minutes: u8,
+}
+impl Options {
+    fn off(self, a: crate::activity::Activity) -> bool {
+        self.display && a.display_off == Some(true)
+            || self.idle
+                && a.idle.is_some_and(|d| {
+                    d >= Duration::from_secs(60 * u64::from(self.minutes.clamp(1, 15)))
+                })
+    }
+}
+
+pub enum Action {
+    Refresh,
+    Set(Setting),
+    Design(Options),
+    Identify,
+    Flash { segment: usize, expected: u8 },
+    Play(String, Timeline),
+    Quick,
+}
+pub enum Event {
+    Ready(Controls, Option<String>, &'static str),
+    End(Result<()>),
+}
+pub struct Control {
+    pub light: Light,
+    pub controls: Option<Controls>,
+    pub playing: Option<String>,
+    pub waiting: bool,
+    cancel: Arc<AtomicBool>,
+    task: Option<Sender<Action>>,
+    receive: Receiver<Event>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl Control {
+    pub fn begin(
+        light: Light,
+        options: Options,
+        repaint: impl Fn() + Send + 'static,
+    ) -> Result<Self> {
+        ensure!(
+            light.saved() && light.pid != 0x30c,
+            "Choose a saved Aether light"
+        );
+        let (task, queue) = mpsc::channel();
+        let (send, receive) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let abort = Arc::clone(&cancel);
+        let join = thread::Builder::new()
+            .name("room-light".into())
+            .spawn(move || {
+                let mut sender = |msg| {
+                    let _ = send.send(msg);
+                    repaint();
+                };
+                let result = drive(light, options, queue, &abort, &mut sender);
+                sender(Event::End(result));
+            })?;
+        Ok(Self {
+            light,
+            controls: None,
+            playing: None,
+            waiting: true,
+            cancel,
+            task: Some(task),
+            receive,
+            join: Some(join),
+        })
+    }
+    pub fn send(&mut self, a: Action) -> bool {
+        if self.waiting || self.task.as_ref().is_none_or(|q| q.send(a).is_err()) {
+            return false;
+        }
+        self.waiting = true;
+        true
+    }
+    pub fn stopping(&self) -> bool {
+        self.task.is_none()
+    }
+    pub fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.task = None;
+    }
+    pub fn poll(&mut self) -> Option<Event> {
+        let msg = match self.receive.try_recv() {
+            Ok(e) => e,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(_) => Event::End(Err(anyhow::anyhow!(
+                "The Wi-Fi controller stopped unexpectedly."
+            ))),
+        };
+        if matches!(msg, Event::End(_))
+            && let Some(j) = self.join.take()
+        {
+            let _ = j.join();
+        }
+        Some(msg)
+    }
+}
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.stop();
+        // The normal exit path polls while restoring the device. Also wait
+        // for release if the OS destroys the window without a close event.
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+struct Output {
+    light: Light,
+    channel: Session<TcpStream>,
+    socket: UdpSocket,
+    options: Options,
+    suspended: Option<u8>,
+}
+impl Output {
+    fn transmit(&self, frame: &[u8]) -> Result<()> {
+        ensure!(
+            self.socket.send(frame)? == frame.len(),
+            "Incomplete lighting frame"
+        );
+        Ok(())
+    }
+    fn check(&mut self) -> Result<device::Status> {
+        self.channel.verify(self.light)?;
+        self.channel.status()
+    }
+    fn resume(&mut self) -> Result<()> {
+        if let Some(kind) = self.suspended.take() {
+            let s = self.check()?;
+            if s.kind == kind && !s.power {
+                self.channel.change_mode(s.owner, Some(true), Some(kind))?;
+            }
+        }
+        Ok(())
+    }
+    fn reconcile(&mut self) -> Result<device::Status> {
+        let s = self.check()?;
+        if self.light.pid != 0x316 {
+            return Ok(s);
+        }
+        let sleep = (self.options.idle || self.options.display)
+            && self.options.off(crate::activity::sample());
+        if self.suspended.is_some() && (s.power || self.suspended != Some(s.kind)) {
+            self.suspended = None;
+        }
+        if sleep && s.power {
+            self.suspended = Some(s.kind);
+            return self.channel.change_mode(s.owner, Some(false), Some(s.kind));
+        }
+        if !sleep && self.suspended.is_some() {
+            self.resume()?;
+            return self.channel.status();
+        }
+        Ok(s)
+    }
+    fn release(&mut self) -> Result<()> {
+        if self.channel.owner.is_none() {
+            return Ok(());
+        }
+        let owner = self.channel.owner;
+        let resumed = self.resume();
+        let result = self.channel.release(self.light);
+        if result.is_err() && self.channel.interrupted() {
+            // A timed-out SET may have succeeded. Check identity and ownership
+            // on a fresh channel before deciding if a release is still needed.
+            let mut s = connect(self.light.ip, false)?;
+            s.owner = owner;
+            s.release(self.light)?;
+        } else {
+            result?;
+        }
+        resumed
+    }
+}
+
+fn drive(
+    light: Light,
+    options: Options,
+    queue: Receiver<Action>,
+    cancel: &AtomicBool,
+    send: &mut impl FnMut(Event),
+) -> Result<()> {
+    let channel = connect(light.ip, false)?;
+    let socket = network::frames(light.ip, channel.tcp())?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let mut out = Output {
+        light,
+        channel,
+        socket,
+        options,
+        suspended: None,
+    };
+    let outcome = out
+        .channel
+        .acquire(light)
+        .and_then(|_| listen(&mut out, queue, cancel, send));
+    match (outcome, out.release()) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(()), Err(e)) => Err(e.context("Could not verify the return to normal mode")),
+        (Err(e), Err(r)) => {
+            anyhow::bail!("{e:#}. Could not verify the return to normal mode. {r:#}")
+        }
+    }
+}
+
+fn listen(
+    out: &mut Output,
+    queue: Receiver<Action>,
+    cancel: &AtomicBool,
+    send: &mut impl FnMut(Event),
+) -> Result<()> {
+    let mut player = Player::default();
+    let mut last = Instant::now();
+    let mut next = Instant::now();
+    let mut mode = out.check()?;
+    let first = out.channel.read(out.light.pid)?;
+    ensure!(
+        first.power.is_some(),
+        "The light did not confirm the override"
+    );
+    send(Event::Ready(
+        first,
+        None,
+        "UnSynapsed is controlling this light.",
+    ));
+    while !cancel.load(Ordering::Acquire) {
+        let active = player.active() && mode.power && mode.kind != 0;
+        let tick = if active {
+            next.saturating_duration_since(Instant::now())
+        } else {
+            Duration::from_millis(400)
+        };
+        match queue.recv_timeout(tick) {
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+            Ok(job) => {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                out.check()?;
+                let msg = player.action(out, job, cancel)?;
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                mode = out.reconcile()?;
+                let controls = out.channel.read(out.light.pid)?;
+                ensure!(
+                    controls.power.is_some(),
+                    "Connection lost. Read the light again."
+                );
+                send(Event::Ready(controls, player.name(), msg));
+                last = Instant::now();
+            }
+        }
+        if last.elapsed() >= Duration::from_secs(2) {
+            mode = out.reconcile()?;
+            player.verify(out)?;
+            last = Instant::now();
+        }
+        if mode.power
+            && mode.kind != 0
+            && player.active()
+            && Instant::now() >= next
+            && !cancel.load(Ordering::Acquire)
+        {
+            next = Instant::now() + Duration::from_millis(40);
+            player.render(out)?;
+        }
+    }
+    Ok(())
+}

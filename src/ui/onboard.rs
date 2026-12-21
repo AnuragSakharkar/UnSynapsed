@@ -1,0 +1,427 @@
+//! Review one local profile against the mouse before offering a persistent write.
+use super::*;
+use crate::device::{OnboardRequest, OnboardReview};
+
+pub(super) struct Dialog {
+    name: String,
+    slot: u8,
+    cycle: bool,
+    step: Step,
+}
+
+enum Step {
+    Choose,
+    Reading,
+    Review(Box<OnboardReview>),
+}
+
+fn suggested_slot(library: &Library, name: &str) -> u8 {
+    // These are local hints only. Occupancy comes from the device review.
+    let slots = &library.onboard;
+    (1..=5)
+        .find(|n| slots.get(n).is_some_and(|s| s == name))
+        .or_else(|| (2..=5).find(|n| !slots.contains_key(n)))
+        .unwrap_or(1)
+}
+
+impl Dialog {
+    fn source<'a>(&self, library: &'a Library) -> Option<&'a Profile> {
+        let mut matching = library
+            .profiles
+            .iter()
+            .filter(|p| p.target == Target::Mouse && p.name == self.name);
+        let profile = matching.next()?;
+        matching.next().is_none().then_some(profile)
+    }
+
+    fn unchanged(&self, request: &OnboardRequest, library: &Library) -> bool {
+        self.slot == request.slot
+            && self.cycle == request.cycle
+            && self.source(library) == Some(&request.profile)
+            && request.macros == library.macros
+    }
+
+    fn choices(&mut self, ui: &mut Ui, app: &App) {
+        ui.label("Keep using profiles after closing UnSynapsed and Synapse.");
+        caption(
+            ui,
+            "Save each profile to a different slot. Assign a cycle button in each one so you can switch back.",
+        );
+        ui.separator();
+        overline(ui, "LOCAL MOUSE PROFILE");
+        ComboBox::from_id_salt("onboard-source")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(&self.name)
+            .show_ui(ui, |ui| {
+                for profile in &app.library.profiles {
+                    if profile.target == Target::Mouse
+                        && ui
+                            .selectable_label(self.name == profile.name, &profile.name)
+                            .clicked()
+                    {
+                        self.name.clone_from(&profile.name);
+                        self.slot = suggested_slot(&app.library, &self.name);
+                        ui.close();
+                    }
+                }
+            });
+        ui.add_space(6.);
+        overline(ui, "ONBOARD SLOT");
+        ui.horizontal_wrapped(|ui| {
+            for n in 1..=5 {
+                ui.selectable_value(&mut self.slot, n, format!("Slot {n}"));
+            }
+        });
+        if let Some(name) = app.library.onboard.get(&self.slot) {
+            caption(ui, format!("Last saved here by UnSynapsed · {name}"));
+        }
+        if self.slot == 1 {
+            caption(
+                ui,
+                "Slot 1 is the mouse’s default profile. Its onboard name stays “Default”.",
+            );
+        }
+        ui.add_space(6.);
+        ui.checkbox(
+            &mut self.cycle,
+            "Set the rear top and underside buttons to Profile Cycle up",
+        );
+        ui.separator();
+        caption(
+            ui,
+            "Saves DPI stages, wheel settings, assigned buttons, macros and supported mouse lighting. Slots exclude live effects, power settings, calibration, dock polling and smart switching rules.",
+        );
+        if !app.online {
+            ui.label("Connect and refresh the mouse to review these settings.");
+        } else if self.source(&app.library).is_none() {
+            ui.label("Choose a uniquely named mouse profile.");
+        } else {
+            caption(ui, "Review reads the mouse without changing it.");
+        }
+    }
+}
+
+fn preview(ui: &mut Ui, review: &OnboardReview, library: &Library) -> bool {
+    let request = &review.request;
+    let slot = request.slot;
+    let name = &request.profile.name;
+    let occupant = review.slots.get(&slot);
+    let allowed = slot == 1
+        || occupant.is_none_or(|owner| owner == name)
+        || request
+            .expected
+            .as_ref()
+            .zip(review.key.as_ref())
+            .is_some_and(|(want, actual)| want.matches(actual));
+    ui.label(format!("“{name}” → Slot {slot}"));
+    if let Some([x, y]) = request.profile.stages.get(request.profile.active) {
+        caption(ui, format!("Active sensitivity · {x} × {y} DPI"));
+    }
+    ui.separator();
+    for n in 1..=5 {
+        let label = review.slots.get(&n).map_or("Empty", String::as_str);
+        let active = if n == review.active {
+            "  •  Active"
+        } else {
+            ""
+        };
+        let text = format!("Slot {n}    {label}{active}");
+        ui.colored_label(if slot == n { GREEN } else { INK }, text);
+    }
+    if !allowed {
+        ui.label("A different profile owns this slot. Go back and choose an empty slot or one with the same name.");
+        return false;
+    }
+    if slot == 1 {
+        if let Some(previous) = library.onboard.get(&1) {
+            caption(
+                ui,
+                format!("Last saved to Default by UnSynapsed · {previous}"),
+            );
+        }
+        ui.label("This updates the default profile. Its onboard name stays “Default”.");
+    } else if occupant.is_some() {
+        ui.label(format!("This updates the copy of “{name}” in slot {slot}."));
+    } else {
+        ui.label(format!("This creates “{name}” in slot {slot}."));
+    }
+    if review.mode == 3 {
+        ui.label("The mouse will switch from driver mode to standalone mode.");
+    }
+    if request.cycle {
+        ui.label("Both the rear top and underside buttons will cycle up in this slot and in the local profile.");
+    }
+    if review.slots.len() == 1 && occupant.is_some() {
+        caption(ui, "Save a second slot before using Profile Cycle.");
+    }
+    ui.separator();
+    if review.missing.is_empty() {
+        ui.label("No new macro uploads needed.");
+    } else {
+        overline(ui, "NEW ONBOARD MACROS");
+        for item in &review.missing {
+            ui.label(format!("• {}", item.sequence.name));
+            if !item.keep.is_empty() {
+                caption(
+                    ui,
+                    format!(
+                        "Save as a new version. Keep earlier macro IDs {} for other assignments.",
+                        item.keep
+                            .iter()
+                            .map(u16::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                );
+            }
+        }
+        caption(ui, "Existing macros will be kept.");
+    }
+    caption(
+        ui,
+        "Keep the mouse connected. An interrupted transfer may leave partial changes.",
+    );
+    true
+}
+
+impl App {
+    pub(super) fn supports_onboard(&self) -> bool {
+        matches!(self.pid, WIRED | DONGLE | DOCK)
+    }
+
+    pub(super) fn clear_onboard(&mut self) {
+        self.onboard = None;
+    }
+
+    pub(super) fn open_onboard(&mut self) {
+        self.desk.more = false;
+        self.desk.assignment = false;
+        if !self.supports_onboard() || !self.save_profile_edits() {
+            return;
+        }
+        let Some(profile) = self.selected_profile(Target::Mouse).or_else(|| {
+            self.library
+                .profiles
+                .iter()
+                .find(|p| p.target == Target::Mouse)
+        }) else {
+            self.info("Choose … → Save local profile before saving a copy to the mouse.");
+            return;
+        };
+        self.onboard = Some(Dialog {
+            name: profile.name.clone(),
+            slot: suggested_slot(&self.library, &profile.name),
+            cycle: false,
+            step: Step::Choose,
+        });
+    }
+
+    pub(super) fn review_changed_mouse(&mut self, name: &str, slot: u8) {
+        if !self.ready()
+            || !self.supports_onboard()
+            || self.library.onboard.get(&slot).is_none_or(|s| s != name)
+        {
+            return;
+        }
+        let Some(expected) = self.library.mouse_slot(slot) else {
+            return;
+        };
+        let dialog = Dialog {
+            name: name.to_owned(),
+            slot,
+            cycle: false,
+            step: Step::Reading,
+        };
+        let Some(profile) = dialog.source(&self.library).cloned() else {
+            return;
+        };
+        let request = OnboardRequest {
+            profile,
+            slot,
+            expected: Some(expected),
+            cycle: false,
+            macros: self.library.macros.clone(),
+        };
+        self.onboard = Some(dialog);
+        self.send(Job::ReviewOnboard(Box::new(request)));
+        if self.pending.is_none() {
+            self.clear_onboard();
+        }
+    }
+
+    pub(super) fn onboard_reviewed(&mut self, completed: bool, review: Box<OnboardReview>) {
+        if !completed {
+            return;
+        }
+        if self.ready()
+            && let Some(d) = &mut self.onboard
+            && matches!(d.step, Step::Reading)
+            && d.unchanged(&review.request, &self.library)
+        {
+            d.step = Step::Review(review);
+            self.msg = "Review the destination before saving to the mouse.".into();
+        } else {
+            self.clear_onboard();
+            self.msg = "Onboard preview closed. No changes made.".into();
+        }
+    }
+
+    pub(super) fn onboard_review_failed(&mut self, message: &str) {
+        if let Some(d) = &mut self.onboard
+            && matches!(d.step, Step::Reading)
+        {
+            d.step = Step::Choose;
+            self.info(message);
+        }
+    }
+
+    pub(super) fn onboard_dialog(&mut self, ctx: &Context) {
+        if self.desk.message.is_some() || self.confirmation.is_some() {
+            return;
+        }
+        let Some(mut d) = self.onboard.take() else {
+            return;
+        };
+        let mut close = false;
+        let mut back = false;
+        let mut proceed = false;
+        let mut activate = None;
+        let dialog = Modal::new(Id::new("onboard-profiles")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 64.).clamp(260., 488.));
+            heading(ui, "Onboard profiles");
+            let mut allowed = false;
+            ScrollArea::vertical()
+                .id_salt(("onboard-step", std::mem::discriminant(&d.step)))
+                .max_height((ctx.content_rect().height() - 170.).max(110.))
+                .show(ui, |ui| match &d.step {
+                    Step::Choose => {
+                        d.choices(ui, self);
+                        allowed = d.source(&self.library).is_some();
+                    }
+                    Step::Reading => {
+                        ui.spinner();
+                        ui.label("Checking slots and macros on the mouse…");
+                    }
+                    Step::Review(review) => allowed = preview(ui, review, &self.library),
+                });
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
+                close = command(ui, "Cancel").clicked();
+                let label = match &d.step {
+                    Step::Reading => return,
+                    Step::Choose => {
+                        if let Some(i) = self.library.profiles.iter().position(|p| {
+                            p.target == Target::Mouse
+                                && self.library.onboard.get(&d.slot) == Some(&p.name)
+                        }) && self.mouse_selection(i).is_some()
+                            && self.ready()
+                            && command(ui, format!("Switch to slot {}", d.slot)).clicked()
+                        {
+                            activate = Some(i);
+                        }
+                        "Review"
+                    }
+                    Step::Review(_) => {
+                        back = command(ui, "Back").clicked();
+                        "Save to mouse"
+                    }
+                };
+                proceed = primary(ui, label, allowed && self.ready());
+            });
+        });
+        if close || dialog.should_close() {
+            return;
+        }
+        if let Some(i) = activate {
+            self.choose_mouse(i);
+            return;
+        }
+        if back {
+            d.step = Step::Choose;
+        } else if proceed {
+            match std::mem::replace(&mut d.step, Step::Choose) {
+                Step::Choose => {
+                    let Some(profile) = d.source(&self.library) else {
+                        return;
+                    };
+                    let request = OnboardRequest {
+                        profile: profile.clone(),
+                        expected: self
+                            .library
+                            .mouse_slot(d.slot)
+                            .filter(|_| self.library.onboard.get(&d.slot) == Some(&profile.name)),
+                        macros: self.library.macros.clone(),
+                        slot: d.slot,
+                        cycle: d.cycle,
+                    };
+                    d.step = Step::Reading;
+                    self.onboard = Some(d);
+                    self.send(Job::ReviewOnboard(Box::new(request)));
+                    return;
+                }
+                Step::Review(review) => {
+                    if !d.unchanged(&review.request, &self.library) {
+                        self.info("The local profile or macro library changed. Review the transfer again.");
+                    } else {
+                        self.send(Job::StoreOnboard(review));
+                    }
+                    return;
+                }
+                Step::Reading => {}
+            }
+        }
+        self.onboard = Some(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_uses_the_saved_mouse_copy_and_rejects_stale_choices() {
+        let profile = Profile::default();
+        let mut library = Library {
+            profiles: vec![
+                Profile {
+                    target: Target::Dock,
+                    ..profile.clone()
+                },
+                profile.clone(),
+            ],
+            ..Default::default()
+        };
+        let mut dialog = Dialog {
+            name: profile.name.clone(),
+            slot: 2,
+            cycle: true,
+            step: Step::Reading,
+        };
+        let request = OnboardRequest {
+            slot: 2,
+            expected: None,
+            profile,
+            cycle: true,
+            macros: vec![],
+        };
+        assert!(dialog.unchanged(&request, &library));
+        dialog.slot = 1;
+        assert!(!dialog.unchanged(&request, &library));
+        dialog.slot = 2;
+        library.macros.push(Sequence::default());
+        assert!(!dialog.unchanged(&request, &library));
+        library.macros.clear();
+        library.profiles[1].stages[0] = [1200, 1200];
+        assert!(!dialog.unchanged(&request, &library));
+    }
+
+    #[test]
+    fn suggest_named_slot_or_an_unused_non_default_slot() {
+        let mut library = Library::default();
+        assert_eq!(suggested_slot(&library, "Work"), 2);
+        library.onboard.insert(2, "Work".into());
+        assert_eq!(suggested_slot(&library, "Work"), 2);
+        assert_eq!(suggested_slot(&library, "Play"), 3);
+    }
+}

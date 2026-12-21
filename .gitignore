@@ -1,0 +1,26 @@
+/target
+/dist
+.DS_Store
+*.log
+*.tmp
+*.dpapi
+*.pem
+# Public Signify certificate authorities embedded in the Hue client.
+!/src/wifi/hue/roots.pem
+*.key
+*.pfx
+*.p12
+*.pk8
+__pycache__/
+.idea/
+.vscode/
+
+# Ignore loose copies left beside development executables.
+/UnSynapsed.skin
+/products.art
+/top.art
+/diagrams.json
+/keys.json
+/paddles.json
+/sides.art
+/sides.json

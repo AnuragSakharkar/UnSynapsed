@@ -1,0 +1,2148 @@
+# Code point, group, searchable character name from Unicode 15.1.0 (see assets/unicode-license.txt).
+00A1	Other	inverted exclamation mark
+00A2	Other	cent sign
+00A3	Other	pound sign
+00A4	Other	currency sign
+00A5	Other	yen sign
+00A6	Other	broken bar
+00A7	Other	section sign
+00A8	Other	diaeresis
+00A9	Other	copyright sign
+00AA	Other	feminine ordinal indicator
+00AB	Other	left-pointing double angle quotation mark
+00AC	Other	not sign
+00AE	Other	registered sign
+00AF	Other	macron
+00B0	Other	degree sign
+00B1	Other	plus-minus sign
+00B2	Other	superscript two
+00B3	Other	superscript three
+00B4	Other	acute accent
+00B5	Other	micro sign
+00B6	Other	pilcrow sign
+00B7	Other	middle dot
+00B8	Other	cedilla
+00B9	Other	superscript one
+00BA	Other	masculine ordinal indicator
+00BB	Other	right-pointing double angle quotation mark
+00BC	Other	vulgar fraction one quarter
+00BD	Other	vulgar fraction one half
+00BE	Other	vulgar fraction three quarters
+00BF	Other	inverted question mark
+00C0	Latin	latin capital letter a with grave
+00C1	Latin	latin capital letter a with acute
+00C2	Latin	latin capital letter a with circumflex
+00C3	Latin	latin capital letter a with tilde
+00C4	Latin	latin capital letter a with diaeresis
+00C5	Latin	latin capital letter a with ring above
+00C6	Latin	latin capital letter ae
+00C7	Latin	latin capital letter c with cedilla
+00C8	Latin	latin capital letter e with grave
+00C9	Latin	latin capital letter e with acute
+00CA	Latin	latin capital letter e with circumflex
+00CB	Latin	latin capital letter e with diaeresis
+00CC	Latin	latin capital letter i with grave
+00CD	Latin	latin capital letter i with acute
+00CE	Latin	latin capital letter i with circumflex
+00CF	Latin	latin capital letter i with diaeresis
+00D0	Latin	latin capital letter eth
+00D1	Latin	latin capital letter n with tilde
+00D2	Latin	latin capital letter o with grave
+00D3	Latin	latin capital letter o with acute
+00D4	Latin	latin capital letter o with circumflex
+00D5	Latin	latin capital letter o with tilde
+00D6	Latin	latin capital letter o with diaeresis
+00D7	Other	multiplication sign
+00D8	Latin	latin capital letter o with stroke
+00D9	Latin	latin capital letter u with grave
+00DA	Latin	latin capital letter u with acute
+00DB	Latin	latin capital letter u with circumflex
+00DC	Latin	latin capital letter u with diaeresis
+00DD	Latin	latin capital letter y with acute
+00DE	Latin	latin capital letter thorn
+00DF	Latin	latin small letter sharp s
+00E0	Latin	latin small letter a with grave
+00E1	Latin	latin small letter a with acute
+00E2	Latin	latin small letter a with circumflex
+00E3	Latin	latin small letter a with tilde
+00E4	Latin	latin small letter a with diaeresis
+00E5	Latin	latin small letter a with ring above
+00E6	Latin	latin small letter ae
+00E7	Latin	latin small letter c with cedilla
+00E8	Latin	latin small letter e with grave
+00E9	Latin	latin small letter e with acute
+00EA	Latin	latin small letter e with circumflex
+00EB	Latin	latin small letter e with diaeresis
+00EC	Latin	latin small letter i with grave
+00ED	Latin	latin small letter i with acute
+00EE	Latin	latin small letter i with circumflex
+00EF	Latin	latin small letter i with diaeresis
+00F0	Latin	latin small letter eth
+00F1	Latin	latin small letter n with tilde
+00F2	Latin	latin small letter o with grave
+00F3	Latin	latin small letter o with acute
+00F4	Latin	latin small letter o with circumflex
+00F5	Latin	latin small letter o with tilde
+00F6	Latin	latin small letter o with diaeresis
+00F7	Other	division sign
+00F8	Latin	latin small letter o with stroke
+00F9	Latin	latin small letter u with grave
+00FA	Latin	latin small letter u with acute
+00FB	Latin	latin small letter u with circumflex
+00FC	Latin	latin small letter u with diaeresis
+00FD	Latin	latin small letter y with acute
+00FE	Latin	latin small letter thorn
+00FF	Latin	latin small letter y with diaeresis
+0100	Latin	latin capital letter a with macron
+0101	Latin	latin small letter a with macron
+0102	Latin	latin capital letter a with breve
+0103	Latin	latin small letter a with breve
+0104	Latin	latin capital letter a with ogonek
+0105	Latin	latin small letter a with ogonek
+0106	Latin	latin capital letter c with acute
+0107	Latin	latin small letter c with acute
+0108	Latin	latin capital letter c with circumflex
+0109	Latin	latin small letter c with circumflex
+010A	Latin	latin capital letter c with dot above
+010B	Latin	latin small letter c with dot above
+010C	Latin	latin capital letter c with caron
+010D	Latin	latin small letter c with caron
+010E	Latin	latin capital letter d with caron
+010F	Latin	latin small letter d with caron
+0110	Latin	latin capital letter d with stroke
+0111	Latin	latin small letter d with stroke
+0112	Latin	latin capital letter e with macron
+0113	Latin	latin small letter e with macron
+0114	Latin	latin capital letter e with breve
+0115	Latin	latin small letter e with breve
+0116	Latin	latin capital letter e with dot above
+0117	Latin	latin small letter e with dot above
+0118	Latin	latin capital letter e with ogonek
+0119	Latin	latin small letter e with ogonek
+011A	Latin	latin capital letter e with caron
+011B	Latin	latin small letter e with caron
+011C	Latin	latin capital letter g with circumflex
+011D	Latin	latin small letter g with circumflex
+011E	Latin	latin capital letter g with breve
+011F	Latin	latin small letter g with breve
+0120	Latin	latin capital letter g with dot above
+0121	Latin	latin small letter g with dot above
+0122	Latin	latin capital letter g with cedilla
+0123	Latin	latin small letter g with cedilla
+0124	Latin	latin capital letter h with circumflex
+0125	Latin	latin small letter h with circumflex
+0126	Latin	latin capital letter h with stroke
+0127	Latin	latin small letter h with stroke
+0128	Latin	latin capital letter i with tilde
+0129	Latin	latin small letter i with tilde
+012A	Latin	latin capital letter i with macron
+012B	Latin	latin small letter i with macron
+012C	Latin	latin capital letter i with breve
+012D	Latin	latin small letter i with breve
+012E	Latin	latin capital letter i with ogonek
+012F	Latin	latin small letter i with ogonek
+0130	Latin	latin capital letter i with dot above
+0131	Latin	latin small letter dotless i
+0132	Latin	latin capital ligature ij
+0133	Latin	latin small ligature ij
+0134	Latin	latin capital letter j with circumflex
+0135	Latin	latin small letter j with circumflex
+0136	Latin	latin capital letter k with cedilla
+0137	Latin	latin small letter k with cedilla
+0138	Latin	latin small letter kra
+0139	Latin	latin capital letter l with acute
+013A	Latin	latin small letter l with acute
+013B	Latin	latin capital letter l with cedilla
+013C	Latin	latin small letter l with cedilla
+013D	Latin	latin capital letter l with caron
+013E	Latin	latin small letter l with caron
+013F	Latin	latin capital letter l with middle dot
+0140	Latin	latin small letter l with middle dot
+0141	Latin	latin capital letter l with stroke
+0142	Latin	latin small letter l with stroke
+0143	Latin	latin capital letter n with acute
+0144	Latin	latin small letter n with acute
+0145	Latin	latin capital letter n with cedilla
+0146	Latin	latin small letter n with cedilla
+0147	Latin	latin capital letter n with caron
+0148	Latin	latin small letter n with caron
+0149	Latin	latin small letter n preceded by apostrophe
+014A	Latin	latin capital letter eng
+014B	Latin	latin small letter eng
+014C	Latin	latin capital letter o with macron
+014D	Latin	latin small letter o with macron
+014E	Latin	latin capital letter o with breve
+014F	Latin	latin small letter o with breve
+0150	Latin	latin capital letter o with double acute
+0151	Latin	latin small letter o with double acute
+0152	Latin	latin capital ligature oe
+0153	Latin	latin small ligature oe
+0154	Latin	latin capital letter r with acute
+0155	Latin	latin small letter r with acute
+0156	Latin	latin capital letter r with cedilla
+0157	Latin	latin small letter r with cedilla
+0158	Latin	latin capital letter r with caron
+0159	Latin	latin small letter r with caron
+015A	Latin	latin capital letter s with acute
+015B	Latin	latin small letter s with acute
+015C	Latin	latin capital letter s with circumflex
+015D	Latin	latin small letter s with circumflex
+015E	Latin	latin capital letter s with cedilla
+015F	Latin	latin small letter s with cedilla
+0160	Latin	latin capital letter s with caron
+0161	Latin	latin small letter s with caron
+0162	Latin	latin capital letter t with cedilla
+0163	Latin	latin small letter t with cedilla
+0164	Latin	latin capital letter t with caron
+0165	Latin	latin small letter t with caron
+0166	Latin	latin capital letter t with stroke
+0167	Latin	latin small letter t with stroke
+0168	Latin	latin capital letter u with tilde
+0169	Latin	latin small letter u with tilde
+016A	Latin	latin capital letter u with macron
+016B	Latin	latin small letter u with macron
+016C	Latin	latin capital letter u with breve
+016D	Latin	latin small letter u with breve
+016E	Latin	latin capital letter u with ring above
+016F	Latin	latin small letter u with ring above
+0170	Latin	latin capital letter u with double acute
+0171	Latin	latin small letter u with double acute
+0172	Latin	latin capital letter u with ogonek
+0173	Latin	latin small letter u with ogonek
+0174	Latin	latin capital letter w with circumflex
+0175	Latin	latin small letter w with circumflex
+0176	Latin	latin capital letter y with circumflex
+0177	Latin	latin small letter y with circumflex
+0178	Latin	latin capital letter y with diaeresis
+0179	Latin	latin capital letter z with acute
+017A	Latin	latin small letter z with acute
+017B	Latin	latin capital letter z with dot above
+017C	Latin	latin small letter z with dot above
+017D	Latin	latin capital letter z with caron
+017E	Latin	latin small letter z with caron
+017F	Latin	latin small letter long s
+0180	Latin	latin small letter b with stroke
+0181	Latin	latin capital letter b with hook
+0182	Latin	latin capital letter b with topbar
+0183	Latin	latin small letter b with topbar
+0184	Latin	latin capital letter tone six
+0185	Latin	latin small letter tone six
+0186	Latin	latin capital letter open o
+0187	Latin	latin capital letter c with hook
+0188	Latin	latin small letter c with hook
+0189	Latin	latin capital letter african d
+018A	Latin	latin capital letter d with hook
+018B	Latin	latin capital letter d with topbar
+018C	Latin	latin small letter d with topbar
+018D	Latin	latin small letter turned delta
+018E	Latin	latin capital letter reversed e
+018F	Latin	latin capital letter schwa
+0190	Latin	latin capital letter open e
+0191	Latin	latin capital letter f with hook
+0192	Latin	latin small letter f with hook
+0193	Latin	latin capital letter g with hook
+0194	Latin	latin capital letter gamma
+0195	Latin	latin small letter hv
+0196	Latin	latin capital letter iota
+0197	Latin	latin capital letter i with stroke
+0198	Latin	latin capital letter k with hook
+0199	Latin	latin small letter k with hook
+019A	Latin	latin small letter l with bar
+019B	Latin	latin small letter lambda with stroke
+019C	Latin	latin capital letter turned m
+019D	Latin	latin capital letter n with left hook
+019E	Latin	latin small letter n with long right leg
+019F	Latin	latin capital letter o with middle tilde
+01A0	Latin	latin capital letter o with horn
+01A1	Latin	latin small letter o with horn
+01A2	Latin	latin capital letter oi
+01A3	Latin	latin small letter oi
+01A4	Latin	latin capital letter p with hook
+01A5	Latin	latin small letter p with hook
+01A6	Latin	latin letter yr
+01A7	Latin	latin capital letter tone two
+01A8	Latin	latin small letter tone two
+01A9	Latin	latin capital letter esh
+01AA	Latin	latin letter reversed esh loop
+01AB	Latin	latin small letter t with palatal hook
+01AC	Latin	latin capital letter t with hook
+01AD	Latin	latin small letter t with hook
+01AE	Latin	latin capital letter t with retroflex hook
+01AF	Latin	latin capital letter u with horn
+01B0	Latin	latin small letter u with horn
+01B1	Latin	latin capital letter upsilon
+01B2	Latin	latin capital letter v with hook
+01B3	Latin	latin capital letter y with hook
+01B4	Latin	latin small letter y with hook
+01B5	Latin	latin capital letter z with stroke
+01B6	Latin	latin small letter z with stroke
+01B7	Latin	latin capital letter ezh
+01B8	Latin	latin capital letter ezh reversed
+01B9	Latin	latin small letter ezh reversed
+01BA	Latin	latin small letter ezh with tail
+01BB	Latin	latin letter two with stroke
+01BC	Latin	latin capital letter tone five
+01BD	Latin	latin small letter tone five
+01BE	Latin	latin letter inverted glottal stop with stroke
+01BF	Latin	latin letter wynn
+01C0	Latin	latin letter dental click
+01C1	Latin	latin letter lateral click
+01C2	Latin	latin letter alveolar click
+01C3	Latin	latin letter retroflex click
+01C4	Latin	latin capital letter dz with caron
+01C5	Latin	latin capital letter d with small letter z with caron
+01C6	Latin	latin small letter dz with caron
+01C7	Latin	latin capital letter lj
+01C8	Latin	latin capital letter l with small letter j
+01C9	Latin	latin small letter lj
+01CA	Latin	latin capital letter nj
+01CB	Latin	latin capital letter n with small letter j
+01CC	Latin	latin small letter nj
+01CD	Latin	latin capital letter a with caron
+01CE	Latin	latin small letter a with caron
+01CF	Latin	latin capital letter i with caron
+01D0	Latin	latin small letter i with caron
+01D1	Latin	latin capital letter o with caron
+01D2	Latin	latin small letter o with caron
+01D3	Latin	latin capital letter u with caron
+01D4	Latin	latin small letter u with caron
+01D5	Latin	latin capital letter u with diaeresis and macron
+01D6	Latin	latin small letter u with diaeresis and macron
+01D7	Latin	latin capital letter u with diaeresis and acute
+01D8	Latin	latin small letter u with diaeresis and acute
+01D9	Latin	latin capital letter u with diaeresis and caron
+01DA	Latin	latin small letter u with diaeresis and caron
+01DB	Latin	latin capital letter u with diaeresis and grave
+01DC	Latin	latin small letter u with diaeresis and grave
+01DD	Latin	latin small letter turned e
+01DE	Latin	latin capital letter a with diaeresis and macron
+01DF	Latin	latin small letter a with diaeresis and macron
+01E0	Latin	latin capital letter a with dot above and macron
+01E1	Latin	latin small letter a with dot above and macron
+01E2	Latin	latin capital letter ae with macron
+01E3	Latin	latin small letter ae with macron
+01E4	Latin	latin capital letter g with stroke
+01E5	Latin	latin small letter g with stroke
+01E6	Latin	latin capital letter g with caron
+01E7	Latin	latin small letter g with caron
+01E8	Latin	latin capital letter k with caron
+01E9	Latin	latin small letter k with caron
+01EA	Latin	latin capital letter o with ogonek
+01EB	Latin	latin small letter o with ogonek
+01EC	Latin	latin capital letter o with ogonek and macron
+01ED	Latin	latin small letter o with ogonek and macron
+01EE	Latin	latin capital letter ezh with caron
+01EF	Latin	latin small letter ezh with caron
+01F0	Latin	latin small letter j with caron
+01F1	Latin	latin capital letter dz
+01F2	Latin	latin capital letter d with small letter z
+01F3	Latin	latin small letter dz
+01F4	Latin	latin capital letter g with acute
+01F5	Latin	latin small letter g with acute
+01F6	Latin	latin capital letter hwair
+01F7	Latin	latin capital letter wynn
+01F8	Latin	latin capital letter n with grave
+01F9	Latin	latin small letter n with grave
+01FA	Latin	latin capital letter a with ring above and acute
+01FB	Latin	latin small letter a with ring above and acute
+01FC	Latin	latin capital letter ae with acute
+01FD	Latin	latin small letter ae with acute
+01FE	Latin	latin capital letter o with stroke and acute
+01FF	Latin	latin small letter o with stroke and acute
+0200	Latin	latin capital letter a with double grave
+0201	Latin	latin small letter a with double grave
+0202	Latin	latin capital letter a with inverted breve
+0203	Latin	latin small letter a with inverted breve
+0204	Latin	latin capital letter e with double grave
+0205	Latin	latin small letter e with double grave
+0206	Latin	latin capital letter e with inverted breve
+0207	Latin	latin small letter e with inverted breve
+0208	Latin	latin capital letter i with double grave
+0209	Latin	latin small letter i with double grave
+020A	Latin	latin capital letter i with inverted breve
+020B	Latin	latin small letter i with inverted breve
+020C	Latin	latin capital letter o with double grave
+020D	Latin	latin small letter o with double grave
+020E	Latin	latin capital letter o with inverted breve
+020F	Latin	latin small letter o with inverted breve
+0210	Latin	latin capital letter r with double grave
+0211	Latin	latin small letter r with double grave
+0212	Latin	latin capital letter r with inverted breve
+0213	Latin	latin small letter r with inverted breve
+0214	Latin	latin capital letter u with double grave
+0215	Latin	latin small letter u with double grave
+0216	Latin	latin capital letter u with inverted breve
+0217	Latin	latin small letter u with inverted breve
+0218	Latin	latin capital letter s with comma below
+0219	Latin	latin small letter s with comma below
+021A	Latin	latin capital letter t with comma below
+021B	Latin	latin small letter t with comma below
+021C	Latin	latin capital letter yogh
+021D	Latin	latin small letter yogh
+021E	Latin	latin capital letter h with caron
+021F	Latin	latin small letter h with caron
+0220	Latin	latin capital letter n with long right leg
+0221	Latin	latin small letter d with curl
+0222	Latin	latin capital letter ou
+0223	Latin	latin small letter ou
+0224	Latin	latin capital letter z with hook
+0225	Latin	latin small letter z with hook
+0226	Latin	latin capital letter a with dot above
+0227	Latin	latin small letter a with dot above
+0228	Latin	latin capital letter e with cedilla
+0229	Latin	latin small letter e with cedilla
+022A	Latin	latin capital letter o with diaeresis and macron
+022B	Latin	latin small letter o with diaeresis and macron
+022C	Latin	latin capital letter o with tilde and macron
+022D	Latin	latin small letter o with tilde and macron
+022E	Latin	latin capital letter o with dot above
+022F	Latin	latin small letter o with dot above
+0230	Latin	latin capital letter o with dot above and macron
+0231	Latin	latin small letter o with dot above and macron
+0232	Latin	latin capital letter y with macron
+0233	Latin	latin small letter y with macron
+0234	Latin	latin small letter l with curl
+0235	Latin	latin small letter n with curl
+0236	Latin	latin small letter t with curl
+0237	Latin	latin small letter dotless j
+0238	Latin	latin small letter db digraph
+0239	Latin	latin small letter qp digraph
+023A	Latin	latin capital letter a with stroke
+023B	Latin	latin capital letter c with stroke
+023C	Latin	latin small letter c with stroke
+023D	Latin	latin capital letter l with bar
+023E	Latin	latin capital letter t with diagonal stroke
+023F	Latin	latin small letter s with swash tail
+0240	Latin	latin small letter z with swash tail
+0241	Latin	latin capital letter glottal stop
+0242	Latin	latin small letter glottal stop
+0243	Latin	latin capital letter b with stroke
+0244	Latin	latin capital letter u bar
+0245	Latin	latin capital letter turned v
+0246	Latin	latin capital letter e with stroke
+0247	Latin	latin small letter e with stroke
+0248	Latin	latin capital letter j with stroke
+0249	Latin	latin small letter j with stroke
+024A	Latin	latin capital letter small q with hook tail
+024B	Latin	latin small letter q with hook tail
+024C	Latin	latin capital letter r with stroke
+024D	Latin	latin small letter r with stroke
+024E	Latin	latin capital letter y with stroke
+024F	Latin	latin small letter y with stroke
+0292	Latin	latin small letter ezh
+02BC	Other	modifier letter apostrophe
+02C6	Other	modifier letter circumflex accent
+02C7	Other	caron
+02C9	Other	modifier letter macron
+02D8	Other	breve
+02D9	Other	dot above
+02DA	Other	ring above
+02DB	Other	ogonek
+02DC	Other	small tilde
+02DD	Other	double acute accent
+0384	Greek	greek tonos
+0385	Greek	greek dialytika tonos
+0386	Greek	greek capital letter alpha with tonos
+0388	Greek	greek capital letter epsilon with tonos
+0389	Greek	greek capital letter eta with tonos
+038A	Greek	greek capital letter iota with tonos
+038C	Greek	greek capital letter omicron with tonos
+038E	Greek	greek capital letter upsilon with tonos
+038F	Greek	greek capital letter omega with tonos
+0390	Greek	greek small letter iota with dialytika and tonos
+0391	Greek	greek capital letter alpha
+0392	Greek	greek capital letter beta
+0393	Greek	greek capital letter gamma
+0394	Greek	greek capital letter delta
+0395	Greek	greek capital letter epsilon
+0396	Greek	greek capital letter zeta
+0397	Greek	greek capital letter eta
+0398	Greek	greek capital letter theta
+0399	Greek	greek capital letter iota
+039A	Greek	greek capital letter kappa
+039B	Greek	greek capital letter lamda
+039C	Greek	greek capital letter mu
+039D	Greek	greek capital letter nu
+039E	Greek	greek capital letter xi
+039F	Greek	greek capital letter omicron
+03A0	Greek	greek capital letter pi
+03A1	Greek	greek capital letter rho
+03A3	Greek	greek capital letter sigma
+03A4	Greek	greek capital letter tau
+03A5	Greek	greek capital letter upsilon
+03A6	Greek	greek capital letter phi
+03A7	Greek	greek capital letter chi
+03A8	Greek	greek capital letter psi
+03A9	Greek	greek capital letter omega
+03AA	Greek	greek capital letter iota with dialytika
+03AB	Greek	greek capital letter upsilon with dialytika
+03AC	Greek	greek small letter alpha with tonos
+03AD	Greek	greek small letter epsilon with tonos
+03AE	Greek	greek small letter eta with tonos
+03AF	Greek	greek small letter iota with tonos
+03B0	Greek	greek small letter upsilon with dialytika and tonos
+03B1	Greek	greek small letter alpha
+03B2	Greek	greek small letter beta
+03B3	Greek	greek small letter gamma
+03B4	Greek	greek small letter delta
+03B5	Greek	greek small letter epsilon
+03B6	Greek	greek small letter zeta
+03B7	Greek	greek small letter eta
+03B8	Greek	greek small letter theta
+03B9	Greek	greek small letter iota
+03BA	Greek	greek small letter kappa
+03BB	Greek	greek small letter lamda
+03BC	Greek	greek small letter mu
+03BD	Greek	greek small letter nu
+03BE	Greek	greek small letter xi
+03BF	Greek	greek small letter omicron
+03C0	Greek	greek small letter pi
+03C1	Greek	greek small letter rho
+03C2	Greek	greek small letter final sigma
+03C3	Greek	greek small letter sigma
+03C4	Greek	greek small letter tau
+03C5	Greek	greek small letter upsilon
+03C6	Greek	greek small letter phi
+03C7	Greek	greek small letter chi
+03C8	Greek	greek small letter psi
+03C9	Greek	greek small letter omega
+03CA	Greek	greek small letter iota with dialytika
+03CB	Greek	greek small letter upsilon with dialytika
+03CC	Greek	greek small letter omicron with tonos
+03CD	Greek	greek small letter upsilon with tonos
+03CE	Greek	greek small letter omega with tonos
+0400	Cyrillic	cyrillic capital letter ie with grave
+0401	Cyrillic	cyrillic capital letter io
+0402	Cyrillic	cyrillic capital letter dje
+0403	Cyrillic	cyrillic capital letter gje
+0404	Cyrillic	cyrillic capital letter ukrainian ie
+0405	Cyrillic	cyrillic capital letter dze
+0406	Cyrillic	cyrillic capital letter byelorussian-ukrainian i
+0407	Cyrillic	cyrillic capital letter yi
+0408	Cyrillic	cyrillic capital letter je
+0409	Cyrillic	cyrillic capital letter lje
+040A	Cyrillic	cyrillic capital letter nje
+040B	Cyrillic	cyrillic capital letter tshe
+040C	Cyrillic	cyrillic capital letter kje
+040D	Cyrillic	cyrillic capital letter i with grave
+040E	Cyrillic	cyrillic capital letter short u
+040F	Cyrillic	cyrillic capital letter dzhe
+0410	Cyrillic	cyrillic capital letter a
+0411	Cyrillic	cyrillic capital letter be
+0412	Cyrillic	cyrillic capital letter ve
+0413	Cyrillic	cyrillic capital letter ghe
+0414	Cyrillic	cyrillic capital letter de
+0415	Cyrillic	cyrillic capital letter ie
+0416	Cyrillic	cyrillic capital letter zhe
+0417	Cyrillic	cyrillic capital letter ze
+0418	Cyrillic	cyrillic capital letter i
+0419	Cyrillic	cyrillic capital letter short i
+041A	Cyrillic	cyrillic capital letter ka
+041B	Cyrillic	cyrillic capital letter el
+041C	Cyrillic	cyrillic capital letter em
+041D	Cyrillic	cyrillic capital letter en
+041E	Cyrillic	cyrillic capital letter o
+041F	Cyrillic	cyrillic capital letter pe
+0420	Cyrillic	cyrillic capital letter er
+0421	Cyrillic	cyrillic capital letter es
+0422	Cyrillic	cyrillic capital letter te
+0423	Cyrillic	cyrillic capital letter u
+0424	Cyrillic	cyrillic capital letter ef
+0425	Cyrillic	cyrillic capital letter ha
+0426	Cyrillic	cyrillic capital letter tse
+0427	Cyrillic	cyrillic capital letter che
+0428	Cyrillic	cyrillic capital letter sha
+0429	Cyrillic	cyrillic capital letter shcha
+042A	Cyrillic	cyrillic capital letter hard sign
+042B	Cyrillic	cyrillic capital letter yeru
+042C	Cyrillic	cyrillic capital letter soft sign
+042D	Cyrillic	cyrillic capital letter e
+042E	Cyrillic	cyrillic capital letter yu
+042F	Cyrillic	cyrillic capital letter ya
+0430	Cyrillic	cyrillic small letter a
+0431	Cyrillic	cyrillic small letter be
+0432	Cyrillic	cyrillic small letter ve
+0433	Cyrillic	cyrillic small letter ghe
+0434	Cyrillic	cyrillic small letter de
+0435	Cyrillic	cyrillic small letter ie
+0436	Cyrillic	cyrillic small letter zhe
+0437	Cyrillic	cyrillic small letter ze
+0438	Cyrillic	cyrillic small letter i
+0439	Cyrillic	cyrillic small letter short i
+043A	Cyrillic	cyrillic small letter ka
+043B	Cyrillic	cyrillic small letter el
+043C	Cyrillic	cyrillic small letter em
+043D	Cyrillic	cyrillic small letter en
+043E	Cyrillic	cyrillic small letter o
+043F	Cyrillic	cyrillic small letter pe
+0440	Cyrillic	cyrillic small letter er
+0441	Cyrillic	cyrillic small letter es
+0442	Cyrillic	cyrillic small letter te
+0443	Cyrillic	cyrillic small letter u
+0444	Cyrillic	cyrillic small letter ef
+0445	Cyrillic	cyrillic small letter ha
+0446	Cyrillic	cyrillic small letter tse
+0447	Cyrillic	cyrillic small letter che
+0448	Cyrillic	cyrillic small letter sha
+0449	Cyrillic	cyrillic small letter shcha
+044A	Cyrillic	cyrillic small letter hard sign
+044B	Cyrillic	cyrillic small letter yeru
+044C	Cyrillic	cyrillic small letter soft sign
+044D	Cyrillic	cyrillic small letter e
+044E	Cyrillic	cyrillic small letter yu
+044F	Cyrillic	cyrillic small letter ya
+0450	Cyrillic	cyrillic small letter ie with grave
+0451	Cyrillic	cyrillic small letter io
+0452	Cyrillic	cyrillic small letter dje
+0453	Cyrillic	cyrillic small letter gje
+0454	Cyrillic	cyrillic small letter ukrainian ie
+0455	Cyrillic	cyrillic small letter dze
+0456	Cyrillic	cyrillic small letter byelorussian-ukrainian i
+0457	Cyrillic	cyrillic small letter yi
+0458	Cyrillic	cyrillic small letter je
+0459	Cyrillic	cyrillic small letter lje
+045A	Cyrillic	cyrillic small letter nje
+045B	Cyrillic	cyrillic small letter tshe
+045C	Cyrillic	cyrillic small letter kje
+045D	Cyrillic	cyrillic small letter i with grave
+045E	Cyrillic	cyrillic small letter short u
+045F	Cyrillic	cyrillic small letter dzhe
+0462	Cyrillic	cyrillic capital letter yat
+0463	Cyrillic	cyrillic small letter yat
+0472	Cyrillic	cyrillic capital letter fita
+0473	Cyrillic	cyrillic small letter fita
+0474	Cyrillic	cyrillic capital letter izhitsa
+0475	Cyrillic	cyrillic small letter izhitsa
+048A	Cyrillic	cyrillic capital letter short i with tail
+048B	Cyrillic	cyrillic small letter short i with tail
+048C	Cyrillic	cyrillic capital letter semisoft sign
+048D	Cyrillic	cyrillic small letter semisoft sign
+048E	Cyrillic	cyrillic capital letter er with tick
+048F	Cyrillic	cyrillic small letter er with tick
+0490	Cyrillic	cyrillic capital letter ghe with upturn
+0491	Cyrillic	cyrillic small letter ghe with upturn
+0492	Cyrillic	cyrillic capital letter ghe with stroke
+0493	Cyrillic	cyrillic small letter ghe with stroke
+0494	Cyrillic	cyrillic capital letter ghe with middle hook
+0495	Cyrillic	cyrillic small letter ghe with middle hook
+0496	Cyrillic	cyrillic capital letter zhe with descender
+0497	Cyrillic	cyrillic small letter zhe with descender
+0498	Cyrillic	cyrillic capital letter ze with descender
+0499	Cyrillic	cyrillic small letter ze with descender
+049A	Cyrillic	cyrillic capital letter ka with descender
+049B	Cyrillic	cyrillic small letter ka with descender
+049C	Cyrillic	cyrillic capital letter ka with vertical stroke
+049D	Cyrillic	cyrillic small letter ka with vertical stroke
+049E	Cyrillic	cyrillic capital letter ka with stroke
+049F	Cyrillic	cyrillic small letter ka with stroke
+04A0	Cyrillic	cyrillic capital letter bashkir ka
+04A1	Cyrillic	cyrillic small letter bashkir ka
+04A2	Cyrillic	cyrillic capital letter en with descender
+04A3	Cyrillic	cyrillic small letter en with descender
+04A4	Cyrillic	cyrillic capital ligature en ghe
+04A5	Cyrillic	cyrillic small ligature en ghe
+04A6	Cyrillic	cyrillic capital letter pe with middle hook
+04A7	Cyrillic	cyrillic small letter pe with middle hook
+04A8	Cyrillic	cyrillic capital letter abkhasian ha
+04A9	Cyrillic	cyrillic small letter abkhasian ha
+04AA	Cyrillic	cyrillic capital letter es with descender
+04AB	Cyrillic	cyrillic small letter es with descender
+04AC	Cyrillic	cyrillic capital letter te with descender
+04AD	Cyrillic	cyrillic small letter te with descender
+04AE	Cyrillic	cyrillic capital letter straight u
+04AF	Cyrillic	cyrillic small letter straight u
+04B0	Cyrillic	cyrillic capital letter straight u with stroke
+04B1	Cyrillic	cyrillic small letter straight u with stroke
+04B2	Cyrillic	cyrillic capital letter ha with descender
+04B3	Cyrillic	cyrillic small letter ha with descender
+04B4	Cyrillic	cyrillic capital ligature te tse
+04B5	Cyrillic	cyrillic small ligature te tse
+04B6	Cyrillic	cyrillic capital letter che with descender
+04B7	Cyrillic	cyrillic small letter che with descender
+04B8	Cyrillic	cyrillic capital letter che with vertical stroke
+04B9	Cyrillic	cyrillic small letter che with vertical stroke
+04BA	Cyrillic	cyrillic capital letter shha
+04BB	Cyrillic	cyrillic small letter shha
+04BC	Cyrillic	cyrillic capital letter abkhasian che
+04BD	Cyrillic	cyrillic small letter abkhasian che
+04BE	Cyrillic	cyrillic capital letter abkhasian che with descender
+04BF	Cyrillic	cyrillic small letter abkhasian che with descender
+04C0	Cyrillic	cyrillic letter palochka
+04C1	Cyrillic	cyrillic capital letter zhe with breve
+04C2	Cyrillic	cyrillic small letter zhe with breve
+04C3	Cyrillic	cyrillic capital letter ka with hook
+04C4	Cyrillic	cyrillic small letter ka with hook
+04C5	Cyrillic	cyrillic capital letter el with tail
+04C6	Cyrillic	cyrillic small letter el with tail
+04C7	Cyrillic	cyrillic capital letter en with hook
+04C8	Cyrillic	cyrillic small letter en with hook
+04C9	Cyrillic	cyrillic capital letter en with tail
+04CA	Cyrillic	cyrillic small letter en with tail
+04CB	Cyrillic	cyrillic capital letter khakassian che
+04CC	Cyrillic	cyrillic small letter khakassian che
+04CD	Cyrillic	cyrillic capital letter em with tail
+04CE	Cyrillic	cyrillic small letter em with tail
+04CF	Cyrillic	cyrillic small letter palochka
+04D0	Cyrillic	cyrillic capital letter a with breve
+04D1	Cyrillic	cyrillic small letter a with breve
+04D2	Cyrillic	cyrillic capital letter a with diaeresis
+04D3	Cyrillic	cyrillic small letter a with diaeresis
+04D4	Cyrillic	cyrillic capital ligature a ie
+04D5	Cyrillic	cyrillic small ligature a ie
+04D6	Cyrillic	cyrillic capital letter ie with breve
+04D7	Cyrillic	cyrillic small letter ie with breve
+04D8	Cyrillic	cyrillic capital letter schwa
+04D9	Cyrillic	cyrillic small letter schwa
+04DA	Cyrillic	cyrillic capital letter schwa with diaeresis
+04DB	Cyrillic	cyrillic small letter schwa with diaeresis
+04DC	Cyrillic	cyrillic capital letter zhe with diaeresis
+04DD	Cyrillic	cyrillic small letter zhe with diaeresis
+04DE	Cyrillic	cyrillic capital letter ze with diaeresis
+04DF	Cyrillic	cyrillic small letter ze with diaeresis
+04E0	Cyrillic	cyrillic capital letter abkhasian dze
+04E1	Cyrillic	cyrillic small letter abkhasian dze
+04E2	Cyrillic	cyrillic capital letter i with macron
+04E3	Cyrillic	cyrillic small letter i with macron
+04E4	Cyrillic	cyrillic capital letter i with diaeresis
+04E5	Cyrillic	cyrillic small letter i with diaeresis
+04E6	Cyrillic	cyrillic capital letter o with diaeresis
+04E7	Cyrillic	cyrillic small letter o with diaeresis
+04E8	Cyrillic	cyrillic capital letter barred o
+04E9	Cyrillic	cyrillic small letter barred o
+04EA	Cyrillic	cyrillic capital letter barred o with diaeresis
+04EB	Cyrillic	cyrillic small letter barred o with diaeresis
+04EC	Cyrillic	cyrillic capital letter e with diaeresis
+04ED	Cyrillic	cyrillic small letter e with diaeresis
+04EE	Cyrillic	cyrillic capital letter u with macron
+04EF	Cyrillic	cyrillic small letter u with macron
+04F0	Cyrillic	cyrillic capital letter u with diaeresis
+04F1	Cyrillic	cyrillic small letter u with diaeresis
+04F2	Cyrillic	cyrillic capital letter u with double acute
+04F3	Cyrillic	cyrillic small letter u with double acute
+04F4	Cyrillic	cyrillic capital letter che with diaeresis
+04F5	Cyrillic	cyrillic small letter che with diaeresis
+04F6	Cyrillic	cyrillic capital letter ghe with descender
+04F7	Cyrillic	cyrillic small letter ghe with descender
+04F8	Cyrillic	cyrillic capital letter yeru with diaeresis
+04F9	Cyrillic	cyrillic small letter yeru with diaeresis
+1E80	Latin	latin capital letter w with grave
+1E81	Latin	latin small letter w with grave
+1E82	Latin	latin capital letter w with acute
+1E83	Latin	latin small letter w with acute
+1E84	Latin	latin capital letter w with diaeresis
+1E85	Latin	latin small letter w with diaeresis
+1EF2	Latin	latin capital letter y with grave
+1EF3	Latin	latin small letter y with grave
+1F00	Other	greek small letter alpha with psili
+1F01	Other	greek small letter alpha with dasia
+1F02	Other	greek small letter alpha with psili and varia
+1F03	Other	greek small letter alpha with dasia and varia
+1F04	Other	greek small letter alpha with psili and oxia
+1F05	Other	greek small letter alpha with dasia and oxia
+1F06	Other	greek small letter alpha with psili and perispomeni
+1F07	Other	greek small letter alpha with dasia and perispomeni
+1F08	Other	greek capital letter alpha with psili
+1F09	Other	greek capital letter alpha with dasia
+1F0A	Other	greek capital letter alpha with psili and varia
+1F0B	Other	greek capital letter alpha with dasia and varia
+1F0C	Other	greek capital letter alpha with psili and oxia
+1F0D	Other	greek capital letter alpha with dasia and oxia
+1F0E	Other	greek capital letter alpha with psili and perispomeni
+1F0F	Other	greek capital letter alpha with dasia and perispomeni
+1F10	Other	greek small letter epsilon with psili
+1F11	Other	greek small letter epsilon with dasia
+1F12	Other	greek small letter epsilon with psili and varia
+1F13	Other	greek small letter epsilon with dasia and varia
+1F14	Other	greek small letter epsilon with psili and oxia
+1F15	Other	greek small letter epsilon with dasia and oxia
+1F18	Other	greek capital letter epsilon with psili
+1F19	Other	greek capital letter epsilon with dasia
+1F1A	Other	greek capital letter epsilon with psili and varia
+1F1B	Other	greek capital letter epsilon with dasia and varia
+1F1C	Other	greek capital letter epsilon with psili and oxia
+1F1D	Other	greek capital letter epsilon with dasia and oxia
+1F20	Other	greek small letter eta with psili
+1F21	Other	greek small letter eta with dasia
+1F22	Other	greek small letter eta with psili and varia
+1F23	Other	greek small letter eta with dasia and varia
+1F24	Other	greek small letter eta with psili and oxia
+1F25	Other	greek small letter eta with dasia and oxia
+1F26	Other	greek small letter eta with psili and perispomeni
+1F27	Other	greek small letter eta with dasia and perispomeni
+1F28	Other	greek capital letter eta with psili
+1F29	Other	greek capital letter eta with dasia
+1F2A	Other	greek capital letter eta with psili and varia
+1F2B	Other	greek capital letter eta with dasia and varia
+1F2C	Other	greek capital letter eta with psili and oxia
+1F2D	Other	greek capital letter eta with dasia and oxia
+1F2E	Other	greek capital letter eta with psili and perispomeni
+1F2F	Other	greek capital letter eta with dasia and perispomeni
+1F30	Other	greek small letter iota with psili
+1F31	Other	greek small letter iota with dasia
+1F32	Other	greek small letter iota with psili and varia
+1F33	Other	greek small letter iota with dasia and varia
+1F34	Other	greek small letter iota with psili and oxia
+1F35	Other	greek small letter iota with dasia and oxia
+1F36	Other	greek small letter iota with psili and perispomeni
+1F37	Other	greek small letter iota with dasia and perispomeni
+1F38	Other	greek capital letter iota with psili
+1F39	Other	greek capital letter iota with dasia
+1F3A	Other	greek capital letter iota with psili and varia
+1F3B	Other	greek capital letter iota with dasia and varia
+1F3C	Other	greek capital letter iota with psili and oxia
+1F3D	Other	greek capital letter iota with dasia and oxia
+1F3E	Other	greek capital letter iota with psili and perispomeni
+1F3F	Other	greek capital letter iota with dasia and perispomeni
+1F40	Other	greek small letter omicron with psili
+1F41	Other	greek small letter omicron with dasia
+1F42	Other	greek small letter omicron with psili and varia
+1F43	Other	greek small letter omicron with dasia and varia
+1F44	Other	greek small letter omicron with psili and oxia
+1F45	Other	greek small letter omicron with dasia and oxia
+1F48	Other	greek capital letter omicron with psili
+1F49	Other	greek capital letter omicron with dasia
+1F4A	Other	greek capital letter omicron with psili and varia
+1F4B	Other	greek capital letter omicron with dasia and varia
+1F4C	Other	greek capital letter omicron with psili and oxia
+1F4D	Other	greek capital letter omicron with dasia and oxia
+1F50	Other	greek small letter upsilon with psili
+1F51	Other	greek small letter upsilon with dasia
+1F52	Other	greek small letter upsilon with psili and varia
+1F53	Other	greek small letter upsilon with dasia and varia
+1F54	Other	greek small letter upsilon with psili and oxia
+1F55	Other	greek small letter upsilon with dasia and oxia
+1F56	Other	greek small letter upsilon with psili and perispomeni
+1F57	Other	greek small letter upsilon with dasia and perispomeni
+1F59	Other	greek capital letter upsilon with dasia
+1F5B	Other	greek capital letter upsilon with dasia and varia
+1F5D	Other	greek capital letter upsilon with dasia and oxia
+1F5F	Other	greek capital letter upsilon with dasia and perispomeni
+1F60	Other	greek small letter omega with psili
+1F61	Other	greek small letter omega with dasia
+1F62	Other	greek small letter omega with psili and varia
+1F63	Other	greek small letter omega with dasia and varia
+1F64	Other	greek small letter omega with psili and oxia
+1F65	Other	greek small letter omega with dasia and oxia
+1F66	Other	greek small letter omega with psili and perispomeni
+1F67	Other	greek small letter omega with dasia and perispomeni
+1F68	Other	greek capital letter omega with psili
+1F69	Other	greek capital letter omega with dasia
+1F6A	Other	greek capital letter omega with psili and varia
+1F6B	Other	greek capital letter omega with dasia and varia
+1F6C	Other	greek capital letter omega with psili and oxia
+1F6D	Other	greek capital letter omega with dasia and oxia
+1F6E	Other	greek capital letter omega with psili and perispomeni
+1F6F	Other	greek capital letter omega with dasia and perispomeni
+1F70	Other	greek small letter alpha with varia
+1F71	Other	greek small letter alpha with oxia
+1F72	Other	greek small letter epsilon with varia
+1F73	Other	greek small letter epsilon with oxia
+1F74	Other	greek small letter eta with varia
+1F75	Other	greek small letter eta with oxia
+1F76	Other	greek small letter iota with varia
+1F77	Other	greek small letter iota with oxia
+1F78	Other	greek small letter omicron with varia
+1F79	Other	greek small letter omicron with oxia
+1F7A	Other	greek small letter upsilon with varia
+1F7B	Other	greek small letter upsilon with oxia
+1F7C	Other	greek small letter omega with varia
+1F7D	Other	greek small letter omega with oxia
+1F80	Other	greek small letter alpha with psili and ypogegrammeni
+1F81	Other	greek small letter alpha with dasia and ypogegrammeni
+1F82	Other	greek small letter alpha with psili and varia and ypogegrammeni
+1F83	Other	greek small letter alpha with dasia and varia and ypogegrammeni
+1F84	Other	greek small letter alpha with psili and oxia and ypogegrammeni
+1F85	Other	greek small letter alpha with dasia and oxia and ypogegrammeni
+1F86	Other	greek small letter alpha with psili and perispomeni and ypogegrammeni
+1F87	Other	greek small letter alpha with dasia and perispomeni and ypogegrammeni
+1F88	Other	greek capital letter alpha with psili and prosgegrammeni
+1F89	Other	greek capital letter alpha with dasia and prosgegrammeni
+1F8A	Other	greek capital letter alpha with psili and varia and prosgegrammeni
+1F8B	Other	greek capital letter alpha with dasia and varia and prosgegrammeni
+1F8C	Other	greek capital letter alpha with psili and oxia and prosgegrammeni
+1F8D	Other	greek capital letter alpha with dasia and oxia and prosgegrammeni
+1F8E	Other	greek capital letter alpha with psili and perispomeni and prosgegrammeni
+1F8F	Other	greek capital letter alpha with dasia and perispomeni and prosgegrammeni
+1F90	Other	greek small letter eta with psili and ypogegrammeni
+1F91	Other	greek small letter eta with dasia and ypogegrammeni
+1F92	Other	greek small letter eta with psili and varia and ypogegrammeni
+1F93	Other	greek small letter eta with dasia and varia and ypogegrammeni
+1F94	Other	greek small letter eta with psili and oxia and ypogegrammeni
+1F95	Other	greek small letter eta with dasia and oxia and ypogegrammeni
+1F96	Other	greek small letter eta with psili and perispomeni and ypogegrammeni
+1F97	Other	greek small letter eta with dasia and perispomeni and ypogegrammeni
+1F98	Other	greek capital letter eta with psili and prosgegrammeni
+1F99	Other	greek capital letter eta with dasia and prosgegrammeni
+1F9A	Other	greek capital letter eta with psili and varia and prosgegrammeni
+1F9B	Other	greek capital letter eta with dasia and varia and prosgegrammeni
+1F9C	Other	greek capital letter eta with psili and oxia and prosgegrammeni
+1F9D	Other	greek capital letter eta with dasia and oxia and prosgegrammeni
+1F9E	Other	greek capital letter eta with psili and perispomeni and prosgegrammeni
+1F9F	Other	greek capital letter eta with dasia and perispomeni and prosgegrammeni
+1FA0	Other	greek small letter omega with psili and ypogegrammeni
+1FA1	Other	greek small letter omega with dasia and ypogegrammeni
+1FA2	Other	greek small letter omega with psili and varia and ypogegrammeni
+1FA3	Other	greek small letter omega with dasia and varia and ypogegrammeni
+1FA4	Other	greek small letter omega with psili and oxia and ypogegrammeni
+1FA5	Other	greek small letter omega with dasia and oxia and ypogegrammeni
+1FA6	Other	greek small letter omega with psili and perispomeni and ypogegrammeni
+1FA7	Other	greek small letter omega with dasia and perispomeni and ypogegrammeni
+1FA8	Other	greek capital letter omega with psili and prosgegrammeni
+1FA9	Other	greek capital letter omega with dasia and prosgegrammeni
+1FAA	Other	greek capital letter omega with psili and varia and prosgegrammeni
+1FAB	Other	greek capital letter omega with dasia and varia and prosgegrammeni
+1FAC	Other	greek capital letter omega with psili and oxia and prosgegrammeni
+1FAD	Other	greek capital letter omega with dasia and oxia and prosgegrammeni
+1FAE	Other	greek capital letter omega with psili and perispomeni and prosgegrammeni
+1FAF	Other	greek capital letter omega with dasia and perispomeni and prosgegrammeni
+1FB0	Other	greek small letter alpha with vrachy
+1FB1	Other	greek small letter alpha with macron
+1FB2	Other	greek small letter alpha with varia and ypogegrammeni
+1FB3	Other	greek small letter alpha with ypogegrammeni
+1FB4	Other	greek small letter alpha with oxia and ypogegrammeni
+1FB6	Other	greek small letter alpha with perispomeni
+1FB7	Other	greek small letter alpha with perispomeni and ypogegrammeni
+1FB8	Other	greek capital letter alpha with vrachy
+1FB9	Other	greek capital letter alpha with macron
+1FBA	Other	greek capital letter alpha with varia
+1FBB	Other	greek capital letter alpha with oxia
+1FBC	Other	greek capital letter alpha with prosgegrammeni
+1FBD	Other	greek koronis
+1FBE	Other	greek prosgegrammeni
+1FBF	Other	greek psili
+1FC0	Other	greek perispomeni
+1FC1	Other	greek dialytika and perispomeni
+1FC2	Other	greek small letter eta with varia and ypogegrammeni
+1FC3	Other	greek small letter eta with ypogegrammeni
+1FC4	Other	greek small letter eta with oxia and ypogegrammeni
+1FC6	Other	greek small letter eta with perispomeni
+1FC7	Other	greek small letter eta with perispomeni and ypogegrammeni
+1FC8	Other	greek capital letter epsilon with varia
+1FC9	Other	greek capital letter epsilon with oxia
+1FCA	Other	greek capital letter eta with varia
+1FCB	Other	greek capital letter eta with oxia
+1FCC	Other	greek capital letter eta with prosgegrammeni
+1FCD	Other	greek psili and varia
+1FCE	Other	greek psili and oxia
+1FCF	Other	greek psili and perispomeni
+1FD0	Other	greek small letter iota with vrachy
+1FD1	Other	greek small letter iota with macron
+1FD2	Other	greek small letter iota with dialytika and varia
+1FD3	Other	greek small letter iota with dialytika and oxia
+1FD6	Other	greek small letter iota with perispomeni
+1FD7	Other	greek small letter iota with dialytika and perispomeni
+1FD8	Other	greek capital letter iota with vrachy
+1FD9	Other	greek capital letter iota with macron
+1FDA	Other	greek capital letter iota with varia
+1FDB	Other	greek capital letter iota with oxia
+1FDD	Other	greek dasia and varia
+1FDE	Other	greek dasia and oxia
+1FDF	Other	greek dasia and perispomeni
+1FE0	Other	greek small letter upsilon with vrachy
+1FE1	Other	greek small letter upsilon with macron
+1FE2	Other	greek small letter upsilon with dialytika and varia
+1FE3	Other	greek small letter upsilon with dialytika and oxia
+1FE4	Other	greek small letter rho with psili
+1FE5	Other	greek small letter rho with dasia
+1FE6	Other	greek small letter upsilon with perispomeni
+1FE7	Other	greek small letter upsilon with dialytika and perispomeni
+1FE8	Other	greek capital letter upsilon with vrachy
+1FE9	Other	greek capital letter upsilon with macron
+1FEA	Other	greek capital letter upsilon with varia
+1FEB	Other	greek capital letter upsilon with oxia
+1FEC	Other	greek capital letter rho with dasia
+1FED	Other	greek dialytika and varia
+1FEE	Other	greek dialytika and oxia
+1FEF	Other	greek varia
+1FF2	Other	greek small letter omega with varia and ypogegrammeni
+1FF3	Other	greek small letter omega with ypogegrammeni
+1FF4	Other	greek small letter omega with oxia and ypogegrammeni
+1FF6	Other	greek small letter omega with perispomeni
+1FF7	Other	greek small letter omega with perispomeni and ypogegrammeni
+1FF8	Other	greek capital letter omicron with varia
+1FF9	Other	greek capital letter omicron with oxia
+1FFA	Other	greek capital letter omega with varia
+1FFB	Other	greek capital letter omega with oxia
+1FFC	Other	greek capital letter omega with prosgegrammeni
+1FFD	Other	greek oxia
+1FFE	Other	greek dasia
+2013	Other	en dash
+2014	Other	em dash
+2015	Other	horizontal bar
+2018	Other	left single quotation mark
+2019	Other	right single quotation mark
+201A	Other	single low-9 quotation mark
+201C	Other	left double quotation mark
+201D	Other	right double quotation mark
+201E	Other	double low-9 quotation mark
+2020	Other	dagger
+2021	Other	double dagger
+2022	Other	bullet
+2026	Other	horizontal ellipsis
+2030	Other	per mille sign
+2039	Other	single left-pointing angle quotation mark
+203A	Other	single right-pointing angle quotation mark
+203C	Other	double exclamation mark
+2044	Other	fraction slash
+2049	Other	exclamation question mark
+2070	Math	superscript zero
+2074	Math	superscript four
+2075	Math	superscript five
+2076	Math	superscript six
+2077	Math	superscript seven
+2078	Math	superscript eight
+2079	Math	superscript nine
+2080	Math	subscript zero
+2081	Math	subscript one
+2082	Math	subscript two
+2083	Math	subscript three
+2084	Math	subscript four
+2085	Math	subscript five
+2086	Math	subscript six
+2087	Math	subscript seven
+2088	Math	subscript eight
+2089	Math	subscript nine
+20AC	Other	euro sign
+20AE	Other	tugrik sign
+20B4	Other	hryvnia sign
+20B9	Other	indian rupee sign
+2113	Symbols	script small l
+2116	Symbols	numero sign
+211E	Symbols	prescription take
+2122	Symbols	trade mark sign
+2126	Symbols	ohm sign
+212E	Symbols	estimated symbol
+2135	Symbols	alef symbol
+2139	Symbols	information source
+2153	Symbols	vulgar fraction one third
+2154	Symbols	vulgar fraction two thirds
+2155	Symbols	vulgar fraction one fifth
+2156	Symbols	vulgar fraction two fifths
+2157	Symbols	vulgar fraction three fifths
+2158	Symbols	vulgar fraction four fifths
+2159	Symbols	vulgar fraction one sixth
+215A	Symbols	vulgar fraction five sixths
+215B	Symbols	vulgar fraction one eighth
+215C	Symbols	vulgar fraction three eighths
+215D	Symbols	vulgar fraction five eighths
+215E	Symbols	vulgar fraction seven eighths
+2194	Arrows	left right arrow
+2195	Arrows	up down arrow
+2196	Arrows	north west arrow
+2197	Arrows	north east arrow
+2198	Arrows	south east arrow
+2199	Arrows	south west arrow
+21A9	Arrows	leftwards arrow with hook
+21AA	Arrows	rightwards arrow with hook
+21BA	Arrows	anticlockwise open circle arrow
+21BB	Arrows	clockwise open circle arrow
+2202	Math	partial differential
+2206	Math	increment
+220F	Math	n-ary product
+2211	Math	n-ary summation
+2212	Math	minus sign
+2215	Math	division slash
+2219	Math	bullet operator
+221A	Math	square root
+221E	Math	infinity
+222B	Math	integral
+2248	Math	almost equal to
+2260	Math	not equal to
+2264	Math	less-than or equal to
+2265	Math	greater-than or equal to
+2297	Math	circled times
+229E	Math	squared plus
+229F	Math	squared minus
+2316	Symbols	position indicator
+2318	Symbols	place of interest sign
+231A	Symbols	watch
+231B	Symbols	hourglass
+2328	Symbols	keyboard
+2386	Symbols	enter symbol
+2388	Symbols	helm symbol
+2397	Symbols	previous page
+2398	Symbols	next page
+2399	Symbols	print screen symbol
+23CF	Symbols	eject symbol
+23E9	Symbols	black right-pointing double triangle
+23EA	Symbols	black left-pointing double triangle
+23EB	Symbols	black up-pointing double triangle
+23EC	Symbols	black down-pointing double triangle
+23ED	Symbols	black right-pointing double triangle with vertical bar
+23EE	Symbols	black left-pointing double triangle with vertical bar
+23F0	Symbols	alarm clock
+23F1	Symbols	stopwatch
+23F3	Symbols	hourglass with flowing sand
+23F4	Symbols	black medium left-pointing triangle
+23F5	Symbols	black medium right-pointing triangle
+23F6	Symbols	black medium up-pointing triangle
+23F7	Symbols	black medium down-pointing triangle
+23F8	Symbols	double vertical bar
+23F9	Symbols	black square for stop
+23FA	Symbols	black circle for record
+24C2	Symbols	circled latin capital letter m
+2593	Symbols	dark shade
+25A0	Symbols	black square
+25A3	Symbols	white square containing black small square
+25AA	Symbols	black small square
+25AB	Symbols	white small square
+25B6	Symbols	black right-pointing triangle
+25C0	Symbols	black left-pointing triangle
+25CA	Symbols	lozenge
+25CB	Symbols	white circle
+25CE	Symbols	bullseye
+25D1	Symbols	circle with right half black
+25D4	Symbols	circle with upper right quadrant black
+25D5	Symbols	circle with all but upper left quadrant black
+25FB	Symbols	white medium square
+25FC	Symbols	black medium square
+25FD	Symbols	white medium small square
+25FE	Symbols	black medium small square
+2600	Symbols	black sun with rays
+2601	Symbols	cloud
+2602	Symbols	umbrella
+2603	Symbols	snowman
+2604	Symbols	comet
+2605	Symbols	black star
+2606	Symbols	white star
+2609	Symbols	sun
+260E	Symbols	black telephone
+2610	Symbols	ballot box
+2611	Symbols	ballot box with check
+2614	Symbols	umbrella with rain drops
+2615	Symbols	hot beverage
+2618	Symbols	shamrock
+261C	Symbols	white left pointing index
+261D	Symbols	white up pointing index
+261E	Symbols	white right pointing index
+261F	Symbols	white down pointing index
+2620	Symbols	skull and crossbones
+2622	Symbols	radioactive sign
+2623	Symbols	biohazard sign
+2624	Symbols	caduceus
+2625	Symbols	ankh
+2626	Symbols	orthodox cross
+2627	Symbols	chi rho
+2628	Symbols	cross of lorraine
+2629	Symbols	cross of jerusalem
+262A	Symbols	star and crescent
+262B	Symbols	farsi symbol
+262C	Symbols	adi shakti
+262D	Symbols	hammer and sickle
+262E	Symbols	peace symbol
+262F	Symbols	yin yang
+2630	Symbols	trigram for heaven
+2638	Symbols	wheel of dharma
+2639	Faces	white frowning face
+263A	Faces	white smiling face
+2640	Symbols	female sign
+2642	Symbols	male sign
+2648	Symbols	aries
+2649	Symbols	taurus
+264A	Symbols	gemini
+264B	Symbols	cancer
+264C	Symbols	leo
+264D	Symbols	virgo
+264E	Symbols	libra
+264F	Symbols	scorpius
+2650	Symbols	sagittarius
+2651	Symbols	capricorn
+2652	Symbols	aquarius
+2653	Symbols	pisces
+2654	Symbols	white chess king
+2655	Symbols	white chess queen
+2656	Symbols	white chess rook
+2657	Symbols	white chess bishop
+2658	Symbols	white chess knight
+2659	Symbols	white chess pawn
+265A	Symbols	black chess king
+265B	Symbols	black chess queen
+265C	Symbols	black chess rook
+265D	Symbols	black chess bishop
+265E	Symbols	black chess knight
+265F	Symbols	black chess pawn
+2660	Symbols	black spade suit
+2661	Symbols	white heart suit
+2663	Symbols	black club suit
+2665	Symbols	black heart suit
+2666	Symbols	black diamond suit
+2668	Symbols	hot springs
+2669	Symbols	quarter note
+266A	Symbols	eighth note
+266B	Symbols	beamed eighth notes
+266C	Symbols	beamed sixteenth notes
+267B	Symbols	black universal recycling symbol
+267E	Symbols	permanent paper sign
+267F	Symbols	wheelchair symbol
+2690	Symbols	white flag
+2691	Symbols	black flag
+2692	Symbols	hammer and pick
+2693	Symbols	anchor
+2694	Symbols	crossed swords
+2695	Symbols	staff of aesculapius
+2696	Symbols	scales
+2698	Symbols	flower
+2699	Symbols	gear
+269B	Symbols	atom symbol
+269C	Symbols	fleur-de-lis
+26A0	Symbols	warning sign
+26A1	Symbols	high voltage sign
+26A2	Symbols	doubled female sign
+26A3	Symbols	doubled male sign
+26A4	Symbols	interlocked female and male sign
+26A6	Symbols	male with stroke sign
+26A7	Symbols	male with stroke and male and female sign
+26AA	Symbols	medium white circle
+26AB	Symbols	medium black circle
+26B0	Symbols	coffin
+26BD	Symbols	soccer ball
+26BE	Symbols	baseball
+26C3	Symbols	black draughts king
+26C4	Symbols	snowman without snow
+26C5	Symbols	sun behind cloud
+26CE	Symbols	ophiuchus
+26CF	Symbols	pick
+26D3	Symbols	chains
+26D4	Symbols	no entry
+26E4	Symbols	pentagram
+26E7	Symbols	inverted pentagram
+26E8	Symbols	black cross on shield
+26E9	Symbols	shinto shrine
+26EA	Symbols	church
+26ED	Symbols	gear without hub
+26F1	Symbols	umbrella on ground
+26F2	Symbols	fountain
+26F3	Symbols	flag in hole
+26F5	Symbols	sailboat
+26F6	Symbols	square four corners
+26F7	Symbols	skier
+26F8	Symbols	ice skate
+26FA	Symbols	tent
+26FC	Symbols	headstone graveyard symbol
+26FD	Symbols	fuel pump
+2702	Symbols	black scissors
+2705	Symbols	white heavy check mark
+2706	Symbols	telephone location sign
+2707	Symbols	tape drive
+2708	Symbols	airplane
+2709	Symbols	envelope
+270A	Symbols	raised fist
+270B	Symbols	raised hand
+270C	Symbols	victory hand
+270F	Symbols	pencil
+2712	Symbols	black nib
+2714	Symbols	heavy check mark
+2716	Symbols	heavy multiplication x
+271A	Symbols	heavy greek cross
+271D	Symbols	latin cross
+271F	Symbols	outlined latin cross
+2720	Symbols	maltese cross
+2721	Symbols	star of david
+2728	Symbols	sparkles
+272A	Symbols	circled white star
+2731	Symbols	heavy asterisk
+2733	Symbols	eight spoked asterisk
+2734	Symbols	eight pointed black star
+273F	Symbols	black florette
+2740	Symbols	white florette
+2744	Symbols	snowflake
+2747	Symbols	sparkle
+274C	Symbols	cross mark
+274E	Symbols	negative squared cross mark
+2753	Symbols	black question mark ornament
+2754	Symbols	white question mark ornament
+2755	Symbols	white exclamation mark ornament
+2757	Symbols	heavy exclamation mark symbol
+2764	Symbols	heavy black heart
+2765	Symbols	rotated heavy black heart bullet
+2795	Symbols	heavy plus sign
+2796	Symbols	heavy minus sign
+2797	Symbols	heavy division sign
+27A1	Symbols	black rightwards arrow
+27B0	Symbols	curly loop
+27BF	Symbols	double curly loop
+27F2	Symbols	anticlockwise gapped circle arrow
+27F3	Symbols	clockwise gapped circle arrow
+2934	Arrows	arrow pointing rightwards then curving upwards
+2935	Arrows	arrow pointing rightwards then curving downwards
+2B05	Symbols	leftwards black arrow
+2B06	Symbols	upwards black arrow
+2B07	Symbols	downwards black arrow
+2B08	Symbols	north east black arrow
+2B09	Symbols	north west black arrow
+2B0A	Symbols	south east black arrow
+2B0B	Symbols	south west black arrow
+2B0C	Symbols	left right black arrow
+2B0D	Symbols	up down black arrow
+2B1B	Symbols	black large square
+2B1C	Symbols	white large square
+2B1F	Symbols	black pentagon
+2B23	Symbols	horizontal black hexagon
+2B50	Symbols	white medium star
+2B55	Symbols	heavy large circle
+2B88	Symbols	leftwards black circled white arrow
+2B89	Symbols	upwards black circled white arrow
+2B8A	Symbols	rightwards black circled white arrow
+2B8B	Symbols	downwards black circled white arrow
+2BA8	Symbols	black curved downwards and leftwards arrow
+2BA9	Symbols	black curved downwards and rightwards arrow
+2BAA	Symbols	black curved upwards and leftwards arrow
+2BAB	Symbols	black curved upwards and rightwards arrow
+3030	Other	wavy dash
+303D	Other	part alternation mark
+3297	Other	circled ideograph congratulation
+3299	Other	circled ideograph secret
+534D	Other	cjk unified ideograph-534d
+5350	Other	cjk unified ideograph-5350
+FB00	Latin	latin small ligature ff
+FB01	Latin	latin small ligature fi
+FB02	Latin	latin small ligature fl
+FB03	Latin	latin small ligature ffi
+FB04	Latin	latin small ligature ffl
+FE5C	Other	small right curly bracket
+FF01	Other	fullwidth exclamation mark
+FF03	Other	fullwidth number sign
+FF04	Other	fullwidth dollar sign
+FF05	Other	fullwidth percent sign
+FF06	Other	fullwidth ampersand
+FF08	Other	fullwidth left parenthesis
+FF09	Other	fullwidth right parenthesis
+FF0A	Other	fullwidth asterisk
+FF10	Other	fullwidth digit zero
+FF11	Other	fullwidth digit one
+FF12	Other	fullwidth digit two
+FF13	Other	fullwidth digit three
+FF14	Other	fullwidth digit four
+FF15	Other	fullwidth digit five
+FF16	Other	fullwidth digit six
+FF17	Other	fullwidth digit seven
+FF18	Other	fullwidth digit eight
+FF19	Other	fullwidth digit nine
+FF1F	Other	fullwidth question mark
+FF20	Other	fullwidth commercial at
+FF21	Other	fullwidth latin capital letter a
+FF22	Other	fullwidth latin capital letter b
+FF23	Other	fullwidth latin capital letter c
+FF24	Other	fullwidth latin capital letter d
+FF25	Other	fullwidth latin capital letter e
+FF26	Other	fullwidth latin capital letter f
+FF27	Other	fullwidth latin capital letter g
+FF28	Other	fullwidth latin capital letter h
+FF29	Other	fullwidth latin capital letter i
+FF2A	Other	fullwidth latin capital letter j
+FF2B	Other	fullwidth latin capital letter k
+FF2C	Other	fullwidth latin capital letter l
+FF2D	Other	fullwidth latin capital letter m
+FF2E	Other	fullwidth latin capital letter n
+FF2F	Other	fullwidth latin capital letter o
+FF30	Other	fullwidth latin capital letter p
+FF31	Other	fullwidth latin capital letter q
+FF32	Other	fullwidth latin capital letter r
+FF33	Other	fullwidth latin capital letter s
+FF34	Other	fullwidth latin capital letter t
+FF35	Other	fullwidth latin capital letter u
+FF36	Other	fullwidth latin capital letter v
+FF37	Other	fullwidth latin capital letter w
+FF38	Other	fullwidth latin capital letter x
+FF39	Other	fullwidth latin capital letter y
+FF3A	Other	fullwidth latin capital letter z
+FF3B	Other	fullwidth left square bracket
+FF3D	Other	fullwidth right square bracket
+FF41	Other	fullwidth latin small letter a
+FF42	Other	fullwidth latin small letter b
+FF43	Other	fullwidth latin small letter c
+FF44	Other	fullwidth latin small letter d
+FF45	Other	fullwidth latin small letter e
+FF46	Other	fullwidth latin small letter f
+FF47	Other	fullwidth latin small letter g
+FF48	Other	fullwidth latin small letter h
+FF49	Other	fullwidth latin small letter i
+FF4A	Other	fullwidth latin small letter j
+FF4B	Other	fullwidth latin small letter k
+FF4C	Other	fullwidth latin small letter l
+FF4D	Other	fullwidth latin small letter m
+FF4E	Other	fullwidth latin small letter n
+FF4F	Other	fullwidth latin small letter o
+FF50	Other	fullwidth latin small letter p
+FF51	Other	fullwidth latin small letter q
+FF52	Other	fullwidth latin small letter r
+FF53	Other	fullwidth latin small letter s
+FF54	Other	fullwidth latin small letter t
+FF55	Other	fullwidth latin small letter u
+FF56	Other	fullwidth latin small letter v
+FF57	Other	fullwidth latin small letter w
+FF58	Other	fullwidth latin small letter x
+FF59	Other	fullwidth latin small letter y
+FF5A	Other	fullwidth latin small letter z
+FF5B	Other	fullwidth left curly bracket
+FFE1	Other	fullwidth pound sign
+FFE5	Other	fullwidth yen sign
+1D11E	Other	musical symbol g clef
+1F004	Symbols	mahjong tile red dragon
+1F0A1	Symbols	playing card ace of spades
+1F0B1	Symbols	playing card ace of hearts
+1F0C1	Symbols	playing card ace of diamonds
+1F0CF	Symbols	playing card black joker
+1F0D1	Symbols	playing card ace of clubs
+1F170	Symbols	negative squared latin capital letter a
+1F171	Symbols	negative squared latin capital letter b
+1F17E	Symbols	negative squared latin capital letter o
+1F17F	Symbols	negative squared latin capital letter p
+1F18E	Symbols	negative squared ab
+1F191	Symbols	squared cl
+1F192	Symbols	squared cool
+1F193	Symbols	squared free
+1F194	Symbols	squared id
+1F195	Symbols	squared new
+1F196	Symbols	squared ng
+1F197	Symbols	squared ok
+1F198	Symbols	squared sos
+1F199	Symbols	squared up with exclamation mark
+1F19A	Symbols	squared vs
+1F201	Symbols	squared katakana koko
+1F202	Symbols	squared katakana sa
+1F21A	Symbols	squared cjk unified ideograph-7121
+1F22F	Symbols	squared cjk unified ideograph-6307
+1F232	Symbols	squared cjk unified ideograph-7981
+1F233	Symbols	squared cjk unified ideograph-7a7a
+1F234	Symbols	squared cjk unified ideograph-5408
+1F235	Symbols	squared cjk unified ideograph-6e80
+1F236	Symbols	squared cjk unified ideograph-6709
+1F237	Symbols	squared cjk unified ideograph-6708
+1F238	Symbols	squared cjk unified ideograph-7533
+1F239	Symbols	squared cjk unified ideograph-5272
+1F23A	Symbols	squared cjk unified ideograph-55b6
+1F250	Symbols	circled ideograph advantage
+1F251	Symbols	circled ideograph accept
+1F300	Nature	cyclone
+1F301	Nature	foggy
+1F302	Nature	closed umbrella
+1F303	Nature	night with stars
+1F304	Nature	sunrise over mountains
+1F305	Nature	sunrise
+1F306	Nature	cityscape at dusk
+1F307	Nature	sunset over buildings
+1F308	Nature	rainbow
+1F309	Nature	bridge at night
+1F30A	Nature	water wave
+1F30B	Nature	volcano
+1F30C	Nature	milky way
+1F30D	Nature	earth globe europe-africa
+1F30E	Nature	earth globe americas
+1F30F	Nature	earth globe asia-australia
+1F310	Nature	globe with meridians
+1F311	Nature	new moon symbol
+1F312	Nature	waxing crescent moon symbol
+1F313	Nature	first quarter moon symbol
+1F314	Nature	waxing gibbous moon symbol
+1F315	Nature	full moon symbol
+1F316	Nature	waning gibbous moon symbol
+1F317	Nature	last quarter moon symbol
+1F318	Nature	waning crescent moon symbol
+1F319	Nature	crescent moon
+1F31A	Nature	new moon with face
+1F31B	Nature	first quarter moon with face
+1F31C	Nature	last quarter moon with face
+1F31D	Nature	full moon with face
+1F31E	Nature	sun with face
+1F31F	Nature	glowing star
+1F320	Nature	shooting star
+1F330	Nature	chestnut
+1F331	Nature	seedling
+1F332	Nature	evergreen tree
+1F333	Nature	deciduous tree
+1F334	Nature	palm tree
+1F335	Nature	cactus
+1F337	Nature	tulip
+1F338	Nature	cherry blossom
+1F339	Nature	rose
+1F33A	Nature	hibiscus
+1F33B	Nature	sunflower
+1F33C	Nature	blossom
+1F33D	Nature	ear of maize
+1F33E	Nature	ear of rice
+1F33F	Nature	herb
+1F340	Nature	four leaf clover
+1F341	Nature	maple leaf
+1F342	Nature	fallen leaf
+1F343	Nature	leaf fluttering in wind
+1F344	Food	mushroom
+1F345	Food	tomato
+1F346	Food	aubergine
+1F347	Food	grapes
+1F348	Food	melon
+1F349	Food	watermelon
+1F34A	Food	tangerine
+1F34B	Food	lemon
+1F34C	Food	banana
+1F34D	Food	pineapple
+1F34E	Food	red apple
+1F34F	Food	green apple
+1F350	Food	pear
+1F351	Food	peach
+1F352	Food	cherries
+1F353	Food	strawberry
+1F354	Food	hamburger
+1F355	Food	slice of pizza
+1F356	Food	meat on bone
+1F357	Food	poultry leg
+1F358	Food	rice cracker
+1F359	Food	rice ball
+1F35A	Food	cooked rice
+1F35B	Food	curry and rice
+1F35C	Food	steaming bowl
+1F35D	Food	spaghetti
+1F35E	Food	bread
+1F35F	Food	french fries
+1F360	Food	roasted sweet potato
+1F361	Food	dango
+1F362	Food	oden
+1F363	Food	sushi
+1F364	Food	fried shrimp
+1F365	Food	fish cake with swirl design
+1F366	Food	soft ice cream
+1F367	Food	shaved ice
+1F368	Food	ice cream
+1F369	Food	doughnut
+1F36A	Food	cookie
+1F36B	Food	chocolate bar
+1F36C	Food	candy
+1F36D	Food	lollipop
+1F36E	Food	custard
+1F36F	Food	honey pot
+1F370	Food	shortcake
+1F371	Food	bento box
+1F372	Food	pot of food
+1F373	Food	cooking
+1F374	Food	fork and knife
+1F375	Food	teacup without handle
+1F376	Food	sake bottle and cup
+1F377	Food	wine glass
+1F378	Food	cocktail glass
+1F379	Food	tropical drink
+1F37A	Food	beer mug
+1F37B	Food	clinking beer mugs
+1F37C	Food	baby bottle
+1F37D	Food	fork and knife with plate
+1F380	Activity	ribbon
+1F381	Activity	wrapped present
+1F382	Activity	birthday cake
+1F383	Activity	jack-o-lantern
+1F384	Activity	christmas tree
+1F385	Activity	father christmas
+1F386	Activity	fireworks
+1F387	Activity	firework sparkler
+1F388	Activity	balloon
+1F389	Activity	party popper
+1F38A	Activity	confetti ball
+1F38B	Activity	tanabata tree
+1F38C	Activity	crossed flags
+1F38D	Activity	pine decoration
+1F38E	Activity	japanese dolls
+1F38F	Activity	carp streamer
+1F390	Activity	wind chime
+1F391	Activity	moon viewing ceremony
+1F392	Activity	school satchel
+1F393	Activity	graduation cap
+1F396	Activity	military medal
+1F39E	Activity	film frames
+1F39F	Activity	admission tickets
+1F3A0	Activity	carousel horse
+1F3A1	Activity	ferris wheel
+1F3A2	Activity	roller coaster
+1F3A3	Activity	fishing pole and fish
+1F3A4	Activity	microphone
+1F3A5	Activity	movie camera
+1F3A6	Activity	cinema
+1F3A7	Activity	headphone
+1F3A8	Activity	artist palette
+1F3A9	Activity	top hat
+1F3AA	Activity	circus tent
+1F3AB	Activity	ticket
+1F3AC	Activity	clapper board
+1F3AD	Activity	performing arts
+1F3AE	Activity	video game
+1F3AF	Activity	direct hit
+1F3B0	Activity	slot machine
+1F3B1	Activity	billiards
+1F3B2	Activity	game die
+1F3B3	Activity	bowling
+1F3B4	Activity	flower playing cards
+1F3B5	Activity	musical note
+1F3B6	Activity	multiple musical notes
+1F3B7	Activity	saxophone
+1F3B8	Activity	guitar
+1F3B9	Activity	musical keyboard
+1F3BA	Activity	trumpet
+1F3BB	Activity	violin
+1F3BC	Activity	musical score
+1F3BD	Activity	running shirt with sash
+1F3BE	Activity	tennis racquet and ball
+1F3BF	Activity	ski and ski boot
+1F3C0	Activity	basketball and hoop
+1F3C1	Activity	chequered flag
+1F3C2	Activity	snowboarder
+1F3C3	Activity	runner
+1F3C4	Activity	surfer
+1F3C5	Activity	sports medal
+1F3C6	Activity	trophy
+1F3C7	Activity	horse racing
+1F3C8	Activity	american football
+1F3C9	Activity	rugby football
+1F3CA	Activity	swimmer
+1F3CB	Activity	weight lifter
+1F3CD	Activity	racing motorcycle
+1F3E0	Activity	house building
+1F3E1	Activity	house with garden
+1F3E2	Activity	office building
+1F3E3	Activity	japanese post office
+1F3E4	Activity	european post office
+1F3E5	Activity	hospital
+1F3E6	Activity	bank
+1F3E7	Activity	automated teller machine
+1F3E8	Activity	hotel
+1F3E9	Activity	love hotel
+1F3EA	Activity	convenience store
+1F3EB	Activity	school
+1F3EC	Activity	department store
+1F3ED	Activity	factory
+1F3EE	Activity	izakaya lantern
+1F3EF	Activity	japanese castle
+1F3F0	Activity	european castle
+1F3F7	Activity	label
+1F400	Nature	rat
+1F401	Nature	mouse
+1F402	Nature	ox
+1F403	Nature	water buffalo
+1F404	Nature	cow
+1F405	Nature	tiger
+1F406	Nature	leopard
+1F407	Nature	rabbit
+1F408	Nature	cat
+1F409	Nature	dragon
+1F40A	Nature	crocodile
+1F40B	Nature	whale
+1F40C	Nature	snail
+1F40D	Nature	snake
+1F40E	Nature	horse
+1F40F	Nature	ram
+1F410	Nature	goat
+1F411	Nature	sheep
+1F412	Nature	monkey
+1F413	Nature	rooster
+1F414	Nature	chicken
+1F415	Nature	dog
+1F416	Nature	pig
+1F417	Nature	boar
+1F418	Nature	elephant
+1F419	Nature	octopus
+1F41A	Nature	spiral shell
+1F41B	Nature	bug
+1F41C	Nature	ant
+1F41D	Nature	honeybee
+1F41E	Nature	lady beetle
+1F41F	Nature	fish
+1F420	Nature	tropical fish
+1F421	Nature	blowfish
+1F422	Nature	turtle
+1F423	Nature	hatching chick
+1F424	Nature	baby chick
+1F425	Nature	front-facing baby chick
+1F426	Nature	bird
+1F427	Nature	penguin
+1F428	Nature	koala
+1F429	Nature	poodle
+1F42A	Nature	dromedary camel
+1F42B	Nature	bactrian camel
+1F42C	Nature	dolphin
+1F42D	Nature	mouse face
+1F42E	Nature	cow face
+1F42F	Nature	tiger face
+1F430	Nature	rabbit face
+1F431	Nature	cat face
+1F432	Nature	dragon face
+1F433	Nature	spouting whale
+1F434	Nature	horse face
+1F435	Nature	monkey face
+1F436	Nature	dog face
+1F437	Nature	pig face
+1F438	Nature	frog face
+1F439	Nature	hamster face
+1F43A	Nature	wolf face
+1F43B	Nature	bear face
+1F43C	Nature	panda face
+1F43D	Nature	pig nose
+1F43E	Nature	paw prints
+1F440	Faces	eyes
+1F441	Faces	eye
+1F442	Faces	ear
+1F443	Faces	nose
+1F444	Faces	mouth
+1F445	Faces	tongue
+1F446	Faces	white up pointing backhand index
+1F447	Faces	white down pointing backhand index
+1F448	Faces	white left pointing backhand index
+1F449	Faces	white right pointing backhand index
+1F44A	Faces	fisted hand sign
+1F44B	Faces	waving hand sign
+1F44C	Faces	ok hand sign
+1F44D	Faces	thumbs up sign
+1F44E	Faces	thumbs down sign
+1F44F	Faces	clapping hands sign
+1F450	Faces	open hands sign
+1F451	Faces	crown
+1F452	Faces	womans hat
+1F453	Faces	eyeglasses
+1F454	Faces	necktie
+1F455	Faces	t-shirt
+1F456	Faces	jeans
+1F457	Faces	dress
+1F458	Faces	kimono
+1F459	Faces	bikini
+1F45A	Faces	womans clothes
+1F45B	Faces	purse
+1F45C	Faces	handbag
+1F45D	Faces	pouch
+1F45E	Faces	mans shoe
+1F45F	Faces	athletic shoe
+1F460	Faces	high-heeled shoe
+1F461	Faces	womans sandal
+1F462	Faces	womans boots
+1F463	Faces	footprints
+1F464	Faces	bust in silhouette
+1F465	Faces	busts in silhouette
+1F466	Faces	boy
+1F467	Faces	girl
+1F468	Faces	man
+1F469	Faces	woman
+1F46A	Faces	family
+1F46B	Faces	man and woman holding hands
+1F46C	Faces	two men holding hands
+1F46D	Faces	two women holding hands
+1F46E	Faces	police officer
+1F46F	Faces	woman with bunny ears
+1F470	Faces	bride with veil
+1F471	Faces	person with blond hair
+1F472	Faces	man with gua pi mao
+1F473	Faces	man with turban
+1F474	Faces	older man
+1F475	Faces	older woman
+1F476	Faces	baby
+1F477	Faces	construction worker
+1F478	Faces	princess
+1F479	Faces	japanese ogre
+1F47A	Faces	japanese goblin
+1F47B	Faces	ghost
+1F47C	Faces	baby angel
+1F47D	Faces	extraterrestrial alien
+1F47E	Faces	alien monster
+1F47F	Faces	imp
+1F480	Faces	skull
+1F481	Faces	information desk person
+1F482	Faces	guardsman
+1F483	Faces	dancer
+1F484	Faces	lipstick
+1F485	Faces	nail polish
+1F486	Faces	face massage
+1F487	Faces	haircut
+1F488	Faces	barber pole
+1F489	Faces	syringe
+1F48A	Faces	pill
+1F48B	Faces	kiss mark
+1F48C	Faces	love letter
+1F48D	Faces	ring
+1F48E	Faces	gem stone
+1F48F	Faces	kiss
+1F490	Faces	bouquet
+1F491	Faces	couple with heart
+1F492	Faces	wedding
+1F493	Faces	beating heart
+1F494	Faces	broken heart
+1F495	Faces	two hearts
+1F496	Faces	sparkling heart
+1F497	Faces	growing heart
+1F498	Faces	heart with arrow
+1F499	Faces	blue heart
+1F49A	Faces	green heart
+1F49B	Faces	yellow heart
+1F49C	Faces	purple heart
+1F49D	Faces	heart with ribbon
+1F49E	Faces	revolving hearts
+1F49F	Faces	heart decoration
+1F4A0	Faces	diamond shape with a dot inside
+1F4A1	Faces	electric light bulb
+1F4A2	Faces	anger symbol
+1F4A3	Faces	bomb
+1F4A4	Faces	sleeping symbol
+1F4A5	Faces	collision symbol
+1F4A6	Faces	splashing sweat symbol
+1F4A7	Faces	droplet
+1F4A8	Faces	dash symbol
+1F4A9	Faces	pile of poo
+1F4AA	Faces	flexed biceps
+1F4AB	Faces	dizzy symbol
+1F4AC	Faces	speech balloon
+1F4AD	Faces	thought balloon
+1F4AE	Faces	white flower
+1F4AF	Faces	hundred points symbol
+1F4B0	Objects	money bag
+1F4B1	Objects	currency exchange
+1F4B2	Objects	heavy dollar sign
+1F4B3	Objects	credit card
+1F4B4	Objects	banknote with yen sign
+1F4B5	Objects	banknote with dollar sign
+1F4B6	Objects	banknote with euro sign
+1F4B7	Objects	banknote with pound sign
+1F4B8	Objects	money with wings
+1F4B9	Objects	chart with upwards trend and yen sign
+1F4BA	Objects	seat
+1F4BB	Objects	personal computer
+1F4BC	Objects	briefcase
+1F4BD	Objects	minidisc
+1F4BE	Objects	floppy disk
+1F4BF	Objects	optical disc
+1F4C0	Objects	dvd
+1F4C1	Objects	file folder
+1F4C2	Objects	open file folder
+1F4C3	Objects	page with curl
+1F4C4	Objects	page facing up
+1F4C5	Objects	calendar
+1F4C6	Objects	tear-off calendar
+1F4C7	Objects	card index
+1F4C8	Objects	chart with upwards trend
+1F4C9	Objects	chart with downwards trend
+1F4CA	Objects	bar chart
+1F4CB	Objects	clipboard
+1F4CC	Objects	pushpin
+1F4CD	Objects	round pushpin
+1F4CE	Objects	paperclip
+1F4CF	Objects	straight ruler
+1F4D0	Objects	triangular ruler
+1F4D1	Objects	bookmark tabs
+1F4D2	Objects	ledger
+1F4D3	Objects	notebook
+1F4D4	Objects	notebook with decorative cover
+1F4D5	Objects	closed book
+1F4D6	Objects	open book
+1F4D7	Objects	green book
+1F4D8	Objects	blue book
+1F4D9	Objects	orange book
+1F4DA	Objects	books
+1F4DB	Objects	name badge
+1F4DC	Objects	scroll
+1F4DD	Objects	memo
+1F4DE	Objects	telephone receiver
+1F4DF	Objects	pager
+1F4E0	Objects	fax machine
+1F4E1	Objects	satellite antenna
+1F4E2	Objects	public address loudspeaker
+1F4E3	Objects	cheering megaphone
+1F4E4	Objects	outbox tray
+1F4E5	Objects	inbox tray
+1F4E6	Objects	package
+1F4E7	Objects	e-mail symbol
+1F4E8	Objects	incoming envelope
+1F4E9	Objects	envelope with downwards arrow above
+1F4EA	Objects	closed mailbox with lowered flag
+1F4EB	Objects	closed mailbox with raised flag
+1F4EC	Objects	open mailbox with raised flag
+1F4ED	Objects	open mailbox with lowered flag
+1F4EE	Objects	postbox
+1F4EF	Objects	postal horn
+1F4F0	Objects	newspaper
+1F4F1	Objects	mobile phone
+1F4F2	Objects	mobile phone with rightwards arrow at left
+1F4F3	Objects	vibration mode
+1F4F4	Objects	mobile phone off
+1F4F5	Objects	no mobile phones
+1F4F6	Objects	antenna with bars
+1F4F7	Objects	camera
+1F4F8	Objects	camera with flash
+1F4F9	Objects	video camera
+1F4FA	Objects	television
+1F4FB	Objects	radio
+1F4FC	Objects	videocassette
+1F4FD	Objects	film projector
+1F4FE	Objects	portable stereo
+1F500	Objects	twisted rightwards arrows
+1F501	Objects	clockwise rightwards and leftwards open circle arrows
+1F502	Objects	clockwise rightwards and leftwards open circle arrows with circled one overlay
+1F503	Objects	clockwise downwards and upwards open circle arrows
+1F504	Objects	anticlockwise downwards and upwards open circle arrows
+1F505	Objects	low brightness symbol
+1F506	Objects	high brightness symbol
+1F507	Objects	speaker with cancellation stroke
+1F508	Objects	speaker
+1F509	Objects	speaker with one sound wave
+1F50A	Objects	speaker with three sound waves
+1F50B	Objects	battery
+1F50C	Objects	electric plug
+1F50D	Objects	left-pointing magnifying glass
+1F50E	Objects	right-pointing magnifying glass
+1F50F	Objects	lock with ink pen
+1F510	Objects	closed lock with key
+1F511	Objects	key
+1F512	Objects	lock
+1F513	Objects	open lock
+1F514	Objects	bell
+1F515	Objects	bell with cancellation stroke
+1F516	Objects	bookmark
+1F517	Objects	link symbol
+1F518	Objects	radio button
+1F519	Objects	back with leftwards arrow above
+1F51A	Objects	end with leftwards arrow above
+1F51B	Objects	on with exclamation mark with left right arrow above
+1F51C	Objects	soon with rightwards arrow above
+1F51D	Objects	top with upwards arrow above
+1F51E	Objects	no one under eighteen symbol
+1F51F	Objects	keycap ten
+1F520	Objects	input symbol for latin capital letters
+1F521	Objects	input symbol for latin small letters
+1F522	Objects	input symbol for numbers
+1F523	Objects	input symbol for symbols
+1F524	Objects	input symbol for latin letters
+1F525	Objects	fire
+1F526	Objects	electric torch
+1F527	Objects	wrench
+1F528	Objects	hammer
+1F529	Objects	nut and bolt
+1F52A	Objects	hocho
+1F52B	Objects	pistol
+1F52C	Objects	microscope
+1F52D	Objects	telescope
+1F52E	Objects	crystal ball
+1F52F	Objects	six pointed star with middle dot
+1F530	Objects	japanese symbol for beginner
+1F531	Objects	trident emblem
+1F532	Objects	black square button
+1F533	Objects	white square button
+1F534	Objects	large red circle
+1F535	Objects	large blue circle
+1F536	Objects	large orange diamond
+1F537	Objects	large blue diamond
+1F538	Objects	small orange diamond
+1F539	Objects	small blue diamond
+1F53A	Objects	up-pointing red triangle
+1F53B	Objects	down-pointing red triangle
+1F53C	Objects	up-pointing small red triangle
+1F53D	Objects	down-pointing small red triangle
+1F542	Symbols	cross pommee
+1F548	Symbols	celtic cross
+1F549	Symbols	om symbol
+1F54A	Symbols	dove of peace
+1F550	Symbols	clock face one oclock
+1F551	Symbols	clock face two oclock
+1F552	Symbols	clock face three oclock
+1F553	Symbols	clock face four oclock
+1F554	Symbols	clock face five oclock
+1F555	Symbols	clock face six oclock
+1F556	Symbols	clock face seven oclock
+1F557	Symbols	clock face eight oclock
+1F558	Symbols	clock face nine oclock
+1F559	Symbols	clock face ten oclock
+1F55A	Symbols	clock face eleven oclock
+1F55B	Symbols	clock face twelve oclock
+1F55C	Symbols	clock face one-thirty
+1F55D	Symbols	clock face two-thirty
+1F55E	Symbols	clock face three-thirty
+1F55F	Symbols	clock face four-thirty
+1F560	Symbols	clock face five-thirty
+1F561	Symbols	clock face six-thirty
+1F562	Symbols	clock face seven-thirty
+1F563	Symbols	clock face eight-thirty
+1F564	Symbols	clock face nine-thirty
+1F565	Symbols	clock face ten-thirty
+1F566	Symbols	clock face eleven-thirty
+1F567	Symbols	clock face twelve-thirty
+1F56B	Symbols	bullhorn
+1F56F	Symbols	candle
+1F571	Symbols	black skull and crossbones
+1F575	Symbols	sleuth or spy
+1F576	Symbols	dark sunglasses
+1F577	Symbols	spider
+1F578	Symbols	spider web
+1F579	Symbols	joystick
+1F583	Symbols	stamped envelope
+1F58A	Symbols	lower left ballpoint pen
+1F5A5	Symbols	desktop computer
+1F5A7	Symbols	three networked computers
+1F5A9	Symbols	pocket calculator
+1F5AD	Symbols	tape cartridge
+1F5AE	Symbols	wired keyboard
+1F5B1	Symbols	three button mouse
+1F5B3	Symbols	old personal computer
+1F5B4	Symbols	hard disk
+1F5B5	Symbols	screen
+1F5B6	Symbols	printer icon
+1F5B9	Symbols	document with text
+1F5BB	Symbols	document with picture
+1F5BC	Symbols	frame with picture
+1F5C0	Symbols	folder
+1F5C1	Symbols	open folder
+1F5C4	Symbols	file cabinet
+1F5CA	Symbols	note pad
+1F5CB	Symbols	empty document
+1F5D0	Symbols	pages
+1F5D1	Symbols	wastebasket
+1F5D5	Symbols	minimize
+1F5D6	Symbols	maximize
+1F5D7	Symbols	overlap
+1F5D9	Symbols	cancellation x
+1F5DB	Symbols	decrease font size symbol
+1F5DD	Symbols	old key
+1F5E0	Symbols	stock chart
+1F5E1	Symbols	dagger knife
+1F5FA	Symbols	world map
+1F5FB	Symbols	mount fuji
+1F5FC	Symbols	tokyo tower
+1F5FD	Symbols	statue of liberty
+1F5FE	Symbols	silhouette of japan
+1F5FF	Symbols	moyai
+1F600	Faces	grinning face
+1F601	Faces	grinning face with smiling eyes
+1F602	Faces	face with tears of joy
+1F603	Faces	smiling face with open mouth
+1F604	Faces	smiling face with open mouth and smiling eyes
+1F605	Faces	smiling face with open mouth and cold sweat
+1F606	Faces	smiling face with open mouth and tightly-closed eyes
+1F607	Faces	smiling face with halo
+1F608	Faces	smiling face with horns
+1F609	Faces	winking face
+1F60A	Faces	smiling face with smiling eyes
+1F60B	Faces	face savouring delicious food
+1F60C	Faces	relieved face
+1F60D	Faces	smiling face with heart-shaped eyes
+1F60E	Faces	smiling face with sunglasses
+1F60F	Faces	smirking face
+1F610	Faces	neutral face
+1F611	Faces	expressionless face
+1F612	Faces	unamused face
+1F613	Faces	face with cold sweat
+1F614	Faces	pensive face
+1F615	Faces	confused face
+1F616	Faces	confounded face
+1F617	Faces	kissing face
+1F618	Faces	face throwing a kiss
+1F619	Faces	kissing face with smiling eyes
+1F61A	Faces	kissing face with closed eyes
+1F61B	Faces	face with stuck-out tongue
+1F61C	Faces	face with stuck-out tongue and winking eye
+1F61D	Faces	face with stuck-out tongue and tightly-closed eyes
+1F61E	Faces	disappointed face
+1F61F	Faces	worried face
+1F620	Faces	angry face
+1F621	Faces	pouting face
+1F622	Faces	crying face
+1F623	Faces	persevering face
+1F624	Faces	face with look of triumph
+1F625	Faces	disappointed but relieved face
+1F626	Faces	frowning face with open mouth
+1F627	Faces	anguished face
+1F628	Faces	fearful face
+1F629	Faces	weary face
+1F62A	Faces	sleepy face
+1F62B	Faces	tired face
+1F62C	Faces	grimacing face
+1F62D	Faces	loudly crying face
+1F62E	Faces	face with open mouth
+1F62F	Faces	hushed face
+1F630	Faces	face with open mouth and cold sweat
+1F631	Faces	face screaming in fear
+1F632	Faces	astonished face
+1F633	Faces	flushed face
+1F634	Faces	sleeping face
+1F635	Faces	dizzy face
+1F636	Faces	face without mouth
+1F637	Faces	face with medical mask
+1F638	Faces	grinning cat face with smiling eyes
+1F639	Faces	cat face with tears of joy
+1F63A	Faces	smiling cat face with open mouth
+1F63B	Faces	smiling cat face with heart-shaped eyes
+1F63C	Faces	cat face with wry smile
+1F63D	Faces	kissing cat face with closed eyes
+1F63E	Faces	pouting cat face
+1F63F	Faces	crying cat face
+1F640	Faces	weary cat face
+1F645	Faces	face with no good gesture
+1F646	Faces	face with ok gesture
+1F647	Faces	person bowing deeply
+1F648	Faces	see-no-evil monkey
+1F649	Faces	hear-no-evil monkey
+1F64A	Faces	speak-no-evil monkey
+1F64B	Faces	happy person raising one hand
+1F64C	Faces	person raising both hands in celebration
+1F64D	Faces	person frowning
+1F64E	Faces	person with pouting face
+1F64F	Faces	person with folded hands
+1F680	Travel	rocket
+1F681	Travel	helicopter
+1F682	Travel	steam locomotive
+1F683	Travel	railway car
+1F684	Travel	high-speed train
+1F685	Travel	high-speed train with bullet nose
+1F686	Travel	train
+1F687	Travel	metro
+1F688	Travel	light rail
+1F689	Travel	station
+1F68A	Travel	tram
+1F68B	Travel	tram car
+1F68C	Travel	bus
+1F68D	Travel	oncoming bus
+1F68E	Travel	trolleybus
+1F68F	Travel	bus stop
+1F690	Travel	minibus
+1F691	Travel	ambulance
+1F692	Travel	fire engine
+1F693	Travel	police car
+1F694	Travel	oncoming police car
+1F695	Travel	taxi
+1F696	Travel	oncoming taxi
+1F697	Travel	automobile
+1F698	Travel	oncoming automobile
+1F699	Travel	recreational vehicle
+1F69A	Travel	delivery truck
+1F69B	Travel	articulated lorry
+1F69C	Travel	tractor
+1F69D	Travel	monorail
+1F69E	Travel	mountain railway
+1F69F	Travel	suspension railway
+1F6A0	Travel	mountain cableway
+1F6A1	Travel	aerial tramway
+1F6A2	Travel	ship
+1F6A3	Travel	rowboat
+1F6A4	Travel	speedboat
+1F6A5	Travel	horizontal traffic light
+1F6A6	Travel	vertical traffic light
+1F6A7	Travel	construction sign
+1F6A8	Travel	police cars revolving light
+1F6A9	Travel	triangular flag on post
+1F6AA	Travel	door
+1F6AB	Travel	no entry sign
+1F6AC	Travel	smoking symbol
+1F6AD	Travel	no smoking symbol
+1F6AE	Travel	put litter in its place symbol
+1F6AF	Travel	do not litter symbol
+1F6B0	Travel	potable water symbol
+1F6B1	Travel	non-potable water symbol
+1F6B2	Travel	bicycle
+1F6B3	Travel	no bicycles
+1F6B4	Travel	bicyclist
+1F6B5	Travel	mountain bicyclist
+1F6B6	Travel	pedestrian
+1F6B7	Travel	no pedestrians
+1F6B8	Travel	children crossing
+1F6B9	Travel	mens symbol
+1F6BA	Travel	womens symbol
+1F6BB	Travel	restroom
+1F6BC	Travel	baby symbol
+1F6BD	Travel	toilet
+1F6BE	Travel	water closet
+1F6BF	Travel	shower
+1F6C0	Travel	bath
+1F6C1	Travel	bathtub
+1F6C2	Travel	passport control
+1F6C3	Travel	customs
+1F6C4	Travel	baggage claim
+1F6C5	Travel	left luggage
+1F6E0	Travel	hammer and wrench
+1F6E1	Travel	shield

@@ -1,0 +1,344 @@
+use super::*;
+use crate::link::Transport;
+use std::{cell::RefCell, rc::Rc};
+fn ac() -> Result<bool> {
+    Ok(false)
+}
+fn dc() -> Result<bool> {
+    Ok(true)
+}
+struct Fans {
+    mode: [[u8; 2]; 2],
+    speeds: [u8; 2],
+    adapter: [u8; 2],
+    limits: [u8; 3],
+    levels: [u8; 2],
+    ids: [u8; 2],
+    writes: Vec<Vec<u8>>,
+    fail: usize,
+    reply: [u8; 90],
+}
+impl Default for Fans {
+    fn default() -> Self {
+        Self {
+            mode: [[0, 0]; 2],
+            speeds: [38, 39],
+            adapter: [18, 14],
+            limits: [29, 40, 51],
+            levels: [1, 1],
+            ids: [1, 2],
+            writes: vec![],
+            fail: 0,
+            reply: [0; 90],
+        }
+    }
+}
+struct Ec(Rc<RefCell<Fans>>);
+impl Transport for Ec {
+    fn send(&mut self, b: &[u8; 90]) -> Result<()> {
+        let mut ec = self.0.borrow_mut();
+        assert_eq!(b[1], 31);
+        let idx = b[9].saturating_sub(1) as usize;
+        let mut r = *b;
+        if b[7] < 128 {
+            ec.writes.push(b[8..8 + b[5] as usize].to_vec());
+            if ec.writes.len() == ec.fail {
+                bail!("Simulated failure");
+            }
+        }
+        match (b[6], b[7], b[5]) {
+            (7, 140, 2) => r[8..10].copy_from_slice(&ec.adapter),
+            (13, 128, 80) => {
+                r[8] = 2;
+                r[9..11].copy_from_slice(&ec.ids);
+            }
+            (13, 129, 3) => r[10] = ec.speeds[idx],
+            (13, 130, 4) => r[10..12].copy_from_slice(&ec.mode[idx]),
+            (13, 131, 12) => [r[14], r[16], r[18]] = ec.limits,
+            (13, 135, 3) => r[10] = ec.levels[idx],
+            (13, 136, 3) => r[10] = [32, 37][idx],
+            (13, 2, 4) => ec.mode[idx].copy_from_slice(&b[10..12]),
+            (13, 1, 3) => {
+                assert_eq!(ec.mode[idx][1], 1);
+                ec.speeds[idx] = b[10];
+            }
+            (13, 7, 3) => ec.levels[idx] = b[10],
+            other => panic!("Unexpected transaction {other:?}"),
+        }
+        r[0] = 2;
+        r[88] = r[2..88].iter().fold(0, |v, x| v ^ x);
+        ec.reply = r;
+        Ok(())
+    }
+    fn recv(&mut self) -> Result<[u8; 90]> {
+        Ok(self.0.borrow().reply)
+    }
+}
+fn mock() -> (Link, Rc<RefCell<Fans>>) {
+    let ec = Rc::new(RefCell::new(Fans::default()));
+    (
+        Link {
+            pid: 0x2c7,
+            io: Box::new(Ec(ec.clone())),
+        },
+        ec,
+    )
+}
+#[test]
+fn source_and_mode_limits_are_per_device() {
+    use crate::catalog::{Control, PRODUCTS};
+    assert_eq!(MODES.len(), 41);
+    for (&pid, list) in MODES.iter() {
+        assert!(PRODUCTS[&pid].controls.contains(&Control::PerformanceMode));
+        assert!(PRODUCTS[&pid].controls.contains(&Control::SystemFans));
+        for battery in [false, true] {
+            let mut seen = std::collections::HashSet::new();
+            for m in list.iter().filter(|m| m.shown(battery)) {
+                assert!(seen.insert(m.code(battery)), "{pid:04x} {}", m.name);
+                assert_eq!(mode(pid, m.code(battery), battery).unwrap().name, m.name);
+                assert!(!m.fixed || m.reference.valid());
+                assert!(!m.levels || m.name == "Custom");
+            }
+            assert!(!seen.is_empty());
+        }
+    }
+    assert_eq!(mode(569, 1, false).unwrap().name, "Creator");
+    assert_eq!(mode(711, 6, true).unwrap().name, "Balanced");
+    assert!(mode(711, 1, true).is_err());
+}
+#[test]
+fn fixed_speed_uses_firmware_limits_and_checks_each_fan() {
+    let (mut l, ec) = mock();
+    let old = read_with(&mut l, ac).unwrap();
+    assert_eq!(
+        current_rpm(&mut l).unwrap(),
+        [3200, 3700, u16::MAX, u16::MAX]
+    );
+    let mut v = old;
+    v.set_rpm(53);
+    assert!(change_with(&mut l, ac, old, v).is_err());
+    v.set_rpm(40);
+    ec.borrow_mut().limits[2] = 49;
+    assert!(change_with(&mut l, ac, old, v).is_err());
+    assert!(ec.borrow().writes.is_empty());
+    ec.borrow_mut().limits[2] = 51;
+    change_with(&mut l, ac, old, v).unwrap();
+    assert_eq!(
+        ec.borrow().writes,
+        [
+            vec![1, 1, 0, 1],
+            vec![1, 1, 40],
+            vec![1, 2, 0, 1],
+            vec![1, 2, 40]
+        ]
+    );
+    assert_eq!(read_with(&mut l, ac).unwrap(), v);
+    change_with(&mut l, ac, v, old).unwrap();
+    assert_eq!(read_with(&mut l, ac).unwrap(), old);
+}
+#[test]
+fn rejected_speed_or_mode_restores_fans_individually() {
+    for fail in [1, 2, 3, 4] {
+        let (mut l, ec) = mock();
+        let old = read_with(&mut l, ac).unwrap();
+        let mut v = old;
+        v.set_rpm(32);
+        ec.borrow_mut().fail = fail;
+        assert!(change_with(&mut l, ac, old, v).is_err());
+        assert_eq!(read_with(&mut l, ac).unwrap(), old);
+        if fail == 3 {
+            assert_eq!(ec.borrow().writes.last().unwrap(), &[1, 1, 0, 0]);
+        }
+    }
+}
+#[test]
+fn declines_an_unknown_fan_an_undersized_adapter_or_a_different_power_source() {
+    let (mut l, ec) = mock();
+    ec.borrow_mut().ids = [2, 2];
+    assert!(read_with(&mut l, ac).is_err());
+    ec.borrow_mut().ids = [1, 2];
+    ec.borrow_mut().adapter = [17, 15]; // 280W, 310W. Enumeration order is not wattage.
+    let old = read_with(&mut l, ac).unwrap();
+    assert!(!old.adequate);
+    let mut v = old;
+    v.select(1);
+    assert!(change_with(&mut l, ac, old, v).is_err());
+    ec.borrow_mut().mode = [[6, 0]; 2];
+    let on_dc = read_with(&mut l, dc).unwrap();
+    let mut saver = on_dc;
+    saver.select(3);
+    assert!(change_with(&mut l, ac, on_dc, saver).is_err());
+    assert!(ec.borrow().writes.is_empty());
+    change_with(&mut l, dc, on_dc, saver).unwrap();
+    assert_eq!(read_with(&mut l, dc).unwrap(), saver);
+}
+#[test]
+fn custom_cpu_and_gpu_presets_preserve_each_other_and_do_not_program_the_fans() {
+    let (mut l, ec) = mock();
+    let first = read_with(&mut l, ac).unwrap();
+    let mut custom = first;
+    custom.select(4);
+    change_with(&mut l, ac, first, custom).unwrap();
+    let old = read_with(&mut l, ac).unwrap();
+    let mut new = old;
+    new.levels = Some([2, 2]);
+    assert!(change_with(&mut l, ac, old, new).is_err());
+    new.levels = Some([3, 1]);
+    assert!(change_with(&mut l, ac, old, new).is_err());
+    new.levels = Some([1, 2]);
+    change_with(&mut l, ac, old, new).unwrap();
+    assert_eq!(
+        ec.borrow().writes,
+        [vec![1, 1, 4, 0], vec![1, 2, 4, 0], vec![1, 2, 2]]
+    );
+    assert_eq!(read_with(&mut l, ac).unwrap(), new);
+}
+
+#[test]
+fn a_live_curve_stops_without_resetting_external_targets() -> Result<()> {
+    let (mut l, ec) = mock();
+    let current = read_with(&mut l, ac)?;
+    let mut rule = session::Rule::new(l, ac, profile::Plan::default(), "Balanced".into(), current);
+    rule.simulate_curve([45, 42])?;
+    assert_eq!(ec.borrow().speeds, [45, 42]);
+    assert_eq!(ec.borrow().writes.len(), 4);
+    rule.simulate_curve([45, 42])?;
+    assert_eq!(ec.borrow().writes.len(), 4);
+    ec.borrow_mut().speeds[0] = 31;
+    assert!(rule.simulate_curve([50, 48]).is_err());
+    rule.stop()?;
+    assert_eq!(ec.borrow().mode, [[0, 1], [0, 0]]);
+    assert_eq!(ec.borrow().speeds, [31, 42]);
+    Ok(())
+}
+#[test]
+fn partial_curve_setup_never_leaves_one_fan_on_a_stale_target() -> Result<()> {
+    for fail in 1..=4 {
+        let (mut l, ec) = mock();
+        let old = read_with(&mut l, ac)?;
+        let mut rule = session::Rule::new(l, ac, profile::Plan::default(), "Cooling".into(), old);
+        ec.borrow_mut().fail = fail;
+        assert!(rule.simulate_curve([36, 33]).is_err());
+        rule.stop()?;
+        assert_eq!(ec.borrow().mode, [[0, 0]; 2], "{fail}");
+    }
+    Ok(())
+}
+#[test]
+fn disconnecting_power_leaves_manual_control_and_applies_the_dc_preset() -> Result<()> {
+    let (mut l, ec) = mock();
+    let current = read_with(&mut l, ac)?;
+    let mut plan = profile::Plan::default();
+    plan.plugged.settings.insert(
+        0,
+        profile::Tuning {
+            control: profile::Control::Fixed,
+            fixed: Some(3800),
+            ..Default::default()
+        },
+    );
+    plan.battery.mode = 3;
+    plan.validate(711)?;
+    let mut rule = session::Rule::new(l, ac, plan, "Work".into(), current);
+    rule.select()?;
+    assert_eq!(ec.borrow().mode, [[0, 1]; 2]);
+    rule.switch_supply(dc)?;
+    assert_eq!(ec.borrow().mode, [[3, 0]; 2]);
+    rule.switch_supply(ac)?;
+    assert_eq!(ec.borrow().mode, [[0, 1]; 2]);
+    rule.stop()?;
+    assert_eq!(ec.borrow().mode, [[0, 0]; 2]);
+    Ok(())
+}
+#[test]
+fn curve_defaults_and_units_are_stable_and_sensor_loss_blocks_a_write() -> Result<()> {
+    use profile::*;
+    let mut count = 0;
+    for (&pid, list) in MODES.iter() {
+        for m in list {
+            let Some(curve) = factory(pid, m.code) else {
+                continue;
+            };
+            curve.validate()?;
+            assert!(m.fixed);
+            assert!(
+                curve
+                    .cpu
+                    .iter()
+                    .chain(&curve.gpu)
+                    .all(|p| p.cpu - p.gpu == offset(pid, m.code))
+            );
+            let mut plan = Plan::default();
+            plan.plugged.mode = m.code;
+            plan.plugged.settings.insert(
+                m.code,
+                Tuning {
+                    control: profile::Control::Curve,
+                    curve: Some(curve.clone()),
+                    ..Default::default()
+                },
+            );
+            let copy: Plan = serde_json::from_str(&serde_json::to_string(&plan)?)?;
+            copy.validate(pid)?;
+            assert_eq!(plan, copy);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 22);
+    let mut c = factory(709, 0).unwrap().clone();
+    c.source = Sensor::Both;
+    let bounds = Limits {
+        min: 15,
+        default: 25,
+        max: 45,
+    };
+    assert!(c.targets(Temperatures::default(), bounds).is_err());
+    assert!(
+        c.targets(
+            Temperatures {
+                cpu: Some(820),
+                gpu: None
+            },
+            bounds
+        )
+        .is_err()
+    );
+    assert!(
+        c.targets(
+            Temperatures {
+                cpu: Some(1000),
+                gpu: Some(700)
+            },
+            bounds
+        )
+        .is_err()
+    );
+    assert_eq!(
+        c.targets(
+            Temperatures {
+                cpu: Some(510),
+                gpu: Some(830)
+            },
+            bounds
+        )?,
+        [39, 37]
+    );
+    let points = [
+        Point {
+            c: 50,
+            cpu: 3000,
+            gpu: 2800,
+        },
+        Point {
+            c: 75,
+            cpu: 4500,
+            gpu: 4300,
+        },
+    ];
+    assert_eq!(Curve::sample(&points, false, 625, 1500), [3750, 3550]);
+    assert_eq!(Curve::sample(&points, false, 400, 1500), [1500; 2]);
+    let p = c.gpu[0];
+    c.gpu[1] = p;
+    assert!(c.validate().is_err());
+    Ok(())
+}

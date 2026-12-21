@@ -1,0 +1,321 @@
+//! Local speaker selection is deliberately session-scoped. Profiles store
+//! levels, delay and EQ, but cannot start playback or choose a monitor.
+use super::*;
+use crate::catalog::levels::{
+    outputs::List,
+    surround::{Mix, Mode, Route, Session},
+};
+use eframe::egui;
+
+const MODE: &str = "Speaker Mode";
+const VOLUME: &str = "Volume Mixer";
+const EQ: &str = "Equalizer Adjustments";
+const DELAY: &str = "Time Alignment";
+const COPY: &str = "Replicate Front Stereo";
+use crate::catalog::levels::surround::SPEAKERS as DEMO;
+const BANDS: [[&str; 3]; 2] = [
+    ["Front Low", "Front Mid", "Front High"],
+    ["Rear Low", "Rear Mid", "Rear High"],
+];
+fn field_key(group: &str, label: &str) -> String {
+    key("Surround", group, label)
+}
+fn fallback(label: &str, pid: u16) -> Preference {
+    match label {
+        MODE => Preference::Choice("Primary".into()),
+        COPY => Preference::Toggle(false),
+        "Enabled" => Preference::Toggle(true),
+        "Master" | "Front Speakers" => Preference::Number(100),
+        "Rear Speakers" => Preference::Number(if pid == 3942 { 50 } else { 80 }),
+        _ => Preference::Number(0),
+    }
+}
+fn surround(form: &Form) -> bool {
+    matches!(form.get(&field_key(MODE,MODE)),Some(Preference::Choice(v)) if v=="Surround")
+}
+fn mix(form: &Form, pid: u16) -> Mix {
+    let n = |g: &str, l: &str, lo: i32, hi: i32| match form
+        .get(&field_key(g, l))
+        .cloned()
+        .unwrap_or_else(|| fallback(l, pid))
+    {
+        Preference::Number(n) => n.clamp(lo, hi),
+        _ => 0,
+    };
+    Mix {
+        headphones: None,
+        mic: None,
+        master: n(VOLUME, "Master", 0, 100) as u8,
+        front: n(VOLUME, "Front Speakers", 0, 100) as u8,
+        rear: n(VOLUME, "Rear Speakers", 0, 100) as u8,
+        mute: matches!(
+            form.get(&field_key(VOLUME, "Enabled")),
+            Some(Preference::Toggle(false))
+        ),
+        duplicate: matches!(
+            form.get(&field_key(MODE, COPY)),
+            Some(Preference::Toggle(true))
+        ),
+        delay: n(DELAY, DELAY, -100, 100) as i16,
+        eq: BANDS.map(|labels| labels.map(|b| n(EQ, b, -6, 6) as i8)),
+    }
+}
+fn fields(ui: &mut Ui, form: &mut Form, g: &Group, pid: u16, direct: bool) {
+    for f in &g.fields {
+        let label = f.label.as_str();
+        if label == COPY && !surround(form) {
+            continue;
+        }
+        let k = field_key(g.name, label);
+        let default = fallback(label, pid);
+        let enabled = !(direct && label.starts_with("Front "))
+            && (g.name != VOLUME || label == "Enabled" || !mix(form, pid).mute);
+        ui.push_id(&k, |ui| {
+            ui.add_space(5.);
+            if let Some(v) = ui
+                .add_enabled_ui(enabled, |ui| {
+                    edit(
+                        ui,
+                        f,
+                        Some(form.get(&k).unwrap_or(&default)),
+                        label == g.name,
+                    )
+                })
+                .inner
+            {
+                form.set(k.clone(), v);
+            }
+        });
+    }
+    if g.name == EQ && command(ui, "Reset equalizer").clicked() {
+        for b in BANDS.into_iter().flatten() {
+            form.set(field_key(EQ, b), Preference::Number(0));
+        }
+    }
+}
+fn route_options(ui: &mut Ui, list: &List, r: &mut Route) {
+    let mut matching = list.available.iter().filter(|o| o.pid == Some(r.pid));
+    r.rear = r.rear.or_else(|| {
+        matching
+            .next()
+            .filter(|_| matching.next().is_none())
+            .map(|o| o.key)
+    });
+    r.front = r.front.or_else(|| {
+        list.available
+            .iter()
+            .find(|o| o.key == list.active && o.pid != Some(r.pid))
+            .map(|o| o.key)
+    });
+    for (n, label, value) in [
+        (0, "Front speakers", &mut r.front),
+        (1, "Rear speakers", &mut r.rear),
+        (2, "Playback source", &mut r.source),
+    ] {
+        ui.label(label);
+        let placeholder = if n == 2 {
+            "Use front speaker output"
+        } else {
+            "Select device"
+        };
+        egui::ComboBox::from_id_salt(("surround-output", n))
+            .width(ui.available_width().min(390.))
+            .truncate()
+            .selected_text(value.map_or(placeholder, |key| list.label(key)))
+            .show_ui(ui, |ui| {
+                if n == 2 {
+                    ui.selectable_value(value, None, placeholder);
+                }
+                for o in &list.available {
+                    if (o.pid == Some(r.pid)) == (n == 1) {
+                        ui.selectable_value(value, Some(o.key), &o.label);
+                    }
+                }
+            });
+    }
+    if !r.ready(list) {
+        caption(
+            ui,
+            "Choose separate connected outputs for the front and rear speakers. An independent source must be a third output.",
+        );
+    }
+}
+impl App {
+    pub(in crate::ui) fn poll_surround(&mut self, ctx: &egui::Context) {
+        let Some(s) = &mut self.surround else { return };
+        let owner = crate::catalog::PRODUCTS
+            .get(&s.route.pid)
+            .and_then(|p| self.library.products.get(&p.model))
+            .map_or("Default", |v| v.selected.as_str());
+        let mic = s.mode == Mode::Mic;
+        let on_mic = self.page == Screen::Product
+            && self.product.pid == Some(s.route.pid)
+            && self.hardware.selected == Some(s.route.pid)
+            && self.hardware.connected.contains(&s.route.pid)
+            && crate::catalog::PRODUCTS
+                .get(&s.route.pid)
+                .is_some_and(|p| p.tabs().get(self.product.section) == Some(&"Mic"))
+            && !ctx.input(|i| i.viewport().minimized == Some(true));
+        if owner != s.profile || (mic && !on_mic) {
+            s.stop();
+        }
+        if let Some(result) = s.poll() {
+            self.surround = None;
+            if let Err(e) = result {
+                let feature = if mic {
+                    "Mic preview"
+                } else {
+                    "Surround playback"
+                };
+                self.info(format!("{feature} stopped. {e}"));
+            }
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(if mic { 40 } else { 150 }));
+        }
+    }
+    pub(super) fn surround_card(&mut self, ui: &mut Ui, p: &Product, form: &mut Form, g: &Group) {
+        let pid = p.pid;
+        let profile = self
+            .library
+            .products
+            .get(&p.model)
+            .map_or("Default", |v| v.selected.as_str())
+            .to_owned();
+        let id = egui::Id::new(("surround-configuration", pid, &profile));
+        let mut route = ui.data(|d| d.get_temp::<Route>(id)).unwrap_or(Route {
+            pid,
+            ..Default::default()
+        });
+        let demo = g.name == DEMO;
+        let ours = self
+            .surround
+            .as_ref()
+            .filter(|s| s.route.pid == pid && s.profile == profile);
+        let playing = ours.map(|s| s.mode);
+        let direct = playing == Some(Mode::Live) && route.source.is_none();
+        if !demo {
+            self.local_gesture(ui, p, form, |ui, f| fields(ui, f, g, pid, direct));
+            if let Some(s) = &self.surround
+                && s.route.pid == pid
+                && s.profile == profile
+            {
+                if !surround(form) && s.mode == Mode::Live {
+                    s.stop();
+                } else {
+                    s.update(mix(form, pid));
+                }
+            }
+        }
+        if !matches!(g.name, MODE | DEMO | DELAY) {
+            return;
+        }
+        let show = demo || surround(form) || playing.is_some();
+        if !show {
+            if g.name == MODE {
+                caption(
+                    ui,
+                    "Choose Surround to use this device as the rear speakers.",
+                );
+            }
+            return;
+        }
+        if g.name == DELAY {
+            caption(
+                ui,
+                "Positive values delay the rear speakers. Negative values delay the front speakers when using a separate source.",
+            );
+        } else {
+            if self.output_list().is_none() {
+                self.refresh_speakers();
+            }
+            match self.output_list() {
+                None => caption(ui, "Reading playback devices…"),
+                Some(Err(message)) => caption(ui, message),
+                Some(Ok(list)) => {
+                    ui.add_enabled_ui(playing.is_none(), |ui| route_options(ui, list, &mut route));
+                }
+            }
+            ui.data_mut(|d| d.insert_temp(id, route));
+            if playing.is_none() && command(ui, "Refresh playback devices").clicked() {
+                self.refresh_speakers();
+            }
+            if demo {
+                caption(
+                    ui,
+                    "Play a quiet tone through front left, front right, rear left and rear right twice. Check your volume first.",
+                );
+            } else {
+                caption(
+                    ui,
+                    "Start to mirror the selected playback locally. No audio is saved. Use a multichannel source for rear channels or Replicate Front Stereo to copy both front channels.",
+                );
+                if route.source.is_none() {
+                    caption(
+                        ui,
+                        "With the front speakers as source, only the rear output is processed.",
+                    );
+                } else {
+                    caption(
+                        ui,
+                        "Both speaker pairs are processed. The original source remains audible on its own output.",
+                    );
+                }
+            }
+        }
+        if self.mixer.session.is_some() {
+            caption(ui, "Stop Stream Mixer before starting playback.");
+            return;
+        }
+        if let Some(s) = &self.surround {
+            let status = if !s.opened() {
+                "Opening speakers…"
+            } else {
+                match s.mode {
+                    Mode::Audition { .. } | Mode::Test => "Testing speakers",
+                    Mode::Align => "Playing alignment clicks",
+                    Mode::Live => "Surround is playing",
+                    Mode::Mic => "Listening to mic preview",
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(status);
+                if command(ui, "Stop playback").clicked() {
+                    s.stop();
+                }
+            });
+            return;
+        }
+        let (mode, label) = if demo {
+            (Mode::Test, "Test speakers")
+        } else if g.name == DELAY {
+            (Mode::Align, "Test alignment")
+        } else {
+            (Mode::Live, "Start surround")
+        };
+
+        let current = mix(form, pid);
+        let ready = self
+            .output_list()
+            .is_some_and(|s| s.as_ref().is_ok_and(|list| route.ready(list)));
+        let delay_ok = mode != Mode::Live || route.source.is_some() || current.delay >= 0;
+        if current.mute {
+            caption(ui, "Enable the volume mixer to listen.");
+        }
+        if !delay_ok {
+            caption(
+                ui,
+                "Select a separate playback source or set a nonnegative delay.",
+            );
+        }
+        if ui
+            .add_enabled_ui(ready && !current.mute && delay_ok, |ui| command(ui, label))
+            .inner
+            .clicked()
+        {
+            match Session::start(route, profile, current, mode) {
+                Ok(session) => self.surround = Some(session),
+                Err(e) => self.info(e.to_string()),
+            }
+        }
+    }
+}

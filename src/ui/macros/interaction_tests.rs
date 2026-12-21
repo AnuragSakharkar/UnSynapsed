@@ -1,0 +1,1078 @@
+use super::*;
+use Step::*;
+struct Harness {
+    ctx: Context,
+    app: App,
+}
+impl Harness {
+    fn new(steps: Vec<Step>) -> Self {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.seq.steps = steps;
+        let mut h = Self { ctx, app };
+        h.frame(vec![]);
+        h
+    }
+    fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+        crate::ui::offscreen_frame(
+            &self.ctx,
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 0., 0., 1280., 690.)),
+                events,
+                ..Default::default()
+            },
+            |ui| self.app.macros(ui),
+        )
+    }
+    fn hover(&mut self, pos: Pos2) -> FullOutput {
+        self.frame(vec![Event::PointerMoved(pos)])
+    }
+    fn press(&mut self, pos: Pos2, pressed: bool) -> FullOutput {
+        self.frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ])
+    }
+    fn click(&mut self, x: f32, y: f32) {
+        let p = pos2(x, y);
+        self.hover(p);
+        self.press(p, true);
+        self.press(p, false);
+        self.frame(vec![]);
+    }
+    fn drag(&mut self, a: Pos2, b: Pos2) {
+        self.hover(a);
+        self.press(a, true);
+        self.hover(a.lerp(b, 0.5));
+        self.hover(b);
+        self.press(b, false);
+        self.frame(vec![]);
+    }
+}
+
+#[test]
+fn add_tray_keeps_default_cursor_over_icons_labels_and_grips() {
+    let mut h = Harness::new(vec![]);
+    for (i, (_, label, _)) in Tool::ALL.into_iter().enumerate() {
+        let y = 80. + i as f32 * 40.;
+        for x in [108., 155., 316.] {
+            let frame = h.hover(pos2(x, y));
+            assert!(frame.platform_output.cursor_image.is_none());
+            assert_eq!(
+                frame.platform_output.cursor_icon,
+                CursorIcon::Default,
+                "{label} at {x}"
+            );
+        }
+    }
+    assert!(h.app.seq.steps.is_empty());
+}
+
+#[test]
+fn hover_link_and_controls_are_stable_across_frames() {
+    let mut h = Harness::new(vec![Buttons(1), Delay(95), Buttons(0)]);
+    for x in [401., 525., 856., 892., 928.] {
+        for _ in 0..5 {
+            let frame = h.hover(pos2(x, 179.));
+            let dots = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Circle(dot) if dot.fill == GREEN && dot.radius == 3. => Some(dot.center),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(dots, [pos2(388., 95.), pos2(388., 179.)], "hover x={x}");
+            assert!(frame.shapes.iter().any(|s|matches!(&s.shape,Shape::Rect(r) if r.stroke.color==GREEN&&r.rect.width()==600.&&r.rect.height()==42.)));
+        }
+    }
+    for y in [95., 179.] {
+        let frame = h.hover(pos2(666., y));
+        assert_eq!(frame.shapes.iter().filter(|s|matches!(&s.shape,Shape::Rect(r) if r.fill==GREEN&&r.rect.width()==2.&&r.rect.height()==5.)).count(),12);
+    }
+    let frame = h.hover(pos2(650., 137.));
+    assert!(
+        !frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,Shape::Circle(dot) if dot.fill==GREEN&&dot.radius==3.))
+    );
+}
+#[test]
+fn drag_with_handle_body_and_palette_and_reject_crossed_endpoints() {
+    let mut h = Harness::new(vec![Delay(45), Down(4), Delay(50), Up(4)]);
+    h.drag(pos2(928., 95.), pos2(720., 190.));
+    assert_eq!(h.app.seq.steps, [Down(4), Delay(50), Delay(45), Up(4)]);
+    h.drag(pos2(720., 95.), pos2(850., 221.));
+    assert_eq!(h.app.seq.steps, [Down(4), Delay(50), Delay(45), Up(4)]);
+    h.drag(pos2(720., 137.), pos2(783., 44.));
+    assert_eq!(h.app.seq.steps, [Delay(50), Down(4), Delay(45), Up(4)]);
+    h.drag(pos2(154., 80.), pos2(627., 137.));
+    assert_eq!(
+        h.app.seq.steps,
+        [Delay(50), Down(4), Delay(0), Delay(45), Up(4)]
+    );
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    assert_eq!(h.app.seq.steps, [Delay(50), Down(4), Delay(45), Up(4)]);
+}
+#[test]
+fn clicking_loop_inserts_markers_then_edits_both_ends_and_keeps_body() {
+    let mut h = Harness::new(vec![]);
+    h.click(160., 360.);
+    assert_eq!(h.app.seq.steps, [LoopStart(1), LoopEnd]);
+    assert!(h.app.editor.show_properties);
+    h.click(150., 120.);
+    assert_eq!(h.app.seq.steps, [LoopStart(1), Down(0), Up(0), LoopEnd]);
+    h.click(471., 221.);
+    assert_eq!(h.app.editor.row, Some(3));
+    assert!(h.app.editor.show_properties);
+    h.app.replace_event(3, LoopStart(4));
+    h.app.replace_event(2, Up(7));
+    assert_eq!(h.app.seq.steps, [LoopStart(4), Down(7), Up(7), LoopEnd]);
+    assert_eq!(h.app.seq.expanded_steps().unwrap().len(), 8);
+    h.click(892., 221.);
+    assert_eq!(h.app.seq.steps, [Down(7), Up(7)]);
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    assert_eq!(h.app.seq.steps, [LoopStart(4), Down(7), Up(7), LoopEnd]);
+}
+#[test]
+fn disjoint_checks_move_as_one_group_and_linked_value_edits_preserve_chords() {
+    let mut h = Harness::new(vec![Delay(1), Delay(2), Delay(3), Delay(4)]);
+    h.click(368., 95.);
+    h.click(368., 179.);
+    assert_eq!(h.app.editor.indices(4), [0, 2].into());
+    h.drag(pos2(928., 179.), pos2(710., 221.));
+    assert_eq!(h.app.seq.steps, [Delay(2), Delay(4), Delay(1), Delay(3)]);
+    h.app.seq.steps = vec![Buttons(1), Buttons(3), Delay(100), Buttons(2), Buttons(0)];
+    h.app.replace_event(3, Buttons(4));
+    assert_eq!(
+        h.app.seq.steps,
+        [Buttons(4), Buttons(6), Delay(100), Buttons(2), Buttons(0)]
+    );
+    h.app.replace_event(0, Wheel(false));
+    assert_eq!(
+        h.app.seq.steps,
+        [Wheel(false), Buttons(2), Delay(100), Buttons(0)]
+    );
+    h.app.replace_event(0, Buttons(1));
+    assert_eq!(
+        h.app.seq.steps,
+        [Buttons(1), Buttons(0), Buttons(2), Delay(100), Buttons(0)]
+    );
+}
+#[test]
+fn clicking_key_value_and_typing_edits_both_endpoints_across_delays() {
+    let mut h = Harness::new(vec![Down(4), Down(5), Delay(17), Up(4), Up(5)]);
+    h.click(461., 221.);
+    assert!(h.app.editor.capture_key);
+    h.frame(vec![Event::Key {
+        key: Key::C,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert_eq!(h.app.seq.steps, [Down(6), Down(5), Delay(17), Up(6), Up(5)]);
+    assert!(!h.app.editor.capture_key);
+}
+
+#[test]
+fn typed_seconds_commit_in_milliseconds_and_inline_loop_edits_use_end_marker() {
+    let mut h = Harness::new(vec![LoopStart(1), Delay(100), LoopEnd]);
+    for (x, y, value) in [(448., 137., "0.095"), (441., 179., "7")] {
+        h.click(x, y);
+        h.frame(vec![Event::Text(value.into())]);
+        h.frame(vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+    assert_eq!(h.app.seq.steps, [LoopStart(7), Delay(95), LoopEnd]);
+    assert_eq!(h.app.seq.duration_ms(), 665);
+}
+#[test]
+fn drag_outside_cancels_and_palette_drop_in_empty_timeline_works() {
+    let mut h = Harness::new(vec![]);
+    h.drag(pos2(138., 360.), pos2(692., 196.));
+    assert_eq!(h.app.seq.steps, [LoopStart(1), LoopEnd]);
+    h.drag(pos2(928., 95.), pos2(320., 360.));
+    assert!(h.app.editor.drag.is_none());
+    assert_eq!(h.app.seq.steps, [LoopStart(1), LoopEnd]);
+    h.drag(pos2(150., 80.), pos2(504., 95.));
+    assert_eq!(h.app.seq.steps, [LoopStart(1), Delay(0), LoopEnd]);
+}
+
+impl Harness {
+    fn text_center(&mut self, label: &str) -> Pos2 {
+        self.frame(vec![]);
+        let frame = self.frame(vec![]);
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("No {label} control"))
+    }
+    fn click_text(&mut self, label: &str) {
+        let pos = self.text_center(label);
+        self.click(pos.x, pos.y);
+    }
+}
+#[test]
+fn inline_mouse_dropdown_changes_both_endpoints_and_converts_to_scroll() {
+    let mut h = Harness::new(vec![
+        UnassignedMouse(true),
+        Delay(80),
+        UnassignedMouse(false),
+    ]);
+    h.click(470., 179.);
+    h.click_text("Right Click");
+    assert_eq!(h.app.seq.steps, [Buttons(2), Delay(80), Buttons(0)]);
+    h.click(470., 95.);
+    h.click_text("Scroll Down");
+    assert_eq!(h.app.seq.steps, [Wheel(false), Delay(80)]);
+}
+#[test]
+fn click_plus_on_loop_end_then_undo_one_change() {
+    let mut h = Harness::new(vec![LoopStart(1), Delay(90), LoopEnd]);
+    h.click(440., 179.);
+    h.click_text("+");
+    assert_eq!(h.app.seq.steps[0], LoopStart(2));
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    assert_eq!(h.app.seq.steps[0], LoopStart(1));
+}
+#[test]
+fn key_binds_disambiguates_same_named_slots_and_marks_unverified_local_matches() {
+    let mut h = Harness::new(vec![Delay(100)]);
+    h.app.online = true;
+    h.app.seq.name = "Same".into();
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    h.app.editor.view = 1;
+    for (key, id) in [(64, 3), (65, 7)] {
+        h.app.snap.ids.push(id);
+        h.app.snap.names.insert(id, "Same".into());
+        let action = Binding {
+            value: id,
+            ..Binding::new(ActionKind::MacroRepeat)
+        };
+        h.app.snap.bindings.insert(key, action.encode().unwrap());
+    }
+    let labels = |h: &mut Harness| {
+        h.frame(vec![])
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    h.app.editor.onboard = Some(3);
+    let selected = labels(&mut h);
+    assert!(selected.contains("Slot 3 ·"), "{selected}");
+    assert!(!selected.contains("Slot 7 ·"));
+    assert!(!selected.contains("Name matches only"));
+    h.app.editor.onboard = None;
+    let local = labels(&mut h);
+    assert!(
+        local.contains("Slot 3 ·") && local.contains("Slot 7 ·"),
+        "{local}"
+    );
+    assert!(local.contains("Name matches only"));
+}
+
+#[test]
+fn save_shortcut_button_and_delete_errors_are_visible_without_status_messages() {
+    let mut h = Harness::new(vec![Delay(100)]);
+    h.app.desk.hide_notices = true;
+    h.app.load_error = Some("Test library is read-only".into());
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    h.app.seq.steps.push(Delay(50));
+    let before = h.app.library.clone();
+    h.click_text("SAVE");
+    assert!(
+        h.app
+            .desk
+            .message
+            .take()
+            .unwrap()
+            .contains("Could not save")
+    );
+    h.frame(vec![Event::Key {
+        key: Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }]);
+    assert!(
+        h.app
+            .desk
+            .message
+            .take()
+            .unwrap()
+            .contains("Could not save")
+    );
+    h.app.execute(Intent::Remove);
+    assert!(
+        h.app
+            .desk
+            .message
+            .take()
+            .unwrap()
+            .contains("Could not delete")
+    );
+    assert_eq!(h.app.library, before);
+    assert!(h.app.dirty());
+}
+
+#[test]
+fn key_binds_opens_customize_with_saved_name_without_changing_profile() {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
+    h.app.hardware.discovered(Ok(vec![WIRED]));
+    h.app.seq.name = "Named action".into();
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    h.app.editor.view = 1;
+    let profile = h.app.p.clone();
+    h.click_text("ADD KEY BIND");
+    h.click_text("ASSIGN IN CUSTOMIZE");
+    assert!(h.app.desk.assignment);
+    assert_eq!(h.app.local_macro.as_deref(), Some("Named action"));
+    assert_eq!(h.app.action.kind, ActionKind::MacroRepeat);
+    assert_eq!(h.app.p, profile);
+}
+
+#[test]
+fn key_binds_follows_connected_and_saved_catalog_devices_without_a_mouse() {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
+    let keyboard = crate::catalog::PRODUCTS
+        .values()
+        .find(|p| {
+            p.family == "Keyboard" && p.pid == p.model && p.variant != "Shared" && p.can_assign()
+        })
+        .unwrap();
+    h.app.hardware.discovered(Ok(vec![keyboard.pid]));
+    h.app.seq.name = "Named action".into();
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    h.app.editor.view = 1;
+    h.click_text("ADD KEY BIND");
+    h.text_center("Choose a control");
+    let frame = h.frame(vec![]);
+    assert!(
+        !frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t)
+        if t.galley.text().contains(route(WIRED).model.name) || t.galley.text() == "ON MOUSE"))
+    );
+    h.click_text("Cancel");
+
+    let input = keyboard
+        .layout()
+        .buttons
+        .iter()
+        .find(|b| {
+            h.app
+                .function_row(keyboard, None)
+                .can_bind(keyboard, b, true)
+        })
+        .unwrap();
+    let set = h.app.library.products.entry(keyboard.model).or_default();
+    set.entries.get_mut(&set.selected).unwrap()[1].insert(
+        input.id.clone(),
+        crate::product::Assignment {
+            name: Some(h.app.seq.name.clone()),
+            binding: Binding {
+                value: 0,
+                ..Binding::new(ActionKind::MacroHeld)
+            },
+        },
+    );
+    h.app.hardware.discovered(Ok(Vec::new()));
+    let before = h.app.library.clone();
+    h.click_text("Profile · Default");
+    h.click_text("ASSIGN IN CUSTOMIZE");
+    assert_eq!(h.app.page, Screen::Product);
+    assert!(h.app.product.opened(keyboard.pid));
+    assert!(h.app.library == before);
+    assert!(h.app.pending.is_none());
+}
+
+#[test]
+fn nested_named_editor_rows_relink_rename_and_block_cycles_before_saving() {
+    let mut h = Harness::new(vec![Macro(String::new())]);
+    h.app.seq.name = "Caller".into();
+    let child = Sequence {
+        name: "Child".into(),
+        steps: vec![Delay(123)],
+    };
+    h.app.library.macros.push(child.clone());
+    h.app.replace_event(0, Macro("Child".into()));
+    assert_eq!(h.app.seq.steps, [Macro("Child".into())]);
+    h.app.library = h.app.staged_macro().unwrap();
+    h.app.open_sequence(child, true);
+    h.app.seq.name = "Renamed".into();
+    let next = h.app.staged_macro().unwrap();
+    assert_eq!(next.macros[1].steps, [Macro("Renamed".into())]);
+    assert_eq!(
+        next.macros[1].playable(&next.macros).unwrap().steps,
+        [Delay(123)]
+    );
+    h.app.seq.steps = vec![Macro("Caller".into())];
+    assert!(h.app.staged_macro().is_err());
+    assert_eq!(h.app.library.macros[1].steps, [Macro("Child".into())]);
+}
+
+#[test]
+fn transitive_references_cannot_insert_the_edited_macro() {
+    let mut h = Harness::new(vec![]);
+    h.app.seq.name = "Self".into();
+    h.app.library.macros = vec![
+        Sequence {
+            name: "First".into(),
+            steps: vec![Macro("Self".into())],
+        },
+        Sequence {
+            name: "Second".into(),
+            steps: vec![Macro("First".into())],
+        },
+        Sequence {
+            name: "Unrelated".into(),
+            steps: vec![Delay(9)],
+        },
+    ];
+    assert_eq!(h.app.blocked_sources(), ["Self", "First", "Second"].into());
+}
+
+#[test]
+fn wrapping_a_selection_does_not_duplicate_rows_or_steal_loop_ends() {
+    let mut h = Harness::new(vec![Down(4), Delay(10), Up(4)]);
+    h.app.editor.set_range(0..3);
+    h.app.wrap_selection();
+    assert_eq!(
+        h.app.seq.steps,
+        [LoopStart(1), Down(4), Delay(10), Up(4), LoopEnd]
+    );
+    h.app.editor.set_range(0..3);
+    let before = h.app.seq.clone();
+    h.app.wrap_selection();
+    assert_eq!(h.app.seq, before);
+    h.app.editor.set_range(1..4);
+    h.app.wrap_selection();
+    h.app.replace_event(1, LoopStart(3));
+    assert_eq!(h.app.seq.steps.len(), 7);
+    assert_eq!(h.app.seq.expanded_steps().unwrap().len(), 9);
+}
+
+#[test]
+fn grip_hand_closes_on_press_and_only_the_grip_gets_it() {
+    let mut h = Harness::new(vec![Delay(3), Delay(7), Delay(9)]);
+    for x in [368., 410., 440., 650., 856., 892., 915., 942.] {
+        assert!(h.hover(pos2(x, 95.)).platform_output.cursor_image.is_none());
+    }
+    let grip = pos2(928., 95.);
+    let open = h.hover(grip).platform_output;
+    assert_eq!(open.cursor_icon, CursorIcon::Grab);
+    let open = open.cursor_image.unwrap();
+    let closed = h.press(grip, true).platform_output;
+    assert_eq!(closed.cursor_icon, CursorIcon::Grabbing);
+    let closed = closed.cursor_image.unwrap();
+    assert_ne!(open.rgba, closed.rgba);
+    assert_eq!(open.hotspot, closed.hotspot);
+    let target = pos2(728., 179.);
+    let drag = h.hover(target).platform_output.cursor_image.unwrap();
+    assert!(std::sync::Arc::ptr_eq(&closed.rgba, &drag.rgba));
+    assert!(
+        h.press(target, false)
+            .platform_output
+            .cursor_image
+            .is_none()
+    );
+    assert!(
+        h.hover(pos2(160., 120.))
+            .platform_output
+            .cursor_image
+            .is_none()
+    );
+    h.press(pos2(645., 95.), true);
+    assert!(h.hover(target).platform_output.cursor_image.is_none());
+    h.press(target, false);
+}
+
+fn marker(frame: &FullOutput, y: f32, color: Color32) -> bool {
+    frame.shapes.iter().any(|s| {
+        matches!(&s.shape,Shape::LineSegment{points,stroke}
+        if stroke.color==color && points==&[pos2(348.,y),pos2(948.,y)])
+    })
+}
+#[test]
+fn preview_marks_the_gap_that_accepts_the_drop() {
+    let mut h = Harness::new(vec![Delay(63), Buttons(1), Delay(83), Buttons(0), Delay(5)]);
+    let source = pos2(928., 263.);
+    let target = pos2(890., 190.);
+    h.hover(source);
+    h.press(source, true);
+    h.hover(target);
+    let preview = h.hover(target);
+    assert!(marker(&preview, 200., GREEN));
+    assert!(
+        preview
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Move 1 action(s)"))
+    );
+    assert!(preview.shapes.iter().any(
+        |s| matches!(&s.shape,Shape::Rect(r) if r.stroke.color==GREEN&&r.rect.center().y==263.)
+    ));
+    assert!(!preview.shapes.iter().any(
+        |s| matches!(&s.shape,Shape::Rect(r) if r.stroke.color==GREEN&&r.rect.center().y==179.)
+    ));
+    let separator = pos2(target.x, 200.);
+    assert!(marker(&h.hover(separator), 200., GREEN));
+    let drop = h.press(separator, false);
+    assert!(!marker(&drop, 200., GREEN));
+    assert_eq!(
+        h.app.seq.steps,
+        [Delay(63), Buttons(1), Delay(83), Delay(5), Buttons(0)]
+    );
+    let press = pos2(928., 137.);
+    h.hover(press);
+    h.press(press, true);
+    let invalid = h.hover(source);
+    assert!(marker(&invalid, 284., Color32::from_rgb(200, 50, 60)));
+    h.press(source, false);
+    assert_eq!(
+        h.app.seq.steps,
+        [Delay(63), Buttons(1), Delay(83), Delay(5), Buttons(0)]
+    );
+}
+
+#[test]
+fn preview_counts_checked_rows_and_keeps_their_order() {
+    let mut h = Harness::new(vec![Delay(1), Delay(2), Delay(3), Delay(4)]);
+    h.click(368., 95.);
+    h.click(368., 179.);
+    let grip = pos2(928., 179.);
+    h.hover(grip);
+    h.press(grip, true);
+    let target = pos2(785., 221.);
+    let preview = h.hover(target);
+    assert!(marker(&preview, 242., GREEN));
+    assert!(
+        preview
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Move 2 action(s)"))
+    );
+    h.press(target, false);
+    assert_eq!(h.app.seq.steps, [Delay(2), Delay(4), Delay(1), Delay(3)]);
+}
+
+#[test]
+fn refresh_asks_first_and_keeps_the_draft_on_external_profile_conflict() {
+    let mut h = Harness::new(vec![]);
+    let original = Sequence {
+        name: "Saved".into(),
+        steps: vec![Wheel(false)],
+    };
+    h.app.library.macros.push(original.clone());
+    h.app.open_sequence(original.clone(), true);
+    h.app.seq.steps.push(Wheel(true));
+    h.app.refresh_macros();
+    assert!(matches!(h.app.editor.pending.take(), Some(Intent::Reload)));
+    let mut other = h.app.library.clone();
+    other.onboard.insert(2, "Externally changed".into());
+    assert!(h.app.reload_macros(Ok(other)).is_err());
+    assert!(h.app.dirty());
+    assert_eq!(h.app.seq.steps.len(), 2);
+    assert!(h.app.library.onboard.is_empty());
+    let mut loaded = h.app.library.clone();
+    let mut current = original;
+    current.steps = vec![Wheel(true)];
+    loaded.macros = vec![
+        Sequence {
+            name: "Another".into(),
+            steps: vec![],
+        },
+        current.clone(),
+    ];
+    h.app.reload_macros(Ok(loaded)).unwrap();
+    assert_eq!(h.app.seq, current);
+    assert!(!h.app.dirty());
+    assert!(h.app.pending.is_none() && h.app.scan.is_none());
+}
+
+#[test]
+fn record_then_assign_requires_a_real_take_and_explicit_save() {
+    let mut h = Harness::new(vec![]);
+    h.app.editor.record.bind_after_record = true;
+    h.app.finish_recording();
+    assert!(h.app.editor.pending.is_none());
+    h.app.seq.steps.extend([Down(4), Up(4)]);
+    h.app.finish_recording();
+    assert!(matches!(h.app.editor.pending, Some(Intent::AssignTake)));
+    assert!(h.app.library.macros.is_empty());
+    assert!(h.app.pending.is_none());
+    assert_eq!(h.app.editor.view, 0);
+}
+
+#[test]
+fn key_binds_offers_desktop_only_macros_without_implicitly_uploading() {
+    let mut h = Harness::new(vec![Text("👍".into())]);
+    h.app.hardware.discovered(Ok(vec![WIRED]));
+    h.app.seq.name = "Reply".into();
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    h.app.selected = 65;
+    h.app.editor.view = 1;
+    h.click_text("ADD KEY BIND");
+    h.text_center("Play in UnSynapsed");
+    h.click_text("ASSIGN IN CUSTOMIZE");
+    assert!(h.app.desk.assignment);
+    assert_eq!(
+        h.app.shortcuts.panel(),
+        Some(assignment::Extra::DesktopMacro)
+    );
+    assert!(h.app.global_links().is_empty());
+    assert!(h.app.pending.is_none());
+}
+#[test]
+fn symbols_replace_selected_text_and_return_the_caret_to_the_editor() {
+    let mut h = Harness::new(vec![Text(String::new())]);
+    h.app.begin_edit(0);
+    h.click_text("Enter Text");
+    h.frame(vec![Event::Text("abcd".into())]);
+    h.frame(vec![Event::Key {
+        key: Key::ArrowLeft,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    }]);
+    h.click_text("Emoji & symbols");
+    h.click_text("Name or U+ code");
+    h.frame(vec![Event::Text("thumbs up".into())]);
+    h.click_text("👍");
+    h.frame(vec![Event::Text("!".into())]);
+    assert_eq!(h.app.editor.input, "abc👍!");
+}
+
+#[test]
+fn reserved_keys_open_a_local_unlink_review_instead_of_an_unavailable_assign_button() {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
+    h.app.seq.name = "Named action".into();
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    h.app.editor.view = 1;
+    let set = h.app.library.products.entry(0x203).or_default();
+    set.entries.get_mut("Default").unwrap()[1].insert(
+        "DKM_M_01".into(),
+        crate::product::Assignment {
+            name: Some(h.app.seq.name.clone()),
+            binding: Binding {
+                value: 0,
+                ..Binding::new(ActionKind::MacroHeld)
+            },
+        },
+    );
+    h.app.hardware.discovered(Ok(Vec::new()));
+    let before = h.app.library.clone();
+    h.click_text("Profile · Default");
+    h.text_center("Clear local assignment");
+    h.click_text("Cancel");
+    assert!(h.app.library == before);
+    assert!(h.app.pending.is_none());
+}
+
+fn phased_rows() -> Vec<Step> {
+    vec![
+        Part(MacroPart::Press),
+        Delay(123),
+        Part(MacroPart::Hold),
+        Delay(222),
+        Part(MacroPart::Release),
+        Delay(333),
+    ]
+}
+
+#[test]
+fn phased_record_clear_and_insert_follow_the_selected_section() {
+    let mut h = Harness::new(phased_rows());
+    h.click(926., 99.);
+    assert!(h.app.editor.phase.closed[0]);
+    h.click(372., 149.);
+    assert_eq!(h.app.editor.phase.active, 1);
+    h.click(155., 80.);
+    assert_eq!(h.app.seq.steps, phased_rows());
+    h.click(155., 400.);
+    let mut edited = phased_rows();
+    edited.insert(4, Wheel(true));
+    assert_eq!(h.app.seq.steps, edited);
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    h.frame(vec![]);
+    h.click(892., 191.);
+    let mut cleared = phased_rows();
+    cleared.remove(3);
+    assert_eq!(h.app.seq.steps, cleared);
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    h.frame(vec![]);
+    assert_eq!(h.app.seq.steps, phased_rows());
+    h.click(858., 191.);
+    assert!(h.app.recorder.is_some());
+    h.app.recorder = None;
+    h.app.seq.steps.push(Wheel(false));
+    h.app.finish_recording();
+    edited[4] = Wheel(false);
+    assert_eq!(h.app.seq.steps, edited);
+}
+
+#[test]
+fn phased_drag_uses_visible_gaps_and_opens_the_destination() {
+    let mut h = Harness::new(phased_rows());
+    h.click(926., 99.);
+    h.drag(pos2(154., 400.), pos2(670., 149.));
+    let mut edited = phased_rows();
+    edited.insert(3, Wheel(true));
+    assert_eq!(h.app.seq.steps, edited);
+    assert!(h.app.editor.phase.closed[0]);
+    h.drag(pos2(928., 195.), pos2(670., 99.));
+    edited.remove(3);
+    edited.insert(1, Wheel(true));
+    assert_eq!(h.app.seq.steps, edited);
+    assert!(!h.app.editor.phase.closed[0]);
+    assert_eq!(h.app.editor.phase.active, 0);
+}
+
+#[test]
+fn phase_headers_survive_cut_delete_and_paste() {
+    let mut h = Harness::new(phased_rows());
+    let ed = &mut h.app.editor;
+    let seq = &mut h.app.seq;
+    ed.all = true;
+    assert_eq!(ed.action_counts(&seq.steps), (3, 3));
+    let copy = ed.copy_rows(&seq.steps);
+    assert_eq!(copy, [Delay(123), Delay(222), Delay(333)]);
+    ed.row_action(&mut seq.steps, RowAction::Delete);
+    assert_eq!(seq.steps, MacroLayout::Phased.initial());
+    ed.insert_steps(seq, copy);
+    assert_eq!(
+        seq.steps[4..],
+        [Part(MacroPart::Hold), Part(MacroPart::Release)]
+    );
+    ed.set_range(2..5);
+    ed.row_action(&mut seq.steps, RowAction::Delete);
+    assert_eq!(
+        seq.steps,
+        [
+            Part(MacroPart::Press),
+            Delay(123),
+            Part(MacroPart::Hold),
+            Part(MacroPart::Release)
+        ]
+    );
+}
+
+#[test]
+fn sequence_commands_edit_and_drag_as_gestures() {
+    let marker = || Part(MacroPart::Sequence);
+    let mut h = Harness::new(vec![
+        marker(),
+        Down(4),
+        Up(4),
+        marker(),
+        Wheel(false),
+        marker(),
+        Buttons(1),
+        Buttons(0),
+    ]);
+    h.click(720., 95.);
+    assert_eq!(h.app.editor.action_counts(&h.app.seq.steps), (1, 3));
+    h.drag(pos2(928., 95.), pos2(668., 179.));
+    assert_eq!(
+        h.app.seq.steps,
+        [
+            marker(),
+            Wheel(false),
+            marker(),
+            Buttons(1),
+            Buttons(0),
+            marker(),
+            Down(4),
+            Up(4)
+        ]
+    );
+    h.drag(pos2(924., 179.), pos2(663., 44.));
+    assert_eq!(
+        h.app.seq.steps,
+        [
+            marker(),
+            Down(4),
+            Up(4),
+            marker(),
+            Wheel(false),
+            marker(),
+            Buttons(1),
+            Buttons(0)
+        ]
+    );
+    h.app.editor.focus_event(4);
+    let data = h.app.editor.copy_rows(&h.app.seq.steps);
+    assert_eq!(data, [marker(), Wheel(false)]);
+    h.app
+        .editor
+        .row_action(&mut h.app.seq.steps, RowAction::Delete);
+    assert_eq!(
+        h.app.seq.steps,
+        [marker(), Down(4), Up(4), marker(), Buttons(1), Buttons(0)]
+    );
+    h.app.editor.insert_steps(&mut h.app.seq, data);
+    assert_eq!(
+        h.app.seq.steps,
+        [
+            marker(),
+            Down(4),
+            Up(4),
+            marker(),
+            Buttons(1),
+            Buttons(0),
+            marker(),
+            Wheel(false)
+        ]
+    );
+    h.app.editor.focus_event(1);
+    h.app
+        .editor
+        .row_action(&mut h.app.seq.steps, RowAction::Duplicate);
+    assert_eq!(
+        h.app.seq.steps[..6],
+        [marker(), Down(4), Up(4), marker(), Down(4), Up(4)]
+    );
+    h.app.editor.all = true;
+    h.app
+        .editor
+        .row_action(&mut h.app.seq.steps, RowAction::Delete);
+    assert_eq!(h.app.seq.steps, [marker()]);
+    h.click(155., 400.);
+    assert_eq!(h.app.seq.steps, [marker(), Wheel(true)]);
+    h.drag(pos2(155., 120.), pos2(670., 44.));
+    assert_eq!(
+        h.app.seq.steps,
+        [marker(), Down(0), Up(0), marker(), Wheel(true)]
+    );
+}
+
+#[test]
+fn compound_sequence_commands_keep_their_full_timeline() {
+    let steps = vec![
+        Part(MacroPart::Sequence),
+        Down(224),
+        Down(4),
+        Up(4),
+        Up(224),
+    ];
+    assert!(Commands::new(&steps).is_none());
+    let mut h = Harness::new(steps.clone());
+    h.click(720., 95.);
+    assert_eq!(h.app.seq.steps, steps);
+}
+
+#[test]
+fn a_loop_in_a_sequence_stays_one_press_for_tray_paste_and_record() {
+    let marker = Part(MacroPart::Sequence);
+    let mut h = Harness::new(vec![marker.clone()]);
+    let app = &mut h.app;
+    app.add_tool(Tool::Loop, 1);
+    let at = app.editor.take_gap(&app.seq.steps);
+    app.add_tool(Tool::Mouse, at);
+    assert_eq!(
+        app.seq.steps,
+        vec![
+            marker.clone(),
+            LoopStart(1),
+            UnassignedMouse(true),
+            UnassignedMouse(false),
+            LoopEnd
+        ]
+    );
+    app.editor.focus_event(3);
+    app.editor.insert_steps(
+        &mut app.seq,
+        vec![marker.clone(), Down(4), Up(4), marker.clone(), Wheel(true)],
+    );
+    app.editor.focus_event(6);
+    app.editor
+        .insert_take(&mut app.seq, vec![Down(5), Up(5)])
+        .unwrap();
+    app.add_tool(Tool::Wheel, app.seq.steps.len());
+    assert_eq!(
+        app.seq.steps,
+        vec![
+            marker.clone(),
+            LoopStart(1),
+            UnassignedMouse(true),
+            UnassignedMouse(false),
+            Down(4),
+            Up(4),
+            Wheel(true),
+            Down(5),
+            Up(5),
+            LoopEnd,
+            marker,
+            Wheel(true)
+        ]
+    );
+}
+#[test]
+fn nested_random_duration_reports_both_limits() {
+    let seq = Sequence {
+        name: "Mixed".into(),
+        steps: vec![
+            Delay(45),
+            LoopStart(3),
+            Delay(1),
+            LoopStart(2),
+            RandomDelay(10, 90),
+            LoopEnd,
+            LoopEnd,
+            Delay(1),
+        ],
+    };
+    assert_eq!(seq.duration_range_ms(), (109, 589));
+}
+
+#[test]
+fn picker_filters_types_and_inserting_a_sequence_keeps_one_marker_per_press() {
+    let marker = Part(MacroPart::Sequence);
+    let child = Sequence {
+        name: "Next".into(),
+        steps: vec![marker.clone(), Down(4), Up(4), marker.clone(), Wheel(true)],
+    };
+    let blocked = BTreeSet::new();
+    assert!(App::link_restriction(Some(MacroLayout::Standard), &child, &blocked).is_some());
+    assert!(App::link_restriction(Some(MacroLayout::Sequence), &child, &blocked).is_none());
+    let mut h = Harness::new(vec![
+        marker.clone(),
+        Macro("Next".into()),
+        marker.clone(),
+        Wheel(false),
+    ]);
+    h.app.library.macros.push(child);
+    h.app.insert_macro_copy(1, "Next");
+    assert_eq!(
+        h.app.seq.steps,
+        [
+            marker.clone(),
+            Down(4),
+            Up(4),
+            marker.clone(),
+            Wheel(true),
+            marker.clone(),
+            Wheel(false)
+        ]
+    );
+    assert_eq!(Commands::new(&h.app.seq.steps).unwrap().len(), 3);
+    h.app.seq.steps = vec![marker.clone(), LoopStart(2), Macro("Next".into()), LoopEnd];
+    h.app.insert_macro_copy(2, "Next");
+    assert_eq!(
+        h.app.seq.steps,
+        [marker, LoopStart(2), Down(4), Up(4), Wheel(true), LoopEnd]
+    );
+}
+
+#[test]
+fn recording_mode_follows_a_macro_without_changing_saved_events() {
+    let mut h = Harness::new(vec![]);
+    let app = &mut h.app;
+    let a = Sequence {
+        name: "One".into(),
+        steps: vec![Delay(123)],
+    };
+    let b = Sequence {
+        name: "Two".into(),
+        steps: vec![Wheel(true)],
+    };
+    app.library.macros = vec![a.clone(), b.clone()];
+    app.library.folders.set_delay_mode("One", 2);
+    app.open_sequence(a.clone(), true);
+    assert_eq!(app.editor.record.timing, 2);
+    app.seq.name = "Three".into();
+    app.library = app.staged_macro().unwrap();
+    app.library.folders.validate(&app.library.macros).unwrap();
+    assert_eq!(app.library.folders.delay_mode("One"), 0);
+    assert_eq!(app.library.folders.delay_mode("Three"), 2);
+    assert_eq!(app.library.macros[0].steps, a.steps);
+    app.open_sequence(b, true);
+    assert_eq!(app.editor.record.timing, 0);
+    app.execute(Intent::Library(0, LibraryAction::Duplicate));
+    assert_eq!(app.editor.record.timing, 2);
+    app.execute(Intent::New);
+    assert_eq!(app.editor.record.timing, 0);
+}
+
+#[test]
+fn changing_media_actions_preserves_delays_and_the_next_command() {
+    use crate::catalog::levels::MicAction;
+    let mic = Audio(MicAction::Toggle);
+    let mut h = Harness::new(vec![Media(0xcd), Delay(180), Media(0), Down(6), Up(6)]);
+    h.app.replace_event(2, mic.clone());
+    assert_eq!(h.app.seq.steps, [mic.clone(), Delay(180), Down(6), Up(6)]);
+    h.app.replace_event(0, Media(0xe2));
+    assert_eq!(
+        h.app.seq.steps,
+        [Media(0xe2), Media(0), Delay(180), Down(6), Up(6)]
+    );
+    let marker = Part(MacroPart::Sequence);
+    let mut h = Harness::new(vec![marker.clone(), mic.clone(), marker, Wheel(true)]);
+    h.app.replace_event(1, Media(0xb5));
+    assert_eq!(commands::Commands::new(&h.app.seq.steps).unwrap().len(), 2);
+    h.app.replace_event(2, mic.clone());
+    assert_eq!(
+        h.app.seq.steps,
+        [
+            Part(MacroPart::Sequence),
+            mic,
+            Part(MacroPart::Sequence),
+            Wheel(true)
+        ]
+    );
+}
+
+#[test]
+fn playback_summary_tracks_unsaved_rows_and_called_macros() {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
+    let a = &mut h.app;
+    assert!(a.playback_summary().starts_with("Onboard format"));
+    a.seq
+        .steps
+        .push(Audio(crate::catalog::levels::MicAction::Up));
+    assert!(a.playback_summary().starts_with("Local playback"));
+    a.seq.steps.push(Down(0));
+    assert!(a.playback_summary().starts_with("Draft only"));
+    a.seq.name = "Test".into();
+    a.seq.steps = vec![Macro("Child".into())];
+    assert!(a.playback_summary().starts_with("Draft only"));
+    a.library.macros.push(Sequence {
+        name: "Child".into(),
+        steps: vec![HorizontalWheel(true)],
+    });
+    a.macro_library_changed();
+    assert!(a.playback_summary().starts_with("Local playback"));
+    a.library.macros[0].steps = vec![RunCommand("draft".into())];
+    a.macro_library_changed();
+    assert!(a.playback_summary().starts_with("Draft only"));
+}

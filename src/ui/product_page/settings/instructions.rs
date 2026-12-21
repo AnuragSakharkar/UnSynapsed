@@ -1,0 +1,396 @@
+//! Physical gestures are tied to the selected product. These diagrams are
+//! available offline, without routing a media command or starting pairing.
+use super::*;
+
+pub(in crate::ui::product_page) type Selection = Option<Guide>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui::product_page) enum Guide {
+    Power,
+    SmartSwitch,
+    Speaker,
+    Chair,
+    MultiFunction,
+}
+impl Guide {
+    fn pages(model: u16) -> &'static [Self] {
+        use Guide::*;
+        match model {
+            1427 => &[SmartSwitch, Power],
+            1398 | 1401 | 2638 | 2641 | 4124 | 4126 => &[SmartSwitch],
+            1444 | 1459 => &[Power],
+            1451 | 1453 => &[Speaker],
+            1462 | 1465 => &[MultiFunction],
+            3942 => &[Chair],
+            _ => &[],
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            Self::SmartSwitch => "SmartSwitch Shortcuts",
+            Self::Speaker => "Speaker Shortcuts",
+            Self::Chair => "Control Panel Shortcuts",
+            Self::Power => "Power Button Shortcuts",
+            Self::MultiFunction => "Multi-Function Button Shortcuts",
+        }
+    }
+    fn link(self, model: u16) -> &'static str {
+        match self {
+            Self::SmartSwitch => "View SmartSwitch Shortcuts",
+            Self::Power if model != 1444 => "View Power Button Shortcuts",
+            _ => "View Shortcuts",
+        }
+    }
+}
+pub(super) fn handles(model: u16, section: &str, name: &str) -> bool {
+    matches!(
+        (model, section, name),
+        (
+            691 | 708 | 716 | 717 | 724 | 727 | 756,
+            "Power",
+            "Activate Power Saving Mode"
+        ) | (1312, "Sound", "Volume Level")
+            | (3942 | 3949, "Power", "Power Source")
+            | (3942, "Sound", "Input Source")
+    )
+}
+
+fn figure(ui: &mut Ui, art: &mut photos::Photos, id: u16, w: f32, h: f32) {
+    let scale = (ui.available_width() / w).min(1.);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h) * scale, Sense::hover());
+    art.draw(ui, id, rect);
+}
+fn sleep_keys(ui: &mut Ui, art: &mut photos::Photos, k: u16) {
+    if matches!(k, 691 | 717 | 756) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("FN").monospace().strong());
+            ui.label("+");
+            ui.label(
+                RichText::new(if k == 756 { "BACKSPACE" } else { "ESC" })
+                    .monospace()
+                    .strong(),
+            );
+        });
+        ui.add_space(10.);
+    } else {
+        ui.vertical_centered(|ui| figure(ui, art, k, 176., 111.));
+    }
+    if matches!(k, 691 | 717) {
+        ui.label("Press Fn + Esc to toggle Power Saving Mode.");
+        if k == 691 {
+            caption(
+                ui,
+                "This turns off lighting and the Command Dial, and limits polling to 1,000 Hz.",
+            );
+        }
+    } else {
+        let keys = if k == 756 {
+            "Fn + Backspace"
+        } else {
+            "the battery level key"
+        };
+        ui.label(format!(
+            "Hold {keys} for 3 seconds to toggle Power Saving Mode."
+        ));
+        caption(
+            ui,
+            "Lighting turns off, only the active Bluetooth profile remains available and polling is limited to 250 Hz.",
+        );
+    }
+}
+
+impl App {
+    pub(super) fn device_instructions(&mut self, ui: &mut Ui, model: u16, name: &str) {
+        let art = &mut self.illustrations;
+        ui.add_space(8.);
+        match name {
+            "Volume Level" => {
+                ui.label("Use the controls on the USB audio controller to adjust the volume and game/chat balance.");
+                ui.add_space(12.);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 270.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let side =
+                            ((ui.available_width() - 174. - ui.spacing().item_spacing.x * 2.) / 2.)
+                                .max(58.);
+                        let span = vec2(side, 270.);
+                        ui.add_sized(span, Label::new("Volume").wrap());
+                        figure(ui, art, 1312, 174., 270.);
+                        ui.add_sized(span, Label::new("Game/Chat Balance").wrap());
+                    },
+                );
+            }
+            "Activate Power Saving Mode" => sleep_keys(ui, art, model),
+            "Power Source" => {
+                let watts = if model == 3942 { 45 } else { 27 };
+                ui.label(format!("Use a USB-C power bank or adapter with Power Delivery 2.0 or later and at least {watts} W output."));
+            }
+            "Input Source" => {
+                ui.label("Double-press SmartSwitch to switch between 2.4 GHz and Bluetooth.");
+                if ui.link("Show me how").clicked() {
+                    self.product.shortcuts = Some(Guide::Chair);
+                }
+                caption(ui, "Device settings are unavailable over Bluetooth.");
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn shortcut_links(&mut self, ui: &mut Ui, p: &Product, section: &str) {
+        let guides = Guide::pages(p.model);
+        if guides.is_empty() || section != "Sound" {
+            return;
+        }
+        ui.with_layout(
+            Layout::right_to_left(Align::Center).with_main_wrap(true),
+            |ui| {
+                for &guide in guides.iter().rev() {
+                    if ui.link(guide.link(p.model)).clicked() {
+                        self.product.shortcuts = Some(guide);
+                    }
+                }
+            },
+        );
+        ui.add_space(10.);
+    }
+
+    pub(super) fn mix_shortcut(&mut self, ui: &mut Ui, model: u16) {
+        if Guide::pages(model).contains(&Guide::SmartSwitch) && ui.link("Show me how").clicked() {
+            self.product.shortcuts = Some(Guide::SmartSwitch);
+        }
+    }
+
+    pub(super) fn shortcuts_window(&mut self, ctx: &Context, p: &Product) {
+        let Some(guide) = self.product.shortcuts else {
+            return;
+        };
+        if !Guide::pages(p.model).contains(&guide) {
+            self.product.shortcuts = None;
+            return;
+        }
+        let mut close = false;
+        let mut eq = false;
+        let modal = Modal::new(Id::new(("gesture-guide", p.model)))
+            .frame(Frame::popup(&ctx.global_style()).inner_margin(22))
+            .show(ctx, |ui| {
+                let size = ctx.content_rect().size();
+                ui.set_width((size.x - 68.).clamp(248., 660.));
+                ui.set_max_height((size.y - 70.).max(156.));
+                ui.horizontal(|ui| {
+                    heading(ui, guide.title());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close = ui.button("×").on_hover_text("Close").clicked();
+                    });
+                });
+                ScrollArea::vertical()
+                    .max_height((size.y - 140.).max(150.))
+                    .show(ui, |ui| {
+                        draw(ui, &mut self.illustrations, guide, p.model);
+                        if guide == Guide::SmartSwitch {
+                            ui.add_space(8.);
+                            eq = ui.link("Customize EQ presets").clicked();
+                        }
+                    });
+            });
+        if close || eq || modal.should_close() {
+            self.product.shortcuts = None;
+        }
+        if eq && let Some(tab) = p.tabs().iter().position(|&t| t == "Sound") {
+            self.open_section(tab);
+        }
+    }
+}
+
+fn line(ui: &mut Ui, data: &[&str], title: bool) {
+    ui.columns(data.len(), |columns| {
+        for (col, &cell) in columns.iter_mut().zip(data) {
+            col.add(
+                Label::new(if title {
+                    RichText::new(cell.to_uppercase()).size(13.).color(GREEN)
+                } else {
+                    RichText::new(cell)
+                })
+                .wrap(),
+            );
+        }
+    });
+}
+fn table<const N: usize>(ui: &mut Ui, titles: [&str; N], rows: &[[&str; N]]) {
+    ui.add_space(14.);
+    line(ui, &titles, true);
+    for row in rows {
+        ui.add_space(5.);
+        ui.separator();
+        ui.add_space(5.);
+        line(ui, row, false);
+    }
+    ui.add_space(12.);
+}
+
+fn draw(ui: &mut Ui, art: &mut photos::Photos, guide: Guide, k: u16) {
+    use Guide::*;
+    ui.vertical_centered(|ui| match guide {
+        Chair | Speaker => {
+            ui.columns(if guide == Speaker { 3 } else { 4 }, |cols| {
+                let icons = if guide == Speaker {
+                    [1451, 1453]
+                } else {
+                    [3942, 3949]
+                };
+                for (col, id) in cols[1..].iter_mut().zip(icons) {
+                    col.vertical_centered(|ui| {
+                        if guide == Speaker {
+                            figure(ui, art, id, 94., 60.)
+                        } else {
+                            figure(ui, art, id, 32., 32.)
+                        }
+                    });
+                }
+            });
+        }
+        SmartSwitch if k != 1427 => {
+            figure(ui, art, 1398, 80., 80.);
+            figure(ui, art, 1401, 660., 90.);
+        }
+        _ => {
+            let (id, w, h) = match (k, guide) {
+                (1427, SmartSwitch) => (1427, 200., 90.),
+                (1427, Power) => (1428, 180., 90.),
+                (1459, Power) => (1459, 460., 90.),
+                (1444, Power) => (1444, 156., 88.),
+                (1462, MultiFunction) => (1462, 660., 90.),
+                _ => (k, 80., 80.),
+            };
+            figure(ui, art, id, w, h);
+        }
+    });
+    let calls = ["Press", "Default", "Incoming call", "During call"];
+    let media = ["Single press", "Play / Pause", "Accept call", "End call"];
+    let power = [
+        "Hold 2 seconds",
+        "Power on / off",
+        "Power on / off",
+        "Power on / off",
+    ];
+    match guide {
+        Power => {
+            let mut rows = vec![
+                media,
+                [
+                    "Double press",
+                    if k == 1459 {
+                        "Cycle audio sources"
+                    } else {
+                        "Next track"
+                    },
+                    "Reject call",
+                    "Switch calls (3-way calls)",
+                ],
+            ];
+            if k != 1459 {
+                rows.push(["Triple press", "Previous track", "—", "—"]);
+            }
+            rows.push(power);
+            if k == 1444 {
+                rows.push(["Hold 5 seconds", "Bluetooth pairing", "—", "—"]);
+            }
+            table(ui, calls, &rows);
+            caption(
+                ui,
+                "Call shortcuts require a connected Bluetooth mobile device.",
+            );
+        }
+        MultiFunction if k == 1462 => {
+            table(
+                ui,
+                ["Press", "Action"],
+                &[
+                    ["Single press", "Cycle Chroma effects"],
+                    ["Double press", "Enable / disable Chroma"],
+                ],
+            );
+        }
+        MultiFunction => {
+            table(
+                ui,
+                calls,
+                &[
+                    media,
+                    [
+                        "Double press",
+                        "ANC on / Ambient / Off",
+                        "ANC on / Ambient / Off",
+                        "ANC on / Ambient / Off",
+                    ],
+                    [
+                        "Triple press",
+                        "Cycle audio EQ",
+                        "Cycle audio EQ",
+                        "Cycle audio EQ",
+                    ],
+                    [
+                        "Hold 2 seconds",
+                        "Mute / unmute mic",
+                        "Mute / unmute mic",
+                        "Mute / unmute mic",
+                    ],
+                    [
+                        "Double press and hold 2 seconds",
+                        "Cycle Chroma effects",
+                        "—",
+                        "Cycle Chroma effects",
+                    ],
+                ],
+            );
+            caption(ui, "Call shortcuts can vary by connected device.");
+        }
+        SmartSwitch => {
+            table(
+                ui,
+                ["SmartSwitch", "Action"],
+                &[
+                    ["Single press", "Cycle onboard EQ presets"],
+                    [
+                        "Double press",
+                        "Cycle HyperSpeed Wireless, Bluetooth and simultaneous audio",
+                    ],
+                    ["Hold 5 seconds", "Bluetooth pairing"],
+                ],
+            );
+            caption(
+                ui,
+                "Simultaneous audio keeps the game audible during Bluetooth calls. Device settings are unavailable in Bluetooth-only mode.",
+            );
+        }
+        Chair => {
+            table(
+                ui,
+                ["Press", "SmartSwitch", "Preset", "Adjustments"],
+                &[
+                    [
+                        "Single press",
+                        "Cycle Audio, Chroma or Sensa HD",
+                        "Cycle presets for this mode",
+                        "Adjust level for this mode",
+                    ],
+                    ["Double press", "Switch 2.4 GHz / Bluetooth", "—", "—"],
+                    ["Hold 5 seconds", "Bluetooth pairing", "—", "—"],
+                ],
+            );
+            caption(ui, "Device settings are unavailable over Bluetooth.");
+        }
+        Speaker => {
+            table(
+                ui,
+                ["Press", "Volume / Power wheel", "Audio source button"],
+                &[
+                    ["Single press", "Play / Pause", "Cycle audio sources"],
+                    ["Double press", "Mute / unmute speakers", "—"],
+                    ["Hold 2 seconds", "Power on / off", "Bluetooth pairing"],
+                ],
+            );
+            caption(ui, "Device settings are unavailable over Bluetooth.");
+        }
+    }
+}

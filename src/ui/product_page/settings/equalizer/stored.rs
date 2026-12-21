@@ -1,0 +1,330 @@
+//! The hardware list and an offline curve editor have different jobs.
+//! Moving a chip changes order or availability. It never copies gains
+//! from the local template onto an existing headset preset.
+use super::*;
+use crate::catalog::bands::order::{Board, Edit, PRESETS, name};
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct Drag {
+    pid: u16,
+    board: Board,
+    id: u8,
+}
+
+fn list(ui: &mut Ui, pid: u16, b: Board, enabled: bool) -> Option<Edit> {
+    let ids = b
+        .ids
+        .into_iter()
+        .filter(|id| b.is_enabled(*id) == enabled)
+        .collect::<Vec<_>>();
+    let mut edit = None;
+    for (index, &id) in ids.iter().enumerate() {
+        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::hover());
+        let label = name(id).unwrap_or("Unknown");
+        let area = rect.shrink2(vec2(0., 1.));
+        let switch = area.with_min_x(area.right() - 32.);
+        let body = area.with_max_x(switch.left() - 4.);
+        let r = ui
+            .interact(
+                body,
+                ui.id().with(("move-preset", pid, id)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(CursorIcon::Grab);
+        if r.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        let ink = if id == b.active {
+            GREEN
+        } else if enabled {
+            INK
+        } else {
+            SOFT
+        };
+        ui.painter()
+            .rect_filled(area, 3, if r.hovered() { BG } else { PANEL });
+        let mark = if b.edited(id) { " *" } else { "" };
+        let galley = input_line(
+            ui,
+            &format!("{label}{mark}"),
+            14.,
+            (body.width() - 30.).max(10.),
+            ink,
+        );
+        ui.painter().galley(
+            pos2(body.left() + 23., body.center().y - galley.size().y * 0.5),
+            galley,
+            ink,
+        );
+        for x in [9., 13.] {
+            for y in [-4., 0., 4.] {
+                ui.painter()
+                    .circle_filled(pos2(body.left() + x, body.center().y + y), 1.1, SOFT);
+            }
+        }
+        let may_toggle = !enabled || b.can_remove(id);
+        let symbol = if enabled { "−" } else { "+" };
+        let toggle = ui
+            .interact(
+                switch,
+                ui.id().with(("enable-preset", pid, id)),
+                if may_toggle {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            )
+            .on_hover_text(if !may_toggle {
+                "Keep at least one standard preset."
+            } else if enabled {
+                "Move to unused presets"
+            } else {
+                "Add to stored presets"
+            });
+        text(
+            ui,
+            switch.center(),
+            Align2::CENTER_CENTER,
+            symbol,
+            18.,
+            if !may_toggle {
+                EDGE
+            } else if toggle.hovered() {
+                GREEN
+            } else {
+                INK
+            },
+        );
+        if may_toggle && toggle.clicked() {
+            edit = Some(Edit::Place {
+                id,
+                enabled: !enabled,
+                before: None,
+            });
+        } else if r.clicked() && enabled && id != b.active {
+            edit = Some(Edit::Activate(id));
+        }
+        r.dnd_set_drag_payload(Drag { pid, board: b, id });
+        if let Some(d) = row.dnd_hover_payload::<Drag>()
+            && d.pid == pid
+            && d.board == b
+            && d.id != id
+            && (enabled || b.can_remove(d.id))
+        {
+            let below = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| p.y > rect.center().y));
+            let y = if below {
+                rect.bottom() - 1.
+            } else {
+                rect.top() + 1.
+            };
+            ui.painter()
+                .hline(rect.x_range(), y, Stroke::new(2., GREEN));
+            if row.dnd_release_payload::<Drag>().is_some() {
+                let before = ids
+                    .iter()
+                    .skip(index + usize::from(below))
+                    .find(|v| **v != d.id)
+                    .copied();
+                edit = Some(Edit::Place {
+                    id: d.id,
+                    enabled,
+                    before,
+                });
+            }
+        }
+    }
+    let (space, end) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+    let drag = end
+        .dnd_hover_payload::<Drag>()
+        .filter(|d| d.pid == pid && d.board == b && (enabled || b.can_remove(d.id)));
+    let color = if drag.is_some() { GREEN } else { SOFT };
+    border(ui, space.shrink(1.), 3, color);
+    text(
+        ui,
+        space.center(),
+        Align2::CENTER_CENTER,
+        if enabled {
+            "Drag here to add"
+        } else {
+            "Drag here to remove"
+        },
+        13.,
+        color,
+    );
+    if let Some(d) = drag
+        && end.dnd_release_payload::<Drag>().is_some()
+    {
+        edit = Some(Edit::Place {
+            id: d.id,
+            enabled,
+            before: None,
+        });
+    }
+    edit
+}
+
+fn organize(ui: &mut Ui, pid: u16, b: Board) -> Option<Edit> {
+    let mut edit = None;
+    ui.columns(2, |cols| {
+        for (i, col) in cols.iter_mut().enumerate() {
+            col.push_id(i, |ui| {
+                caption(
+                    ui,
+                    if i == 0 {
+                        format!("Stored EQ Presets  ({} / 9)", b.count())
+                    } else {
+                        "Unused EQ Presets".into()
+                    },
+                );
+                if let Some(action) = list(ui, pid, b, i == 0) {
+                    edit = Some(action);
+                }
+            });
+        }
+    });
+    let key = ui.id().with(("swap", pid, b.ids));
+    if let Some(&(with, other)) = PRESETS
+        .iter()
+        .find(|(id, _)| *id >= 10 && !b.ids.contains(id))
+    {
+        let mut swap = ui.data(|d| d.get_temp::<u8>(key));
+        ui.horizontal_wrapped(|ui| {
+            caption(ui, "Swap Esports EQ");
+            ComboBox::from_id_salt(("replace", pid))
+                .width(168.)
+                .selected_text(swap.and_then(name).unwrap_or("Select preset"))
+                .show_ui(ui, |ui| {
+                    for id in b.ids.into_iter().filter(|i| *i >= 10) {
+                        ui.selectable_value(&mut swap, Some(id), name(id).unwrap_or("Unknown"));
+                    }
+                });
+            ui.label(format!("with {other}"));
+        });
+        if let Some(out) = swap {
+            caption(
+                ui,
+                format!(
+                    "Replacing {} will discard its stored curve.",
+                    name(out).unwrap_or("this preset")
+                ),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if command(ui, "Cancel").clicked() {
+                    swap = None;
+                }
+                if primary(ui, "Replace preset", true) {
+                    edit = Some(Edit::Replace { out, with });
+                    swap = None;
+                }
+            });
+            ui.data_mut(|d| {
+                if let Some(s) = swap {
+                    d.insert_temp(key, s);
+                } else {
+                    d.remove::<u8>(key)
+                }
+            });
+        }
+    }
+    edit
+}
+
+impl App {
+    pub(super) fn stored_eq(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        form: &mut Form,
+        mut eq: Editor<'_>,
+        b: Board,
+        ready: bool,
+    ) {
+        let key = ui.id().with(("stored-eq", p.pid));
+        if !eq.select("", b.title()) || !eq.set_curve(b.gains.map(i32::from).to_vec()) {
+            caption(
+                ui,
+                "This headset reported an unrecognized equalizer curve. Read again.",
+            );
+            return;
+        }
+        let mut edit = None;
+        let mut gains = b.gains;
+        ui.add_enabled_ui(ready, |ui| {
+            let active = b
+                .ids
+                .into_iter()
+                .filter(|&id| b.is_enabled(id))
+                .collect::<Vec<_>>();
+            let labels = active
+                .iter()
+                .map(|id| name(*id).unwrap_or("Unknown"))
+                .collect::<Vec<_>>();
+            if let Some(index) = option_strip(
+                ui,
+                &labels,
+                active.iter().position(|id| *id == b.active).unwrap_or(0),
+            ) {
+                edit = Some(Edit::Activate(active[index]));
+            }
+            CollapsingHeader::new("Manage EQ Presets")
+                .id_salt(key)
+                .show(ui, |ui| {
+                    if let Some(op) = organize(ui, p.pid, b) {
+                        edit = Some(op);
+                    }
+                });
+            let draft = key.with(("curve", b.active, b.gains));
+            let snap = ui.data_mut(|d| d.remove_temp::<(u64, [i8; 10])>(draft));
+            let frame = ui.ctx().cumulative_frame_nr();
+            if let Some((last, g)) = snap
+                && last + 1 >= frame
+                && ui.input(|i| {
+                    i.focused && (i.pointer.primary_down() || i.pointer.primary_released())
+                })
+            {
+                gains = g;
+                eq.set_curve(g.map(i32::from).to_vec());
+            }
+            let prior = gains;
+            chart(ui, &mut eq);
+            ui.horizontal_wrapped(|ui| {
+                caption(ui, format!("{} · Gain (dB)", b.title()));
+                if command(ui, "Reset bands").clicked() {
+                    eq.edit(vec![0; 10]);
+                }
+                if eq.changed() && command(ui, "Restore preset").clicked() {
+                    eq.reset();
+                }
+            });
+            gains = std::array::from_fn(|i| eq.gains()[i] as i8);
+            if ready && ui.input(|i| i.focused && i.pointer.primary_down()) {
+                ui.data_mut(|d| d.insert_temp(draft, (frame, gains)));
+            }
+            if hardware::completed_edit(ui, draft.with("edit"), prior, gains).is_some()
+                && gains != b.gains
+            {
+                edit = Some(Edit::Curve(gains));
+            }
+        });
+        if let Some(cmd) = edit.filter(|_| ready && ui.is_enabled()) {
+            if matches!(cmd, Edit::Curve(_)) {
+                let mut changed = Vec::new();
+                for (k, v) in eq.preferences() {
+                    if form.get(&k) != Some(&v) {
+                        changed.push(k.clone());
+                        form.set(k, v);
+                    }
+                }
+                if !self.save_completed_preferences(p, form, &changed) {
+                    return;
+                }
+            }
+            self.send(Job::Change(Change {
+                pid: p.pid,
+                control: Control::PlaybackEq,
+                previous: Value::StoredEq(b),
+                next: Value::StoreEq(cmd),
+            }));
+        }
+    }
+}

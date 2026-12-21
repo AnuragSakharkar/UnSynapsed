@@ -1,0 +1,88 @@
+//! The Pod and Switch Lighting use the same saved room scenes. Resolve the
+//! output set at press time so a departed device cannot retain a stale job.
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(in crate::ui) enum Choose {
+    Up,
+    Down,
+    Specific(String),
+}
+impl Choose {
+    pub(in crate::ui) fn label(&self) -> String {
+        match self {
+            Self::Up => "Cycle up lighting effects".into(),
+            Self::Down => "Cycle down lighting effects".into(),
+            Self::Specific(s) => format!("All compatible devices · {s}"),
+        }
+    }
+    fn select(&self, names: &[&str], current: Option<&str>) -> Option<usize> {
+        if names.is_empty() {
+            return None;
+        }
+        let active = current.and_then(|s| names.iter().position(|&n| n == s));
+        Some(match self {
+            Self::Specific(s) => names.iter().position(|&n| s == n)?,
+            Self::Up => (active.unwrap_or(0) + names.len() - 1) % names.len(),
+            Self::Down => active.map_or(0, |i| (i + 1) % names.len()),
+        })
+    }
+}
+
+impl App {
+    pub(in crate::ui) fn choose_scene(&mut self, choice: Choose) {
+        if !self.scene_ready() {
+            return;
+        }
+        let room = self.room_scenes();
+        let outputs = self
+            .scene_outputs()
+            .into_iter()
+            .filter(|&o| self.can_play_target(o))
+            .collect::<Vec<_>>();
+        let options = room
+            .iter()
+            .filter(|(_, program)| outputs.iter().any(|&o| self.scene_supported(program, o)))
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        let current = self.studio.current.values().rev().find(|r| {
+            r.targets.keys().any(|t| outputs.contains(t)) && options.contains(&r.title.as_str())
+        });
+        let Some(index) = choice.select(&options, current.map(|r| r.title.as_str())) else {
+            self.msg = if room.is_empty() {
+                "Save a lighting scene in Gamer Room first."
+            } else {
+                "Connect a compatible lighting device and check the selected scene."
+            }
+            .into();
+            return;
+        };
+        let title = options[index];
+        let program = &room[title];
+        let targets = outputs
+            .into_iter()
+            .filter(|&t| self.scene_supported(program, t))
+            .map(|t| (t, program.clone()))
+            .collect();
+        self.start_scene(title.into(), targets, false);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scene_order_wraps_and_specific_never_picks_a_different_entry() {
+        let opts = ["Blue", "Green", "Red"];
+        assert_eq!(Choose::Up.select(&opts, None), Some(2));
+        assert_eq!(Choose::Up.select(&opts, Some("Blue")), Some(2));
+        assert_eq!(Choose::Up.select(&opts, Some("Red")), Some(1));
+        assert_eq!(Choose::Down.select(&opts, Some("Red")), Some(0));
+        assert_eq!(Choose::Down.select(&opts, None), Some(0));
+        assert_eq!(
+            Choose::Specific("Green".into()).select(&opts, None),
+            Some(1)
+        );
+        assert_eq!(Choose::Specific("Amber".into()).select(&opts, None), None);
+        assert_eq!(Choose::Up.select(&[], None), None);
+    }
+}

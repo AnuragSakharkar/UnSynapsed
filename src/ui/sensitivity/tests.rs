@@ -1,0 +1,244 @@
+use super::*;
+use crate::catalog::Value;
+
+#[test]
+fn captured_models_keep_their_grid_and_axis_capabilities_across_transports() {
+    use std::collections::BTreeSet;
+    let mut models = BTreeSet::new();
+    let (mut grids, mut split) = (0, 0);
+    for (&pid, product) in crate::catalog::PRODUCTS.iter() {
+        let Some(field) = dpi_specs::field(pid) else {
+            continue;
+        };
+        let r = Ruler::new(pid, u16::MAX);
+        let primary = Ruler::new(product.model, u16::MAX);
+        assert_eq!((r.grid, r.xy), (primary.grid, primary.xy));
+        // The dock delegates to the paired V3 and has no sensor of its own.
+        if pid == DOCK || field.xy.is_none() || !models.insert(product.model) {
+            continue;
+        }
+        grids += usize::from(r.grid.is_some());
+        split += usize::from(r.xy);
+        for (n, f) in r.ticks() {
+            assert_eq!(r.dpi_at(f), n as u16);
+            assert!((r.position(n as u16) - f).abs() < 0.00001);
+        }
+    }
+    assert_eq!((models.len(), grids, split), (76, 18, 53));
+    assert_eq!(Ruler::new(0xc4, 26000).dpi_at(0.5), 1600);
+    assert_eq!(Ruler::new(0xc7, 30000).dpi_at(0.3), 1000);
+    let r = Ruler::new(0x59, 16000);
+    assert_eq!((r.step, r.input_step), (100, 1));
+}
+
+#[test]
+fn both_naga_scales_roundtrip_and_place_2600_correctly() {
+    for pid in [WIRED, DONGLE, DOCK, 0xa7, 0xa8] {
+        let r = Ruler::new(pid, u16::MAX);
+        for v in (r.min..=r.max).step_by(r.step as usize) {
+            assert_eq!(r.dpi_at(r.position(v)), v);
+        }
+        assert_eq!(r.dpi_at(-1.), 100);
+        assert_eq!(r.dpi_at(1.1), r.max);
+        if pid == 0xa7 || pid == 0xa8 {
+            assert!((r.position(2600) - 2500. / 29900.).abs() < 0.00001);
+            assert_eq!(r.dpi_at(0.5), 15050);
+            assert_eq!(r.snap(2624.), 2600);
+            assert_eq!(r.snap(2625.), 2650);
+        } else {
+            assert!((r.position(2600) - 0.31941176).abs() < 0.00001);
+            for (v, f) in r.ticks() {
+                assert_eq!(r.dpi_at(f), v as u16);
+            }
+        }
+    }
+    assert_eq!(Ruler::new(NAGA_V2, u16::MAX).max, 30000);
+    assert_eq!(Ruler::for_route(route(DOCK)).max, 50000);
+}
+
+#[test]
+fn disabled_stages_remember_the_active_slot_and_equal_split_axes() {
+    let mut p = Profile::default();
+    set_split(&mut p, 2, true);
+    toggle_stages(&mut p);
+    assert_eq!(p.stages.len(), 1);
+    assert!(split(&p, 0));
+    p.stages[0] = [2600, 2500];
+    let mut p: Profile = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    toggle_stages(&mut p);
+    assert_eq!(p.active, 2);
+    assert_eq!(p.stages[2], [2600, 2500]);
+    remove_stage(&mut p, 0);
+    assert_eq!(p.active, 1);
+    assert!(split(&p, 1));
+    set_split(&mut p, 1, false);
+    assert_eq!(p.stages[1], [2600; 2]);
+    for _ in 0..6 {
+        add_stage(&mut p);
+    }
+    assert_eq!(p.stages.len(), 5);
+    assert_eq!(p.stages[4], [2600; 2]);
+}
+
+fn click(ctx: &Context, x: f32, y: f32, mut paint: impl FnMut(&mut Ui)) {
+    let pos = pos2(x, y);
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for event in [Event::PointerMoved(pos), button(true), button(false)] {
+        crate::ui::offscreen_frame(
+            ctx,
+            RawInput {
+                events: vec![event],
+                screen_rect: Some(rect(Pos2::ZERO, 0., 0., 680., 850.)),
+                ..Default::default()
+            },
+            |ui| paint(ui),
+        );
+    }
+}
+
+#[test]
+fn v3_stage_buttons_and_sliders_work_by_pointer() {
+    let mut p = Profile {
+        active: 0,
+        stages: vec![[2600; 2]],
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    let mut tap = |x, y| {
+        click(&ctx, x, y, |ui| {
+            panel(ui, Pos2::ZERO, &mut p, Ruler::new(WIRED, 50000))
+        });
+        p.clone()
+    };
+    assert_eq!(tap(506., 122.).stages.len(), 2);
+    assert_eq!(tap(55., 263.).active, 1);
+    assert!(split(&tap(478., 195.), 0));
+    let next = tap(446., 231.);
+    assert_eq!(next.stages, [[2600, 50000], [2600; 2]]);
+    assert_eq!(tap(478., 218.).stages[0], [2600; 2]);
+    assert_eq!(tap(287.6, 190.).stages[0], [10000; 2]);
+    assert_eq!(tap(518., 195.).stages, [[2600; 2]]);
+}
+
+#[test]
+fn v2_catalog_supports_stepping_splitting_and_adding() {
+    let ctx = Context::default();
+    let mut edit = Value::Stages {
+        count: 1,
+        active: 1,
+        dpi: [[2600; 2], [0; 2], [0; 2], [0; 2], [0; 2]],
+    };
+    let mut tap = |x, y| {
+        click(&ctx, x, y, |ui| {
+            let mut c = child(ui, rect(Pos2::ZERO, 0., 0., 560., 600.), "test-v2");
+            catalog(&mut c, 0xa7, 30000, &mut edit, &mut StageOptions::default());
+        });
+        let Value::Stages { count, dpi, .. } = edit else {
+            panic!()
+        };
+        (count, dpi[0])
+    };
+    assert_eq!(tap(482., 16.), (2, [2600; 2]));
+    assert_eq!(tap(136., 83.), (2, [2650; 2]));
+    assert_eq!(tap(429., 89.), (2, [2650; 2]));
+    assert_eq!(tap(278., 131.), (2, [2650, 15050]));
+    assert_eq!(tap(429., 112.), (2, [2650; 2]));
+    assert_eq!(tap(469., 89.), (1, [2600; 2]));
+}
+
+#[test]
+fn v2_restores_hidden_stages_and_unlinked_equal_values_after_reopening() {
+    let mut options = StageOptions::default();
+    let mut edit = Value::Stages {
+        active: 2,
+        count: 2,
+        dpi: [[800; 2], [2600; 2], [0; 2], [0; 2], [0; 2]],
+    };
+    let mut tap = |ctx: &Context, x, y| {
+        click(ctx, x, y, |ui| {
+            let mut c = child(ui, rect(Pos2::ZERO, 0., 0., 560., 600.), "v2");
+            catalog(&mut c, 0xa7, 30000, &mut edit, &mut options);
+        });
+        (edit, options.clone())
+    };
+    let ctx = Context::default();
+    let (_, opts) = tap(&ctx, 429., 157.);
+    assert_eq!(opts.split, [false, true]);
+    let (value, opts) = tap(&ctx, 155., 16.);
+    assert!(matches!(
+        value,
+        Value::Stages {
+            count: 1,
+            active: 1,
+            ..
+        }
+    ));
+    assert_eq!(opts.disabled, [[800; 2], [2600; 2]]);
+    let (value, opts) = tap(&Context::default(), 155., 16.);
+    assert!(matches!(
+        value,
+        Value::Stages {
+            count: 2,
+            active: 2,
+            ..
+        }
+    ));
+    assert_eq!(opts.split, [false, true]);
+    assert!(opts.disabled.is_empty());
+}
+
+#[test]
+fn local_stage_edits_keep_inactive_rows_when_changing_pages() {
+    let mut options = StageOptions::default();
+    let mut edit = Value::Dpi(800, 800);
+    let mut tap = |x, y| {
+        click(&Context::default(), x, y, |ui| {
+            let mut c = child(ui, rect(Pos2::ZERO, 0., 0., 560., 600.), "local");
+            catalog(&mut c, 0x46, 16000, &mut edit, &mut options);
+        });
+        (edit, options.clone())
+    };
+    let (dpi, hints) = tap(482., 16.);
+    assert_eq!(hints.local, [[800; 2]; 2]);
+    assert_eq!(dpi, Value::Dpi(800, 800));
+    let (dpi, hints) = tap(136., 151.);
+    assert_ne!(hints.local[0], hints.local[1]);
+    assert_eq!(dpi, Value::Dpi(800, 800));
+    let [x, y] = hints.local[1];
+    let (dpi, selected) = tap(54., 157.);
+    assert_eq!(dpi, Value::Dpi(x, y));
+    assert_eq!(selected.active, 1);
+    let (dpi, hidden) = tap(155., 16.);
+    assert_eq!(dpi, Value::Dpi(x, y));
+    assert_eq!(hidden.disabled, hints.local);
+    assert!(hidden.local.is_empty());
+    assert_eq!(tap(155., 16.).1, selected);
+}
+
+#[test]
+fn basic_mode_clamps_visible_dpi_only_on_explicit_entry() {
+    for pid in [0xc7, 0xc8, 0xd0, 0xd1] {
+        let limits = basic_field(pid).unwrap();
+        let mut p = Profile {
+            stages: vec![[100; 2], [400; 2], [2600; 2], [6400; 2], [30000; 2]],
+            active: 2,
+            ..Default::default()
+        };
+        assert!(!in_basic(&p, limits));
+        assert_eq!(p.stages[4], [30000; 2]);
+        select_basic(&mut p, limits);
+        assert!(in_basic(&p, limits));
+        assert_eq!(
+            p.stages,
+            [[400; 2], [400; 2], [2600; 2], [6400; 2], [6400; 2]]
+        );
+        assert_eq!(p.active, 2);
+        assert_eq!(Ruler::new(pid, 30000).min, 100);
+        assert!(Ruler::from_field(limits, 30000).grid.is_none());
+    }
+}

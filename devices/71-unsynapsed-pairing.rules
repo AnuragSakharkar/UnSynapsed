@@ -1,0 +1,10 @@
+# Optional pairing interfaces. Install only on a trusted local workstation.
+# On Linux a receiver's notification reports share their hidraw interface
+# with other inputs. Restrict these rules to the receiver(s) you actually use.
+ACTION!="add|change", GOTO="unsynapsed_pairing_end"
+SUBSYSTEM!="hidraw", GOTO="unsynapsed_pairing_end"
+ATTRS{idVendor}!="1532", GOTO="unsynapsed_pairing_end"
+IMPORT{builtin}="usb_id"
+ATTRS{idProduct}=="00f1", ENV{ID_USB_INTERFACE_NUM}=="01|03", TAG+="uaccess"
+ATTRS{idProduct}=="00a4|00b3|00cf", ENV{ID_USB_INTERFACE_NUM}=="00|01", TAG+="uaccess"
+LABEL="unsynapsed_pairing_end"
