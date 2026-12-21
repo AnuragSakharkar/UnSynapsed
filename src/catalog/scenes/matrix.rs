@@ -52,6 +52,7 @@ pub(super) fn probe(l: &mut Link, zones: &BTreeMap<u8, Region>) -> Option<Map> {
 
 fn verify(l: &mut Link, tx: u8, zones: &BTreeMap<u8, Region>, layout: &Layout) -> Result<()> {
     let raw = l.request(tx, 15, 0x80, 80, &[])?;
+    let raw = crate::catalog::region_records(&raw)?;
     ensure!(
         !zones.is_empty() && raw.len() == zones.len() * 5,
         "Other lighting regions are present"
