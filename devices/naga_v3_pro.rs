@@ -42,11 +42,11 @@ pub const DOCK_ROUTE: Route = Route {
     connection: Connection::Dock { mouse: DONGLE },
     model: &NAGA,
 };
+// Both direct connections advertise the 90-byte HID feature report on
+// interface 3 (Generic Desktop, usage 3). Interface 0 is pointer input.
 pub const CABLE_ROUTE: Route = Route {
     id: WIRED,
     pid: WIRED,
-    // USB HID interface 0 only carries pointer input on the wired V3.
-    // The 91-byte feature report is on the separate control collection.
     interface: 3,
     usage: (1, 3),
     name: "USB cable",
@@ -57,8 +57,8 @@ pub const CABLE_ROUTE: Route = Route {
 pub const RADIO_ROUTE: Route = Route {
     id: DONGLE,
     pid: DONGLE,
-    interface: 0,
-    usage: (1, 2),
+    interface: 3,
+    usage: (1, 3),
     name: "HyperSpeed receiver",
     rates: &[125, 500, 1000],
     connection: Connection::Receiver,

@@ -66,15 +66,21 @@ impl Route {
 mod tests {
     use super::*;
     #[test]
-    fn wired_v3_feature_reports_use_the_control_collection() {
-        let cable = route(naga_v3_pro::WIRED);
-        assert_eq!((cable.interface, cable.usage), (3, (1, 3)));
-        assert_eq!(route(naga_v3_pro::DOCK).usage, (12, 1));
-        let rule = format!(
-            "ATTRS{{idProduct}}==\"{:04x}\", ENV{{ID_USB_INTERFACE_NUM}}==\"{:02x}\"",
-            cable.pid, cable.interface
-        );
-        assert!(include_str!("../devices/70-unsynapsed-local.rules").contains(&rule));
+    fn v3_feature_reports_use_the_control_collection() {
+        let rules = include_str!("../devices/70-unsynapsed-local.rules");
+        for (pid, usage) in [
+            (naga_v3_pro::WIRED, (1, 3)),
+            (naga_v3_pro::DONGLE, (1, 3)),
+            (naga_v3_pro::DOCK, (12, 1)),
+        ] {
+            let r = route(pid);
+            assert_eq!((r.interface, r.usage), (3, usage));
+            let rule = format!(
+                "ATTRS{{idVendor}}==\"1532\", ATTRS{{idProduct}}==\"{pid:04x}\", ENV{{.UNSYNAPSED_IFACE}}==\"{:02x}\", TAG+=\"uaccess\"",
+                r.interface
+            );
+            assert!(rules.lines().any(|line| line == rule), "{rule}");
+        }
     }
     #[test]
     fn shared_hardware_is_not_evidence_of_the_paired_mouse() {

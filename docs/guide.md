@@ -353,7 +353,20 @@ The `unsynapsed` package builds `UnSynapsed.exe` on Windows and `UnSynapsed` on 
 
 - **Windows** uses the MSVC toolchain and HIDAPI. The portable executable runs without an installer.
 - **macOS** uses the native IOKit HID interface. Build with Xcode Command Line Tools on the Mac. Device permissions may be required. The optional fullscreen detector reads the frontmost app and window through macOS Accessibility. Grant UnSynapsed access under **System Settings → Privacy & Security → Accessibility** to use it. Without that permission the detector reports that it is unavailable.
-- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler and standard system development tools. The standard rules cover the dedicated V3 and V2 control paths. Pairing also requires the [optional pairing rules](../devices/71-unsynapsed-pairing.rules) for the receiver’s notification interface. These give processes running as the active desktop user raw access to shared receiver interfaces. Such processes may also see mouse input or keypad keystrokes. Install pairing rules only when needed on a trusted computer, and restrict them to your receiver. If ordinary users cannot open that device, install the optional [udev rules](../devices/70-unsynapsed-local.rules) under `/etc/udev/rules.d/`, reload udev rules and replug the device. Check that the interface number is present on your distribution. Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
+- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler and standard system development tools. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
+
+### Linux device permissions
+
+If the app reports `Permission denied` opening a Naga V2 Pro, Naga V3 Pro or Mouse Dock V2 Pro, install the [control interface rules](../devices/70-unsynapsed-local.rules) from the extracted archive or repository root.
+
+```sh
+sudo install -m 644 devices/70-unsynapsed-local.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+Unplug and reconnect the USB device, then start UnSynapsed as your normal user. The Naga V3 Pro stock receiver (`1532:00E8`) uses interface 3 for settings. The v0.1.0 executable and its bundled rule both select interface 0. That receiver needs both the corrected build and the updated rule.
+
+Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use. The [optional pairing rules](../devices/71-unsynapsed-pairing.rules) cover receiver notifications during pairing. They can expose mouse input or keypad keystrokes to processes running as the active desktop user. Install them only when needed on a trusted computer and restrict them to your receiver.
 
 ### Artwork
 
@@ -432,7 +445,7 @@ The Windows hardware pass used a Naga V3 Pro connected through a Mouse Dock V2 P
 
 A separate test with that mouse and dock changed, read back and restored polling, live DPI, brightness on four zones, sleep timeout, low-battery threshold, Smart Dimming, wheel settings and Smart-Reel. The wheel acknowledged Free-Spin while charging but stayed in Tactile. With the mouse awake off the pad, Free-Spin and restoration to Tactile both succeeded. An unassigned, delay-only test macro was uploaded, verified and deleted. This test did not play any macros or change button assignments, saved DPI stages, calibration or pairing.
 
-A simulated HID device exercises profile writes, multi-page macro creation, deletion, remapping and rollback. Live lighting tests count simulated transfers and model frame timing. They do not measure wireless battery drain. On Windows, the wired V3 exposed its control reports on USB interface 3. A read-only check verified DPI, polling, all 66 active assignments, all three stored mouse lighting zones and the cross-profile macro scan. The stock receiver and physical devices on macOS and Linux still need native testing. Bluetooth support uses BlueZ on Linux and Core Bluetooth on macOS. Firmware updates, full Chroma Studio scenes, Synapse cloud profiles and arbitrary application launches are outside this build.
+A simulated HID device exercises profile writes, multi-page macro creation, deletion, remapping and rollback. Live lighting tests count simulated transfers and model frame timing. They do not measure wireless battery drain. On Windows, the wired V3 and its stock receiver exposed their control reports on USB interface 3. Read-only checks verified DPI, polling, all 66 active assignments, all three stored mouse lighting zones and the cross-profile macro scan on both connections. Stock receiver writes and physical devices on macOS and Linux still need testing. Bluetooth support uses BlueZ on Linux and Core Bluetooth on macOS. Firmware updates, full Chroma Studio scenes, Synapse cloud profiles and arbitrary application launches are outside this build.
 
 ## References
 
