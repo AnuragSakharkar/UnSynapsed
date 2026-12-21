@@ -369,6 +369,17 @@ fn node_path(mut key: &[u8]) -> Option<&[u8]> {
     (len == key.len() && key.starts_with(b"\0/")).then_some(key)
 }
 
+// Synapse caches its nodes with remoteStorage.js. `common` is the copy last
+// synced with Razer's server; `local` is a complete copy holding changes not
+// yet pushed, and Synapse shows it in place of `common`. A body of `false`
+// or an itemsMap entry of `false` marks a local deletion.
+fn effective(mut doc: Value) -> Value {
+    if doc["local"].is_object() {
+        doc["common"] = doc["local"].take();
+    }
+    doc
+}
+
 fn documents(
     dir: &Path,
     rows: &Rows,
@@ -435,6 +446,7 @@ fn documents(
             continue;
         }
         match data.and_then(|bytes| value::decode_record(&bytes, budget)) {
+            Ok(doc) if name == "nodes" => result.push(effective(doc)),
             Ok(doc) => result.push(doc),
             Err(e) if e.is::<SnapshotChanged>() => return Err(e),
             Err(e) => {
@@ -481,6 +493,30 @@ mod tests {
             .is_err()
         );
         assert_eq!(attempts, 1);
+    }
+    #[test]
+    fn unsynced_local_changes_replace_the_synced_copy() {
+        use serde_json::json;
+        // Shapes from a Synapse 4 database whose last sync predates a new profile.
+        let index = effective(json!({
+            "path": "/account/devices/167/profiles/",
+            "common": {"itemsMap": {"old": true, "kept": true}},
+            "local": {"itemsMap": {"kept": true, "new": true, "gone": false}},
+        }));
+        assert_eq!(
+            index["common"]["itemsMap"],
+            json!({"kept": true, "new": true, "gone": false})
+        );
+        let created = effective(json!({
+            "path": "/account/devices/167/profiles/new",
+            "common": {},
+            "local": {"body": "{\"payload\":\"{}\"}"},
+        }));
+        assert_eq!(created["common"]["body"], "{\"payload\":\"{}\"}");
+        let deleted = effective(json!({"common": {"body": "x"}, "local": {"body": false}}));
+        assert_eq!(deleted["common"]["body"], false);
+        let synced = json!({"common": {"body": "x"}});
+        assert_eq!(effective(synced.clone()), synced);
     }
     #[test]
     fn deleted_and_superseded_records_stay_out() {
