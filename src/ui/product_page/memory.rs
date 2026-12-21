@@ -60,6 +60,7 @@ impl App {
             Job::Boss(_) => crate::product::boss::MODEL,
             Job::Button(target, Some(_)) => target.pid,
             Job::Emote(Some(_)) => crate::catalog::emote::PID,
+            Job::Freyja(_) => crate::catalog::freyja::PID,
             Job::Oled(r) if r.edit.is_some() => r.pid,
             Job::Controller(pid, _) => *pid,
             Job::SampleSurface(r) => r.pid,

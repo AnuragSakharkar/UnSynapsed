@@ -145,7 +145,7 @@ pub(super) struct Editor {
     reveal: bool,
 
     pub(super) view: usize,
-    start_binding: bool,
+    start_binding: Option<BindingStart>,
     pub(super) armed: Option<on_the_fly::Armed>,
     take_target: Option<on_the_fly::Target>,
     record_start: usize,
@@ -163,6 +163,11 @@ enum LibraryAction {
     Duplicate,
     Rename,
     Remove,
+}
+
+enum BindingStart {
+    PickDevice,
+    Recorded,
 }
 
 enum Intent {
@@ -256,7 +261,7 @@ impl Editor {
         self.show_properties = false;
         self.original = seq.clone();
         self.organization.destination.clear();
-        self.start_binding = false;
+        self.start_binding = None;
         self.take_target = None;
         self.saved = saved.then(|| seq.name.clone());
         self.reveal = true;
@@ -480,7 +485,7 @@ impl App {
                     self.remember_location();
                 }
                 self.editor.view = 1;
-                self.editor.start_binding = true;
+                self.editor.start_binding = Some(BindingStart::Recorded);
             }
             Intent::Reload => {
                 if let Err(error) = self.reload_macros(Library::load(route(self.pid).model)) {
@@ -1049,11 +1054,7 @@ impl App {
                         self.add_tool(kind, self.editor.take_gap(&self.seq.steps));
                     }
                 }
-                if self.load_error.is_some()
-                    || self.dirty()
-                    || self.seq.encode_in(&self.library.macros).is_err()
-                        && !self.seq.steps.is_empty()
-                {
+                if self.load_error.is_some() || self.dirty() || !self.seq.steps.is_empty() {
                     self.local_status(ui);
                 }
             });
@@ -1478,6 +1479,10 @@ impl App {
         }
     }
     fn upload_controls(&mut self, ui: &mut Ui) {
+        caption(
+            ui,
+            "Writing a copy stores the events only. Use Assign to device to bind a button.",
+        );
         let valid = self
             .seq
             .resolved(&self.library.macros)

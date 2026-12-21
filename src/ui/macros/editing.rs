@@ -284,6 +284,27 @@ impl App {
                     caption(ui, issue);
                 } else if count > 0 {
                     caption(ui, self.playback_summary());
+                    let save = self.dirty() || self.editor.saved.is_none();
+                    if self.recorder.is_none()
+                        && !self.editor.loading
+                        && command(
+                            ui,
+                            if save {
+                                "Save and assign…"
+                            } else {
+                                "Assign to device…"
+                            },
+                        )
+                        .clicked()
+                    {
+                        if save && let Err(e) = self.save_current() {
+                            self.info(format!("Could not save this macro. {e:#}"));
+                        } else if !self.macro_update_open() {
+                            self.remember_location();
+                            self.editor.view = 1;
+                            self.editor.start_binding = Some(BindingStart::PickDevice);
+                        }
+                    }
                 }
                 if count > 0 {
                     if count > 1

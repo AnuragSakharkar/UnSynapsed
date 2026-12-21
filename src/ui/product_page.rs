@@ -152,6 +152,10 @@ pub(super) struct Page {
     pub(super) grouped: Option<shortcuts::dials::Mode>,
 }
 impl Page {
+    pub(super) fn current_button_binding(&self) -> Option<Binding> {
+        self.live
+            .and_then(|(_, report)| Binding::from_report(&report))
+    }
     pub(super) fn invalidate_boss(&mut self) {
         if matches!(
             self.live,
@@ -2030,7 +2034,7 @@ impl App {
             || !crate::bindings::combined::supported(p.model)
             || !(kinds.contains(&ActionKind::Shortcut) && kinds.contains(&ActionKind::Mouse))
         {
-            Self::binding_controls(
+            if Self::binding_controls(
                 ui,
                 p,
                 input,
@@ -2038,7 +2042,12 @@ impl App {
                 &self.library.macros,
                 route,
                 kinds,
-            );
+            ) && let Some(binding) =
+                self.propose(shortcuts::Destination::MouseButton6 { model: p.model })
+            {
+                self.product.draft.binding = binding;
+                self.product.draft.name = None;
+            }
             if kinds.contains(&ActionKind::LocalKeymap) {
                 self.local_keymap_choice(ui, p, route.is_some_and(inputs::Route::pulse));
             }
@@ -2056,7 +2065,15 @@ impl App {
         {
             caption(ui, "Imported shortcut. Review both actions before saving.");
         }
-        Self::binding_controls(ui, p, input, &mut shown, &self.library.macros, route, kinds);
+        if Self::binding_controls(ui, p, input, &mut shown, &self.library.macros, route, kinds) {
+            if let Some(binding) =
+                self.propose(shortcuts::Destination::MouseButton6 { model: p.model })
+            {
+                self.product.draft.binding = binding;
+                self.product.draft.name = None;
+            }
+            return;
+        }
         self.product.draft = self.combine_mouse(ui, shown, old, original);
     }
     fn binding_controls(
@@ -2067,8 +2084,9 @@ impl App {
         macros: &[Sequence],
         route: Option<inputs::Route>,
         kinds: &[ActionKind],
-    ) {
+    ) -> bool {
         use ActionKind::*;
+        let mut button6 = false;
         let local = route.is_some() || crate::game_keys::assignments::available(p, input);
         let pulse = route.is_some_and(inputs::Route::pulse)
             || crate::game_keys::assignments::momentary(p, input);
@@ -2131,7 +2149,12 @@ impl App {
                 });
             }
             Mouse | TurboMouse | WheelMode | DoubleClick => {
-                assignment::mouse_output(ui, action, kinds)
+                button6 = assignment::mouse_output(
+                    ui,
+                    action,
+                    kinds,
+                    !local && kinds.contains(&Shortcut),
+                );
             }
             MacroRepeat | MacroHeld | MacroToggle | MacroQueue => {
                 ComboBox::from_id_salt("local-macro")
@@ -2215,6 +2238,7 @@ impl App {
                     .suffix(" / sec"),
             );
         }
+        button6
     }
 
     fn edit_input(&mut self, ctx: &Context, p: &Product, input: &Input) {
@@ -2317,6 +2341,7 @@ impl App {
         let kinds = Self::assignment_kinds(p, input, route);
         let mut cancel = false;
         let row = self.function_row(p, None);
+        let local_input = route.is_some() || crate::game_keys::assignments::available(p, input);
         let drawer = assignment::Drawer {
             id: Id::new(("assign-input", p.pid, &input.id, layer)),
             current: self.product.draft.binding.clone(),
@@ -2324,7 +2349,7 @@ impl App {
             types: &kinds,
             pid: p.pid,
             model: p.model,
-            local: route.is_some(),
+            local: local_input,
             wheel: wheel.map(|w| w.roller),
             dynamic,
             ports,
@@ -2409,7 +2434,7 @@ impl App {
                 app.product.initial_read = false;
                 app.product.draft = original;
             }
-            let choice = app.assignment_actions(ui, route.is_some(), p.model, &app.product.draft.binding.clone());
+            let choice = app.assignment_actions(ui, local_input, p.model, &app.product.draft.binding.clone());
             if let Some(b) = choice {
                 app.product.draft.binding = b;
                 app.product.draft.name = None;
@@ -2693,6 +2718,39 @@ fn assignment_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn basilisk_mobile_third_side_button_accepts_an_extended_key_without_modifiers() {
+        for pid in [0xd3, 0xd4] {
+            let p = &PRODUCTS[&pid];
+            let input = p
+                .layout()
+                .buttons
+                .iter()
+                .find(|b| b.id == "DKM_SB_210")
+                .unwrap();
+            assert!(input.layer_editable(p, false) && input.assignment_allowed(p));
+            let route = inputs::route(p, input);
+            assert!(route.is_none() && !crate::game_keys::assignments::available(p, input));
+            let kinds = App::assignment_kinds(p, input, route);
+            assert!(kinds.contains(&ActionKind::Mouse) && kinds.contains(&ActionKind::Shortcut));
+            let binding = crate::hotkeys::Chord {
+                usage: 104,
+                mods: 0,
+            }
+            .binding();
+            assert!(defaults::allows_extra(p, &input.id, false, &binding));
+            let mut layers = crate::product::Layers::default();
+            layers[0].insert(
+                input.id.clone(),
+                Assignment {
+                    binding,
+                    name: None,
+                },
+            );
+            buttons::validate_stored(pid, &layers).unwrap();
+        }
+    }
+
     #[test]
     fn software_macro_inputs_can_store_the_trigger_but_never_a_macro() {
         let mut models = std::collections::BTreeSet::new();

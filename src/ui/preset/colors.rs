@@ -1,0 +1,159 @@
+//! A direct route to a solid color, including while Spectrum or Off hides
+//! the effect's regular color picker. Only an explicit choice returns RGB.
+use super::*;
+
+const SWATCHES: [(&str, [u8; 3]); 8] = [
+    ("Green", [0, 255, 0]),
+    ("Cyan", [0, 255, 255]),
+    ("Blue", [0, 0, 255]),
+    ("Violet", [160, 0, 255]),
+    ("Pink", [255, 0, 128]),
+    ("Red", [255, 0, 0]),
+    ("Orange", [255, 128, 0]),
+    ("White", [255, 255, 255]),
+];
+
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let text = text.trim();
+    let text = text.strip_prefix('#').unwrap_or(text);
+    if text.len() != 6 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(text, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+pub(in crate::ui) fn static_color(ui: &mut Ui, current: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    let id = ui.id().with("solid-hex");
+    let mut choice = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.label("Static");
+        for (name, rgb @ [r, g, b]) in SWATCHES {
+            let (rect, response) = ui.allocate_exact_size(vec2(22., 22.), Sense::click());
+            let selected = current == Some(rgb);
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name)
+            });
+            ui.painter()
+                .rect_filled(rect.shrink(2.), 3., Color32::from_rgb(r, g, b));
+            if selected || response.hovered() || response.has_focus() {
+                border(ui, rect, 4, INK);
+            }
+            if response
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("Static {name} · #{r:02X}{g:02X}{b:02X}"))
+                .clicked()
+            {
+                choice = Some(rgb);
+            }
+        }
+        if let Some(mut rgb) = current
+            && ui.color_edit_button_srgb(&mut rgb).changed()
+            && current != Some(rgb)
+        {
+            choice = Some(rgb);
+        }
+        // The hex draft stays outside both the profile and the hardware
+        // gesture until Set or Enter. Never commit on blur, Tab or redraw.
+        let frame = ui.ctx().cumulative_frame_nr();
+        let initial = current
+            .map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))
+            .unwrap_or_default();
+        let mut text = ui
+            .data_mut(|d| d.remove_temp::<(u64, Option<[u8; 3]>, String)>(id))
+            .filter(|(last, source, _)| *last + 1 >= frame && *source == current)
+            .map_or_else(|| initial.clone(), |(_, _, v)| v);
+        let field = ui.add(
+            TextEdit::singleline(&mut text)
+                .id(id.with("input"))
+                .desired_width(82.)
+                .font(TextStyle::Monospace)
+                .hint_text("#RRGGBB")
+                .char_limit(24),
+        );
+        let escaped = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let parsed = parse_hex(&text);
+        let set = ui
+            .add_enabled(parsed.is_some() && parsed != current, Button::new("Set"))
+            .clicked();
+        if !escaped && (set || enter) && parsed.is_some() {
+            choice = parsed;
+        }
+        if !escaped && text != initial && choice.is_none() && ui.is_enabled() {
+            ui.data_mut(|d| d.insert_temp(id, (frame, current, text)));
+        }
+    });
+    choice.filter(|rgb| ui.is_enabled() && current != Some(*rgb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hex_requires_exactly_three_bytes() {
+        assert_eq!(parse_hex(" #fF00c3 "), Some([255, 0, 195]));
+        assert_eq!(parse_hex("000000"), Some([0; 3]));
+        for text in [
+            "fff",
+            "#AABBCCDD",
+            "+12345",
+            "AB01XY",
+            "##ff00ff",
+            "ß0134",
+            "",
+        ] {
+            assert_eq!(parse_hex(text), None);
+        }
+    }
+    #[test]
+    fn spectrum_hex_only_switches_to_static_on_explicit_commit() {
+        let ctx = Context::default();
+        let mut value = Value::Effect(3, [0; 3]);
+        let mut changes = vec![];
+        let mut frame = |focus: bool, event: Option<Event>| {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events: event.into_iter().collect(),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 280.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(ui.id().with("solid-hex").with("input")));
+                    }
+                    let old = value;
+                    super::super::zone(ui, 0xa7, 0x10f, &mut value);
+                    if crate::ui::hardware::finished_edit(
+                        ui,
+                        ui.id().with("zone"),
+                        Some(old),
+                        Some(value),
+                    ) {
+                        changes.push(value);
+                    }
+                },
+            );
+        };
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(false, None);
+        for (rgb, end) in [("#ff0000", Key::Escape), ("0210Fe", Key::Enter)] {
+            frame(true, None);
+            frame(false, Some(Event::Paste(rgb.into())));
+            frame(false, None);
+            frame(false, Some(key(end, true)));
+            frame(false, Some(key(end, false)));
+        }
+        frame(false, None);
+        assert_eq!(changes, [Value::Effect(1, [2, 16, 254])]);
+        assert_eq!(value, changes[0]);
+    }
+}

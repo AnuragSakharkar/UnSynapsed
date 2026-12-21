@@ -305,6 +305,35 @@ impl App {
             return;
         }
         let mask = live.as_ref().and_then(|state| state.common_mask);
+        if !level && can_write {
+            if mask.is_none() {
+                let any = actual
+                    .iter()
+                    .any(|(c, _)| matches!(c, Control::Effect { .. }));
+                caption(
+                    ui,
+                    if any {
+                        "Some effects could not be read. Shared colors stay local. Use Individual zone controls for the available zones."
+                    } else {
+                        "Only brightness is available. Colors stay local. Close other RGB apps and read the controls again."
+                    },
+                );
+            } else if mask.is_some_and(|m| m & 2 == 0) {
+                caption(
+                    ui,
+                    "Static color is unavailable on at least one zone. Check Individual zone controls.",
+                );
+            }
+            if live
+                .as_ref()
+                .is_some_and(|state| state.levels.iter().any(|(_, v)| *v == 0))
+            {
+                caption(
+                    ui,
+                    "A zone has zero brightness. Changing its color will leave it off.",
+                );
+            }
+        }
         let show = |ui: &mut Ui, form: &mut Form| {
             if level {
                 form.level_fields(ui);
@@ -332,14 +361,19 @@ impl App {
                 }
             }
         };
-        let Some(live) = live.as_ref().filter(|_| can_write && together) else {
+        let Some(live) = live
+            .as_ref()
+            .filter(|_| can_write && together && (level || mask.is_some()))
+        else {
             self.local_gesture(ui, p, form, show);
             return;
         };
         let ready = self.pending.is_none() && self.confirmation.is_none();
         let before = form.draft.clone();
-        ui.add_enabled_ui(ready, |ui| show(ui, form));
         let profile = self.library.products.get(&p.model).map(|set| &set.selected);
+        ui.push_id((p.pid, profile), |ui| {
+            ui.add_enabled_ui(ready, |ui| show(ui, form));
+        });
         let id = ui.id().with(("zones", p.pid, profile, level));
         if !ready || hardware::completed_edit(ui, id, before, form.draft.clone()).is_none() {
             return;

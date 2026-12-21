@@ -104,7 +104,35 @@ fn colors(ui: &mut Ui, v: &View) -> Option<Action> {
 }
 
 impl App {
+    fn open_display_settings(&mut self, ui: &mut Ui) {
+        let pane = crate::launcher::properties::Pane::Display;
+        if ui.link(pane.label()).clicked()
+            && let Err(err) = pane.open()
+        {
+            self.info(format!("Could not open display settings. {err}"));
+        }
+    }
+
     pub(super) fn display_card(&mut self, ui: &mut Ui, p: &Product, name: &str) {
+        let laptop = screens::laptop_rate(p.pid) == Some(name);
+        let online = self.hardware.selected == Some(p.pid)
+            && self.hardware.connected.contains(&p.pid)
+            && !self.product.preview
+            && !self.catalog_preview(p.pid);
+        let may_change = online && self.pending.is_none();
+        if laptop
+            && online
+            && !self.hardware.readings.is_empty()
+            && ui
+                .add_enabled_ui(may_change && !self.hardware.pending_read(p.pid), |ui| {
+                    small(ui, "Refresh display modes")
+                })
+                .inner
+                .clicked()
+        {
+            self.hardware.queue_read(p.pid);
+            return;
+        }
         let v = match self
             .hardware
             .screen
@@ -114,6 +142,9 @@ impl App {
             Some(Ok(v)) if v.pid == p.pid => v,
             Some(Err(e)) => {
                 caption(ui, e);
+                if laptop {
+                    self.open_display_settings(ui);
+                }
                 return;
             }
             _ => {
@@ -121,16 +152,16 @@ impl App {
                 return;
             }
         };
-        let may_change = self.pending.is_none()
-            && self.hardware.connected.contains(&p.pid)
-            && (p.pid == crate::catalog::display::FAST || !self.hardware.readings.is_empty())
-            && !self.product.preview;
         let choice = ui
             .add_enabled_ui(may_change, |ui| match name {
                 screens::DISPLAY | screens::RATE | screens::MONITOR_RATE => rates(ui, v),
                 _ => colors(ui, v),
             })
             .inner;
+        if laptop && choice.is_none() && v.panel.rates.len() == 1 {
+            self.open_display_settings(ui);
+            return;
+        }
         if let Some(action) = choice {
             let job = Job::Screen(Box::new(Request {
                 action,

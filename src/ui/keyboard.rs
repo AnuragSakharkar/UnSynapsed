@@ -235,9 +235,22 @@ pub(super) fn assignment(ui: &mut Ui, action: &mut Binding, supported: impl Fn(u
                 d.get_temp::<u64>(include)
                     .is_some_and(|last| frame.saturating_sub(last) <= 1)
             });
-        if ui.checkbox(&mut enabled, "Include modifiers").changed() && !enabled {
-            action.mods = 0;
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.checkbox(&mut enabled, "Include modifiers").changed() && !enabled {
+                action.mods = 0;
+            }
+            if !cfg!(target_os = "macos")
+                && action.mods & 0x88 == 0
+                && (1..224).contains(&action.value)
+                && ui
+                    .button("+ Super (Win)")
+                    .on_hover_text("Capture the other keys first, then add Super without triggering a desktop shortcut.")
+                    .clicked()
+            {
+                enabled = true;
+                action.mods |= 8;
+            }
+        });
         if enabled {
             ui.data_mut(|d| d.insert_temp(include, frame));
             ui.horizontal_wrapped(|ui| {

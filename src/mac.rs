@@ -163,14 +163,24 @@ pub(crate) fn focused_bounds() -> Option<[i32; 4]> {
     }
 }
 
+fn external_pid(app: &Owned) -> Option<i32> {
+    let mut pid = 0;
+    // SAFETY: the caller owns this AX element during the whole query.
+    (unsafe { AXUIElementGetPid(app.0, &mut pid) } == 0
+        && pid > 0
+        && pid as u32 != std::process::id())
+    .then_some(pid)
+}
+
+pub(crate) fn active_pid() -> Option<i32> {
+    external_pid(&focused_app()?)
+}
+
 pub(crate) fn active_window() -> Option<u64> {
     // SAFETY: owned AX objects remain alive throughout the query.
     unsafe {
         let app = focused_app()?;
-        let mut pid = 0;
-        if AXUIElementGetPid(app.0, &mut pid) != 0 || pid <= 0 || pid as u32 == std::process::id() {
-            return None;
-        }
+        let pid = external_pid(&app)?;
         if AXUIElementSetMessagingTimeout(app.0, 0.15) != 0 {
             return None;
         }

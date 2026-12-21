@@ -137,7 +137,20 @@ impl Link {
     pub fn request(&mut self, tx: u8, class: u8, op: u8, len: u8, args: &[u8]) -> Result<Vec<u8>> {
         self.exchange(tx, class, op, len, args, false)
     }
-    /// Chroma custom frames are the only write-only streaming operation.
+    /// A single, fixed Freyja zone preview. Like Chroma rows, stream
+    /// frames are sent without polling for an acknowledgement or retrying.
+    pub(crate) fn freyja_pulse(&mut self, zone: crate::catalog::freyja::Zone) -> Result<()> {
+        ensure!(
+            self.pid == crate::catalog::freyja::PID,
+            "Unexpected haptic device"
+        );
+        let frame = zone.frame();
+        self.io
+            .send(&packet(0, 0x16, 0x0e, frame.len() as u8, &frame)?)?;
+        thread::sleep(Duration::from_millis(1));
+        Ok(())
+    }
+
     /// One complete RGB row, volatile profile and all regions only. Razer
     /// does not read an acknowledgement between these reports.
     pub(crate) fn lighting_row(&mut self, tx: u8, row: u8, rgb: &[u8]) -> Result<()> {

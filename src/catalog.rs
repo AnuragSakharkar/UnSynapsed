@@ -24,6 +24,7 @@ pub(crate) mod dsp;
 #[cfg(any(windows, test))]
 pub(crate) mod dynamic_lighting;
 pub(crate) mod emote;
+pub(crate) mod freyja;
 pub(crate) mod game_audio;
 pub mod gamepad;
 pub(crate) mod gaming;
@@ -519,7 +520,9 @@ impl Product {
             || crate::pairing::RECEIVERS.iter().any(|r| r.0 == self.pid)
     }
     pub(crate) fn separate_actions(&self) -> &'static [&'static str] {
-        if self.controls.contains(&Control::PodBattery) {
+        if self.pid == freyja::PID {
+            &["Test haptic zones", "Audio-reactive pulses"]
+        } else if self.controls.contains(&Control::PodBattery) {
             &["Start Bluetooth pairing", "Switch to Audio mode"]
         } else if self.controls.iter().any(|c| matches!(c, Control::Vent(_))) {
             &["Start fan program", "Restore fan settings"]
@@ -2261,9 +2264,11 @@ fn read_controls_with(
                         // command and its active effect can be represented.
                         if let Control::Zone { tx, zone } = zone
                             && let Ok(c) = effect_control(link, tx, zone)
-                            && let Ok(v) = c.read(link)
                         {
-                            readings.push((c, Ok(v)));
+                            // Keep a failed read visible alongside a working
+                            // brightness control. Only successful reads are
+                            // admitted to the session's write allowlist.
+                            readings.push((c, c.read(link).map_err(|e| format!("{e:#}"))));
                         }
                     }
                 }

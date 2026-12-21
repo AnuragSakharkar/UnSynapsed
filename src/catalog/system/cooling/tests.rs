@@ -12,6 +12,8 @@ struct Fans {
     speeds: [u8; 2],
     adapter: [u8; 2],
     negotiating: usize,
+    unsupported: Option<u8>,
+    lost_mode: bool,
     shared_mode: bool,
     delayed: Option<(usize, u8)>,
     slow_speed: bool,
@@ -29,6 +31,8 @@ impl Default for Fans {
             speeds: [38, 39],
             adapter: [18, 14],
             negotiating: 0,
+            unsupported: None,
+            lost_mode: false,
             shared_mode: false,
             delayed: None,
             slow_speed: false,
@@ -54,7 +58,13 @@ impl Transport for Ec {
                 bail!("Simulated failure");
             }
         }
+        let unsupported = b[6] == 13 && Some(b[7]) == ec.unsupported;
         match (b[6], b[7], b[5]) {
+            _ if unsupported => {
+                if ec.lost_mode {
+                    ec.mode.fill([5, 0]);
+                }
+            }
             (7, 140, 2) if ec.negotiating != 0 => {
                 ec.negotiating -= 1;
                 r[8..10].copy_from_slice(&[0, ec.adapter[1]]);
@@ -88,7 +98,7 @@ impl Transport for Ec {
             (13, 7, 3) => ec.levels[idx] = b[10],
             other => panic!("Unexpected transaction {other:?}"),
         }
-        r[0] = 2;
+        r[0] = if unsupported { 5 } else { 2 };
         r[88] = r[2..88].iter().fold(0, |v, x| v ^ x);
         ec.reply = r;
         Ok(())
@@ -112,6 +122,9 @@ fn source_and_mode_limits_are_per_device() {
     use crate::catalog::{Control, PRODUCTS};
     assert_eq!(MODES.len(), 41);
     for (&pid, list) in MODES.iter() {
+        // All supported system configurations claim interface 2 on Windows.
+        #[cfg(windows)]
+        assert_eq!(PRODUCTS[&pid].interface, Some(2), "{pid:04X}");
         assert!(PRODUCTS[&pid].controls.contains(&Control::PerformanceMode));
         assert!(PRODUCTS[&pid].controls.contains(&Control::SystemFans));
         for battery in [false, true] {
@@ -193,6 +206,48 @@ fn every_laptop_can_review_saved_fixed_speed_then_return_to_auto() -> Result<()>
         }
         assert_ne!(tested, 0, "{pid:04X}");
     }
+    Ok(())
+}
+
+#[test]
+fn missing_mode_properties_only_disable_the_related_edits() -> Result<()> {
+    let (mut link, ec) = mock();
+    link.pid = 0x029e;
+    ec.borrow_mut().mode.fill([4, 0]); // Custom
+    ec.borrow_mut().unsupported = Some(0x87);
+    let custom = read_with(&mut link, ac)?;
+    assert!(custom.levels.is_none());
+    assert!(custom.display().contains("presets unavailable"));
+    let mut cpu = custom;
+    cpu.levels = Some([1, 1]);
+    assert!(change_with(&mut link, ac, custom, cpu).is_err());
+    assert!(ec.borrow().writes.is_empty());
+
+    let mut balanced = custom;
+    balanced.select(0);
+    change_with(&mut link, ac, custom, balanced)?;
+    let auto = read_with(&mut link, ac)?;
+    assert_eq!(auto.limits.unwrap().default, 40);
+    let mut manual = auto;
+    manual.set_rpm(40);
+    change_with(&mut link, ac, auto, manual)?;
+    assert_eq!(ec.borrow().speeds, [40, 40]);
+
+    ec.borrow_mut().unsupported = Some(0x83);
+    let fixed = read_with(&mut link, ac)?;
+    assert!(fixed.limits.is_none());
+    assert!(fixed.display().contains("limits unavailable"));
+    let mut next = fixed;
+    next.set_rpm(42);
+    let writes = ec.borrow().writes.len();
+    assert!(change_with(&mut link, ac, fixed, next).is_err());
+    assert_eq!(ec.borrow().writes.len(), writes);
+    next.set_rpm(0);
+    change_with(&mut link, ac, fixed, next)?;
+    assert_eq!(ec.borrow().mode, [[0, 0]; 2]);
+
+    ec.borrow_mut().lost_mode = true;
+    assert!(read_with(&mut link, ac).is_err());
     Ok(())
 }
 

@@ -56,7 +56,18 @@ fn presets(ui: &mut Ui, pid: u16, battery: bool, bank: &mut profile::Bank) {
 fn fans(ui: &mut Ui, pid: u16, m: &Mode, battery: bool, limits: Option<Limits>, tune: &mut Tuning) {
     if battery || !m.fixed {
         ui.label("Auto (Default)");
-        caption(ui, "The system manages fan speeds in this mode.");
+        let manual = cooling::modes(pid)
+            .iter()
+            .filter(|mode| mode.fixed && !mode.pad && mode.shown(false))
+            .map(|mode| mode.name)
+            .collect::<Vec<_>>();
+        caption(
+            ui,
+            format!(
+                "Select Plugged In for manual fan speed. Available modes are {}.",
+                manual.join(", ")
+            ),
+        );
         return;
     }
     let bounds = limits.unwrap_or(m.reference);
@@ -180,7 +191,8 @@ fn one(pid: u16, previous: Setting, battery: bool, before: &Plan, after: &Plan) 
         }
         next.set_rpm(target);
     }
-    (next != previous).then(|| change(pid, previous, next))
+    previous.validate_change(next).ok()?;
+    Some(change(pid, previous, next))
 }
 fn change(pid: u16, previous: Setting, next: Setting) -> Change {
     Change {
@@ -221,6 +233,13 @@ fn compatible_plan(pid: u16, form: &Form, live: Option<Setting>) -> Plan {
     }
 }
 
+fn source_changed(battery: bool, source: Option<Source>) -> bool {
+    matches!(
+        (battery, source),
+        (true, Some(Source::Plugged)) | (false, Some(Source::Battery))
+    )
+}
+
 impl App {
     pub(super) fn cooling_card(&mut self, ui: &mut Ui, p: &Product, g: &Group, form: &mut Form) {
         let pid = p.pid;
@@ -247,22 +266,39 @@ impl App {
                 })
             })
             .flatten();
+        let id = Id::new(("cooling-source", pid, &profile_name));
+        let supply = connected
+            .then(|| super::power_sources::supply(ui).source)
+            .flatten();
+        let stale = live.is_some_and(|v| source_changed(v.battery, supply));
+        if connected && controller.is_none() && full {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+            // Poll only the OS here. Request one fresh controller snapshot
+            // on a power transition and never replay the other bank's edits.
+            let refresh = id.with("refresh");
+            if !stale {
+                ui.data_mut(|d| d.remove::<bool>(refresh));
+            } else if self.pending.is_none()
+                && !self.hardware.pending_read(pid)
+                && !ui.data(|d| d.get_temp::<bool>(refresh).unwrap_or_default())
+            {
+                self.hardware.queue_read(pid);
+                ui.data_mut(|d| d.insert_temp(refresh, true));
+            }
+        }
+        let live = live.filter(|_| !stale);
         let value = controller.as_ref().map(|s| s.setting).or(live);
         let mut plan = compatible_plan(pid, form, value);
-        let id = Id::new(("cooling-source", pid, &profile_name));
-        let actual = value
-            .map(|v| {
+        let actual = supply.or_else(|| {
+            value.map(|v| {
                 if v.battery {
                     Source::Battery
                 } else {
                     Source::Plugged
                 }
             })
-            .or_else(|| {
-                connected
-                    .then(|| super::power_sources::supply(ui).source)
-                    .flatten()
-            });
+        });
         let battery = if full {
             super::power_sources::choose(ui, id, actual) == Source::Battery
         } else {
@@ -391,7 +427,7 @@ impl App {
             }
             return;
         }
-        if let Some(s) = controller {
+        if let Some(s) = &controller {
             ui.separator();
             ui.label(format!("Following power changes  ·  {}", s.profile));
             caption(ui, s.setting.display());
@@ -433,6 +469,11 @@ impl App {
                     plan: Some((plan, v)),
                 })));
             }
+        } else if connected && stale {
+            caption(
+                ui,
+                "Power source changed. Refreshing performance and fan settings.",
+            );
         } else if connected
             && let Some(err) = self.hardware.readings.iter().find_map(|(c, r, _)| {
                 (*c == Control::PerformanceMode)
@@ -440,12 +481,41 @@ impl App {
                     .flatten()
             })
         {
-            caption(ui, err);
+            caption(ui, format!("USB {pid:04X} · {err}"));
         } else {
             caption(
                 ui,
                 "Read this system to use the saved presets or follow power changes.",
             );
         }
+        if connected
+            && controller.is_none()
+            && !self.hardware.readings.is_empty()
+            && ui
+                .add_enabled_ui(
+                    self.pending.is_none() && !self.hardware.pending_read(pid),
+                    |ui| small(ui, "Refresh fan settings"),
+                )
+                .inner
+                .clicked()
+        {
+            self.hardware.queue_read(pid);
+        }
+        if screens::laptop_rate(pid) == Some(screens::DISPLAY)
+            && let Some(idx) = p.tabs().iter().position(|name| *name == "Display")
+            && ui.link("Screen refresh rate · Display").clicked()
+        {
+            self.open_section(idx);
+        }
+    }
+}
+
+#[test]
+fn performance_reading_expires_only_after_a_known_power_transition() {
+    for battery in [false, true] {
+        assert!(!source_changed(battery, None));
+        assert!(!source_changed(battery, Some(Source::Shared)));
+        assert_eq!(source_changed(battery, Some(Source::Plugged)), battery);
+        assert_eq!(source_changed(battery, Some(Source::Battery)), !battery);
     }
 }

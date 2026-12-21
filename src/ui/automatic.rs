@@ -860,6 +860,79 @@ mod tests {
     }
 
     #[test]
+    fn static_swatch_from_spectrum_changes_only_target_mouse_zones_on_release() {
+        for (advanced, already_blue, expected) in [
+            (true, false, 1 << 4),
+            (false, false, (1 << 4) | (1 << 1)),
+            (false, true, 1 << 1),
+        ] {
+            let ctx = Context::default();
+            let mut app = connected(&ctx);
+            let spectrum = Light {
+                effect: 3,
+                level: 55,
+                ..Default::default()
+            };
+            let dim = Light {
+                level: 8,
+                effect: if already_blue { 1 } else { 3 },
+                rgb: [0, 0, 255],
+                ..spectrum
+            };
+            app.snap.profile.lights = [(1, spectrum), (4, dim), (DOCK_ZONE, spectrum)].into();
+            app.snap.stored_lights = app.snap.profile.lights.clone();
+            app.show_device_settings();
+            app.zone = 4;
+            app.page = Screen::Lighting;
+            app.desk.advanced = advanced;
+            let draw = |app: &mut App, events| {
+                offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let before = Frame::begin(app, ui.ctx());
+                        app.lights(ui);
+                        if let Some(frame) = before {
+                            frame.finish(app);
+                        }
+                    },
+                )
+            };
+            let blue = draw(&mut app, vec![])
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    Shape::Rect(r) if r.fill == Color32::BLUE => Some(r.rect.center()),
+                    _ => None,
+                })
+                .unwrap();
+            let click = |pressed| Event::PointerButton {
+                pos: blue,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            };
+            draw(&mut app, vec![Event::PointerMoved(blue), click(true)]);
+            assert!(app.writes.waiting.is_empty());
+            draw(&mut app, vec![click(false)]);
+            let (section, p, fields) = take_edit(&mut app);
+            assert!(app.writes.waiting.is_empty());
+            assert_eq!(section, Section::Lights);
+            assert_eq!(fields.zones, expected);
+            assert_eq!(p.lights[&4].effect, 1);
+            assert_eq!(p.lights[&4].rgb, [0, 0, 255]);
+            assert_eq!(p.lights[&4].level, 8);
+            assert_eq!(p.lights[&1].level, 55);
+            assert_eq!(p.lights[&1].effect, if advanced { 3 } else { 1 });
+            assert!(!p.lights.contains_key(&DOCK_ZONE));
+        }
+    }
+
+    #[test]
     fn changing_brightness_carries_only_the_touched_zone_and_keeps_live_color() {
         let mut a = connected(&Context::default());
         let live = Light {

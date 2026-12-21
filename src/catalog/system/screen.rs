@@ -16,16 +16,27 @@ pub const RATE: &str = "Laptop Screen Refresh Rate";
 pub const COLOR: &str = "Color Profile";
 pub const ICC: &str = "Laptop Color Profile";
 
+// Some laptop layouts only include the selector for particular panel
+// variants. Ask the OS which modes the installed panel actually exposes.
+// Keep the newer Display page and its separate battery policy distinct.
+pub fn laptop_rate(pid: u16) -> Option<&'static str> {
+    if super::cooling::modes(pid).is_empty() {
+        return None;
+    }
+    if matches!(pid,669..=672|694..=696|709..=711|736|737) {
+        Some(DISPLAY)
+    } else {
+        Some(RATE)
+    }
+}
+
 pub fn handles(pid: u16, title: &str) -> bool {
     if cfg!(target_os = "macos") {
         return false;
     }
     match title {
         MONITOR_RATE => pid == FAST,
-        RATE => {
-            matches!(pid,563|569|570|576|581|582|586..=589|594|595|597|598|601|616|618|622..=624)
-        }
-        DISPLAY => matches!(pid,669..=672|694..=696|709..=711|736|737),
+        RATE | DISPLAY => laptop_rate(pid) == Some(title),
         ICC => matches!(pid,694..=696|709..=711|736|737),
         COLOR => {
             matches!(pid,FAST|594|595|597|598|601|616|618|621..=624|630|633|634|650..=652|669..=672)

@@ -63,7 +63,7 @@ fn edit(h: &Fake, s: &mut Service, before: View, action: Action) -> Result<View>
 #[test]
 fn panel_capabilities_match_the_declared_sections() {
     use crate::catalog::PRODUCTS;
-    for (name, count) in [(RATE, 20), (DISPLAY, 12), (COLOR, 21), (ICC, 8)] {
+    for (name, count) in [(RATE, 29), (DISPLAY, 12), (COLOR, 21), (ICC, 8)] {
         let mut active = 0;
         for p in PRODUCTS.values().filter(|p| p.family == "Laptop") {
             if handles(p.pid, name) {
@@ -80,6 +80,28 @@ fn panel_capabilities_match_the_declared_sections() {
         assert_eq!(active, count, "{name}");
     }
 }
+#[test]
+fn conditional_laptop_panels_use_only_the_active_os_modes() -> Result<()> {
+    let h = Fake::new();
+    let mut s = Service::default();
+    for pid in [
+        0x0234, 0x023b, 0x026d, 0x0276, 0x0279, 0x027a, 0x028a, 0x028b, 0x028c,
+    ] {
+        h.display.borrow_mut().rates = vec![240_000];
+        let one = s.read(pid, &h)?;
+        assert!(edit(&h, &mut s, one, Action::Try(60_000)).is_err());
+        h.display.borrow_mut().rates.push(60_000);
+        let two = s.read(pid, &h)?;
+        assert!(edit(&h, &mut s, two.clone(), Action::Battery(true)).is_err());
+        let preview = edit(&h, &mut s, two, Action::Try(60_000))?;
+        let restored = edit(&h, &mut s, preview, Action::Revert)?;
+        assert_eq!(restored.panel.rate, 240_000);
+    }
+    assert_eq!(h.writes.get(), 18);
+    assert!(s.read(0x0224, &h).is_err());
+    Ok(())
+}
+
 #[test]
 fn rate_preview_reverts_unless_explicitly_kept() -> Result<()> {
     let h = Fake::new();

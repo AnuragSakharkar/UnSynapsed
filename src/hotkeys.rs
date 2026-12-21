@@ -69,12 +69,34 @@ impl Events {
 }
 type Errors = BTreeMap<Chord, String>;
 
+// A reviewed desktop mouse action needs all modifier combinations of exactly
+// one extended function key. Other shortcuts always match their exact chord.
+fn base_chord(key: Chord, mouse: &BTreeSet<Chord>) -> Chord {
+    let plain = Chord { mods: 0, ..key };
+    if mouse.contains(&plain) { plain } else { key }
+}
+
+fn registrations(keys: &BTreeSet<Chord>, mouse: &BTreeSet<Chord>, failed: &Errors) -> Vec<Chord> {
+    keys.iter()
+        .copied()
+        .filter(|c| c.valid() && !failed.contains_key(c))
+        .flat_map(|c| {
+            let count = if mouse.contains(&c) { 16 } else { 1 };
+            (0..count).map(move |m| Chord {
+                mods: c.mods | m,
+                ..c
+            })
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     #[cfg(target_os = "linux")]
     portal: Option<wayland::Listener>,
     owner: Option<platform::Owner>,
     requested: BTreeSet<Chord>,
+    mouse: BTreeSet<Chord>,
     input: Option<mpsc::Receiver<(Chord, Instant)>>,
     pub errors: Errors,
 }
@@ -103,6 +125,15 @@ impl Registry {
         self.portal.as_ref()?.access(chord)
     }
     pub fn set(&mut self, ctx: &Context, keys: BTreeSet<Chord>) {
+        self.set_with_mouse(ctx, keys, BTreeSet::new());
+    }
+    pub fn set_with_mouse(
+        &mut self,
+        ctx: &Context,
+        keys: BTreeSet<Chord>,
+        mut mouse: BTreeSet<Chord>,
+    ) {
+        mouse.retain(|c| c.mods == 0 && (104..=115).contains(&c.usage) && keys.contains(c));
         #[cfg(target_os = "linux")]
         if wayland::session() {
             self.errors = keys
@@ -122,37 +153,51 @@ impl Registry {
             self.requested = keys;
             return;
         }
-        if self.requested == keys {
+        if self.requested == keys && self.mouse == mouse {
             return;
         }
         self.owner = None;
         self.input = None;
         self.errors.clear();
         self.requested = keys;
-        if self.requested.is_empty() {
-            return;
-        }
-        let (tx, rx) = mpsc::sync_channel(16);
-        let keys = self
-            .requested
-            .iter()
-            .copied()
-            .filter(|&c| c.valid())
-            .collect::<Vec<_>>();
-        match platform::Owner::new(
-            keys,
-            Events {
-                ctx: ctx.clone(),
-                tx,
-            },
-        ) {
-            Ok((owner, errors)) => {
-                self.owner = Some(owner);
-                self.errors = errors;
-                self.input = Some(rx);
+        self.mouse = mouse;
+        loop {
+            let keys = registrations(&self.requested, &self.mouse, &self.errors);
+            if keys.is_empty() {
+                return;
             }
-            Err(e) => {
-                self.errors = self.requested.iter().map(|k| (*k, e.to_string())).collect();
+            let (tx, rx) = mpsc::sync_channel(16);
+            let (owner, errors) = match platform::Owner::new(
+                keys,
+                Events {
+                    ctx: ctx.clone(),
+                    tx,
+                },
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.errors = self.requested.iter().map(|k| (*k, e.to_string())).collect();
+                    return;
+                }
+            };
+            // Never swallow the remaining combinations when one is taken.
+            // Drop the partially registered group before restoring other keys.
+            let mut retry = false;
+            for (key, error) in errors {
+                let base = base_chord(key, &self.mouse);
+                if self.mouse.contains(&base) {
+                    retry = true;
+                    self.errors
+                        .entry(base)
+                        .or_insert_with(|| format!("{} · {error}", key.label()));
+                } else {
+                    self.errors.insert(key, error);
+                }
+            }
+            if !retry {
+                self.owner = Some(owner);
+                self.input = Some(rx);
+                return;
             }
         }
     }
@@ -163,6 +208,8 @@ impl Registry {
         let rx = self.input.as_ref()?;
         while let Ok((key, at)) = rx.try_recv() {
             if at.elapsed() < Duration::from_millis(250) {
+                // Keep the registered modifier bits through dispatch. A user
+                // can release Shift before the desktop click worker starts.
                 return Some(key);
             }
         }
@@ -172,6 +219,39 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn modifier_variants_only_cover_the_reserved_mouse_key() {
+        let base = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let other = Chord {
+            usage: 105,
+            mods: 3,
+        };
+        let keys = BTreeSet::from([base, other]);
+        let mouse = BTreeSet::from([base]);
+        let expanded = registrations(&keys, &mouse, &Errors::new());
+        assert_eq!(expanded.len(), 17);
+        assert_eq!(base_chord(other, &mouse), other);
+        for mods in 0..16 {
+            let key = Chord { mods, ..base };
+            assert!(expanded.contains(&key));
+            assert_eq!(base_chord(key, &mouse), base);
+            assert_eq!(base_chord(key, &BTreeSet::new()), key);
+        }
+        let failed = Errors::from([(base, "Shift + F13 is already in use".into())]);
+        assert_eq!(registrations(&keys, &mouse, &failed), [other]);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut registry = Registry {
+            input: Some(rx),
+            mouse,
+            ..Default::default()
+        };
+        let held = Chord { mods: 3, ..base };
+        tx.send((held, Instant::now())).unwrap();
+        assert_eq!(registry.poll(), Some(held));
+    }
     #[test]
     fn separate_taps_survive_but_old_notifications_expire() {
         let (tx, rx) = mpsc::sync_channel(4);

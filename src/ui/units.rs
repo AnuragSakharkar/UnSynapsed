@@ -52,6 +52,7 @@ impl App {
         }
         if self.game_keys.blocks.is_some()
             || self.surround.is_some()
+            || self.freyja.active()
             || self.mixer.session.is_some()
         {
             self.info("Stop the active input or audio session before switching devices.");

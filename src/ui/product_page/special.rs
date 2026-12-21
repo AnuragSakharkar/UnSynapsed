@@ -201,6 +201,35 @@ impl App {
     }
 
     fn playback_panel(&mut self, ui: &mut Ui, p: &Product) {
+        let session = self.playback.get(&p.pid);
+        if session.is_none_or(|s| s.automatic())
+            && !self.foreground_inputs(p.pid)
+            && has_cardinal_stick(p)
+        {
+            caption(
+                ui,
+                "4-way holds two direction keys together on diagonals. 8-way assigns each diagonal separately.",
+            );
+            let mut apply = false;
+            ui.menu_button("Set up WASD…", |ui| {
+                ui.set_max_width(330.);
+                ui.label("Replace the four Standard thumbstick directions in this profile and use 4-way mode? Your separate 8-way assignments stay saved.");
+                ui.label("Up → W   Left → A   Down → S   Right → D");
+                caption(ui, "Up + Right holds W + D. Keep UnSynapsed running for local playback.");
+                if ui.button("Save WASD locally").clicked() {
+                    apply = true;
+                    ui.close();
+                }
+            });
+            if apply {
+                let mut next = self.library.clone();
+                assign_wasd(next.products.entry(p.model).or_default());
+                if self.update_library(next) {
+                    self.saved_local_inputs(p, &WASD.map(|(id, _)| id));
+                }
+                return;
+            }
+        }
         if self.playback.get(&p.pid).is_some_and(|s| s.automatic()) {
             self.local_assignment_picker(ui, p, self.local_stick_mode(p));
         }
@@ -569,4 +598,65 @@ fn direction_choice(ui: &mut Ui, eight: &mut bool) {
         ui.radio_value(eight, false, "4-way");
         ui.radio_value(eight, true, "8-way");
     });
+}
+
+// USB keyboard usages. The normal four-way decoder holds both axes and
+// releases only the one that returned to center.
+const WASD: [(&str, u16); 4] = [
+    ("KEY_UP_ARROW", 0x1a),
+    ("KEY_LEFT_ARROW", 0x04),
+    ("KEY_DOWN_ARROW", 0x16),
+    ("KEY_RIGHT_ARROW", 0x07),
+];
+
+fn has_cardinal_stick(p: &Product) -> bool {
+    p.family == "Keypad"
+        && WASD.iter().all(|&(id, _)| {
+            p.layout().buttons.iter().any(|b| {
+                b.id == id
+                    && inputs::route(p, b) == Some(Route::Stick(false))
+                    && b.assignment_allowed(p)
+            })
+        })
+}
+
+fn assign_wasd(set: &mut Profiles) {
+    inputs::set_stick_preference(set, false);
+    for (id, usage) in WASD {
+        strokes::replace(set, id, None);
+        shortcuts::combined::forget(set, id, false);
+        crate::catalog::turn::Game::save(set, id, false, None);
+        let mut assignment = Assignment::default();
+        assignment.binding.value = usage;
+        set.entries.get_mut(&set.selected).unwrap()[0].insert(id.to_owned(), assignment);
+    }
+}
+
+#[test]
+fn wasd_selects_paired_axes_without_replacing_other_layers_or_diagonals() {
+    for pid in [0x22b, 0x244, 0x2eb] {
+        let p = &PRODUCTS[&pid];
+        assert!(has_cardinal_stick(p));
+        let mut lib = Library::default();
+        let set = lib.products.entry(p.model).or_default();
+        inputs::set_stick_preference(set, true);
+        let layers = set.entries.get_mut(&set.selected).unwrap();
+        layers[1].insert("KEY_UP_ARROW".into(), Assignment::default());
+        layers[0].insert("KEY_UP_RIGHT_ARROW".into(), Assignment::default());
+        assign_wasd(set);
+        assert_eq!(inputs::stick_preference(p, set), Some(false));
+        let layers = &set.entries[&set.selected];
+        assert_eq!(layers[1]["KEY_UP_ARROW"], Assignment::default());
+        assert_eq!(layers[0]["KEY_UP_RIGHT_ARROW"], Assignment::default());
+        for ((id, _), key) in WASD.into_iter().zip(["W", "A", "S", "D"]) {
+            assert_eq!(
+                layers[0][id].binding.value,
+                u16::from(crate::bindings::key_id(key).unwrap())
+            );
+        }
+        let (rules, warnings, defaults) = local::playback_rules(p, &lib, false);
+        assert_eq!(rules.len(), 4, "{warnings:?}");
+        assert!(warnings.is_empty());
+        assert_eq!(defaults, 0);
+    }
 }

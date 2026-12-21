@@ -1356,6 +1356,11 @@ impl App {
             }
         }
         if let Some(change) = write {
+            if pid == crate::catalog::freyja::PID
+                && matches!(change.next, Value::Haptics { enabled: false, .. })
+            {
+                self.freyja.stop();
+            }
             if matches!(
                 change.control,
                 Control::Tracking
@@ -1374,6 +1379,58 @@ impl App {
                 self.send(Job::Change(change));
             }
         }
+        if pid == crate::catalog::freyja::PID
+            && filter.is_none_or(|(_, group)| group == control_group(Control::Haptics))
+        {
+            self.freyja_controls(ui, ready && !preview && self.pending.is_none());
+        }
+    }
+
+    fn freyja_controls(&mut self, ui: &mut Ui, ready: bool) {
+        use crate::catalog::freyja::Zone;
+
+        ui.add_space(12.);
+        if self.freyja.active() {
+            caption(
+                ui,
+                "Listening to the default audio output for bass hits. Hiding the window stops playback.",
+            );
+            if command(ui, "Stop audio pulses").clicked() {
+                self.freyja.stop();
+                self.hardware.message = "Audio pulses stopped.".into();
+            }
+            return;
+        }
+        let enabled = self
+            .hardware
+            .readings
+            .iter()
+            .any(|(_, value, _)| matches!(value, Ok(Value::Haptics { enabled: true, .. })));
+        if !enabled {
+            caption(
+                ui,
+                "Connect the USB receiver and enable haptic intensity to test the zones.",
+            );
+        }
+        ui.add_enabled_ui(ready && enabled, |ui| {
+            ui.label("Test one zone at the current intensity");
+            ui.add_enabled_ui(self.freyja.ready(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for zone in Zone::ALL {
+                        if command(ui, zone.name()).clicked() {
+                            let request = self.freyja.request(Some(zone));
+                            self.send(Job::Freyja(request));
+                        }
+                    }
+                });
+            });
+            ui.add_space(12.);
+            caption(ui, "Bass hits on your default audio output trigger short pulses across the four zones, one at a time. Audio stays local. Hiding the window stops playback.");
+            if primary(ui, "Start audio pulses", true) {
+                let request = self.freyja.request(None);
+                self.send(Job::Freyja(request));
+            }
+        });
     }
 }
 
@@ -1832,7 +1889,10 @@ pub(crate) fn control_group(c: Control) -> &'static str {
         Control::Brightness { .. } | Control::BladeBrightness | Control::Zone { .. } => {
             "Brightness"
         }
-        Control::NxpLight | Control::Effect { .. } | Control::Chroma(_) => "Effects",
+        Control::NxpLight
+        | Control::Kraken { rgb: true }
+        | Control::Effect { .. }
+        | Control::Chroma(_) => "Effects",
         Control::SwitchOptimization => "Keyswitch Optimization",
         Control::Acceleration | Control::FreeSpin | Control::SmartReel | Control::Scroll(_) => {
             "Scroll Wheel"
@@ -2052,7 +2112,9 @@ fn value_editor(
         (Control::Camera(_), Value::Framing(v)) => camera::framing(ui, v, views),
         #[cfg(not(target_os = "macos"))]
         (Control::BoardColor(_), Value::BoardColor(rgb)) => {
-            ui.color_edit_button_srgb(rgb);
+            if let Some(new) = super::preset::static_color(ui, Some(*rgb)) {
+                *rgb = new;
+            }
         }
         (Control::BluetoothLight, Value::LimitedBrightness(level)) => {
             let (b, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
@@ -2887,7 +2949,9 @@ fn value_editor(
             }
         }
         (Control::FluxColor, Value::Effect(1, color)) => {
-            ui.color_edit_button_srgb(color);
+            if let Some(new) = super::preset::static_color(ui, Some(*color)) {
+                *color = new;
+            }
         }
         (Control::DischargeCurve, Value::Chemistry(kind)) => {
             ui.horizontal_wrapped(|ui| {
@@ -2971,10 +3035,14 @@ fn value_editor(
                         }
                     }
                 }
-                if matches!(*id, 1 | 2) {
+                if *id == 2 {
                     ui.color_edit_button_srgb(rgb);
                 }
             });
+            if let Some(new) = super::preset::static_color(ui, (*id == 1).then_some(*rgb)) {
+                *id = 1;
+                *rgb = new;
+            }
         }
         (_, Value::Brightness(level)) => {
             let (b, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());

@@ -32,6 +32,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Destination {
     Combined(Combined),
+    MouseButton6 {
+        model: u16,
+    },
     Mic(crate::catalog::levels::MicAction),
     Speakers(crate::catalog::levels::outputs::Action),
     Profile {
@@ -82,6 +85,19 @@ pub(super) struct Link {
     enabled: bool,
 }
 impl Link {
+    fn mouse6(&self) -> bool {
+        matches!(self.action, Destination::MouseButton6 { .. })
+    }
+    fn conflicts(&self, key: Chord, reserve_all: bool) -> bool {
+        self.chord == key || ((reserve_all || self.mouse6()) && self.chord.usage == key.usage)
+    }
+    fn mouse_triggers(links: &[Self]) -> BTreeSet<Chord> {
+        links
+            .iter()
+            .filter(|l| l.enabled && l.mouse6())
+            .map(|l| l.chord)
+            .collect()
+    }
     pub(super) fn rename_scene(&mut self, old: &str, new: &str) {
         if let Destination::Lighting { name, .. }
         | Destination::Room(studio::Choose::Specific(name))
@@ -137,6 +153,16 @@ impl Link {
                                         l.enabled && l.chord.usage as u16 == c.keyboard.value
                                     }))
                         }
+                        Destination::MouseButton6 { model } => {
+                            e.chord.mods == 0
+                                && (104..=115).contains(&e.chord.usage)
+                                && PRODUCTS.get(model).is_some_and(|p| p.model == *model)
+                                && links
+                                    .iter()
+                                    .filter(|l| l.chord.usage == e.chord.usage)
+                                    .count()
+                                    == 1
+                        }
                         Destination::Backlight { model, .. } => backlight::models().contains(model),
                         Destination::Sensitivity { model, action } => {
                             sensitivity::valid(*model, *action, e.chord)
@@ -171,6 +197,9 @@ pub(super) struct State {
     launching: launch::Running,
     clipboard: Option<arboard::Clipboard>,
     playing: Option<playback::Session>,
+    // Mouse Button 6 has its own down/up lifetime. Macro cancellation,
+    // sequencing and queue advancement must never release this button.
+    button6: Option<playback::Session>,
     device_step: Option<(RequestId, playback::controls::Request)>,
     queue: play::Queue,
     levels: brightness::Pending,
@@ -304,6 +333,15 @@ impl App {
                 .collect()
         })
     }
+    fn button6_available(&self, model: u16) -> bool {
+        playback::Session::supports_button6()
+            && ((model == WIRED && self.online)
+                || self.hardware.connected.iter().any(|pid| {
+                    PRODUCTS
+                        .get(pid)
+                        .is_some_and(|p| p.model == model && !p.dedicated())
+                }))
+    }
     fn available_chords(&self) -> BTreeSet<Chord> {
         self.global_links()
             .iter()
@@ -311,6 +349,7 @@ impl App {
                 l.enabled
                     && match &l.action {
                         Destination::Keymap { pid, .. } => self.hardware.connected.contains(pid),
+                        Destination::MouseButton6 { model } => self.button6_available(*model),
                         Destination::Mixer(id) => {
                             self.mixer_available() && self.mixer_presets().presets.contains_key(id)
                         }
@@ -339,7 +378,7 @@ impl App {
     pub(super) fn assigned_shortcut(&self, k: Chord) -> bool {
         self.global_links()
             .iter()
-            .any(|l| l.chord == k && l.enabled)
+            .any(|l| l.enabled && l.conflicts(k, false))
     }
     pub(super) fn macro_trigger(&self, name: &str) -> Option<String> {
         self.global_links().iter().find_map(|l| {
@@ -517,7 +556,12 @@ impl App {
     // not need the hardware worker's pending request to finish.
     fn dispatch_ready(action: &Destination, pending: bool, dimming: bool) -> bool {
         !pending
-            || matches!(action, Destination::Launch(_) | Destination::Macro { .. })
+            || matches!(
+                action,
+                Destination::Launch(_)
+                    | Destination::Macro { .. }
+                    | Destination::MouseButton6 { .. }
+            )
             || (dimming && matches!(action, Destination::GlobalBrightness(_)))
     }
     fn run_shortcut(&mut self, ctx: &Context, key: Chord, action: Destination) {
@@ -618,6 +662,15 @@ impl App {
                 self.start_combination(ctx, key, c);
                 return;
             }
+            MouseButton6 { model } => {
+                if self.button6_available(model) && self.shortcuts.button6.is_none() {
+                    match playback::Session::button6(key, ctx) {
+                        Ok(s) => self.shortcuts.button6 = Some(s),
+                        Err(e) => self.info(e.to_string()),
+                    }
+                }
+                return;
+            }
             Macro {
                 name,
                 revision,
@@ -644,6 +697,7 @@ impl App {
     pub(super) fn poll_shortcuts(&mut self, ctx: &Context) {
         if self.closing || self.stopped || self.recorder.is_some() {
             self.shortcuts.cancel_playback();
+            self.shortcuts.button6 = None;
         }
         if self.closing || self.stopped {
             return;
@@ -664,6 +718,7 @@ impl App {
         if own_window {
             self.shortcuts.cancel_playback();
         }
+        self.poll_button6(ctx);
         self.poll_shortcut_playback(ctx);
         if let Some(take) = &mut self.editor.game_take {
             self.shortcuts.registry.set(ctx, BTreeSet::from([take.key]));
@@ -704,7 +759,8 @@ impl App {
         } else {
             keys
         };
-        self.shortcuts.registry.set(ctx, keys);
+        let mouse = Link::mouse_triggers(self.global_links());
+        self.shortcuts.registry.set_with_mouse(ctx, keys, mouse);
         let blocked = own_window
             || self.recorder.is_some()
             || self.product.calibrating_switch()
@@ -731,7 +787,7 @@ impl App {
             if let Some(link) = self
                 .global_links()
                 .iter()
-                .find(|l| l.enabled && l.chord == key)
+                .find(|l| l.enabled && l.conflicts(key, false))
             {
                 let is_dial = matches!(link.action, Destination::GlobalBrightness(_));
                 if Self::dispatch_ready(
@@ -789,6 +845,7 @@ impl App {
                     Destination::AudioEq(a) => a.choice.label(),
                     Destination::Speakers(action) => action.label().to_owned(),
                     Destination::Combined(c) => c.label(),
+                    Destination::MouseButton6 { model } => format!("{} · Mouse Button 6 · All modifiers", games::device_name(*model)),
                     Destination::GlobalBrightness(action) => brightness::label(*action).into(),
                     Destination::Backlight { model, action } => {
                         format!("{} · {} · Unavailable", games::device_name(*model), action.name())
@@ -846,7 +903,7 @@ impl App {
                         if let Destination::Launch(a) = &l.action {
                             label.on_hover_text(a.display());
                         }
-                        if small(ui, "Edit").clicked() {
+                        if !l.mouse6() && small(ui, "Edit").clicked() {
                             self.shortcuts.editing = Some(Draft {
                                 old: Some(l.chord),
                                 key: l.chord,
@@ -858,6 +915,9 @@ impl App {
                             remove = Some(i);
                         }
                     });
+                    if l.mouse6() && !playback::Session::supports_button6() {
+                        caption(ui, "Mouse Button 6 needs macOS or a local X11 session.");
+                    }
                     if let Some(e) = self.shortcuts.registry.errors.get(&l.chord) {
                         #[cfg(target_os = "linux")]
                         if e == crate::hotkeys::wayland::PENDING {
@@ -949,7 +1009,7 @@ impl App {
                     .is_none_or(|a| sensitivity::editor(ui, a, d.key));
                 let used = next
                     .iter()
-                    .any(|l| Some(l.chord) != d.old && l.chord == d.key);
+                    .any(|l| Some(l.chord) != d.old && l.conflicts(d.key, false));
                 let macro_approved = if let Some(Destination::Macro {
                     name,
                     revision,
@@ -1076,7 +1136,7 @@ impl App {
                     .flat_map(|mods| (104..=115).map(move |usage| Chord { mods, usage }))
                     .find(|k| {
                         crate::catalog::onboard::local::supports_key(k.usage)
-                            && !next.iter().any(|l| l.chord == *k)
+                            && !next.iter().any(|l| l.conflicts(*k, false))
                     })
                     .unwrap_or(Chord { usage: 58, mods: 7 });
                 self.shortcuts.editing = Some(Draft {

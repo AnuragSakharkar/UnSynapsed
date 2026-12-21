@@ -1,4 +1,4 @@
-//! PulseAudio or PipeWire's Pulse server. Connect only to this user's
+//! PulseAudio, PipeWire's Pulse server or native PipeWire. Connect only to this user's
 //! local socket. Device-page rows require a matching ALSA USB endpoint.
 //! A microphone shortcut targets the default physical ALSA input.
 use super::*;
@@ -13,34 +13,52 @@ use std::{
 };
 
 const NORMAL: f32 = 65536.;
+#[path = "pipewire.rs"]
+mod pipewire;
 
-pub(super) fn socket() -> Result<String> {
-    // SAFETY: geteuid takes no parameters or pointers.
+fn local_socket(relative: &str) -> Result<String> {
     let uid = unsafe { libc::geteuid() };
-    let socket = format!("/run/user/{uid}/pulse/native");
-    let server =
-        std::fs::symlink_metadata(&socket).context("Local PulseAudio socket is unavailable")?;
+    let root = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| Path::new(s).is_absolute())
+        .unwrap_or_else(|| format!("/run/user/{uid}"));
+    let socket = format!("{root}/{relative}");
+    let server = std::fs::symlink_metadata(&socket)?;
     ensure!(
         server.file_type().is_socket() && server.uid() == uid,
         "Unsupported audio socket"
     );
     Ok(socket)
 }
+
+pub(super) fn socket() -> Result<String> {
+    local_socket("pulse/native").context("No local pipewire-pulse or PulseAudio service")
+}
 fn pactl(args: &[&str]) -> Result<Vec<u8>> {
     let socket = socket()?;
-    let mut child = Command::new("/usr/bin/pactl")
-        .arg(format!("--server=unix:{socket}"))
-        .arg("--format=json")
-        .args(args)
+    run_mixer(
+        Command::new("/usr/bin/pactl")
+            .arg(format!("--server=unix:{socket}"))
+            .arg("--format=json")
+            .args(args),
+    )
+}
+fn run_mixer(command: &mut Command) -> Result<Vec<u8>> {
+    let mut child = command
         .env_remove("PULSE_SERVER")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context("Install pulseaudio-utils to edit system volume")?;
+        .with_context(|| {
+            format!(
+                "Cannot run {} to adjust system audio",
+                command.get_program().to_string_lossy()
+            )
+        })?;
     let pipe = child.stdout.take().expect("requested piped stdout");
-    const LIMIT: u64 = 4 * 1024 * 1024;
+    const LIMIT: u64 = 16 * 1024 * 1024;
     let output = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         pipe.take(LIMIT + 1).read_to_end(&mut bytes).map(|_| bytes)
@@ -157,6 +175,9 @@ fn row(
     ))
 }
 fn query(pid: u16, flow: Flow) -> Result<Vec<(u32, Channel)>> {
+    if pipewire::needed() {
+        return pipewire::query(pid, flow);
+    }
     let scope = if flow == Flow::Playback {
         "sinks"
     } else {
@@ -180,15 +201,16 @@ fn query(pid: u16, flow: Flow) -> Result<Vec<(u32, Channel)>> {
 pub(super) fn list(pid: u16, flow: Flow) -> Result<Vec<Channel>> {
     Ok(query(pid, flow)?.into_iter().map(|(_, c)| c).collect())
 }
-fn balanced(levels: &[f32], new: u8) -> Vec<String> {
+fn scaled_channels(levels: &[f32], new: u8) -> impl Iterator<Item = f32> {
     let max = levels.iter().copied().fold(0.0, f32::max);
-    let raw = f32::from(new) * NORMAL / 100.;
+    let scale = f32::from(new) / 100.;
     levels
         .iter()
-        .map(|v| {
-            let level = if max > 0.0 { raw * (*v / max) } else { raw };
-            (level.round() as u32).to_string()
-        })
+        .map(move |v| if max > 0. { scale * (*v / max) } else { scale })
+}
+fn balanced(levels: &[f32], new: u8) -> Vec<String> {
+    scaled_channels(levels, new)
+        .map(|v| ((v * NORMAL).round() as u32).to_string())
         .collect()
 }
 pub(super) fn write(pid: u16, flow: Flow, edit: &Edit) -> Result<()> {
@@ -202,6 +224,9 @@ pub(super) fn write(pid: u16, flow: Flow, edit: &Edit) -> Result<()> {
 }
 
 fn apply(index: u32, actual: &Channel, flow: Flow, change: Change) -> Result<()> {
+    if actual.id.starts_with("pipewire:") {
+        return pipewire::apply(index, &actual.levels, change);
+    }
     let target = index.to_string();
     let output = flow == Flow::Playback;
     match change {
@@ -229,6 +254,9 @@ fn apply(index: u32, actual: &Channel, flow: Flow, change: Change) -> Result<()>
 }
 
 fn default_input() -> Result<(u32, Channel)> {
+    if pipewire::needed() {
+        return pipewire::default_input();
+    }
     let info: Value = serde_json::from_slice(&pactl(&["info"])?)?;
     let name = info["default_source_name"]
         .as_str()
@@ -242,6 +270,9 @@ fn default_input() -> Result<(u32, Channel)> {
 }
 
 pub(super) fn toggle_both() -> Result<bool> {
+    if pipewire::needed() {
+        return pipewire::toggle_both();
+    }
     let read = |flow: Flow| -> Result<(String, bool)> {
         let id = default_endpoint(flow)?;
         ensure!(
@@ -307,6 +338,9 @@ fn default_endpoint(flow: Flow) -> Result<String> {
     .to_owned())
 }
 pub(super) fn endpoints(flow: Flow) -> Result<outputs::Endpoints> {
+    if pipewire::needed() {
+        return pipewire::endpoints(flow);
+    }
     let rows: Vec<Value> = serde_json::from_slice(&pactl(&[
         "list",
         match flow {
@@ -341,6 +375,9 @@ pub(super) fn endpoints(flow: Flow) -> Result<outputs::Endpoints> {
     Ok((default_endpoint(flow)?, list))
 }
 pub(super) fn switch_endpoint(flow: Flow, current: &str, target: &str) -> Result<()> {
+    if pipewire::needed() {
+        return pipewire::switch_endpoint(flow, current, target);
+    }
     let (active, devices) = endpoints(flow)?;
     ensure!(
         active == current && devices.iter().any(|(n, _, _)| n == target),
@@ -363,6 +400,9 @@ pub(super) fn sampling(pid: u16, edit: Option<&rates::Edit>) -> Result<rates::Fo
         edit.is_none(),
         "The audio server controls the sampling rate on Linux."
     );
+    if pipewire::needed() {
+        return pipewire::sampling(pid);
+    }
     let entries: Vec<Value> = serde_json::from_slice(&pactl(&["list", "sources"])?)?;
     let mut matched = None;
     for source in entries {

@@ -196,7 +196,7 @@ impl App {
         }
     }
     pub(super) fn lights(&mut self, ui: &mut Ui) {
-        let o = surface(ui, 574.);
+        let o = surface(ui, 616.);
         let dock = self.page == Screen::DockLighting;
         let zone = if dock { DOCK_ZONE } else { self.zone };
         let connected = self.online && (!dock || route(self.pid).paired().is_some());
@@ -297,7 +297,7 @@ impl App {
         let a = o + vec2(620., 0.);
         panel_at(
             ui,
-            rect(a, 0., 0., 600., 308.),
+            rect(a, 0., 0., 600., 350.),
             "EFFECTS",
             if dock {
                 "Choose a lighting effect for the dock."
@@ -406,16 +406,46 @@ impl App {
             }
             .into();
         }
-        if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
-            label_at(ui, a, 40., 237., "Color");
+        let mut strip = child(
+            ui,
+            rect(a, 40., 223., 520., 36.),
+            (
+                "solid",
+                self.pid,
+                self.snap.slot,
+                zone,
+                &self.p.name,
+                self.desk.advanced,
+            ),
+        );
+        let quick_mouse = !dock && !self.desk.advanced;
+        // The last advanced zone can already have the requested color,
+        // while other zones still need it. Only mark a shared color active
+        // when all the target zones agree.
+        let uniform = !quick_mouse
+            || self
+                .p
+                .lights
+                .iter()
+                .all(|(&id, light)| id == DOCK_ZONE || light.matches_effect(&l));
+        let solid = preset::static_color(&mut strip, (uniform && l.effect == 1).then_some(l.rgb));
+        if let Some(rgb) = solid {
+            l.effect = 1;
+            l.rgb = rgb;
+            l.random = false;
         }
-        let mut sub = child(ui, rect(a, 40., 250., 535., 42.), "colors");
+        if matches!(l.effect, 2 | 5 | 6 | 9 | 10) {
+            label_at(ui, a, 40., 276., "Color");
+        } else if l.disabled || l.level == 0 {
+            label_at(ui, a, 40., 287., "Turn up brightness to see this color.");
+        }
+        let mut sub = child(ui, rect(a, 40., 292., 535., 42.), "colors");
         sub.horizontal(|ui| {
-            if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
+            if matches!(l.effect, 2 | 5 | 6 | 9 | 10) {
                 if l.effect == 2 {
                     ui.checkbox(&mut l.random, "Random colors");
                 }
-                if !l.random {
+                if l.effect != 2 || !l.random {
                     ui.color_edit_button_srgb(&mut l.rgb);
                 }
             }
@@ -440,10 +470,10 @@ impl App {
                 self.p.lights.insert(zone, l);
             }
         });
-        if l != before {
-            if !dock && !self.desk.advanced {
+        if l != before || solid.is_some() {
+            if quick_mouse {
                 for (&id, light) in &mut self.p.lights {
-                    if id == 15 {
+                    if id == DOCK_ZONE {
                         continue;
                     }
                     if l.disabled != before.disabled {
@@ -452,7 +482,11 @@ impl App {
                     if l.level != before.level {
                         light.level = l.level;
                     }
-                    if (l.effect, l.rgb, l.alt, l.speed, l.reverse, l.random)
+                    if let Some(rgb) = solid {
+                        light.effect = 1;
+                        light.rgb = rgb;
+                        light.random = false;
+                    } else if (l.effect, l.rgb, l.alt, l.speed, l.reverse, l.random)
                         != (
                             before.effect,
                             before.rgb,
@@ -473,7 +507,7 @@ impl App {
             self.p.lights.insert(zone, l);
         }
         if !dock {
-            let a = a + vec2(0., 328.);
+            let a = a + vec2(0., 370.);
             panel_at(
                 ui,
                 rect(a, 0., 0., 600., 207.),

@@ -169,6 +169,7 @@ pub struct App {
     zone: u8,
     plate: usize,
     emote_running: bool,
+    freyja: crate::catalog::freyja::Playback,
     wheel_monitor: Option<u16>,
     shift: bool,
     selected: u8,
@@ -271,6 +272,7 @@ impl App {
             zone: 4,
             plate: default_route().model.plates.len(),
             emote_running: false,
+            freyja: Default::default(),
             wheel_monitor: None,
             shift: false,
             selected: 2,
@@ -348,6 +350,7 @@ impl App {
                 | Job::Controller(..)
                 | Job::Oled(_)
                 | Job::Emote(_)
+                | Job::Freyja(_)
                 | Job::SampleSurface(_)
                 | Job::QuickLighting(_)
                 | Job::Boss(_)
@@ -945,6 +948,9 @@ impl App {
                 Reply::GamePresets(changes) => self.game_preset_results(changes),
                 Reply::OledStatus(screens) => self.hardware.displays = screens,
                 Reply::Oled(pid, writing, result) => self.oled_received(pid, writing, result),
+                Reply::Freyja(result) => {
+                    self.hardware.message = result.map(String::from).unwrap_or_else(|e| e);
+                }
                 Reply::Emote(result) => {
                     self.hardware.message = match result {
                         Ok(playing) => {
@@ -1288,11 +1294,17 @@ impl App {
                 });
         }
         let mut queue = false;
+        let mut button6 = false;
         ui.vertical(|ui| {
             let a = &mut self.action;
             match a.kind {
                 Mouse | TurboMouse | WheelMode | DoubleClick => {
-                    assignment::mouse_output(ui, a, assignment::MOUSE)
+                    button6 = assignment::mouse_output(
+                        ui,
+                        a,
+                        assignment::MOUSE,
+                        assignment::mouse_kind(key, Shortcut),
+                    );
                 }
                 Shortcut | TurboKey => keyboard::assignment(ui, a, |_| true),
                 MacroRepeat | MacroHeld | MacroToggle | MacroQueue => {
@@ -1352,6 +1364,13 @@ impl App {
                 );
             }
         });
+        if button6
+            && let Some(binding) =
+                self.propose(shortcuts::Destination::MouseButton6 { model: WIRED })
+        {
+            self.action = binding;
+            self.local_macro = None;
+        }
         if queue {
             self.select_desktop_macro(
                 self.local_macro.clone(),

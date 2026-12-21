@@ -111,6 +111,28 @@ impl App {
             }
         }
     }
+    pub(super) fn poll_button6(&mut self, ctx: &Context) {
+        let Some(mut session) = self.shortcuts.button6.take() else {
+            return;
+        };
+        // Dropping the session cancels playback, joins the worker and
+        // releases the button even if its physical source has disappeared.
+        if self.editor.game_take.is_some() || !self.global_links().iter().any(|l| {
+            l.enabled
+                && matches!(l.action, Destination::MouseButton6 { model } if self.button6_available(model))
+                && session.trigger.is_some_and(|key| l.conflicts(key, false))
+        }) {
+            return;
+        }
+        match session.tick() {
+            Ok(playback::Progress::Playing) => {
+                self.shortcuts.button6 = Some(session);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            Ok(playback::Progress::Done | playback::Progress::Interrupted) => {}
+            Err(e) => self.info(e.to_string()),
+        }
+    }
     pub(super) fn poll_shortcut_playback(&mut self, ctx: &Context) {
         let Some(mut s) = self.shortcuts.playing.take() else {
             return;

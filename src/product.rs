@@ -106,6 +106,9 @@ impl Product {
                 .values()
                 .map(|p| {
                     let mut names = Vec::new();
+                    if crate::catalog::system::screen::laptop_rate(p.pid).is_some() {
+                        names.push(crate::catalog::system::screen::RATE);
+                    }
                     for tab in p.tabs() {
                         names.push(tab);
                         if tab == "Demo"

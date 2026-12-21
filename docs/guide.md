@@ -73,7 +73,7 @@ Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and b
 
 - **BlackShark V3 X HyperSpeed**, including the PlayStation and Xbox editions, has a separate 64-byte USB report path. It supports charge status, Do Not Disturb, power saving and 15, 30, 45 or 60 minute timeouts. The receiver must report a connected headset. Bluetooth and Xbox console mode are excluded.
 - Selected **Leviathan V2, Nommo V2 and Seiren V3** connections use numbered lighting reports. **Clio, Clio X, Kraken Kitty V3 BT and Barracuda V2 X** have battery, power saving after silence and timeout controls on specific USB connections. Other connections can have different controls.
-- **Laptop fans** have separate plugged-in and battery settings. Check **On device** for the active mode and target speed. A mode change starts in Auto. Once the laptop reports its new limits, use **Review fan speed** to apply a saved target. **Follow power changes** runs the saved settings and curves while UnSynapsed is open.
+- **Laptop fans** have separate plugged-in and battery settings. Check **On device** for the active mode and target speed. A mode change starts in Auto. Once the laptop reports its new limits, use **Review fan speed** to apply a saved target. **Follow power changes** runs the saved settings and curves while UnSynapsed is open. On Windows and Linux, check **Display** or **Performance** for the refresh rates the operating system reports for the built-in panel.
 - **Laptop Cooling Pad** needs external power and its physical power button on. **Off** stops the fan. Choose a preset or fixed speed to restart it. If the pad doesn’t report a usable setting, confirm a single change first. Curves require a verified setting to restore.
 - **Other cooling controls** vary by connection. The PWM PC Fan Controller reports speeds and runs fan programs on selected ports. Core X V2 supports automatic control and temperature curves. Supported Hanbo coolers report temperature and pump RPM. Check the temperature source and fan connections before starting a session.
 - **Bluetooth** uses devices already connected through your operating system. Pair the device in system settings first. Choose **Devices & Modules → Scan paired Bluetooth**, then **Read controls**. Select Kitty headsets support brightness and sleep timers. The Head Cushion supports brightness when all its zones agree. Use **Read Control Pod** for battery and mode information. Pairing and switching the Pod to Audio mode require an explicit action.
@@ -96,6 +96,11 @@ See [daily controls and sessions](controls.md) for audio, lighting, display and 
 On supported high-speed connections, open **Performance**, read the current desktop rate, select a different full-screen rate and confirm **Start switching**. This rule covers all full-screen apps. Switching resumes after a temporary loss of focus. **Stop switching**, a device scan, another read, manual changes or closing the app end the rule. UnSynapsed tries to restore the desktop rate only if the current rate still matches the override. A rate change can persist after a disconnection or error. Read it again to verify. Saved preferences never start this rule automatically.
 
 A failed read after submission can still mean a change took effect. Check the device before retrying. See [hardware checks and limits](#validation-and-limits) for the models and operations tested on physical devices. The [contributor guide](adding-a-mouse.md) explains the sources and how to register more controls.
+
+### Audio and haptics
+
+- On Linux, headset volume and mute can use `pactl` or native PipeWire with `pw-dump` and `wpctl`. Uneven channel levels use `pw-cli` to preserve your balance. The app checks which USB device owns the output or microphone before adjusting it.
+- For a **Freyja** on its USB receiver, enable **Customize → Haptic Intensity** and test one zone at a time. **Start audio pulses** responds to bass hits on the default output, alternating between four zones. Hiding the window stops the pulses. On Linux, the audio monitor requires `pipewire-pulse` or PulseAudio. Game-specific Sensa effects are unavailable.
 
 ## First launch
 
@@ -168,6 +173,12 @@ Open **Customize → Local playback** to see which assignments are on. If a keyb
 Shortcuts, mouse actions, media controls, disabled buttons and compatible macros are available according to the input and platform. Pair every press with a release. Fixed delays can be up to 60 seconds and random delays up to 5 seconds. A single wheel step has no held state. Commands and program launches never run from local macros.
 
 **Thumbsticks** · 4-way can press two cardinal directions together. 8-way gives each diagonal its own action. Selecting a direction replaces the whole stick. Default directions use navigation keys. Uncheck a direction to leave it inactive. On a supported analog keypad, local playback temporarily uses digital output. **Read device mode → Change device mode** is a separate explicit change to the device-wide report mode and the runtime mapping in profile 1. Choose **Analog** there to return to joystick output.
+
+On a compatible Tartarus, choose **Set up WASD… → Save WASD locally** in local playback. This replaces the four Standard directions in the selected profile and keeps your separate 8-way assignments. Hold up-right for W+D, then move to up to release D while keeping W held.
+
+**Mouse Button 6** · On macOS and X11, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. Games that only accept physical mouse input may ignore the click.
+
+For a Windows or Linux shortcut with the Windows key, capture the other keys first and click **+ Super (Win)**. Capturing a new shortcut replaces the previous combination.
 
 **Other controls** · The cooling pad supports short presses. Connect the Wireless Control Pod through your operating system and use **Scan paired Bluetooth**. The pod switches all gestures together and keeps the default mute and media actions for untouched controls. Source gestures need an assignment. UnSynapsed does not change the system’s default playback device.
 
@@ -303,11 +314,12 @@ Sequence and Phased use **Play in UnSynapsed**. Keep the app running for these a
 - **Macro** links a Standard or Sequence macro to another of the same type. **Insert copy instead** makes independent rows. Upload checks for missing or circular references and expands loops and links before checking the 8,192-event limit. Older unverified references need to be reselected or imported together.
 - **Media Key** includes microphone volume and mute. The combined mute option mutes both the default microphone and output if either is live. Using it again unmutes both.
 - **Switch Device Profile** selects an existing onboard slot or steps through linked profiles. To also start a saved scene after the profile change, set **Switch lighting with this profile**. **Switch Lighting** plays a scene independently. Choose local targets for imported switches. Both actions require **Play in UnSynapsed** and stop the macro on a failed switch. They never upload missing profiles.
+- Select a paired key press or release and use **Hold with…** to hold another key across the same interval. The timeline shows both presses and releases.
 - **Save** updates the local copy. Launch targets and command strings stay as data. Macro playback never runs them. Onboard text assumes a US keyboard layout. Use local playback for Unicode text and horizontal scrolling.
 
 **Assign or remove a binding**
 
-1. Choose **Key Binds → Add Key Bind**. Select the device, profile, layer and playback option. Click the control on the diagram, choose it from the list or use **Select by pressing a key** where available.
+1. Choose **Assign to device…** or **Save and assign…** in the timeline, or use **Key Binds → Add Key Bind**. Select the device, profile, layer and playback option. Click the control on the diagram, choose it from the list or use **Select by pressing a key** where available.
 2. Choose **Assign in Customize**, review the selected control and click **Save**. A new onboard upload requires confirmation. A name alone cannot verify an onboard copy. Use the memory icon to review slots and **Write new to mouse** for a separate copy on supported mice.
 3. To clear a local binding, open **••• → Remove Key Bind** on its card and review the target. Onboard actions stay in place until you update the device. Shared keyboard shortcuts are managed separately under **App Shortcuts**.
 4. If deletion is blocked, check the named profile, shortcut or calling macro. Save any reassignment first. Removing a local macro leaves onboard copies intact. Deleting a folder can keep the macros or remove its contents together.

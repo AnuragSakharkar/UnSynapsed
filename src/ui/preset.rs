@@ -7,6 +7,8 @@ use crate::{
     product::Preference,
 };
 use std::collections::BTreeMap;
+mod colors;
+pub(super) use colors::static_color;
 
 const NAMES: &[(u16, &str)] = &[
     (0, "None"),
@@ -121,6 +123,7 @@ impl Editor {
         if options.is_empty() {
             return false;
         }
+        let can_select_static = mask.map_or_else(|| options.contains(&"Static"), |m| m & 2 != 0);
         if fast && options.contains(&"Wave") {
             options.push("Fast Wave");
         }
@@ -156,6 +159,22 @@ impl Editor {
             }
             self.0
                 .insert("Quick Effect", Preference::Choice(name.into()));
+            if name == "Static" {
+                self.0
+                    .entry("Color")
+                    .or_insert(Preference::Color([0, 255, 0]));
+            }
+        }
+        if can_select_static {
+            let current = match (self.name(), self.0.get("Color")) {
+                ("Static", Some(Preference::Color(c))) => Some(*c),
+                _ => None,
+            };
+            if let Some(rgb) = static_color(ui, current) {
+                self.0
+                    .insert("Quick Effect", Preference::Choice("Static".into()));
+                self.0.insert("Color", Preference::Color(rgb));
+            }
         }
         let name = self.name().to_owned();
         let palette = matches!(name.as_str(), "Breathing" | "Starlight");
@@ -171,7 +190,8 @@ impl Editor {
             });
         }
         if palette && self.mode() != "Random"
-            || matches!(name.as_str(), "Static" | "Reactive" | "Ripple")
+            || matches!(name.as_str(), "Reactive" | "Ripple")
+            || name == "Static" && !can_select_static
         {
             self.color(ui, "Color", [0, 255, 0], fill);
             if palette && self.mode() == "Two colors" {
@@ -315,6 +335,9 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
                 }
             }
         });
+    if let Some(rgb) = static_color(ui, if let Static(c) = *v { Some(c) } else { None }) {
+        *v = Static(rgb);
+    }
     if let Breathing(p) = v {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(p, Palette::Random, "Random");
@@ -324,7 +347,7 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
     }
     let split = matches!(*v, Frame(..));
     ui.horizontal_wrapped(|ui| match v {
-        Static(c) | Breathing(Palette::Single(c)) => {
+        Breathing(Palette::Single(c)) => {
             ui.color_edit_button_srgb(c);
         }
         Frame(a, b) | Breathing(Palette::Pair(a, b)) => {

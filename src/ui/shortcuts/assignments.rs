@@ -10,6 +10,7 @@ pub(super) struct Inline {
     pub(super) sound: sound::Picker,
     pub(super) link: Option<Link>,
     previous: Option<Link>,
+    mouse6_target: Option<u16>,
     sequence: Option<String>,
     method: Playback,
     original_macro: Option<(String, Playback)>,
@@ -62,7 +63,16 @@ pub(super) fn next_chord(
     unavailable: &BTreeSet<Chord>,
     held: bool,
 ) -> Option<Chord> {
-    let mut used = links.iter().map(|l| l.chord).collect::<BTreeSet<_>>();
+    choose_chord(links, library, unavailable, held, false)
+}
+fn choose_chord(
+    links: &[Link],
+    library: &Library,
+    unavailable: &BTreeSet<Chord>,
+    held: bool,
+    reserve_all: bool,
+) -> Option<Chord> {
+    let mut used = BTreeSet::new();
     for b in library.profiles.iter().flat_map(|p| p.maps.values()).chain(
         library.products.values().flat_map(|set| {
             set.entries
@@ -96,10 +106,35 @@ pub(super) fn next_chord(
         .find(|key| {
             !unavailable.contains(key)
                 && !used.contains(key)
+                && (!reserve_all || !used.iter().chain(unavailable).any(|k| k.usage == key.usage))
+                && !links.iter().any(|l| l.conflicts(*key, reserve_all))
                 && !reserved.contains(&key.usage)
                 && crate::catalog::onboard::local::supports_key(key.usage)
         })
 }
+
+fn mouse6_conflict(links: &[Link], binding: &Binding, target: Option<u16>) -> Option<Chord> {
+    if !matches!(binding.kind, ActionKind::Shortcut | ActionKind::TurboKey) {
+        return None;
+    }
+    links.iter().find_map(|link| {
+        let Destination::MouseButton6 { model } = link.action else {
+            return None;
+        };
+        (link.enabled
+            && u16::from(link.chord.usage) == binding.value
+            && (target != Some(model) || *binding != link.chord.binding()))
+        .then_some(link.chord)
+    })
+}
+
+fn reserved_message(key: Chord) -> String {
+    format!(
+        "{} and its modifier combinations are reserved for Mouse Button 6. Choose a different key or disable that App Shortcut.",
+        key.label()
+    )
+}
+
 impl App {
     fn free_chord(&self, action: &Destination) -> Option<Chord> {
         let held = matches!(
@@ -110,6 +145,7 @@ impl App {
                     ..
                 }
                 | Destination::Combined(_)
+                | Destination::MouseButton6 { .. }
                 | Destination::Macro { .. }
                 | Destination::Sensitivity {
                     action: Adjustment::Clutch(_),
@@ -117,6 +153,22 @@ impl App {
                 }
         );
         let mut unavailable = self.shortcuts.unavailable.clone();
+        if matches!(action, Destination::MouseButton6 { .. }) {
+            // Hardware can contain key assignments absent from the local library.
+            for b in self
+                .snap
+                .bindings
+                .values()
+                .filter_map(Binding::from_report)
+                .chain(self.product.current_button_binding())
+            {
+                if matches!(b.kind, ActionKind::Shortcut | ActionKind::TurboKey)
+                    && let Ok(usage) = u8::try_from(b.value)
+                {
+                    unavailable.insert(Chord { usage, mods: 0 });
+                }
+            }
+        }
         for output in self
             .global_links()
             .iter()
@@ -132,7 +184,13 @@ impl App {
                 }
             }
         }
-        next_chord(self.global_links(), &self.library, &unavailable, held)
+        choose_chord(
+            self.global_links(),
+            &self.library,
+            &unavailable,
+            held,
+            matches!(action, Destination::MouseButton6 { .. }),
+        )
     }
     pub(in crate::ui) fn reset_assignment_link(&mut self) {
         self.shortcuts.inline = Inline::default();
@@ -187,6 +245,7 @@ impl App {
             ),
             Destination::GlobalBrightness(action) => brightness::label(*action).into(),
             Destination::Combined(c) => c.label(),
+            Destination::MouseButton6 { .. } => "Mouse Button 6".into(),
             Destination::Sensitivity { model, action } => sensitivity::label(*model, *action),
             Destination::Backlight { model, action } => {
                 format!("{} · {}", games::device_name(*model), action.name())
@@ -486,13 +545,23 @@ impl App {
                         }
                     }
                     if matches!(panel, Extra::Devices) {
-                        if !self.global_links().is_empty() {
+                        // Mouse Button 6 is offered by Mouse Function only. That
+                        // picker checks the input route and reuses this model's
+                        // trigger without exposing it on unrelated devices.
+                        let mut available = self
+                            .global_links()
+                            .iter()
+                            .filter(|l| {
+                                l.enabled
+                                    && !l.mouse6()
+                                    && !self.shortcuts.registry.errors.contains_key(&l.chord)
+                            })
+                            .peekable();
+                        if available.peek().is_some() {
                             ui.separator();
                             heading(ui, "APP SHORTCUTS");
                         }
-                        for l in self.global_links().iter().filter(|l| {
-                            l.enabled && !self.shortcuts.registry.errors.contains_key(&l.chord)
-                        }) {
+                        for l in available {
                             let title = self.shortcut_title(&l.action);
                             found = true;
                             if ui
@@ -549,6 +618,10 @@ impl App {
         if let Some(l) = &mut self.shortcuts.inline.link {
             sensitivity::editor(ui, &mut l.action, l.chord);
         }
+        // Keep the drawer's route for Save, including an unsaved-changes
+        // confirmation. A local-only input cannot emit the hardware trigger.
+        self.shortcuts.inline.mouse6_target =
+            (!local && playback::Session::supports_button6()).then_some(model);
         if let Some(l) = &self.shortcuts.inline.link {
             ui.colored_label(GREEN, self.shortcut_title(&l.action));
             #[cfg(target_os = "linux")]
@@ -570,13 +643,39 @@ impl App {
             if let Destination::Launch(a) = &l.action {
                 ui.add(Label::new(a.display()).wrap());
             }
-            caption(
-                ui,
-                format!(
-                    "Save adds {} to App Shortcuts. Any keyboard can trigger it while UnSynapsed runs.",
-                    l.chord.label()
-                ),
-            );
+            if l.mouse6() {
+                caption(
+                    ui,
+                    format!(
+                        "Save reserves {} with all modifiers on every keyboard while this device is connected. Keep UnSynapsed running.",
+                        l.chord.label()
+                    ),
+                );
+                #[cfg(target_os = "macos")]
+                caption(
+                    ui,
+                    "Allow Accessibility and Input Monitoring in macOS settings. Games that read only hardware events may ignore it.",
+                );
+                #[cfg(target_os = "linux")]
+                caption(
+                    ui,
+                    "X11 reports this as button 10. Games that read only hardware events may ignore it.",
+                );
+            } else {
+                caption(
+                    ui,
+                    format!(
+                        "Save adds {} to App Shortcuts. Any keyboard can trigger it while UnSynapsed runs.",
+                        l.chord.label()
+                    ),
+                );
+            }
+        } else if let Some(key) = mouse6_conflict(
+            self.global_links(),
+            binding.as_ref().unwrap_or(current),
+            self.shortcuts.inline.mouse6_target,
+        ) {
+            ui.colored_label(Color32::LIGHT_RED, reserved_message(key));
         } else if let Some(link) = self.button_link(binding.as_ref().unwrap_or(current)) {
             let title = self.shortcut_title(&link.action);
             caption(
@@ -586,6 +685,12 @@ impl App {
             if let Destination::Launch(action) = &link.action {
                 ui.add(Label::new(action.display()).wrap());
                 caption(ui, "Keep UnSynapsed running to use this shortcut.");
+            }
+            if link.mouse6() {
+                caption(
+                    ui,
+                    "All modifiers work with this trigger on any keyboard. Keep UnSynapsed running on macOS or X11.",
+                );
             }
             if let Some(error) = self.shortcuts.registry.errors.get(&link.chord) {
                 ui.colored_label(Color32::LIGHT_RED, error);
@@ -776,6 +881,12 @@ impl App {
         binding: Option<&Binding>,
         next: Option<Library>,
     ) -> bool {
+        if let Some(key) = binding.and_then(|b| {
+            mouse6_conflict(self.global_links(), b, self.shortcuts.inline.mouse6_target)
+        }) {
+            self.info(reserved_message(key));
+            return false;
+        }
         let Some(link) = self
             .shortcuts
             .inline
@@ -820,10 +931,19 @@ impl App {
             return false;
         }
         let added = &links[original.len()..];
+        for link in added.iter().filter(|l| l.mouse6()) {
+            if let Err(e) = playback::Session::check_button6(link.chord) {
+                self.info(e.to_string());
+                return false;
+            }
+        }
         let old = self.available_chords();
+        let old_mouse = Link::mouse_triggers(&original);
         let mut keys = old.clone();
         keys.extend(added.iter().map(|l| l.chord));
-        self.shortcuts.registry.set(ctx, keys);
+        self.shortcuts
+            .registry
+            .set_with_mouse(ctx, keys, Link::mouse_triggers(&links));
         if let Some((chord, e)) = added.iter().find_map(|l| {
             self.shortcuts
                 .registry
@@ -832,7 +952,7 @@ impl App {
                 .cloned()
                 .map(|e| (l.chord, e))
         }) {
-            self.shortcuts.registry.set(ctx, old);
+            self.shortcuts.registry.set_with_mouse(ctx, old, old_mouse);
             self.shortcuts.unavailable.insert(chord);
             self.shortcuts.inline.error =
                 Some("Choose the action again to try the next free shortcut.".into());
@@ -843,12 +963,12 @@ impl App {
             return false;
         }
         if !self.save_global_links(links) {
-            self.shortcuts.registry.set(ctx, old);
+            self.shortcuts.registry.set_with_mouse(ctx, old, old_mouse);
             return false;
         }
         if next.is_some_and(|lib| !self.update_library(lib)) {
             self.save_global_links(original);
-            self.shortcuts.registry.set(ctx, old);
+            self.shortcuts.registry.set_with_mouse(ctx, old, old_mouse);
             return false;
         }
         self.reset_assignment_link();
@@ -902,6 +1022,92 @@ pub(super) fn with_lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn button6_reuse_needs_the_same_device_and_a_plain_hardware_key() {
+        let chord = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let mut links = [Link {
+            chord,
+            action: Destination::MouseButton6 { model: 0xd3 },
+            enabled: true,
+        }];
+        let plain = chord.binding();
+        let target = Some(0xd3);
+        assert_eq!(mouse6_conflict(&links, &plain, target), None);
+        for other in [Some(WIRED), None] {
+            assert_eq!(mouse6_conflict(&links, &plain, other), Some(chord));
+        }
+        for mods in 1..=15 {
+            let modified = Chord { mods, ..chord }.binding();
+            assert_eq!(mouse6_conflict(&links, &modified, target), Some(chord));
+        }
+        let mut turbo = chord.binding();
+        turbo.kind = ActionKind::TurboKey;
+        assert_eq!(mouse6_conflict(&links, &turbo, target), Some(chord));
+        turbo.value += 1;
+        assert_eq!(mouse6_conflict(&links, &turbo, target), None);
+        links[0].enabled = false;
+        assert_eq!(mouse6_conflict(&links, &plain, None), None);
+        links[0].enabled = true;
+        links[0].action = Destination::Cycle {
+            model: WIRED,
+            backward: false,
+        };
+        assert_eq!(mouse6_conflict(&links, &plain, None), None);
+    }
+
+    #[test]
+    fn button6_reserves_a_whole_unused_key_only_after_review() {
+        let mut app = App::workspace(&Context::default());
+        let action = Destination::MouseButton6 { model: 0xd3 };
+        let proposed = app.propose(action.clone()).unwrap();
+        let link = app.shortcuts.inline.link.clone().unwrap();
+        assert!(app.global_links().is_empty());
+        assert_eq!(proposed.kind, ActionKind::Shortcut);
+        assert_eq!(proposed.mods, 0);
+        assert_eq!(link.chord.binding(), proposed);
+        let links = std::slice::from_ref(&link);
+        assert!(Link::valid(links));
+        assert_eq!(Link::mouse_triggers(links), BTreeSet::from([link.chord]));
+        let other = Link {
+            action: Destination::Cycle {
+                model: WIRED,
+                backward: false,
+            },
+            chord: Chord {
+                mods: 1,
+                ..link.chord
+            },
+            enabled: true,
+        };
+        assert!(!Link::valid(&[other.clone(), link.clone()]));
+        assert!(!Link::valid(&[Link {
+            chord: other.chord,
+            ..link.clone()
+        }]));
+        let next = choose_chord(&[other], &app.library, &BTreeSet::new(), true, true).unwrap();
+        assert_ne!(next.usage, link.chord.usage);
+        assert_ne!(
+            next_chord(links, &app.library, &BTreeSet::new(), false)
+                .unwrap()
+                .usage,
+            link.chord.usage
+        );
+        app.reset_assignment_link();
+        assert!(app.shortcuts.inline.link.is_none());
+        assert!(app.global_links().is_empty());
+        let live = Chord {
+            mods: 4,
+            ..link.chord
+        }
+        .binding()
+        .encode()
+        .unwrap();
+        app.snap.bindings.insert(5, live);
+        assert_ne!(app.free_chord(&action), Some(link.chord));
+    }
     #[test]
     fn cancel_loses_only_the_suggestion_and_conflicting_keys_are_skipped() {
         let ctx = Context::default();

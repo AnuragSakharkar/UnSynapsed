@@ -178,7 +178,7 @@ fn details(steps: &[Step], i: usize, pairs: &Pairs) -> (&'static str, Option<boo
 
 enum Action {
     Phase(phases::Op),
-    Value(usize, Step),
+    Value(usize, Step, u8),
     Toggle(usize, bool),
     Edit(usize),
     Button(usize, RowAction),
@@ -485,9 +485,9 @@ impl App {
                     action = Some(Action::Button(i, RowAction::Delete));
                 }
                 if self.editor.inline == Some(i)
-                    && let Some(step) = self.inline_value(ui, i, at, &pairs)
+                    && let Some((step, mods)) = self.inline_value(ui, i, at, &pairs)
                 {
-                    action = Some(Action::Value(i, step));
+                    action = Some(Action::Value(i, step, mods));
                 }
             }
             if self.editor.drag.is_none()
@@ -606,9 +606,19 @@ impl App {
                     self.editor.show_phase(&self.seq.steps, i);
                     self.begin_edit(i);
                 }
-                Action::Value(i, step) => {
+                Action::Value(i, step, mods) => {
                     let before = self.seq.clone();
-                    self.replace_event(i, step);
+                    if mods != 0
+                        && let Step::Down(key) = step
+                    {
+                        let held = (0..8)
+                            .filter(|&n| mods & (1 << n) != 0)
+                            .map(|n| 224 + n)
+                            .collect::<Vec<_>>();
+                        self.key_combo(i, key, &held);
+                    } else {
+                        self.replace_event(i, step);
+                    }
                     if before != self.seq {
                         self.editor.remember(before);
                     }

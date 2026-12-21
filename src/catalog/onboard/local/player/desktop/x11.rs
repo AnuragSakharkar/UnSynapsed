@@ -10,6 +10,7 @@ use x11rb::{
 pub(super) struct Desktop {
     conn: RustConnection,
     root: Window,
+    button6: Option<u8>,
     game: Option<(Window, Vec<u8>)>,
 }
 impl Desktop {
@@ -31,8 +32,17 @@ impl Desktop {
         Ok(Self {
             conn,
             root,
+            button6: None,
             game: None,
         })
+    }
+    pub(super) fn prepare_button6(&mut self) -> Result<()> {
+        let mapping = self.conn.get_pointer_mapping()?.reply()?.map;
+        self.button6 =
+            Some(output::x11_button6(&mapping).context(
+                "This X11 desktop has no pointer mapping for button 10 (Mouse Button 6).",
+            )?);
+        Ok(())
     }
     pub(super) fn game(mut self, window: u64, muted: &[u8]) -> Result<Self> {
         let window = Window::try_from(window)?;
@@ -170,6 +180,7 @@ impl Sink for Desktop {
                     3 => 2,
                     4 => 8,
                     5 => 9,
+                    6 => self.button6.context("Mouse Button 6 was not configured.")?,
                     9 => 4,
                     10 => 5,
                     104 => 6,

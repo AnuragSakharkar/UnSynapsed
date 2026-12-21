@@ -205,7 +205,7 @@
 0234	0234	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade Pro 17
 0235	0235	Main	Keyboard	1	0	E3F05	-	-	-	game	BlackWidow Lite
 0237	0237	Main	Keyboard	1	0	E3F05	-	-	-	game	BlackWidow Essential
-0239	0239	Main	Laptop	1	0	-	-	-	-	blade	Blade Stealth 13 Base Model
+0239	0239	Main	Laptop	1/2	0	-	-	-	-	blade	Blade Stealth 13 Base Model
 023A	023A	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 15 Advanced Model
 023B	023B	Main	Laptop	1/2	0	-	-	-	1F	blade	Blade 15 Base Model
 023E	023E	Main	Keyboard	2	0	-	-	-	1F	timers=1F	Turret Keyboard Xbox One Edition
@@ -317,8 +317,8 @@
 02D7	02D7	Main	Keyboard	3	0	E1F05	1F/1000	1F	1F	game,switches,timers=1F	BlackWidow V4 Tenkeyless Hyperspeed
 02D8	02D8	Main	Keyboard	3	0	-	1F/8000	-	1F	-	Huntsman Signature Edition
 02DA	02CD	Receiver	Keyboard	2	0	-	-	-	9F	fn-swap,timers=9F	Joro
-02E0	02E0	Main	Laptop	1	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 16
-02E1	02E1	Main	Laptop	1	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 18
+02E0	02E0	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 16
+02E1	02E1	Main	Laptop	1/2	0	-	-	-	-	blade,logo,fn-stored,blade-game	Blade 18
 02E3	02E3	Main	Keyboard	2	0	E1F05	1F/1000	-	-	game,switches	Reclusa X Mini 65%
 02E4	02E4	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 HE Magnetic Mini 65% 8KHz
 02E5	02E5	Main	Keyboard	3	0	E1F00	1F/8000	-	1F	game-live	Huntsman V3 Tenkeyless 8KHZ

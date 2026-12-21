@@ -11,8 +11,12 @@ pub(crate) mod assignments;
 pub(crate) mod controls;
 
 #[cfg(target_os = "linux")]
-fn desktop_output(_program: &Program) -> Result<x11::Desktop> {
-    x11::Desktop::open()
+fn desktop_output(program: &Program) -> Result<x11::Desktop> {
+    let mut output = x11::Desktop::open()?;
+    if matches!(program, Program::Direct(Key::Mouse(6))) {
+        output.prepare_button6()?;
+    }
+    Ok(output)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -124,6 +128,10 @@ fn wayland_steps(steps: &[Step]) -> Result<()> {
 #[derive(Clone)]
 pub(crate) enum Target {
     Window(foreground::Target),
+    // Some fullscreen games expose an AX application but no focused window.
+    // Only direct button output can use this target. Never grant it to macros.
+    #[cfg(target_os = "macos")]
+    MouseApp(i32),
     #[cfg(target_os = "linux")]
     Portal(crate::hotkeys::wayland::Access),
 }
@@ -131,6 +139,8 @@ impl Target {
     pub fn active(&self) -> bool {
         match self {
             Self::Window(t) => t.focused(),
+            #[cfg(target_os = "macos")]
+            Self::MouseApp(pid) => crate::mac::active_pid() == Some(*pid),
             #[cfg(target_os = "linux")]
             Self::Portal(a) => a.active(),
         }
@@ -138,9 +148,11 @@ impl Target {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Window(a), Self::Window(b)) => a == b,
+            #[cfg(target_os = "macos")]
+            (Self::MouseApp(a), Self::MouseApp(b)) => a == b,
             #[cfg(target_os = "linux")]
             (Self::Portal(a), Self::Portal(b)) => a.same(b),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             _ => false,
         }
     }
@@ -257,6 +269,54 @@ impl Writer {
     }
 }
 impl Session {
+    pub fn supports_button6() -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            foreground::x11::local_display(
+                &std::env::var("DISPLAY").unwrap_or_default(),
+                std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+                std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            cfg!(target_os = "macos")
+        }
+    }
+    fn button6_trigger(trigger: Chord) -> Result<()> {
+        ensure!(
+            Self::supports_button6()
+                && trigger.valid()
+                && (104..=115).contains(&trigger.usage)
+                && output::supports(trigger.usage),
+            "Mouse Button 6 needs a free extended function key on macOS or X11."
+        );
+        Ok(())
+    }
+    pub fn check_button6(trigger: Chord) -> Result<()> {
+        ensure!(
+            trigger.mods == 0,
+            "Choose a function key without modifiers."
+        );
+        Self::button6_trigger(trigger)?;
+        crate::controls::pressed(trigger.usage)?;
+        desktop_output(&Program::Direct(Key::Mouse(6))).map(drop)
+    }
+    pub fn button6(trigger: Chord, ctx: &eframe::egui::Context) -> Result<Self> {
+        Self::button6_trigger(trigger)?;
+        crate::controls::pressed(trigger.usage)?;
+        let target = foreground::target().map(Target::Window);
+        #[cfg(target_os = "macos")]
+        let target = target.or_else(|| crate::mac::active_pid().map(Target::MouseApp));
+        Self::spawn(
+            Program::Direct(Key::Mouse(6)),
+            target.context("Focus the target application first.")?,
+            Some(trigger),
+            None,
+            &Writer::default(),
+            ctx,
+        )
+    }
     pub fn start(
         trigger: Chord,
         registry: &crate::hotkeys::Registry,
@@ -312,7 +372,6 @@ impl Session {
             call.target.is_none_or(|t| t.same(&target)),
             "The queued application's focus changed."
         );
-        let running_target = target.clone();
         let Shortcut {
             method,
             name,
@@ -323,6 +382,25 @@ impl Session {
         } = call;
         let mut program = reviewed(name, library, approved, triggers)?;
         configure(&mut program, method)?;
+        Self::spawn(
+            program,
+            target,
+            trigger,
+            Some((method, approved, next)),
+            writer,
+            ctx,
+        )
+    }
+    fn spawn(
+        program: Program,
+        target: Target,
+        trigger: Option<Chord>,
+        playback: Option<(Playback, [u8; 32], usize)>,
+        writer: &Writer,
+        ctx: &eframe::egui::Context,
+    ) -> Result<Self> {
+        let running_target = target.clone();
+        let (method, approved, next) = playback.unwrap_or((Playback::Held, [0; 32], 0));
         let writer = writer.clone();
         let command = advance(&program, next);
         let (stop, cancel) = std::sync::mpsc::channel();
@@ -406,6 +484,16 @@ fn play(
     };
     #[cfg(not(target_os = "linux"))]
     let output = desktop_output(&program)?;
+    #[cfg(target_os = "macos")]
+    let output = output.map(|mut out| {
+        if let (Program::Direct(Key::Mouse(6)), Some(chord)) = (&program, trigger) {
+            out.prime_button6(chord.mods);
+        }
+        out
+    });
+    if matches!(program, Program::Direct(_)) && (cancel.try_recv().is_ok() || !target.active()) {
+        return Ok(false);
+    }
     let mut player = Player::new(output, 1);
     player.voices[0].next_command = next;
     player.event(0, &program, true)?;
@@ -433,6 +521,8 @@ fn play(
         player.tick_with(0, &program, Instant::now(), |s| match s {
             Step::Text(v) => match &target {
                 Target::Window(t) => writer.enter(v, t),
+                #[cfg(target_os = "macos")]
+                Target::MouseApp(_) => bail!("Text actions need a focused window."),
                 #[cfg(target_os = "linux")]
                 Target::Portal(_) => bail!("Text actions need a window-aware desktop."),
             },
@@ -441,10 +531,18 @@ fn play(
             _ => bail!("Unsupported desktop action"),
         })?;
         let v = &player.voices[0];
-        if !v.running && (!down || !matches!(v.phase, Some(MacroPart::Hold))) {
+        if !v.running
+            && (!down
+                || (v.phase != Some(MacroPart::Hold) && !matches!(program, Program::Direct(_))))
+        {
             return Ok(true);
         }
-        let wait = v.due.map_or(Duration::from_millis(1), |d| {
+        let idle = if matches!(program, Program::Direct(_)) {
+            4
+        } else {
+            1
+        };
+        let wait = v.due.map_or(Duration::from_millis(idle), |d| {
             d.saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(4))
         });

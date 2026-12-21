@@ -78,6 +78,7 @@ impl App {
     }
 
     fn end_capture(&mut self) {
+        self.freyja.stop();
         self.mixer.close_desk();
         if let Some(s) = &self.mixer.session {
             s.stop();

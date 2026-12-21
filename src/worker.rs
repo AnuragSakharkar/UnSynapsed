@@ -80,6 +80,7 @@ pub enum Job {
     Oled(Box<crate::catalog::oled::Request>),
     StopOled(u16),
     Emote(Option<crate::catalog::emote::Animation>),
+    Freyja(crate::catalog::freyja::Request),
     Controller(u16, crate::catalog::gamepad::calibration::Action),
     SampleSurface(crate::catalog::calibration::surfaces::Request),
     Change(crate::catalog::Change),
@@ -272,6 +273,7 @@ pub enum Reply {
     Oled(u16, bool, Result<crate::catalog::oled::View, String>),
     OledStatus(Vec<u16>),
     Emote(Result<bool, String>),
+    Freyja(Result<&'static str, String>),
     Controller(
         u16,
         Result<crate::catalog::gamepad::calibration::State, String>,
@@ -416,6 +418,9 @@ impl Worker {
             let mut poll = Instant::now();
             let mut focus_check = Instant::now();
             loop {
+                if let Err(e) = state.freyja.tick(&state.usb, pairing.is_some()) {
+                    send(Reply::Freyja(Err(format!("Audio pulses stopped. {e:#}"))));
+                }
                 if reviewed.as_ref().is_some_and(|r| r.expired()) {
                     reviewed = None;
                 }
@@ -502,6 +507,9 @@ impl Worker {
                     deadline
                 };
                 let wake = wake.min(deadline);
+                // A meter-only wake goes back to the top of the loop. It
+                // must not increase polling or frame rates on other devices.
+                let wake = state.freyja.deadline().map_or(wake, |t| wake.min(t));
                 let received = request.recv_timeout(wake.saturating_duration_since(Instant::now()));
                 if matches!(received, Err(RecvTimeoutError::Timeout)) && Instant::now() < deadline {
                     continue;
@@ -744,9 +752,11 @@ impl Worker {
                         };
                         match state.dispatch(job) {
                             Ok(reply) if inspecting.is_some() => {
-                                if let Reply::Controls(pid, readings) = &reply
-                                    && (readings.is_ok() || *pid == crate::catalog::display::FAST)
+                                // The OS enumerates panel modes independently of access
+                                // to the keyboard's or monitor stand's USB controls.
+                                if let Reply::Controls(pid, _) = &reply
                                     && crate::catalog::system::screen::supported(*pid)
+                                    && state.usb.contains(pid)
                                 {
                                     let status =
                                         state.extra.screens.entry(*pid).or_default().inspect(*pid);
@@ -941,6 +951,7 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::StopOled(_) => Reply::Error(reason),
         Job::Oled(r) => Reply::Oled(r.pid, r.edit.is_some(), Err(reason)),
         Job::Emote(_) => Reply::Emote(Err(reason)),
+        Job::Freyja(_) => Reply::Freyja(Err(reason)),
         Job::Controller(pid, _) => Reply::Controller(pid, Err(reason)),
         Job::SampleSurface(r) => Reply::Surface(r.pid, Err(reason)),
         Job::Change(change) => Reply::Controls(change.pid, Err(reason)),
@@ -975,6 +986,7 @@ struct Session {
     radios: crate::pairing::radio::Routes,
     shows: crate::catalog::oled::Shows,
     emote: crate::catalog::emote::Display,
+    freyja: crate::catalog::freyja::Player,
     extra: catalog_state::Devices,
     link: Option<Link>,
     // The dock's polling selector stays at zero across physical switches.
@@ -1546,6 +1558,11 @@ impl Session {
                     Err("The display is disconnected.".into())
                 };
                 return Ok(Reply::Oled(pid, writing, result));
+            }
+            Job::Freyja(request) => {
+                return Ok(Reply::Freyja(
+                    self.freyja.start(request).map_err(|e| format!("{e:#}")),
+                ));
             }
             Job::Emote(clip) => {
                 return Ok(Reply::Emote(

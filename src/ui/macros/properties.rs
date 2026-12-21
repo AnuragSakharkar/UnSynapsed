@@ -96,6 +96,53 @@ fn replace_mouse(steps: &mut Vec<Step>, i: usize, step: Step, pairs: &Pairs) -> 
     Ok(start)
 }
 
+// A shortcut must remain a sequence of ordinary, paired HID rows so it
+// works with the onboard encoder as well as the local player.
+fn chord(steps: &mut Vec<Step>, i: usize, key: u8, held: &[u8]) -> Result<usize> {
+    let pairs = Pairs::new(steps);
+    let j = pairs.other[i].context("Pair this key with its release first.")?;
+    let (start, end) = (i.min(j), i.max(j));
+    ensure!(
+        matches!(steps[start], Down(_))
+            && matches!(steps[end], Up(_))
+            && pairs.depth[start] == pairs.depth[end]
+            && !steps[start..end].iter().any(|s| matches!(s, Part(_))),
+        "Choose a key pair in the same loop and phase."
+    );
+    ensure!(key != 0 && key_name(key) != "?", "Choose a key first.");
+    let mut outer = Vec::new();
+    for &k in held.iter().chain([&key]) {
+        let already_down = steps[..start]
+            .iter()
+            .rev()
+            .find_map(|s| match s {
+                Down(v) if *v == k => Some(true),
+                Up(v) if *v == k => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        ensure!(
+            !steps[start + 1..end]
+                .iter()
+                .any(|s| matches!(s, Down(v) | Up(v) if *v == k))
+                && (!already_down || k != key),
+            "That key is already in use here."
+        );
+        if !already_down && k != key && !outer.contains(&k) {
+            outer.push(k);
+        }
+    }
+    ensure!(
+        steps.len() + 2 * outer.len() <= 8192,
+        "This combination would exceed 8192 rows."
+    );
+    steps[start] = Down(key);
+    steps[end] = Up(key);
+    steps.splice(end + 1..end + 1, outer.iter().rev().copied().map(Up));
+    steps.splice(start..start, outer.iter().copied().map(Down));
+    Ok(i + outer.len())
+}
+
 fn media_choice(ui: &mut Ui, selected: &Step) -> Option<Step> {
     let mut result = None;
     for &(v, name) in MEDIA {
@@ -116,6 +163,12 @@ fn media_choice(ui: &mut Ui, selected: &Step) -> Option<Step> {
     result
 }
 impl App {
+    pub(super) fn key_combo(&mut self, i: usize, key: u8, held: &[u8]) {
+        match chord(&mut self.seq.steps, i, key, held) {
+            Ok(at) => self.editor.focus_event(at),
+            Err(error) => self.msg = error.to_string(),
+        }
+    }
     pub(super) fn replace_event(&mut self, i: usize, step: Step) {
         if i >= self.seq.steps.len() {
             return;
@@ -295,7 +348,7 @@ impl App {
         i: usize,
         at: Pos2,
         pairs: &Pairs,
-    ) -> Option<Step> {
+    ) -> Option<(Step, u8)> {
         let original = &self.seq.steps[i].clone();
         let width = match original {
             Delay(_) | LoopStart(_) | LoopEnd => 88.,
@@ -310,6 +363,7 @@ impl App {
         };
         let field = rect(at, offset, -13.5, width, 27.);
         let mut out = None;
+        let mut held = 0;
         let mut open = true;
         if matches!(
             original,
@@ -531,24 +585,13 @@ impl App {
                         &sub,
                         field.left_center() + vec2(6., 0.),
                         Align2::LEFT_CENTER,
-                        "Press a key",
+                        "Press a shortcut",
                         14.,
                         INK,
                     );
-                    if !outside
-                        && let Some(k) = ui.input(|s| {
-                            s.events.iter().find_map(|e| match e {
-                                Event::Key {
-                                    key,
-                                    pressed: true,
-                                    repeat: false,
-                                    ..
-                                } if *key != Key::Escape => crate::recorder::usage(*key),
-                                _ => None,
-                            })
-                        })
-                    {
+                    if !outside && let Some((k, mods)) = ui.input(keyboard::capture) {
                         out = Some(Down(k));
+                        held = mods;
                         open = false;
                     }
                 }
@@ -563,7 +606,7 @@ impl App {
             self.editor.inline = None;
             self.editor.capture_key = false;
         }
-        out
+        out.map(|step| (step, held))
     }
 
     pub(super) fn properties(&mut self, ui: &mut Ui) {
@@ -659,6 +702,26 @@ impl App {
                     }
                     if pairs.other[i].is_some() {
                         caption(ui, "Changes both the press and the release.");
+                        if k != 0 {
+                            let mut extra = None;
+                            ui.menu_button("Hold with…", |ui| {
+                                ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                                    for code in (224..=231)
+                                        .chain(4..=115)
+                                        .filter(|&n| n != k && key_name(n) != "?")
+                                    {
+                                        if ui.button(key_name(code)).clicked() {
+                                            extra = Some(code);
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                            if let Some(code) = extra {
+                                self.key_combo(i, k, &[code]);
+                                return;
+                            }
+                        }
                     }
                 }
                 Buttons(_) | DoubleClick(_) | UnassignedMouse(_) | MouseEdge(..) | Wheel(_)

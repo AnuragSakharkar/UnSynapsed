@@ -606,7 +606,11 @@ impl App {
             action: Binding::new(ActionKind::MacroRepeat),
             ..Default::default()
         };
-        if after {
+        if matches!(after, Some(BindingStart::PickDevice)) {
+            let mut first = begin.clone();
+            first.map.choose = products.len() + usize::from(mouse) > 1;
+            choice = Some(first);
+        } else if matches!(after, Some(BindingStart::Recorded)) {
             let mut first = begin.clone();
             let target = self.editor.take_target.take();
             let board = if let Some(t) = &target {

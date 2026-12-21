@@ -469,6 +469,18 @@ impl Product {
                     }
                     _ => return None,
                 },
+                Control::Kraken { rgb: true } => {
+                    // Old Effects cards saved only a local Quick Effect.
+                    // Project only modes with an exact USB equivalent.
+                    match crate::catalog::presets::from_preferences(|key| {
+                        prefs.get(&preference_key(tab, "Effects", key))
+                    })
+                    .ok()??
+                    {
+                        effect @ Value::Effect(0..=3, _) => effect,
+                        _ => return None,
+                    }
+                }
                 Control::NxpLight => {
                     use crate::catalog::nxp::Effect;
                     let fx = if choice("Effects", "Quick Effect") == Some("Audio Meter") {

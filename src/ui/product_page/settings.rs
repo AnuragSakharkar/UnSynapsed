@@ -246,7 +246,9 @@ pub(crate) fn superseded(p: &Product, name: &str, label: &str, fast: bool) -> bo
         );
     }
     if p.controls.iter().any(|c| match c {
-        crate::catalog::Control::NxpLight => name == "Effects",
+        crate::catalog::Control::NxpLight | crate::catalog::Control::Kraken { rgb: true } => {
+            name == "Effects"
+        }
         crate::catalog::Control::DischargeCurve => name == "Battery Selection",
         crate::catalog::Control::FluxIndicator(_) => {
             name == "Power Indicator" && label == c.label()
@@ -451,7 +453,9 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
         });
     }
     for panel in panels::for_tab(p.model, section) {
-        if screens::handles(p.pid, &panel.title) {
+        if screens::handles(p.pid, &panel.title)
+            || screens::laptop_rate(p.pid) == Some(panel.title.as_str())
+        {
             groups.push(Group {
                 name: panel.title.as_str(),
                 hardware: None,
@@ -1362,6 +1366,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rgb_krakens_have_one_effects_card_and_old_profile_colors_are_previewable() {
+        use crate::catalog::{Control, Value};
+        let app = App::workspace(&Context::default());
+        let prefs = Preferences::from([
+            (
+                key("Lighting", "Effects", "Quick Effect"),
+                Preference::Choice("Static".into()),
+            ),
+            (
+                key("Lighting", "Effects", "Color"),
+                Preference::Color([20, 30, 40]),
+            ),
+        ]);
+        for p in PRODUCTS
+            .values()
+            .filter(|p| p.controls.contains(&Control::Kraken { rgb: true }))
+        {
+            let cards = groups(&app, p, "Lighting");
+            let mut fx = cards.iter().filter(|g| g.name == "Effects");
+            let card = fx.next().expect("Missing USB lighting control");
+            assert_eq!(card.hardware, Some("Effects"));
+            assert!(card.fields.iter().all(|f| f.label != "Quick Effect"));
+            assert!(fx.next().is_none());
+            assert!(
+                p.profile_values(&prefs)
+                    .any(|(_, v)| v == Value::Effect(1, [20, 30, 40]))
+            );
+        }
+        assert!(
+            !PRODUCTS[&0x501]
+                .profile_values(&prefs)
+                .any(|(_, v)| matches!(v, Value::Effect(..)))
+        );
+    }
+
+    #[test]
     fn replacing_the_widget_keeps_the_model_preference_visible() {
         let ctx = Context::default();
         let app = App::workspace(&ctx);
@@ -1448,6 +1488,54 @@ mod tests {
         let naga = &PRODUCTS[&167];
         assert!(!naga.matches_setting("scroll wheel stages"));
         assert!(naga.matches_setting("scroll tension"));
+    }
+
+    #[test]
+    fn each_performance_laptop_has_one_fan_editor_and_one_screen_rate_selector() {
+        use crate::catalog::system::cooling;
+        let ctx = Context::default();
+        let app = App::workspace(&ctx);
+        for p in PRODUCTS
+            .values()
+            .filter(|p| !cooling::modes(p.pid).is_empty())
+        {
+            let tabs = p.tabs();
+            assert!(tabs.contains(&"Performance"));
+            let cards = groups(&app, p, "Performance");
+            let has_graph = cooling::profile::graph(p.pid);
+            assert_eq!(
+                cards
+                    .iter()
+                    .filter(|g| g.name == "Performance Modes")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                cards.iter().filter(|g| g.name == "Fan Control").count(),
+                usize::from(has_graph)
+            );
+            assert!(
+                cooling::modes(p.pid)
+                    .iter()
+                    .any(|m| m.fixed && m.shown(false) && !m.pad)
+            );
+            let rates = tabs
+                .iter()
+                .flat_map(|tab| {
+                    groups(&app, p, tab)
+                        .into_iter()
+                        .map(move |g| (*tab, g.name))
+                })
+                .filter(|(_, name)| matches!(*name, screens::RATE | screens::DISPLAY))
+                .collect::<Vec<_>>();
+            let expected = if tabs.contains(&"Display") {
+                ("Display", screens::DISPLAY)
+            } else {
+                ("Performance", screens::RATE)
+            };
+            assert_eq!(rates, [expected], "{:04X}", p.pid);
+            assert!(p.matches_setting("refresh rate"));
+        }
     }
 
     #[test]

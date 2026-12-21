@@ -169,6 +169,7 @@ pub(super) fn eligible(action: &Destination) -> bool {
     !matches!(
         action,
         Destination::Combined(_)
+            | Destination::MouseButton6 { .. }
             | Destination::Keymap { .. }
             | Destination::Macro {
                 method: Playback::Toggle | Playback::Held | Playback::Queue,

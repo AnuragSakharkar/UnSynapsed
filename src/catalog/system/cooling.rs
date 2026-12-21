@@ -153,9 +153,22 @@ impl Setting {
         let levels = self.levels.map_or_else(String::new, |[a, b]| {
             format!(" · CPU {} / GPU {}", level_name(a), level_name(b))
         });
-        format!("{} · {control}{levels}", self.name())
+        let missing = mode(self.pid, self.code, self.battery)
+            .ok()
+            .filter(|_| !self.battery);
+        let bounds = if missing.is_some_and(|m| m.fixed) && self.limits.is_none() {
+            " · Fan limits unavailable"
+        } else {
+            ""
+        };
+        let presets = if missing.is_some_and(|m| m.levels) && self.levels.is_none() {
+            " · CPU/GPU presets unavailable"
+        } else {
+            ""
+        };
+        format!("{} · {control}{levels}{bounds}{presets}", self.name())
     }
-    fn validate_change(self, next: Self) -> Result<()> {
+    pub(crate) fn validate_change(self, next: Self) -> Result<()> {
         ensure!(self != next, "No change");
         let m = mode(self.pid, next.code, self.battery)?;
         ensure!(
@@ -369,16 +382,32 @@ fn read_with(link: &mut Link, power: Power) -> Result<Setting> {
             ensure!(f.target > 0, "No fixed speed reported");
         }
     }
+    // A missing mode-specific property must not strand a user in Custom
+    // or prevent returning to automatic cooling. Reconfirm the controller
+    // and current mode on a partial read. Never substitute catalog values
+    // for the missing property during a write.
     let limits = if m.fixed && !battery {
-        limits(link)?
+        limits(link).ok().flatten()
     } else {
         None
     };
     let levels = if m.levels && !battery {
-        Some([read_byte(link, 0x87, 1)?, read_byte(link, 0x87, 2)?])
+        read_byte(link, 0x87, 1)
+            .ok()
+            .zip(read_byte(link, 0x87, 2).ok())
+            .map(Into::into)
     } else {
         None
     };
+    if !battery && ((m.fixed && limits.is_none()) || (m.levels && levels.is_none())) {
+        ensure!(read_ids(link)? == ids, "The cooling controller changed");
+        for id in ids.into_iter().filter(|id| *id != 0) {
+            ensure!(
+                read_mode(link, id)? == (code, fixed),
+                "Fan mode changed during the read"
+            );
+        }
+    }
     ensure!(power()? == battery, "Power changed. Refresh and try again.");
     Ok(Setting {
         pid: link.pid,

@@ -36,6 +36,96 @@ fn sequence(steps: Vec<Step>) -> Sequence {
 }
 
 #[test]
+fn desktop_button6_holds_until_release_and_cleans_up_on_cancellation() -> Result<()> {
+    let program = Program::Direct(Mouse(6));
+    assert!(program.pointer());
+    assert!(assignment(ActionKind::Mouse, 6).binding.encode().is_err());
+    for cancel in [true, false] {
+        let sink = Trace::default();
+        let mut p = Player::new(&sink, 1);
+        p.event(0, &program, true)?;
+        p.event(0, &program, true)?;
+        p.tick(0, &program, Instant::now())?;
+        assert_eq!(*sink.0.borrow(), [(Mouse(6), true)]);
+        if !cancel {
+            p.event(0, &program, false)?;
+        }
+        drop(p);
+        assert_eq!(*sink.0.borrow(), [(Mouse(6), true), (Mouse(6), false)]);
+    }
+    Ok(())
+}
+
+#[test]
+fn diagonal_holds_both_cardinals_and_releases_only_the_axis_that_changed() -> Result<()> {
+    let direction = |ch| {
+        let usage = crate::bindings::key_id(ch).unwrap();
+        compile(
+            Route::Stick(false),
+            &assignment(ActionKind::Shortcut, u16::from(usage)),
+            &[],
+        )
+    };
+    let (up, right) = (direction("W")?, direction("D")?);
+    let trace = Trace::default();
+    let mut player = Player::new(&trace, 2);
+    player.event(0, &up, true)?;
+    player.event(1, &right, true)?;
+    player.event(1, &right, false)?;
+    assert_eq!(player.voices[0].held, [Keyboard(0x1a)]);
+    player.event(0, &up, false)?;
+    assert_eq!(
+        *trace.0.borrow(),
+        [
+            (Keyboard(0x1a), true),
+            (Keyboard(7), true),
+            (Keyboard(7), false),
+            (Keyboard(0x1a), false)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_button6_and_a_playing_macro_release_independently() -> Result<()> {
+    let button = Program::Direct(Mouse(6));
+    let macro_program = Program::Macro(
+        ActionKind::MacroRepeat,
+        1,
+        vec![Step::Down(4), Step::Delay(500), Step::Up(4)],
+    );
+    for button_first in [false, true] {
+        let sink = Trace::default();
+        let mut click = Player::new(&sink, 1);
+        let mut playback = Player::new(&sink, 1);
+        click.event(0, &button, true)?;
+        playback.event(0, &macro_program, true)?;
+        playback.tick(0, &macro_program, Instant::now())?;
+        let (first, last) = if button_first {
+            drop(click);
+            assert_eq!(playback.voices[0].held, [Keyboard(4)]);
+            drop(playback);
+            (Mouse(6), Keyboard(4))
+        } else {
+            drop(playback);
+            assert_eq!(click.voices[0].held, [Mouse(6)]);
+            drop(click);
+            (Keyboard(4), Mouse(6))
+        };
+        assert_eq!(
+            *sink.0.borrow(),
+            [
+                (Mouse(6), true),
+                (Keyboard(4), true),
+                (first, false),
+                (last, false)
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn disabling_is_silent_and_needs_no_virtual_output() -> Result<()> {
     let program = compile(Route::Special, &assignment(ActionKind::Disabled, 0), &[])?;
     let rules = [Rule {

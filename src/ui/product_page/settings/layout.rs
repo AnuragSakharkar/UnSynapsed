@@ -45,6 +45,7 @@ fn actions(name: &str) -> &'static [Pane] {
         "Mixer Settings" => &[Mixer],
         "Input Settings" => &[Keyboard, Controller],
         "External Display" | screens::MONITOR_RATE => &[Display],
+        screens::RATE | screens::DISPLAY if cfg!(target_os = "macos") => &[Display],
         "Trackpad" if cfg!(target_os = "linux") => &[Trackpad],
         "Trackpad" => &[Trackpad, Mouse],
         "Color Profile" | "Laptop Color Profile" => &[Color],
@@ -99,7 +100,9 @@ pub(super) fn supplement(p: &Product, section: &str, groups: &mut Vec<Group>) {
     }
 }
 pub(super) fn has_pane(model: u16, section: &str, name: &str) -> bool {
-    !actions(name).is_empty() && plan(model, section).is_some_and(|plan| plan.place(name).is_some())
+    !actions(name).is_empty()
+        && (plan(model, section).is_some_and(|plan| plan.place(name).is_some())
+            || screens::laptop_rate(model) == Some(name))
 }
 fn title(name: &str) -> &str {
     match name {

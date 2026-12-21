@@ -182,6 +182,63 @@ fn clicking_key_value_and_typing_edits_both_endpoints_across_delays() {
 }
 
 #[test]
+fn capturing_a_chord_keeps_both_modifiers_and_survives_onboard_roundtrip() {
+    let original = vec![Down(4), Delay(31), Up(4)];
+    let mut h = Harness::new(original.clone());
+    h.click(461., 179.);
+    assert!(h.app.editor.capture_key);
+    h.frame(vec![Event::Key {
+        key: Key::C,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+    }]);
+    let seq = &h.app.seq;
+    assert_eq!(
+        seq.steps,
+        [
+            Down(224),
+            Down(225),
+            Down(6),
+            Delay(31),
+            Up(6),
+            Up(225),
+            Up(224)
+        ]
+    );
+    assert_eq!(
+        Sequence::decode(seq.name.clone(), &seq.encode().unwrap())
+            .unwrap()
+            .steps,
+        seq.steps
+    );
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    assert_eq!(h.app.seq.steps, original);
+}
+
+#[test]
+fn add_super_or_second_movement_key_without_duplicating_an_outer_hold() {
+    let mut h = Harness::new(vec![Down(227), Down(4), Delay(28), Up(4), Up(227)]);
+    h.app.key_combo(3, 7, &[227, 26]);
+    assert_eq!(
+        h.app.seq.steps,
+        [
+            Down(227),
+            Down(26),
+            Down(7),
+            Delay(28),
+            Up(7),
+            Up(26),
+            Up(227)
+        ]
+    );
+    let saved = h.app.seq.clone();
+    h.app.key_combo(1, 7, &[224]);
+    assert_eq!(h.app.seq, saved);
+}
+
+#[test]
 fn typed_seconds_commit_in_milliseconds_and_inline_loop_edits_use_end_marker() {
     let mut h = Harness::new(vec![LoopStart(1), Delay(100), LoopEnd]);
     for (x, y, value) in [(448., 137., "0.095"), (441., 179., "7")] {
@@ -337,6 +394,22 @@ fn save_shortcut_button_and_delete_errors_are_visible_without_status_messages() 
     );
     assert_eq!(h.app.library, before);
     assert!(h.app.dirty());
+}
+
+#[test]
+fn assign_from_timeline_opens_button_review_without_writing_hardware() {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
+    h.app.hardware.discovered(Ok(vec![WIRED]));
+    h.app.seq.name = "Example".into();
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    let before = h.app.p.clone();
+    h.click_text("Assign to device…");
+    h.click_text("ASSIGN IN CUSTOMIZE");
+    assert!(h.app.desk.assignment);
+    assert_eq!(h.app.local_macro.as_deref(), Some("Example"));
+    assert_eq!(h.app.p, before);
+    assert!(h.app.confirmation.is_none());
 }
 
 #[test]

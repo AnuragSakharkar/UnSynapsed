@@ -1,9 +1,9 @@
-use super::{code, media_code, scroll_step};
+use super::{code, media_code, quartz_button, quartz_click_flags, quartz_flags, scroll_step};
 use anyhow::{Context, Result, ensure};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventField, CGEventTapLocation, CGEventType, CGMainDisplayID,
-    CGMouseButton, CGScrollEventUnit,
+    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType,
+    CGMainDisplayID, CGMouseButton, CGScrollEventUnit,
 };
 use std::time::{Duration, Instant};
 use std::{ffi::c_void, ptr::null};
@@ -23,6 +23,7 @@ unsafe extern "C" {
 
 pub(crate) struct Output {
     modifiers: u8,
+    button6_mods: u8,
     buttons: u8,
     click: Option<(Instant, f64, f64, bool)>,
 }
@@ -62,13 +63,14 @@ pub(in crate::catalog::onboard) fn scroll(vertical: i8, horizontal: i8) -> Resul
     Ok(())
 }
 
-fn flags(held: u8) -> u64 {
-    // Quartz groups left and right modifiers into four independent masks.
-    let [ctrl, shift, alt, cmd] = [0x11, 0x22, 0x44, 0x88].map(|mask| u64::from(held & mask != 0));
-    ctrl << 18 | shift << 17 | alt << 19 | cmd << 20
-}
-
 impl Output {
+    pub(in crate::catalog::onboard) fn prime_button6(&mut self, mods: u8) {
+        self.button6_mods = mods;
+    }
+    fn flags(&self) -> u64 {
+        // SAFETY: read the current hardware modifier flags at each edge.
+        quartz_flags(unsafe { CGEventSourceFlagsState(1) }, self.modifiers)
+    }
     pub(crate) fn unicode(text: &str) -> Result<()> {
         // Keep each Unicode scalar intact. Some text fields consume only
         // the first character in a Quartz keyboard event.
@@ -101,6 +103,7 @@ impl Output {
         );
         Ok(Self {
             modifiers: 0,
+            button6_mods: 0,
             buttons: 0,
             click: None,
         })
@@ -124,35 +127,42 @@ impl Output {
         let (kind, button) = match self.buttons.trailing_zeros() {
             0 => (CGEventType::LeftMouseDragged, 0),
             1 => (CGEventType::RightMouseDragged, 1),
-            n @ 2..=4 => (CGEventType::OtherMouseDragged, n),
+            n @ 2..=5 => (CGEventType::OtherMouseDragged, n),
             _ => (CGEventType::MouseMoved, 0),
         };
         let event = CGEvent::new_mouse_event(None, kind, point, CGMouseButton(button))
             .context("Cannot send cursor position")?;
+        CGEvent::set_flags(Some(&event), CGEventFlags(self.flags()));
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
         Ok(())
     }
 
     pub(crate) fn mouse(&mut self, button: u8, pressed: bool) -> Result<()> {
-        let kind = match (button, pressed) {
-            (1, true) => CGEventType::LeftMouseDown,
-            (1, false) => CGEventType::LeftMouseUp,
-            (2, true) => CGEventType::RightMouseDown,
-            (2, false) => CGEventType::RightMouseUp,
-            (3..=5, true) => CGEventType::OtherMouseDown,
-            (3..=5, false) => CGEventType::OtherMouseUp,
-            _ => {
-                let (y, x) = scroll_step(button)
-                    .filter(|_| pressed)
-                    .context("Unsupported mouse event")?;
-                return scroll(y, x);
-            }
+        let Some(number) = quartz_button(button) else {
+            let (y, x) = scroll_step(button)
+                .filter(|_| pressed)
+                .context("Unsupported mouse event")?;
+            return scroll(y, x);
+        };
+        let kind = match (number, pressed) {
+            (0, true) => CGEventType::LeftMouseDown,
+            (0, false) => CGEventType::LeftMouseUp,
+            (1, true) => CGEventType::RightMouseDown,
+            (1, false) => CGEventType::RightMouseUp,
+            (_, true) => CGEventType::OtherMouseDown,
+            (_, false) => CGEventType::OtherMouseUp,
         };
         let cursor = CGEvent::new(None).context("Cannot read cursor position")?;
         let point = CGEvent::location(Some(&cursor));
-        let event =
-            CGEvent::new_mouse_event(None, kind, point, CGMouseButton(u32::from(button - 1)))
-                .context("Cannot send mouse button")?;
+        let event = CGEvent::new_mouse_event(None, kind, point, CGMouseButton(number))
+            .context("Cannot send mouse button")?;
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::MouseEventButtonNumber,
+            number.into(),
+        );
+        let flags = quartz_click_flags(self.flags(), button, pressed, &mut self.button6_mods);
+        CGEvent::set_flags(Some(&event), CGEventFlags(flags));
         if button == 1 {
             if pressed {
                 let double = self.click.is_some_and(|(t, x, y, prior)| {
@@ -201,24 +211,10 @@ impl Output {
             }
             // Keep physically held modifiers. Post only to this session so
             // our synthetic modifiers don't feed back into HID state.
-            let physical = CGEventSourceFlagsState(1);
-            CGEventSetFlags(event, physical | flags(self.modifiers));
+            CGEventSetFlags(event, self.flags());
             CGEventPost(1, event);
             CFRelease(event);
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn modifiers_share_a_flag_until_both_sides_are_released() {
-        assert_eq!(flags(0x11), flags(0x10));
-        assert_eq!(flags(0x11), flags(0x01));
-        assert_eq!(flags(0x82), (1 << 20) | (1 << 17));
-        assert_eq!(flags(0), 0);
     }
 }

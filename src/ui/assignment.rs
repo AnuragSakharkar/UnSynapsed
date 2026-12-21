@@ -183,8 +183,16 @@ impl Drawer<'_> {
     }
 }
 
-pub(super) fn mouse_output(ui: &mut Ui, b: &mut Binding, kinds: &[ActionKind]) {
+/// Return a request for the reviewed desktop action without encoding a
+/// speculative mouse function in the hardware binding.
+pub(super) fn mouse_output(
+    ui: &mut Ui,
+    b: &mut Binding,
+    kinds: &[ActionKind],
+    can_trigger: bool,
+) -> bool {
     use ActionKind::*;
+    let mut button6 = false;
     let basic = matches!(b.kind, Mouse | TurboMouse);
     let name = if basic {
         label(MICE, b.value)
@@ -204,6 +212,14 @@ pub(super) fn mouse_output(ui: &mut Ui, b: &mut Binding, kinds: &[ActionKind]) {
                     b.value = v;
                 }
             }
+            if can_trigger && crate::catalog::onboard::local::desktop::Session::supports_button6() {
+                button6 = ui
+                    .selectable_label(false, "Mouse Button 6 (local)")
+                    .on_hover_text(
+                        "Uses a free function key with all modifiers. Keep UnSynapsed running.",
+                    )
+                    .clicked();
+            }
             for kind in [DoubleClick, WheelMode] {
                 if kinds.contains(&kind)
                     && ui.selectable_label(b.kind == kind, kind.label()).clicked()
@@ -215,6 +231,7 @@ pub(super) fn mouse_output(ui: &mut Ui, b: &mut Binding, kinds: &[ActionKind]) {
     if matches!(b.kind, Mouse | TurboMouse) && kinds.contains(&TurboMouse) {
         toggle_turbo(ui, b, Mouse, TurboMouse);
     }
+    button6
 }
 pub(super) fn toggle_turbo(ui: &mut Ui, b: &mut Binding, plain: ActionKind, repeat: ActionKind) {
     let mut turbo = b.kind == repeat;

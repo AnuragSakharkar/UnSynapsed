@@ -434,9 +434,22 @@ impl App {
         // against the actual title so long model names never cover Stop.
         let mut start = o + vec2(135., 60.);
         let count = usize::from(self.surround.is_some())
+            + usize::from(self.freyja.active())
             + usize::from(self.mixer.session.is_some())
             + usize::from(self.game_keys.blocks.is_some());
         let wide = title.left() - start.x > 115. * count as f32;
+        if self.freyja.active() {
+            if stop_session(
+                ui,
+                start,
+                wide,
+                "Haptics",
+                "Stop audio pulses and close the playback monitor",
+            ) {
+                self.freyja.stop();
+            }
+            start.x += if wide { 115. } else { 36. };
+        }
         if let Some(s) = &self.mixer.session {
             if stop_session(
                 ui,
