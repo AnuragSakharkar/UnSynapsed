@@ -235,6 +235,20 @@ impl Default for Profile {
     }
 }
 impl Profile {
+    // These labels select the live editor. An imported profile must never
+    // turn a local selection into a write to the active hardware slot.
+    pub(crate) fn reserved_name(name: &str) -> bool {
+        ["On mouse", "On dock"]
+            .iter()
+            .any(|label| name.trim().eq_ignore_ascii_case(label))
+    }
+
+    pub(crate) fn disambiguate_import(&mut self) {
+        if Self::reserved_name(&self.name) {
+            self.name = format!("{} (imported)", self.name.trim());
+        }
+    }
+
     pub fn rates(&self, pid: u16) -> [u16; 2] {
         if route(pid).connection == Connection::Cable {
             self.wired_rates.unwrap_or_else(|| {

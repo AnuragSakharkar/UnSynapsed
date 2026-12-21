@@ -1,7 +1,10 @@
 //! Only controls the user edited can schedule device writes. A saved profile,
 //! initial read or late device reply is never itself a request to write.
 use super::*;
-use crate::{device::Fields, worker::Assignment};
+use crate::{
+    device::{EditTarget, Fields},
+    worker::Assignment,
+};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -22,7 +25,7 @@ enum Pending {
 #[derive(Clone)]
 struct Edit {
     pid: u16,
-    slot: u8,
+    target: Option<EditTarget>,
     area: Section,
     before: Profile,
     after: Profile,
@@ -104,15 +107,21 @@ impl Edit {
     // Rebase the user's changes on the latest verified state. Other values
     // displayed by a loaded profile may never have been applied to this slot.
     fn job(self, snap: &Snapshot) -> anyhow::Result<Job> {
+        let target = self.target.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Refresh the mouse to identify the active onboard profile.")
+        })?;
         anyhow::ensure!(
-            self.slot != 0 && self.slot == snap.slot && snap.complete(self.area),
+            target.slot() != 0
+                && target.slot() == snap.slot
+                && snap.complete(self.area)
+                && !matches!(target, EditTarget::Stored(key) if snap.active_key().as_ref() != Some(key)),
             "Refresh the device before changing this setting."
         );
         let mut p = snap.editor(self.after.target);
         let fields = self.merge(&mut p, Some(snap))?;
         Ok(Job::Edit(
             self.pid,
-            self.slot,
+            target.clone(),
             self.area,
             Box::new(p),
             fields,
@@ -369,7 +378,7 @@ impl Writes {
         }
         if let Some(Pending::Controls(last)) = self.waiting.back_mut()
             && last.pid == edit.pid
-            && last.slot == edit.slot
+            && last.target == edit.target
             && last.area == edit.area
             && last.after == edit.before
         {
@@ -384,13 +393,24 @@ impl Writes {
 }
 
 impl App {
+    // On mouse edits belong to the active hardware profile, including slots
+    // created on another computer. A separate local draft has no such link.
+    fn edit_target(&self, target: Target) -> Option<EditTarget> {
+        if target == Target::Mouse
+            && (self.editing_profile(target).is_none() || self.linked_mouse())
+        {
+            self.snap.active_key().map(EditTarget::Stored)
+        } else {
+            Some(EditTarget::Live(self.snap.slot))
+        }
+    }
+
     pub(super) fn current_assignment(&self, request: &Assignment) -> bool {
         self.online
             && !self.mouse_preview()
-            && request.persistent == self.linked_mouse()
+            && self.edit_target(Target::Mouse).as_ref() == Some(&request.target)
             && request.pid == self.pid
-            && request.slot != 0
-            && request.slot == self.snap.slot
+            && request.target.slot() != 0
             && self.p.maps.get(&request.key) == Some(&request.binding)
             && self.p.macro_names.get(&request.key) == request.name.as_ref()
             && request.local.as_ref().is_none_or(|local| {
@@ -416,7 +436,7 @@ impl App {
         }
         let edit = Edit {
             pid: self.pid,
-            slot: self.snap.slot,
+            target: self.edit_target(before.target),
             area,
             before,
             after: after.clone(),
@@ -472,15 +492,17 @@ impl App {
         } else {
             None
         };
+        let target = self.edit_target(Target::Mouse).ok_or_else(|| {
+            anyhow::anyhow!("Refresh the mouse to identify the active onboard profile.")
+        })?;
         self.writes
             .waiting
             .retain(|p| !matches!(p,Pending::Button(a) if a.key==key));
         self.writes
             .waiting
             .push_back(Pending::Button(Box::new(Assignment {
-                persistent: self.linked_mouse(),
+                target,
                 pid: self.pid,
-                slot: self.snap.slot,
                 key,
                 binding: binding.clone(),
                 name,
@@ -507,19 +529,18 @@ impl App {
             return;
         };
         let job = match item {
-            Pending::Controls(edit) if edit.pid == self.pid => edit.job(&self.snap),
+            Pending::Controls(edit)
+                if edit.pid == self.pid && edit.target == self.edit_target(edit.after.target) =>
+            {
+                edit.job(&self.snap)
+            }
             Pending::Button(req) if self.current_assignment(&req) => Ok(Job::Assign(req, false)),
             _ => Err(anyhow::anyhow!(
                 "The profile or connection changed. Check the assignment again."
             )),
         };
         match job {
-            Ok(mut job) => {
-                if let Job::Edit(_, _, Section::Wheel, _, fields) = &mut job {
-                    fields.persistent = self.linked_mouse();
-                }
-                self.send(job);
-            }
+            Ok(job) => self.send(job),
             Err(e) => {
                 self.writes = Writes::default();
                 self.info(format!("Device update cancelled. {e:#}"));
@@ -531,6 +552,68 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_of_existing_unlinked_slots_pin_the_profile_seen_before_the_gesture() {
+        let mut app = connected(&Context::default());
+        for slot in [1, 3] {
+            app.snap.slot = slot;
+            app.snap.named_slot = (slot > 1).then(|| Slot {
+                id: slot,
+                label: "Imported".into(),
+                identity: Some([4; 16]),
+            });
+            app.show_device_settings();
+            assert!(app.editing_profile(Target::Mouse).is_none());
+            let key = app.snap.active_key().unwrap();
+            app.p.maps.insert(65, Binding::default());
+            app.queue_button(65).unwrap();
+            let Some(Pending::Button(request)) = app.writes.waiting.pop_front() else {
+                panic!()
+            };
+            assert_eq!(request.target, EditTarget::Stored(key.clone()));
+            assert!(app.current_assignment(&request));
+            let before = app.p.clone();
+            app.p.mode = 1;
+            app.queue_edit(Section::Wheel, before);
+            let Some(Pending::Controls(edit)) = app.writes.waiting.pop_front() else {
+                panic!()
+            };
+            assert_eq!(edit.target, Some(EditTarget::Stored(key)));
+            if slot > 1 {
+                app.snap.named_slot.as_mut().unwrap().identity = Some([5; 16]);
+                assert!(!app.current_assignment(&request));
+                assert!(edit.job(&app.snap).is_err());
+                app.snap.named_slot = None;
+                assert!(app.queue_button(65).is_err());
+            }
+        }
+        assert!(app.writes.waiting.is_empty());
+        assert!(app.profile_edits.0.is_empty());
+    }
+
+    #[test]
+    fn legacy_live_labels_cannot_escape_a_local_preview() {
+        for name in ["On mouse", "On dock"] {
+            let mut app = connected(&Context::default());
+            let mut profile = Profile {
+                name: name.into(),
+                ..Default::default()
+            };
+            profile.maps.insert(65, Binding::default());
+            app.library.profiles = vec![profile];
+            app.library.selected.insert(Target::Mouse, name.into());
+            app.choose_profile_item(Target::Mouse, Some(0), true);
+            assert!(app.preview_mouse && app.mouse_preview());
+            assert_eq!(app.editing_profile(Target::Mouse), Some(name));
+            let old = app.p.clone();
+            app.p.mode = 1;
+            app.queue_edit(Section::Wheel, old);
+            app.queue_button(65).unwrap();
+            assert!(app.writes.waiting.is_empty());
+            assert_eq!(app.profile_edits.0.len(), 1);
+        }
+    }
 
     #[test]
     fn previewing_an_inactive_slot_cannot_send_button_or_setting_edits() {
@@ -554,7 +637,7 @@ mod tests {
         app.snap.named_slot = Some(Slot::named(app.snap.slot, "B"));
         app.queue_button(65).unwrap();
         assert!(
-            matches!(app.writes.waiting.front(),Some(Pending::Button(req)) if req.slot==2 && req.persistent)
+            matches!(app.writes.waiting.front(),Some(Pending::Button(req)) if req.target == EditTarget::Stored(Slot::named(2, "B")))
         );
     }
 

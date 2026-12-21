@@ -579,6 +579,8 @@ fn merge_target(
         }
         batch.accepted += 1;
         bindings += p.macro_names.len();
+        let source = p.name.clone();
+        p.disambiguate_import();
         let base = p.name.clone();
         let mut n = 2;
         while let Some(other) = out
@@ -605,10 +607,10 @@ fn merge_target(
             p.name = format!("{base} ({n})");
             n += 1;
         }
-        if base != p.name {
+        if source != p.name {
             batch
                 .renamed
-                .push(format!("{pid:04X} profile · {base} → {}", p.name));
+                .push(format!("{pid:04X} profile · {source} → {}", p.name));
         }
         if record.active && first_import {
             out.selected.entry(target).or_insert_with(|| p.name.clone());
@@ -1384,6 +1386,20 @@ mod tests {
         assert_eq!((reactive.speed, reactive.rgb), (3, [1, 2, 3]));
         assert!(effect(5, json!({"duration":3}), Target::Dock).is_err());
         assert!(effect(6, json!({}), Target::Mouse).is_err()); // Ripple, not dual breathing.
+    }
+
+    #[test]
+    fn vendor_profile_cannot_be_confused_with_live_hardware() -> Result<()> {
+        let mut data = example();
+        data["name"] = json!("On mouse");
+        data["sidePanelMappings"] = json!({});
+        let docs = [
+            json!({"path":"/account/devices/231/profiles/","common":{"itemsMap":{"id":true}}}),
+            doc("/account/devices/231/profiles/id", data),
+        ];
+        let (lib, _) = convert(&Library::default(), &docs, &[])?;
+        assert_eq!(lib.profiles[0].name, "On mouse (imported)");
+        Ok(())
     }
 
     #[test]

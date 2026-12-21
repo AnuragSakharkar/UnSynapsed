@@ -340,6 +340,72 @@ impl Control {
     }
 }
 
+// Read only controls whose protocol includes a stored slot selector. A
+// live-only value (including the active lighting preview) is never a backup.
+pub(super) fn snapshot(
+    l: &mut Link,
+    slot: u8,
+    peer: Option<super::gamepad::Peer>,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeMap<String, Value>> {
+    let spec = onboard::spec(l.pid).context("Unknown onboard route")?;
+    ensure!((1..=spec.slots).contains(&slot), "Invalid slot");
+    let mut controls = BTreeMap::new();
+    let p = &PRODUCTS[&l.pid];
+    for c in p.controls.iter().copied().filter(|c| c.stored(spec)) {
+        if let Control::Chroma(tx) = c {
+            let zones = match regions(l, tx) {
+                Ok(zones) => zones,
+                Err(e) => {
+                    warnings.push(format!("Skipped lighting zones · {e}"));
+                    continue;
+                }
+            };
+            for region in zones {
+                let Control::Zone { zone, .. } = region else {
+                    continue;
+                };
+                if !p
+                    .controls
+                    .iter()
+                    .any(|c| c.stored(spec) && c.brightness_zone() == Some(zone))
+                {
+                    controls.insert(format!("zone-{zone}"), region);
+                }
+                match effect_control(l, tx, zone) {
+                    Ok(effect) => {
+                        controls.insert(format!("effect-{zone}"), effect);
+                    }
+                    Err(e) => warnings.push(format!("Skipped effect {zone} · {e}")),
+                }
+            }
+        } else {
+            let c = match c {
+                Control::Gamepad(s) => Control::Gamepad(s.for_profile(peer)),
+                other => other,
+            };
+            ensure!(
+                controls.insert(c.label().to_owned(), c).is_none(),
+                "Ambiguous control {}",
+                c.label()
+            );
+        }
+    }
+    let mut values = BTreeMap::new();
+    for (name, control) in controls {
+        match control.read_at(l, slot).and_then(|v| {
+            control.validate_target(l.pid, v)?;
+            Ok(v)
+        }) {
+            Ok(value) => {
+                values.insert(name, value);
+            }
+            Err(e) => warnings.push(format!("Skipped {name} · {e}")),
+        }
+    }
+    Ok(values)
+}
+
 fn destinations(
     l: &mut Link,
     settings: &mut BTreeMap<String, Value>,

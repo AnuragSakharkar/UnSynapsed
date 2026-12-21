@@ -9,7 +9,7 @@ pub(crate) use onboard::{OnboardRequest, OnboardReview};
 mod polling;
 pub(crate) use polling::Polling;
 mod preflight;
-pub(crate) use preflight::{ApplyCheck, Fields};
+pub(crate) use preflight::{ApplyCheck, EditTarget, Fields};
 
 use crate::link::commands as cmd;
 use crate::{bindings::*, link::Link, model::*};
@@ -373,6 +373,7 @@ impl Link {
         slot: u8,
         before: (bool, usize),
         options: &LightOptions,
+        check: &ApplyCheck,
     ) -> Result<()> {
         let next = (options.dim, options.percent);
         if next == before {
@@ -382,6 +383,7 @@ impl Link {
             next.1 <= 2 && self.slot()? == slot && self.smart_dim(slot)? == before,
             "Smart Dimming changed. Refresh the mouse"
         );
+        check.verify_profile(self)?;
         cmd::SMART_DIMMING.write(self, 3, &[slot, u8::from(next.0), 2 - next.1 as u8])?;
         self.confirm(|l| Ok(l.smart_dim(slot)? == next), "Smart Dimming")
     }
@@ -514,25 +516,27 @@ impl Link {
     }
     fn apply_wheel(&mut self, p: &Profile, check: &ApplyCheck) -> Result<()> {
         let fields = check.fields;
-        let slot = if fields.persistent {
-            check.slot.context("Missing wheel profile")?
-        } else {
-            0
+        let slot = check.destination();
+        let read_setting = |link: &mut Link, command: cmd::Command| {
+            if slot == 0 {
+                command.byte(link, 2, &[0], 1)
+            } else {
+                onboard_settings::scalar(link, slot, command)
+            }
         };
         if fields.mode {
-            let mask = cmd::WHEEL_STAGES
-                .byte(self, 2, &[slot], 1)
+            let mask = read_setting(self, cmd::WHEEL_STAGES)
                 .context("Could not read the enabled wheel modes")?;
             let newbit = 1 << p.mode;
             if mask & newbit == 0 {
                 ensure!(fields.modes, "Wheel modes changed. Refresh the mouse");
-                check.verify_slot(self)?;
+                check.verify_profile(self)?;
                 cmd::WHEEL_STAGES
                     .write(self, 2, &[slot, mask | newbit])
                     .context("Could not enable the requested wheel mode")?
             }
         } else if fields.modes {
-            let mode = cmd::WHEEL_MODE.byte(self, 2, &[slot], 1)?;
+            let mode = read_setting(self, cmd::WHEEL_MODE)?;
             ensure!(
                 mode <= 2 && p.enabled & (1 << mode) != 0,
                 "Wheel mode changed. Refresh the mouse"
@@ -574,11 +578,11 @@ impl Link {
             if !changed {
                 continue;
             }
-            let read = |l: &mut Link| command.byte(l, 2, &[slot], 1);
+            let read = |l: &mut Link| read_setting(l, command);
             if read(self).with_context(|| format!("Could not read {name}"))? == v {
                 continue;
             }
-            check.verify_slot(self)?;
+            check.verify_profile(self)?;
             command
                 .write(self, 2, &[slot, v])
                 .with_context(|| format!("Could not send the {name} change"))?;
@@ -675,11 +679,7 @@ impl Link {
         Ok(plan)
     }
     fn apply_keys(&mut self, check: &ApplyCheck, p: &Profile) -> Result<()> {
-        let slot = if check.fields.persistent {
-            check.slot.context("Missing button profile")?
-        } else {
-            0
-        };
+        let slot = check.destination();
         let plan = self.key_plan(slot, p, false)?;
         self.commit_keys(check, slot, plan)
     }
@@ -734,7 +734,7 @@ impl Link {
             current == key_action(before),
             "Assignment changed on the mouse. Refresh before retrying."
         );
-        check.verify_slot(self)?;
+        check.verify_profile(self)?;
         let mut args = vec![destination, key as u8, (key >> 8) as u8];
         args.extend(data);
         let sent = cmd::ASSIGNMENT.write(self, ASSIGNMENT_SIZE, &args);
@@ -787,7 +787,7 @@ impl Link {
     ) -> Result<MacroResolution> {
         check.verify(self)?;
         let slot = check.slot.context("Missing assignment profile")?;
-        self.key_plan(0, p, true)?;
+        self.key_plan(check.destination(), p, true)?;
         let plan = self.plan_macros(p, local, false)?;
         if !plan.missing.is_empty() && !allow_upload {
             return Ok(MacroResolution::UploadRequired);
@@ -914,22 +914,29 @@ impl Link {
             let expected = (p.active, p.stages.clone());
             if self.read_stages(slot)? != expected {
                 let data = stage_data(slot, p);
-                check.verify_slot(self)?;
+                check.verify_profile(self)?;
                 cmd::DPI_STAGES.write(self, data.len() as u8, &data)?;
                 self.confirm(|l| Ok(l.read_stages(slot)? == expected), "Stages")?;
             }
             let [x, y] = p.stages[p.active];
-            if self.read_dpi()? != [x, y] {
-                check.verify_slot(self)?;
+            // A stage write can change live DPI without updating the independent
+            // DPI register restored by the next hardware profile switch.
+            let live = self.read_dpi()?;
+            let saved = onboard_settings::dpi(self, slot)?;
+            if saved != [x, y] || live != [x, y] {
+                check.verify_profile(self)?;
                 let [a, b] = x.to_be_bytes();
                 let [c, d] = y.to_be_bytes();
                 cmd::DPI.write(self, 7, &[slot, a, b, c, d, 0, 0])?;
-                self.confirm(|l| Ok(l.read_dpi()? == [x, y]), "DPI")?;
+                self.confirm(
+                    |l| Ok(onboard_settings::dpi(l, slot)? == [x, y] && l.read_dpi()? == [x, y]),
+                    "DPI",
+                )?;
             }
             check.verify_slot(self)?;
         }
         if fields.rate {
-            check.verify_slot(self)?;
+            check.verify_profile(self)?;
             self.set_rate(
                 check.polling.context("Missing polling check")?,
                 p.rates(self.pid)[0],
@@ -971,6 +978,9 @@ impl Link {
         if matches!(area, Area::Keys | Area::All) {
             check.verify_slot(self)?;
             self.apply_keys(&check, p)?
+        }
+        if check.destination() != 0 {
+            check.verify_profile(self)?;
         }
         Ok(())
     }

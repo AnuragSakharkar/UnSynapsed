@@ -22,7 +22,9 @@ pub(crate) fn stored_address(p: &Product, input: &crate::product::Input) -> Opti
         .then(|| stored::physical(p, s, input))
         .flatten()
 }
-pub(crate) use stored::{StoredKeys, reserved, review_stored, validate_stored, verify_key};
+pub(crate) use stored::{
+    StoredKeys, reserved, review_stored, snapshot_keys, validate_stored, verify_key,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {

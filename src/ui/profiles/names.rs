@@ -48,9 +48,7 @@ impl Group {
             "Use a name with 1 to 128 characters."
         );
         ensure!(
-            !["On mouse", "On dock"]
-                .iter()
-                .any(|s| name.eq_ignore_ascii_case(s)),
+            !Profile::reserved_name(name),
             "That name identifies live settings. Choose another name."
         );
         let rename = op == Action::Rename;

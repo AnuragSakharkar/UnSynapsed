@@ -1,4 +1,4 @@
-//! Review one local profile against the mouse before offering a persistent write.
+//! Review a local profile before writing or export a saved slot directly.
 use super::*;
 use crate::device::{OnboardRequest, OnboardReview};
 
@@ -12,6 +12,7 @@ pub(super) struct Dialog {
 enum Step {
     Choose,
     Reading,
+    Exporting,
     Review(Box<OnboardReview>),
 }
 
@@ -42,13 +43,44 @@ impl Dialog {
     }
 
     fn choices(&mut self, ui: &mut Ui, app: &App) {
-        ui.label("Keep using profiles after closing UnSynapsed and Synapse.");
+        overline(ui, "ONBOARD SLOT");
+        ui.horizontal_wrapped(|ui| {
+            for n in 1..=5 {
+                ui.selectable_value(&mut self.slot, n, format!("Slot {n}"));
+            }
+        });
+        if let Some(name) = app.library.onboard.get(&self.slot) {
+            caption(ui, format!("Last saved here by UnSynapsed · {name}"));
+        }
+        if self.slot == 1 {
+            caption(
+                ui,
+                "Slot 1 is the mouse’s default profile. Its onboard name stays “Default”.",
+            );
+        }
+        if app.online && (1..=5).contains(&app.snap.slot) {
+            caption(ui, format!("Active on the mouse · Slot {}", app.snap.slot));
+        }
+        caption(
+            ui,
+            "Export reads the selected slot and its macros without changing the mouse. Power, calibration, live effects and app rules are outside the slot.",
+        );
+        if !app.online {
+            ui.label("Connect and refresh the mouse to read its profiles.");
+        }
+        ui.separator();
+        if self.name.is_empty() {
+            caption(
+                ui,
+                "To write a new profile to the mouse, choose … → Save local profile first.",
+            );
+            return;
+        }
+        overline(ui, "LOCAL MOUSE PROFILE");
         caption(
             ui,
             "Save each profile to a different slot. Assign a cycle button in each one so you can switch back.",
         );
-        ui.separator();
-        overline(ui, "LOCAL MOUSE PROFILE");
         ComboBox::from_id_salt("onboard-source")
             .width(ui.available_width())
             .truncate()
@@ -67,22 +99,6 @@ impl Dialog {
                 }
             });
         ui.add_space(6.);
-        overline(ui, "ONBOARD SLOT");
-        ui.horizontal_wrapped(|ui| {
-            for n in 1..=5 {
-                ui.selectable_value(&mut self.slot, n, format!("Slot {n}"));
-            }
-        });
-        if let Some(name) = app.library.onboard.get(&self.slot) {
-            caption(ui, format!("Last saved here by UnSynapsed · {name}"));
-        }
-        if self.slot == 1 {
-            caption(
-                ui,
-                "Slot 1 is the mouse’s default profile. Its onboard name stays “Default”.",
-            );
-        }
-        ui.add_space(6.);
         ui.checkbox(
             &mut self.cycle,
             "Set the rear top and underside buttons to Profile Cycle up",
@@ -92,9 +108,7 @@ impl Dialog {
             ui,
             "Saves DPI stages, wheel settings, assigned buttons, macros and supported mouse lighting. Slots exclude live effects, power settings, calibration, dock polling and smart switching rules.",
         );
-        if !app.online {
-            ui.label("Connect and refresh the mouse to review these settings.");
-        } else if self.source(&app.library).is_none() {
+        if self.source(&app.library).is_none() {
             ui.label("Choose a uniquely named mouse profile.");
         } else {
             caption(ui, "Review reads the mouse without changing it.");
@@ -200,18 +214,17 @@ impl App {
         if !self.supports_onboard() || !self.save_profile_edits() {
             return;
         }
-        let Some(profile) = self.selected_profile(Target::Mouse).or_else(|| {
+        let profile = self.selected_profile(Target::Mouse).or_else(|| {
             self.library
                 .profiles
                 .iter()
                 .find(|p| p.target == Target::Mouse)
-        }) else {
-            self.info("Choose … → Save local profile before saving a copy to the mouse.");
-            return;
-        };
+        });
         self.onboard = Some(Dialog {
-            name: profile.name.clone(),
-            slot: suggested_slot(&self.library, &profile.name),
+            name: profile.map(|p| p.name.clone()).unwrap_or_default(),
+            slot: profile
+                .map(|p| suggested_slot(&self.library, &p.name))
+                .unwrap_or_else(|| self.snap.slot.clamp(1, 5)),
             cycle: false,
             step: Step::Choose,
         });
@@ -267,9 +280,23 @@ impl App {
         }
     }
 
+    pub(super) fn onboard_exported(&mut self, slot: u8, snapshot: Library, warnings: Vec<String>) {
+        if self
+            .onboard
+            .as_ref()
+            .is_some_and(|d| matches!(d.step, Step::Exporting) && d.slot == slot)
+        {
+            self.clear_onboard();
+            self.msg = format!("Read slot {slot}. Choose where to save the profile.");
+            self.export_snapshot(snapshot, WIRED, warnings);
+        } else {
+            self.msg = "Export cancelled. No file was written.".into();
+        }
+    }
+
     pub(super) fn onboard_review_failed(&mut self, message: &str) {
         if let Some(d) = &mut self.onboard
-            && matches!(d.step, Step::Reading)
+            && matches!(d.step, Step::Reading | Step::Exporting)
         {
             d.step = Step::Choose;
             self.info(message);
@@ -287,6 +314,7 @@ impl App {
         let mut back = false;
         let mut proceed = false;
         let mut activate = None;
+        let mut export = false;
         let dialog = Modal::new(Id::new("onboard-profiles")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 64.).clamp(260., 488.));
             heading(ui, "Onboard profiles");
@@ -299,7 +327,7 @@ impl App {
                         d.choices(ui, self);
                         allowed = d.source(&self.library).is_some();
                     }
-                    Step::Reading => {
+                    Step::Reading | Step::Exporting => {
                         ui.spinner();
                         ui.label("Checking slots and macros on the mouse…");
                     }
@@ -309,8 +337,16 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 close = command(ui, "Cancel").clicked();
                 let label = match &d.step {
-                    Step::Reading => return,
+                    Step::Reading | Step::Exporting => return,
                     Step::Choose => {
+                        let text = format!("Export slot {}…", d.slot);
+                        if d.name.is_empty() {
+                            export = primary(ui, &text, self.ready());
+                            return;
+                        }
+                        export = ui
+                            .add_enabled_ui(self.ready(), |ui| command(ui, text).clicked())
+                            .inner;
                         if let Some(i) = self.library.profiles.iter().position(|p| {
                             p.target == Target::Mouse
                                 && self.library.onboard.get(&d.slot) == Some(&p.name)
@@ -331,6 +367,14 @@ impl App {
             });
         });
         if close || dialog.should_close() {
+            return;
+        }
+        if export {
+            self.send(Job::ExportOnboard(self.pid, d.slot));
+            if self.pending.is_some() {
+                d.step = Step::Exporting;
+                self.onboard = Some(d);
+            }
             return;
         }
         if let Some(i) = activate {
@@ -368,7 +412,7 @@ impl App {
                     }
                     return;
                 }
-                Step::Reading => {}
+                Step::Reading | Step::Exporting => {}
             }
         }
         self.onboard = Some(d);
@@ -414,6 +458,26 @@ mod tests {
         library.macros.clear();
         library.profiles[1].stages[0] = [1200, 1200];
         assert!(!dialog.unchanged(&request, &library));
+    }
+
+    #[test]
+    fn export_without_a_local_profile_targets_the_active_slot_and_ignores_a_cancelled_read() {
+        let mut app = App::workspace(&Context::default());
+        app.pid = DONGLE;
+        app.online = true;
+        app.snap.slot = 3;
+        app.open_onboard();
+        let dialog = app.onboard.as_ref().unwrap();
+        assert_eq!(dialog.slot, 3);
+        assert!(dialog.source(&app.library).is_none());
+        app.clear_onboard();
+        let snapshot = Library {
+            profiles: vec![Profile::default()],
+            ..Default::default()
+        };
+        app.onboard_exported(3, snapshot, vec![]);
+        assert!(!app.import_modal());
+        assert_eq!(app.library, Library::default());
     }
 
     #[test]

@@ -221,6 +221,13 @@ impl App {
                 }
                 return;
             }
+            Ok(Response::Exported(inv, snapshot, warnings)) => {
+                if visible && self.product.memory.open && inv.pid == pid {
+                    self.product.memory.open = false;
+                    self.export_snapshot(*snapshot, PRODUCTS[&pid].model, warnings);
+                }
+                return;
+            }
             Ok(Response::Preview(plan)) => {
                 if visible && self.product.memory.open {
                     self.product.memory.inventory = Some(plan.inventory.clone());
@@ -410,10 +417,14 @@ impl Dialog {
         let local = set.map_or("Default", |s| s.selected.as_str());
         let wireless = storage::bluetooth(p.pid);
         if wireless {
-            ui.label("Use USB or the receiver to store a local profile.");
+            ui.label("Use USB or the receiver to save or export profiles.");
         } else {
             ui.label(format!("Selected local profile · {local}"));
             ui.label("Review reads the assignments and settings for this connection. You confirm each save before the profile changes.");
+            caption(
+                ui,
+                "Export copies supported slot settings, assignments and referenced macros without switching profiles.",
+            );
             if p.pid == storage::joystick::PID {
                 ui.checkbox(&mut self.allow_target, "Allow temporary keymap selection");
                 caption(
@@ -471,6 +482,9 @@ impl Dialog {
                         .clicked()
                 {
                     request = Some(Request::Activate(inv.clone(), slot));
+                }
+                if !wireless && stored.is_some() && ui.button("Export…").clicked() {
+                    request = Some(Request::Export(inv.clone(), slot));
                 }
                 if !wireless && ui.button("Review save").clicked() {
                     if let Some(profile) = source(lib, p) {

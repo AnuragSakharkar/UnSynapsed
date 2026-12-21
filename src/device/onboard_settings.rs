@@ -44,7 +44,7 @@ const WHEEL: [(cmd::Command, &str); 6] = [
     (cmd::WHEEL_ACCELERATION, "scroll acceleration"),
 ];
 
-fn scalar(link: &mut Link, slot: u8, command: cmd::Command) -> Result<u8> {
+pub(super) fn scalar(link: &mut Link, slot: u8, command: cmd::Command) -> Result<u8> {
     let [echo, value] = command.read(link, 2, &[slot])?[..] else {
         bail!("Malformed onboard setting");
     };
@@ -52,7 +52,7 @@ fn scalar(link: &mut Link, slot: u8, command: cmd::Command) -> Result<u8> {
     Ok(value)
 }
 
-fn dpi(link: &mut Link, slot: u8) -> Result<[u16; 2]> {
+pub(super) fn dpi(link: &mut Link, slot: u8) -> Result<[u16; 2]> {
     let data = cmd::DPI.read(link, 7, &[slot])?;
     ensure!(
         data.len() == 7 && data[0] == slot,
@@ -102,14 +102,19 @@ impl Settings {
         })
     }
 
-    // Read every requested setting before changing any of them. Other
-    // profiles may contain unknown lighting effects or uninitialized modes.
-    fn read(&self, link: &mut Link, slot: u8) -> Result<Self> {
+    fn read_wheel(link: &mut Link, slot: u8) -> Result<[u8; 6]> {
         let mut wheel = [0; 6];
         for ((cmd, name), v) in WHEEL.into_iter().zip(&mut wheel) {
             *v = scalar(link, slot, cmd).with_context(|| format!("Could not read {name}"))?;
         }
         ensure!((1..=7).contains(&wheel[1]), "Invalid enabled wheel modes");
+        Ok(wheel)
+    }
+
+    // Read every requested setting before changing any of them. Other
+    // profiles may contain unknown lighting effects or uninitialized modes.
+    fn read(&self, link: &mut Link, slot: u8) -> Result<Self> {
+        let wheel = Self::read_wheel(link, slot)?;
         let mut lights = BTreeMap::new();
         for &id in self.lights.keys() {
             lights.insert(
@@ -133,6 +138,65 @@ impl Settings {
 }
 
 impl Link {
+    // Read persistent selectors only. Live state, the dock and the editor
+    // can all describe a different profile from the one being exported.
+    pub(super) fn stored_profile(
+        &mut self,
+        key: &Slot,
+        warnings: &mut Vec<String>,
+    ) -> Result<Profile> {
+        let slot = key.id;
+        let r = route(self.pid);
+        let (active, stages) = self.read_stages(slot)?;
+        // Portable profiles keep the stage table and active stage. A
+        // separate out-of-stage DPI value cannot be restored from that file.
+        match dpi(self, slot) {
+            Ok(value) if value == stages[active] => {}
+            Ok([x, y]) => warnings.push(format!(
+                "The slot also reports {x} × {y} DPI. The export keeps the selected DPI stage."
+            )),
+            Err(e) => warnings.push(format!("Exporting the DPI stages only · {e:#}")),
+        }
+        let [mode, enabled, sensitivity, reel, speed, accel] = Settings::read_wheel(self, slot)?;
+        let mut p = Profile {
+            name: key.label.clone(),
+            active,
+            stages,
+            enabled,
+            sensitivity,
+            reel: reel != 0,
+            speed,
+            accel: accel != 0,
+            ..Profile::default()
+        };
+        if mode < 3 && enabled & (1 << mode) != 0 {
+            p.mode = mode;
+        } else {
+            p.mode = enabled.trailing_zeros() as u8;
+            warnings
+                .push("The wheel mode is unset. The first enabled mode will be selected.".into());
+        }
+        (p.options.dim, p.options.percent) = self.smart_dim(slot)?;
+        if r.paired().is_none() {
+            let divisor = scalar(self, slot, cmd::POLL_RATE)?;
+            ensure!(divisor.is_power_of_two(), "Invalid stored polling code");
+            p.hz = 1000 / u16::from(divisor);
+            ensure!(r.rates.contains(&p.hz), "Invalid stored polling rate");
+        } else {
+            warnings.push("Dock polling is separate. The exported profile uses 1,000 Hz.".into());
+        }
+        for &(id, name) in r.model.zones {
+            match self.onboard_effect(id, slot) {
+                Ok(light) => {
+                    p.lights.insert(id, light);
+                }
+                Err(e) => warnings.push(format!("Skipped {name} lighting · {e:#}")),
+            }
+        }
+        p.validate(r)?;
+        Ok(p)
+    }
+
     pub(crate) fn store_profile_settings(
         &mut self,
         slot: u8,
@@ -244,10 +308,15 @@ mod tests {
                 }],
                 (4, 0x85) if data[0] == 0 => {
                     let mut live = vec![0, 6, 64, 6, 64, 0, 0];
-                    if self.active == 3
-                        && let Some(saved) = self.store.get(&address)
-                    {
-                        live[1..].copy_from_slice(&saved[1..]);
+                    if self.active == 3 {
+                        if let Some(saved) = self.store.get(&address) {
+                            live[1..].copy_from_slice(&saved[1..]);
+                        } else if let Some(table) = self.store.get(&(4, 0x86)) {
+                            // A stage update can change live DPI before the
+                            // separate profile register has been saved.
+                            let offset = 4 + 7 * usize::from(table[1] - 1);
+                            live[1..5].copy_from_slice(&table[offset..offset + 4]);
+                        }
                     }
                     live
                 }
@@ -372,10 +441,11 @@ mod tests {
             ..Fields::default()
         };
         let check = link
-            .prepare_edit(Area::Sensor, &p, fields, DOCK, 3)
+            .prepare_edit(Area::Sensor, &p, fields, DOCK, &EditTarget::Live(3))
             .unwrap();
         link.apply_prepared(check, &p).unwrap();
         assert_eq!(link.read_stages(3).unwrap(), (1, p.stages));
         assert_eq!(link.read_dpi().unwrap(), [2600, 2200]);
+        assert_eq!(dpi(&mut link, 3).unwrap(), [2600, 2200]);
     }
 }

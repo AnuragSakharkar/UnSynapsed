@@ -268,7 +268,7 @@ impl Link {
         let slot = check.slot.context("Missing profile")?;
         let pending = self.stored_changes(p, check)?;
         if let Some(before) = self.dim_before(p, check)? {
-            self.set_smart_dim(slot, before, &p.options)?;
+            self.set_smart_dim(slot, before, &p.options, check)?;
         }
         for Change {
             id,
@@ -283,9 +283,11 @@ impl Link {
                 self.inspect_light(id, slot)? == before,
                 "Zone {id} changed. Refresh lighting"
             );
+            check.verify_profile(self)?;
             let data = effect_data(store, id, l);
             cmd::EFFECT.write_on(self, tx, data.len() as u8, &data)?;
             let level = ((u16::from(l.brightness()) * 255 + 50) / 100) as u8;
+            check.verify_profile(self)?;
             cmd::BRIGHTNESS.write_on(self, tx, 3, &[store, id, level])?;
             self.confirm(
                 |link| Ok(l.matches_device(&link.read_light(id, slot)?)),

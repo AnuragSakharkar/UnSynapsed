@@ -152,6 +152,8 @@ impl Transport for Mouse {
         let mut result = result;
         if (c, op) == (15, 0x82) {
             result[0] = 0;
+        } else if (c, op) == (4, 0x85) {
+            result[0] = data[0];
         }
         self.reply = vec![0; 90];
         self.reply[0] = 2;
@@ -364,6 +366,24 @@ fn no_writes_to_another_mouse() {
     assert!(l.set_rate(rate, 500).is_err());
     assert_eq!(l.polling().unwrap().hz, 1000);
 }
+#[test]
+fn truncated_saved_dpi_blocks_even_the_stage_write() {
+    let mut link = intercept(|m, d| {
+        assert!(
+            d[7] >= 128,
+            "Changed stages without verifying the saved DPI"
+        );
+        m.send(d)?;
+        if d[6..9] == [4, 0x85, 1] {
+            m.reply[5] = 5;
+            m.reply[88] = checksum(&m.reply);
+        }
+        Ok(())
+    });
+    let error = link.apply(Area::Sensor, &Profile::default()).unwrap_err();
+    assert!(error.to_string().contains("Invalid onboard DPI response"));
+}
+
 #[test]
 fn invalid_current_dpi_never_triggers_a_live_write() {
     for invalid in [

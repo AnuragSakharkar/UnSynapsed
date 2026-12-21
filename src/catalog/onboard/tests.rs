@@ -51,6 +51,7 @@ struct State {
     serial: u8,
     wrong_offset: bool,
     wrong_count: bool,
+    export_reads: bool,
     driver: bool,
     function_row: Option<(u8, bool)>,
     slots: BTreeMap<u8, Vec<u8>>,
@@ -148,6 +149,10 @@ impl Transport for Device {
                 self.reply = self.flash.io.recv()?;
                 return Ok(());
             }
+            (0, 0x8e) if s.export_reads => vec![a[0], 1],
+            _ if s.export_reads && op >= 128 => {
+                bail!("Stored control unavailable in test firmware")
+            }
             _ => panic!("Unexpected command {class}/{op}"),
         };
         self.reply = [0; 90];
@@ -170,6 +175,7 @@ fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {
         active: 1,
         serial: b'Y',
         wrong_count: false,
+        export_reads: false,
         wrong_offset: false,
         driver: !s.controller(),
         function_row: match pid {
@@ -238,6 +244,28 @@ fn preview_store_with_macro_then_switch_without_replaying_the_profile() -> Resul
     assert_eq!(state.borrow().dpi[&2][1..3], 1600_u16.to_be_bytes());
     assert_eq!(state.borrow().dpi[&1][1..3], 800_u16.to_be_bytes());
     state.borrow_mut().writes.clear();
+    // Export the inactive slot with no local library, including the macro
+    // referenced by its firmware ID. Unsupported controls must be reported.
+    assert!(inv.export(&mut link, 3).is_err());
+    state.borrow_mut().export_reads = true;
+    let (snapshot, warnings) = inv.export(&mut link, 2)?;
+    state.borrow_mut().export_reads = false;
+    let model = PRODUCTS[&link.pid].model;
+    assert!(!warnings.is_empty());
+    let profiles = &snapshot.products[&model];
+    assert!(profiles.onboard.is_empty());
+    assert_eq!(
+        profiles.settings["Second"][&link.pid]["DPI"],
+        Value::Dpi(1600, 1600)
+    );
+    assert_eq!(snapshot.macros, local.macros);
+    assert_eq!(profiles.entries["Second"][0], local.layers[0]);
+    let dir = tempfile::tempdir()?;
+    let file = crate::profile_file::File::library(&snapshot, model)?.export(dir.path())?;
+    crate::profile_file::File::open(&file, Some(model))?;
+    assert!(state.borrow().writes.is_empty());
+    assert_eq!(state.borrow().active, 1);
+
     let saved = Review::read(&mut link, local, 2)?;
     assert_eq!(saved.missing().count(), 0);
     let active = inv.activate(&mut link, 2)?;
@@ -270,6 +298,7 @@ fn detects_same_label_replacement_and_sixth_keyboard_slot() -> Result<()> {
     let before = inspect(&mut link)?;
     assert_eq!(before.slots[&6], "Six");
     state.borrow_mut().slots.get_mut(&6).unwrap()[0] ^= 1;
+    assert!(before.export(&mut link, 6).is_err());
     assert!(before.activate(&mut link, 6).is_err());
     assert!(state.borrow().writes.is_empty());
     let now = inspect(&mut link)?.activate(&mut link, 6)?;
@@ -344,6 +373,15 @@ fn controller_store_targets_inactive_preset_and_preserves_other_slots() -> Resul
         assert_eq!(inv.active, 1);
         assert_eq!(state.borrow().keys.len(), 1);
         assert_eq!(state.borrow().keys[&[4, 16, 0]], [10, 2, 0xe2, 0, 0, 0, 0]);
+        state.borrow_mut().export_reads = true;
+        let (snapshot, _) = inv.export(&mut link, 4)?;
+        state.borrow_mut().export_reads = false;
+        let model = PRODUCTS[&pid].model;
+        let set = &snapshot.products[&model];
+        let mute = &set.entries[&set.selected][0]["BUTTON_M1"].binding;
+        assert_eq!((mute.kind, mute.value), (ActionKind::Media, 0xe2));
+        let dir = tempfile::tempdir()?;
+        crate::profile_file::File::library(&snapshot, model)?.export(dir.path())?;
         assert_eq!(inv.activate(&mut link, 4)?.active, 4);
         assert_eq!(state.borrow().writes, [(2, 12), (5, 4)]);
     }

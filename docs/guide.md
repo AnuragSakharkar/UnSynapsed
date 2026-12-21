@@ -133,6 +133,10 @@ On the Naga V3 Pro, the [lockable ring finger button](https://www.razer.com/gami
 
 Open a supported device and choose the memory chip beside its profile menu. The chip reads the device and shows which slot is active. On a supported connection, selecting a linked profile in the menu requests a switch to that slot. Selecting an unlinked profile opens its local settings. A one-slot model can remember a configuration but cannot cycle.
 
+To copy an existing profile to a file, choose **Export…** beside an occupied slot or **Export slot** in the dedicated mouse editor. Review the settings, assigned macros and any skipped items, then pick a folder for the `.unsynapsed` file. This reads the slot without activating it or creating a local profile. Use USB or a supported receiver. A file contains the portable settings the device exposes, so keep the original until you’ve checked the import.
+
+To write a profile to the device, follow these steps.
+
 1. Save assignments and settings locally. For a programmable switch, choose **Profile** and a supported action such as **Cycle up** in each profile you want to cycle through. Some devices use a built-in shortcut or physical switch instead.
 2. Choose **Review save** beside the destination slot. Check the assignments, settings, exclusions and named macro uploads. An occupied slot keeps its name and untouched controls. A new slot takes the local profile name. Close other device software before continuing.
 3. Choose **Save to device** or **Upload macros and save to device**. The app reads the destination again, writes the reviewed changes and checks the replies. A disconnect can leave partial changes. Refresh before trying again. The app keeps existing macros.
@@ -202,7 +206,9 @@ On the Naga V3 Pro, open the memory chip beside the profile selector or choose *
 
 The mouse stores DPI stages, wheel settings, assigned buttons, supported macros and built-in mouse lighting. Dock settings, power thresholds and calibration are separate. Live lighting and application-based polling rules require UnSynapsed to be running.
 
-The profile menu shows **Active** or a slot number beside a linked name. Select the name to switch to the stored slot. Use **Preview without switching** to keep edits on this computer. Use **Onboard profiles** to update the stored copy. A physical switch refreshes the active settings and bindings without applying the previous profile.
+Choose **On mouse** to edit the active onboard slot, including one created in Synapse. Button, wheel and DPI changes are saved to that slot. Switching with the physical profile button reloads its settings and bindings.
+
+The profile menu shows **Active** or a slot number beside a linked name. Select the name to switch to that slot. Use **Preview without switching** to keep edits on this computer. Use **Onboard profiles** to review a full profile write.
 
 ## Importing and recovering local data
 

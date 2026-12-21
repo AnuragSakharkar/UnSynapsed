@@ -281,6 +281,7 @@ impl Item {
                 for n in p.macro_names.values_mut() {
                     relink(n)?;
                 }
+                p.disambiguate_import();
                 let base = p.name.clone();
                 let mut n = 2;
                 while let Some(old) = lib

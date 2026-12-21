@@ -85,10 +85,15 @@ impl App {
 
     /// A local preview must never edit another profile in onboard memory.
     pub(super) fn mouse_preview(&self) -> bool {
+        if self.preview_mouse {
+            return true;
+        }
         let Some(name) = self.editing_profile(Target::Mouse) else {
             return false;
         };
-        self.preview_mouse
+        // A library written by an older build can already contain a live
+        // label. Keep it local until the user renames the profile.
+        Profile::reserved_name(name)
             || !self.linked_mouse()
                 && (self.library.onboard.contains_key(&self.snap.slot)
                     || self.library.onboard.values().any(|n| n == name))
@@ -208,7 +213,11 @@ impl App {
         // A fresh device read can provide live settings while Customize
         // still edits the remembered profile's button assignments.
         let name = self.profile_label(target);
-        (!matches!(name, "On mouse" | "On dock")).then_some(name)
+        (!matches!(name, "On mouse" | "On dock")
+            || self
+                .selected_profile(target)
+                .is_some_and(|p| p.name == name))
+        .then_some(name)
     }
 
     pub(super) fn assignment_profile(&self) -> Option<&str> {
@@ -402,9 +411,11 @@ impl App {
         if next == self.library || self.update_library(next) {
             if target == Target::Mouse {
                 self.following_slot = false;
-                self.preview_mouse = preview && selection.is_some();
             }
             self.set_editor(p);
+            if target == Target::Mouse {
+                self.preview_mouse = preview && selection.is_some();
+            }
             self.msg = match target {
                 Target::V2 => return,
                 Target::Dock => {
@@ -605,7 +616,7 @@ impl App {
         if let Some(name) = name {
             p.name = name;
         }
-        if p.name.trim().is_empty() || ["On mouse", "On dock"].contains(&p.name.as_str()) {
+        if p.name.trim().is_empty() || Profile::reserved_name(&p.name) {
             self.go(Screen::Profiles);
             self.info("Enter a profile name, then save a local copy.");
             return;

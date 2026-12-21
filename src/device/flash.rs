@@ -29,7 +29,7 @@ fn space_for(data: &[u8]) -> usize {
 }
 
 // Use the requested layer. The device may echo an unrelated, earlier write.
-fn assignment_location(model: &Model, slot: u8, key: u16) -> String {
+pub(super) fn assignment_location(model: &Model, slot: u8, key: u16) -> String {
     let profile = if slot == 0 {
         "live profile (slot 0)".to_owned()
     } else {

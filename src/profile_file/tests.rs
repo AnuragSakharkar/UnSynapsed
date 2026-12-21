@@ -48,6 +48,38 @@ fn sample() -> Library {
 }
 
 #[test]
+fn imported_device_profiles_cannot_shadow_live_editor_names() -> Result<()> {
+    for (pid, target, name) in [
+        (WIRED, Target::Mouse, "On mouse"),
+        (DOCK, Target::Dock, "On dock"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let profile = Profile {
+            name: name.into(),
+            target,
+            ..Profile::default()
+        };
+        let source = Library {
+            profiles: vec![profile.clone()],
+            ..Library::default()
+        };
+        let mut before = Library::default();
+        before.profiles.push(Profile {
+            name: format!("{name} (imported)"),
+            low: 20,
+            ..profile
+        });
+        let path = File::library(&source, pid)?.export(dir.path())?;
+        let import = |lib: &Library| File::open(&path, Some(pid))?.merge(lib, route(DOCK).model);
+        let (result, _) = import(&before)?;
+        assert_eq!(result.profiles.len(), 2);
+        assert_eq!(result.profiles[1].name, format!("{name} (imported) (2)"));
+        assert_eq!(import(&result)?.0, result);
+    }
+    Ok(())
+}
+
+#[test]
 fn profile_selection_carries_dependencies_and_never_slot_ids_or_launch_privileges() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = sample();

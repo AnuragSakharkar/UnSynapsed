@@ -9,6 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) mod keyboard;
+mod snapshot;
+pub(crate) use snapshot::snapshot_keys;
 #[cfg(test)]
 mod tests;
 
@@ -52,6 +54,14 @@ impl Route {
             "Device route changed"
         );
         Ok(())
+    }
+
+    // Sage encodes media usages little-endian. Use the same conversion
+    // when serializing a binding and when reading it into a portable file.
+    fn media_order(self, action: &mut [u8; 7]) {
+        if self.controller && action[0] == 10 {
+            action.swap(2, 3);
+        }
     }
 
     fn inventory(self, link: &mut Link) -> Result<BTreeSet<u8>> {
@@ -397,10 +407,7 @@ impl StoredKeys {
                     action: binding.encode()?,
                     ..expected[layer]
                 };
-                if route.controller && binding.kind == ActionKind::Media {
-                    // Sage encodes media usages little-endian.
-                    next.action.swap(2, 3);
-                }
+                route.media_order(&mut next.action);
                 ensure!(
                     route.inventory(link)?.contains(&id),
                     "Input {id} disappeared"

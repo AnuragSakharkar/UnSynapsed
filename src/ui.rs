@@ -369,7 +369,7 @@ impl App {
         let opened = matches!(job, Job::Open(_));
         let keys = matches!(job, Job::ReadKeys(_));
         let preparing = matches!(job, Job::PrepareDelete(_));
-        let reviewing = matches!(job, Job::ReviewOnboard(_));
+        let reviewing = matches!(job, Job::ReviewOnboard(_) | Job::ExportOnboard(..));
         let storing = matches!(job, Job::StoreOnboard(_));
         let scan = matches!(job, Job::Upload(..))
             || matches!(&job, Job::Apply(_, _, local) if !local.is_empty());
@@ -650,6 +650,11 @@ impl App {
                     Err(error) => self.msg = error,
                 },
                 Reply::Acknowledged => {}
+                Reply::OnboardExport(slot, snapshot, warnings) => {
+                    if completed {
+                        self.onboard_exported(slot, *snapshot, warnings);
+                    }
+                }
                 Reply::OnboardReview(review) => self.onboard_reviewed(completed, review),
                 Reply::OnboardStored(review) => self.remember_onboard(*review),
                 Reply::Panel(pid, result) => self.panel_result(pid, result),

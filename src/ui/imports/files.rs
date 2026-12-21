@@ -29,10 +29,10 @@ fn open(path: PathBuf, expected: Option<u16>) -> Dialog {
 }
 
 impl Picker {
-    fn create(lib: &Library, model: u16) -> Dialog {
-        let before = lib.clone();
+    fn create(before: Library, model: u16, warnings: Vec<String>) -> Dialog {
         start(Phase::Reading, move || {
-            let file = File::library(&before, model)?;
+            let mut file = File::library(&before, model)?;
+            file.options.warnings.extend(warnings);
             Ok(Transfer::File(Box::new(Self {
                 file: Some(file),
                 exporting: true,
@@ -138,7 +138,7 @@ impl Picker {
                 if self.exporting {
                     caption(
                         ui,
-                        "Save as an .unsynapsed file. Device slots, linked games and desktop permissions stay on this computer.",
+                        "Save as an .unsynapsed file. The file excludes slot ownership, linked games and desktop permissions.",
                     );
                     self.browser.path_row(ui, &mut self.path, Kind::Folder, "Destination folder");
                 } else if self.file.is_none() {
@@ -232,6 +232,17 @@ fn saved_models(lib: &Library) -> Vec<(String, u16)> {
 }
 
 impl App {
+    pub(in crate::ui) fn export_snapshot(
+        &mut self,
+        lib: Library,
+        model: u16,
+        warnings: Vec<String>,
+    ) {
+        if !self.import_modal() {
+            self.imports.dialog = Some(Picker::create(lib, model, warnings));
+        }
+    }
+
     pub(in crate::ui) fn profile_file_buttons(&mut self, ui: &mut Ui, pid: Option<u16>) -> bool {
         let model = pid.and_then(|pid| PRODUCTS.get(&pid).map(|p| p.model));
         if self.load_error.is_some() {
@@ -265,7 +276,7 @@ impl App {
                 ..Picker::default()
             }))
         } else if let Some(m) = export {
-            Picker::create(&self.library, m)
+            Picker::create(self.library.clone(), m, vec![])
         } else {
             return false;
         });

@@ -6,8 +6,6 @@ use super::*;
 /// apply authorizes every field in that section, as before.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Fields {
-    /// Route a deliberate wheel or button edit to its linked active slot.
-    pub persistent: bool,
     pub dpi: bool,
     pub rate: bool,
     pub policy: bool,
@@ -67,16 +65,64 @@ impl Fields {
     }
 }
 
+/// A live edit follows only the active selector. A stored edit must still
+/// point to the exact profile seen by the editor when the gesture began.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EditTarget {
+    Live(u8),
+    Stored(Slot),
+}
+
+impl EditTarget {
+    pub(crate) fn slot(&self) -> u8 {
+        match self {
+            Self::Live(id) => *id,
+            Self::Stored(slot) => slot.id,
+        }
+    }
+}
+
 pub(crate) struct ApplyCheck {
     pub(super) area: Area,
     pub(super) automatic: bool,
     pub(crate) fields: Fields,
     route: u16,
     pub(crate) slot: Option<u8>,
+    stored: Option<Slot>,
     pub(crate) polling: Option<Polling>,
     pub(super) tracking: Option<Tracking>,
 }
 impl ApplyCheck {
+    pub(crate) fn pin(&mut self, l: &mut Link, target: &EditTarget) -> Result<()> {
+        ensure!(
+            self.slot == Some(target.slot()),
+            "Onboard profile changed. Refresh the mouse"
+        );
+        if let EditTarget::Stored(key) = target {
+            ensure!(
+                l.onboard_ids()?.contains(&key.id),
+                "Onboard profile no longer present. Refresh the mouse"
+            );
+            self.stored = Some(key.clone());
+            self.verify_profile(l)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn destination(&self) -> u8 {
+        self.stored.as_ref().map_or(0, |s| s.id)
+    }
+
+    pub(super) fn verify_profile(&self, l: &mut Link) -> Result<()> {
+        if let Some(key) = &self.stored {
+            ensure!(
+                l.mouse_key(key.id)? == *key,
+                "Onboard profile was replaced. Refresh the mouse"
+            );
+        }
+        self.verify_slot(l)
+    }
+
     pub(super) fn verify_slot(&self, l: &mut Link) -> Result<()> {
         if let Some(slot) = self.slot {
             ensure!(
@@ -89,7 +135,7 @@ impl ApplyCheck {
     pub(crate) fn verify(&self, l: &mut Link) -> Result<()> {
         ensure!(self.route == l.pid, "Device connection changed");
         l.verify()?;
-        self.verify_slot(l)
+        self.verify_profile(l)
     }
 }
 impl Link {
@@ -103,8 +149,9 @@ impl Link {
         p: &Profile,
         fields: Fields,
         pid: u16,
-        slot: u8,
+        target: &EditTarget,
     ) -> Result<ApplyCheck> {
+        let slot = target.slot();
         ensure!(
             pid == self.pid,
             "Device connection changed. Refresh the mouse"
@@ -128,7 +175,9 @@ impl Link {
                 "Lighting selection changed. Refresh the device"
             );
         }
-        self.prepare(area, p, fields, Some(slot))
+        let mut check = self.prepare(area, p, fields, Some(slot))?;
+        check.pin(self, target)?;
+        Ok(check)
     }
 
     fn prepare(
@@ -158,6 +207,7 @@ impl Link {
             fields,
             route: self.pid,
             slot: expected_slot,
+            stored: None,
             polling: None,
             tracking: None,
         };
@@ -183,6 +233,11 @@ impl Link {
         }
         if matches!(area, Area::All | Area::Lights) {
             self.check_lights(p, &check)?;
+        }
+        if fields.dpi {
+            // Validate the separate per-slot register before changing stages
+            // or allocating macros for a full profile.
+            onboard_settings::dpi(self, check.slot.context("Missing DPI profile")?)?;
         }
         if area == Area::All {
             if p.has_tracking {

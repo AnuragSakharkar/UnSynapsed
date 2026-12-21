@@ -113,7 +113,13 @@ fn automatic_edits_write_only_the_requested_fields() {
     ] {
         let (mut session, writes) = recording_session(crate::simulation::mock(false));
         let result = session
-            .dispatch(Job::Edit(DOCK, 1, area, p.clone(), fields))
+            .dispatch(Job::Edit(
+                DOCK,
+                EditTarget::Live(1),
+                area,
+                p.clone(),
+                fields,
+            ))
             .unwrap();
         assert!(matches!(result, Reply::Updated(..)), "{fields:?}");
         assert_eq!(writes.borrow().as_slice(), expected, "{fields:?}");
@@ -144,7 +150,7 @@ fn editing_polling_rules_preserves_the_active_override_until_the_last_rule_is_of
         let result = session
             .dispatch(Job::Edit(
                 DOCK,
-                1,
+                EditTarget::Live(1),
                 Area::Sensor,
                 Box::new(profile.clone()),
                 fields,
@@ -183,7 +189,15 @@ fn automatic_lighting_checks_stored_state_and_never_writes_unselected_zones_or_d
         baseline: Some(baseline),
         ..Default::default()
     };
-    let edit = |p: &Profile, fields| Job::Edit(DOCK, 1, Area::Lights, Box::new(p.clone()), fields);
+    let edit = |p: &Profile, fields| {
+        Job::Edit(
+            DOCK,
+            EditTarget::Live(1),
+            Area::Lights,
+            Box::new(p.clone()),
+            fields,
+        )
+    };
     let result = session.dispatch(edit(&p, fields)).unwrap();
     assert!(matches!(result, Reply::Updated(..)));
     assert_eq!(writes.borrow().as_slice(), [[15, 2], [15, 4]]);
@@ -234,7 +248,13 @@ fn automatic_edits_reject_changed_targets_and_bulk_writes() {
     ] {
         assert!(
             session
-                .dispatch(Job::Edit(pid, slot, area, Box::default(), sleep))
+                .dispatch(Job::Edit(
+                    pid,
+                    EditTarget::Live(slot),
+                    area,
+                    Box::default(),
+                    sleep
+                ))
                 .is_err()
         );
     }
@@ -244,7 +264,7 @@ fn automatic_edits_reject_changed_targets_and_bulk_writes() {
         session
             .dispatch(Job::Edit(
                 DOCK,
-                1,
+                EditTarget::Live(1),
                 Area::Lights,
                 Box::new(mouse),
                 Fields::default()
@@ -260,9 +280,8 @@ fn local_assignment(key: u16) -> Box<Assignment> {
         steps: vec![Step::Down(4), Step::Up(4)],
     };
     Box::new(Assignment {
-        persistent: false,
+        target: EditTarget::Live(1),
         pid: DOCK,
-        slot: 1,
         key,
         binding: Binding {
             kind: ActionKind::MacroRepeat,
@@ -327,7 +346,7 @@ fn assignment_confirmation_rechecks_route_slot_and_macro_inventory() {
     else {
         panic!("Expected a missing macro")
     };
-    request.slot = 2;
+    request.target = EditTarget::Live(2);
     assert!(session.dispatch(Job::Assign(request, true)).is_err());
     let mut wrong_device = local_assignment(64);
     wrong_device.pid = WIRED;
@@ -700,10 +719,28 @@ fn two_slot_mouse(slot: Rc<std::cell::Cell<u8>>, lose_ack: bool) -> Link {
                     anyhow::bail!("Simulated lost acknowledgement")
                 }
             }
-            self.original.send(data)?;
+            let mut packet = *data;
+            if (data[6], data[7], data[8]) == (2, 0x8c, 0) {
+                // In standalone mode the live map follows each hardware switch.
+                packet[8] = self.active.get();
+                packet[88] = packet[2..88].iter().fold(0, |a, b| a ^ b);
+            }
+            self.original.send(&packet)?;
             self.response = self.original.recv()?;
             let r = &mut self.response;
             match (data[6], data[7]) {
+                (2, 0x8c) | (0, 0x8e) | (21, 0x8b) => r[8] = data[8],
+                (2, 0xb0) => {
+                    let selected = if data[8] == 0 {
+                        self.active.get()
+                    } else {
+                        data[8]
+                    };
+                    if r[8] != selected {
+                        r[9] = 0;
+                    }
+                    r[8] = data[8];
+                }
                 (5, 0x80 | 0x8a | 0x84) => {
                     r[5] = 1;
                     r[8] = match data[7] {
@@ -741,6 +778,63 @@ fn two_slot_mouse(slot: Rc<std::cell::Cell<u8>>, lose_ack: bool) -> Link {
         lose_ack,
     });
     l
+}
+
+#[test]
+fn existing_mouse_profiles_keep_button_and_wheel_edits_after_hardware_switches() {
+    for pid in [DONGLE, WIRED, DOCK] {
+        let active = Rc::new(std::cell::Cell::new(2));
+        let mut link = two_slot_mouse(active.clone(), false);
+        link.pid = pid;
+        let key = link.mouse_key(2).unwrap();
+        let (mut session, writes) = recording_session(link);
+        let mut wrong = key.clone();
+        wrong.identity = Some([9; 16]);
+        let mut request = local_assignment(65);
+        request.pid = pid;
+        request.target = EditTarget::Stored(wrong.clone());
+        assert!(session.dispatch(Job::Assign(request, true)).is_err());
+        let mode = |slot: Slot| {
+            Job::Edit(
+                pid,
+                EditTarget::Stored(slot),
+                Area::Wheel,
+                Box::new(Profile {
+                    mode: 1,
+                    ..Default::default()
+                }),
+                Fields {
+                    mode: true,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(session.dispatch(mode(wrong)).is_err());
+        assert!(writes.borrow().is_empty());
+
+        let request = Assignment {
+            pid,
+            key: 65,
+            target: EditTarget::Stored(key.clone()),
+            binding: Binding::new(ActionKind::Disabled),
+            name: None,
+            local: None,
+        };
+        session
+            .dispatch(Job::Assign(Box::new(request), false))
+            .unwrap();
+        session.dispatch(mode(key)).unwrap();
+        for id in [1, 2] {
+            active.set(id);
+            let Some(Reply::SlotChanged(s)) = session.tick() else {
+                panic!()
+            };
+            assert_eq!(s.slot, id);
+            assert_eq!(s.bindings[&65] == [0; 7], id == 2);
+            assert_eq!(s.profile.mode, id - 1);
+        }
+        assert_eq!(*writes.borrow(), [[2, 12], [2, 0x30]]);
+    }
 }
 
 #[test]

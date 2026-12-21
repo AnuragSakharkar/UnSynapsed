@@ -13,6 +13,7 @@ use std::{
 pub(crate) mod actuation;
 pub(crate) mod analog;
 pub(crate) mod cooling;
+mod export;
 pub(crate) mod inputs;
 pub(crate) mod joystick;
 pub(crate) mod keymap;
@@ -669,6 +670,7 @@ impl Review {
 
 pub(crate) enum Request {
     Inspect(u16),
+    Export(Inventory, u8),
     Keymaps(Inventory, Option<(keymap::Maps, u8)>),
     Thumbstick(u16, Option<(joystick::State, u8)>),
     Review(Box<Source>, u8, bool),
@@ -681,12 +683,13 @@ impl Request {
             Self::Inspect(pid) | Self::Thumbstick(pid, _) => *pid,
             Self::Review(source, ..) => source.pid,
             Self::Store(plan) => plan.source.pid,
-            Self::Activate(inv, _) | Self::Keymaps(inv, _) => inv.pid,
+            Self::Activate(inv, _) | Self::Export(inv, _) | Self::Keymaps(inv, _) => inv.pid,
         }
     }
 }
 pub(crate) enum Response {
     Inventory(Inventory),
+    Exported(Inventory, Box<crate::model::Library>, Vec<String>),
     Keymaps(Inventory, keymap::Maps, bool),
     Thumbstick(joystick::State),
     Preview(Box<Review>),
@@ -786,6 +789,10 @@ impl super::Session {
                 Response::Thumbstick(state)
             }
             Request::Inspect(_) => Response::Inventory(inspect(l)?),
+            Request::Export(inv, slot) => {
+                let (library, warnings) = inv.export(l, slot)?;
+                Response::Exported(inv, Box::new(library), warnings)
+            }
             Request::Keymaps(inv, change) => {
                 ensure!(pid == joystick::PID, "Unsupported keypad");
                 inv.recheck(l)?;
@@ -821,6 +828,7 @@ impl super::Session {
         };
         let inventory = match &response {
             Response::Inventory(inv)
+            | Response::Exported(inv, ..)
             | Response::Switched(inv)
             | Response::Stored(inv, ..)
             | Response::Keymaps(inv, ..) => inv,

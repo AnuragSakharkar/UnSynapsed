@@ -7,8 +7,8 @@ mod catalog_state;
 use crate::{
     bindings::*,
     device::{
-        Area, DeleteTicket, Fields, MacroResolution, OnboardRequest, OnboardReview, Polling,
-        Snapshot,
+        Area, DeleteTicket, EditTarget, Fields, MacroResolution, OnboardRequest, OnboardReview,
+        Polling, Snapshot,
     },
     foreground,
     link::Link,
@@ -86,11 +86,12 @@ pub enum Job {
     QuickLighting(crate::catalog::quick_lighting::Plan),
     Wheel(u16, Option<Box<crate::wheel::Change>>),
     Open(u16),
+    ExportOnboard(u16, u8),
     ReviewOnboard(Box<OnboardRequest>),
     StoreOnboard(Box<OnboardReview>),
     ReadKeys(BTreeMap<u16, String>),
     Assign(Box<Assignment>, bool),
-    Edit(u16, u8, Area, Box<Profile>, Fields),
+    Edit(u16, EditTarget, Area, Box<Profile>, Fields),
     Apply(Area, Box<Profile>, Vec<Sequence>),
     Upload(Sequence, Option<u16>),
     Import(u16),
@@ -101,9 +102,8 @@ pub enum Job {
 
 // A button save cannot carry other draft settings or unrelated assignments.
 pub struct Assignment {
-    pub persistent: bool,
+    pub target: EditTarget,
     pub pid: u16,
-    pub slot: u8,
     pub key: u16,
     pub binding: Binding,
     pub name: Option<String>,
@@ -128,11 +128,7 @@ impl Assignment {
             profile.macro_names.insert(self.key, name.clone());
         }
         let mut check = link.prepare_apply(Area::Keys, &profile)?;
-        check.fields.persistent = self.persistent;
-        anyhow::ensure!(
-            check.slot == Some(self.slot),
-            "Onboard profile changed. Refresh the mouse"
-        );
+        check.pin(link, &self.target)?;
         if let Some(seq) = &self.local
             && let MacroResolution::UploadRequired = link.resolve_for_apply(
                 &check,
@@ -293,6 +289,7 @@ pub enum Reply {
     ),
     BrowserStopped(u16, String),
     Connected(u16, Box<Snapshot>),
+    OnboardExport(u8, Box<Library>, Vec<String>),
     OnboardReview(Box<OnboardReview>),
     OnboardStored(Box<OnboardReview>),
     SlotChanged(Box<Snapshot>),
@@ -1649,12 +1646,17 @@ impl Session {
         // applies, but are restricted to the device, slot and fields captured
         // at the time of the edit. An edit can never authorize an upload.
         let (job, edit) = match job {
-            Job::Edit(pid, slot, area, p, fields) => {
-                (Job::Apply(area, p, vec![]), Some((pid, slot, fields)))
+            Job::Edit(pid, target, area, p, fields) => {
+                (Job::Apply(area, p, vec![]), Some((pid, target, fields)))
             }
             job => (job, None),
         };
         let mut message = match job {
+            Job::ExportOnboard(pid, slot) => {
+                anyhow::ensure!(pid == l.pid, "The mouse connection changed. Try again.");
+                let (snapshot, warnings) = l.export_onboard(slot)?;
+                return Ok(Reply::OnboardExport(slot, Box::new(snapshot), warnings));
+            }
             Job::ReviewOnboard(request) => {
                 return Ok(Reply::OnboardReview(Box::new(l.review_onboard(*request)?)));
             }
@@ -1680,7 +1682,7 @@ impl Session {
             }
             Job::Assign(request, allow_upload) => {
                 anyhow::ensure!(
-                    self.observed_slot == Some(request.slot),
+                    self.observed_slot == Some(request.target.slot()),
                     "Onboard profile changed. Refresh the mouse before assigning a button."
                 );
                 let Some(binding) = request.apply(l, allow_upload)? else {
@@ -1698,7 +1700,9 @@ impl Session {
                 // Nothing below this gate may allocate a macro, stop a scene,
                 // or touch a setting until all requested controls pass.
                 let check = match edit {
-                    Some((pid, slot, fields)) => l.prepare_edit(area, &p, fields, pid, slot),
+                    Some((pid, ref target, fields)) => {
+                        l.prepare_edit(area, &p, fields, pid, target)
+                    }
                     None => l.prepare_apply(area, &p),
                 }
                 .context("Profile check failed before any changes")?;
