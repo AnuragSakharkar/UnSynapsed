@@ -3574,6 +3574,24 @@ mod tests {
     }
 
     #[test]
+    fn thunderbolt_5_startup_spectrum_is_scoped_to_the_dock() {
+        let mut sim = Simulated::default();
+        sim.values
+            .insert((15, 2, 0, 5), vec![0, 5, 3, 0, 4, 1, 255, 0, 0]);
+        let mut link = Link {
+            pid: 0xf52,
+            io: Box::new(sim),
+        };
+        let effect = |tx, mask| Control::Effect { tx, zone: 5, mask };
+        let spectrum = effect(0x1f, 1 << 3);
+        assert_eq!(spectrum.read(&mut link).unwrap(), Value::Effect(3, [0; 3]));
+        assert!(effect(0x1f, 1 << 1).read(&mut link).is_err());
+        assert!(effect(0x3f, 1 << 3).read(&mut link).is_err());
+        link.pid = display::FAST;
+        assert!(spectrum.read(&mut link).is_err());
+    }
+
+    #[test]
     fn physical_raptor_short_spectrum_is_scoped_to_backlight() {
         let mut sim = Simulated::default();
         sim.values.insert((15, 2, 0, 5), vec![0, 5, 3]);
