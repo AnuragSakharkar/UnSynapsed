@@ -85,7 +85,12 @@ fn deep_data_path_uses_a_short_private_endpoint() {
     fs::create_dir(&root).unwrap();
     let endpoint = platform::endpoint(&root).unwrap();
     assert!(endpoint.as_os_str().len() < 104);
-    let listener = platform::bind(&root, eframe::egui::Context::default()).unwrap();
+    let listener = platform::bind(
+        &root,
+        eframe::egui::Context::default(),
+        crate::tray::WindowMode::Hide,
+    )
+    .unwrap();
     platform::activate(&root).unwrap();
     drop(listener);
     assert!(!endpoint.exists());
@@ -95,13 +100,14 @@ fn deep_data_path_uses_a_short_private_endpoint() {
 #[cfg(unix)]
 #[test]
 fn local_activation_restores_viewport_and_cleans_up_after_exit() {
+    use crate::tray::WindowMode;
     use eframe::egui::{Context, ViewportCommand, ViewportId};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let ctx = Context::default();
     // A killed instance can leave a socket file behind.
     drop(std::os::unix::net::UnixDatagram::bind(root.join("show.sock")).unwrap());
-    let listener = platform::bind(root, ctx.clone()).unwrap();
+    let listener = platform::bind(root, ctx.clone(), WindowMode::Hide).unwrap();
     platform::activate(root).unwrap();
     let mut commands = Vec::new();
     for _ in 0..100 {
@@ -125,7 +131,7 @@ fn local_activation_restores_viewport_and_cleans_up_after_exit() {
     drop(listener);
     assert!(!root.join("show.sock").exists());
     fs::write(root.join("show.sock"), "unrelated").unwrap();
-    assert!(platform::bind(root, ctx).is_err());
+    assert!(platform::bind(root, ctx, WindowMode::Hide).is_err());
     assert_eq!(
         fs::read_to_string(root.join("show.sock")).unwrap(),
         "unrelated"

@@ -305,6 +305,43 @@ impl App {
         }
     }
     fn send(&mut self, job: Job) {
+        if let Job::LiveButtons(request) = &job {
+            let plan = &request.plan;
+            let p = &crate::catalog::PRODUCTS[&plan.pid];
+            if !self.hardware.connected.contains(&plan.pid)
+                || self
+                    .library
+                    .products
+                    .get(&p.model)
+                    .and_then(|profiles| {
+                        crate::catalog::buttons::live::Plan::manual(
+                            p,
+                            profiles,
+                            plan.selection()?,
+                            self.hardware.plates.get(&plan.pid).copied(),
+                            self.active_catalog_slot(plan.pid),
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                    .as_ref()
+                    != Some(plan)
+            {
+                self.info("The profile or mouse changed. Select the profile again.");
+                return;
+            }
+        }
+        if self.hardware.lighting_disabled && job.writes_lighting() {
+            if matches!(
+                job,
+                Job::ReviewOnboard(_) | Job::StoreOnboard(_) | Job::Memory(_) | Job::Apply(..)
+            ) {
+                self.info("This profile includes lighting. Enable Manage device lighting in Settings → UnSynapsed to write it, or change individual settings instead.");
+            } else {
+                self.msg = "Manage device lighting is off in Settings → UnSynapsed.".into();
+            }
+            return;
+        }
         if self.inactive_catalog_edit(&job) {
             self.info("This profile is a local preview. Activate its slot in Onboard profiles before changing live settings, or review a save to that slot.");
             return;
@@ -355,6 +392,7 @@ impl App {
                 | Job::QuickLighting(_)
                 | Job::Boss(_)
                 | Job::Button(..)
+                | Job::LiveButtons(_)
                 | Job::Polling(_)
                 | Job::StopRate(..)
                 | Job::Wheel(..)
@@ -397,6 +435,7 @@ impl App {
                             && (temporary || !matches!(req, Inspect(_) | Review(_, _, false)))
                     }
                     Job::Switch(ticket) => ticket.pid == pid,
+                    Job::LiveButtons(request) => request.plan.pid == pid,
                     Job::SelectMap(target, ..) => *target == pid,
                     Job::CalibrateKeys(req) => req.pid == pid && !req.reads_only(),
                     Job::Actuation(req) => req.pid == pid && temporary,
@@ -605,6 +644,7 @@ impl App {
             Some(Job::Oled(r)) => Some(r.pid),
             Some(Job::SampleRate(r, _)) => Some(r.pid),
             Some(Job::Button(t, ..)) => Some(t.pid),
+            Some(Job::LiveButtons(r)) => Some(r.plan.pid),
             Some(Job::Polling(r)) => Some(r.pid),
             Some(Job::Memory(r)) => Some(r.pid()),
             Some(Job::Wheel(id, ..)) => Some(*id),
@@ -721,6 +761,10 @@ impl App {
                     };
                     self.hardware.queue_read(pid);
                 }
+                Reply::LiveButtons(result) => match result {
+                    Ok(plan) => self.live_buttons_applied(plan),
+                    Err(e) => self.info(e),
+                },
                 Reply::Sensitivity(result) => match result {
                     Ok(change) => {
                         self.notify_dpi(change.pid, change.slot, change.dpi);
@@ -1029,8 +1073,13 @@ impl App {
                     let ok = result.is_ok();
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
-                        self.hardware.message =
-                            "Live lighting verified. Onboard profile settings unchanged.".into();
+                        self.hardware.message = if pid == crate::catalog::system::static_frame::PID
+                        {
+                            "Lighting command acknowledged. Check the keyboard for the result."
+                        } else {
+                            "Live lighting verified. Onboard profile settings unchanged."
+                        }
+                        .into();
                     }
                 }
                 Reply::Wheel(pid, result, write, monitor) => {
@@ -1861,6 +1910,12 @@ impl eframe::App for App {
         self.wireless_dialogs(root.ctx());
         if let Some(job) = &self.confirmation {
             let message = match job {
+                Job::LiveButtons(request) => format!(
+                    "Use the following Standard side buttons from {} on {}?\n\n{}\n\nThis updates the live button mappings only. Other actions and settings stay as they are. Saved onboard profiles are unchanged.",
+                    request.plan.selection().unwrap_or_default(),
+                    crate::catalog::PRODUCTS[&request.plan.pid].name,
+                    request.plan.labels().join("\n")
+                ),
                 Job::Wheel(pid, Some(edit)) => format!(
                     "Apply the {} wheel settings to 1532:{pid:04X}?\n\n{} → {} · {} enabled stages\nAcceleration {} · Browser detection {}\n\n{}These experimental settings may persist. If a transfer fails, earlier writes may remain.{}",
                     crate::catalog::PRODUCTS[pid].name,
@@ -2136,7 +2191,7 @@ impl eframe::App for App {
                     if primary(
                         ui,
                         "Confirm",
-                        if matches!(job, Job::SampleRate(..) | Job::Screen(_) | Job::Cooling(_) | Job::Fans(_) | Job::PowerLight(_) | Job::Change(_) | Job::QuickLighting(_) | Job::Button(..) | Job::Polling(_) | Job::StopRate(..) | Job::Wheel(..)) {
+                        if matches!(job, Job::SampleRate(..) | Job::Screen(_) | Job::Cooling(_) | Job::Fans(_) | Job::PowerLight(_) | Job::Change(_) | Job::QuickLighting(_) | Job::Button(..) | Job::LiveButtons(_) | Job::Polling(_) | Job::StopRate(..) | Job::Wheel(..)) {
                             self.pending.is_none()
                         } else {
                             self.ready()

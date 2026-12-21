@@ -214,8 +214,42 @@ impl App {
     pub(super) fn select_catalog_profile(&mut self, p: &Product, name: &str) {
         if let Some(choice) = self.catalog_selection(p, name) {
             self.request_switch(choice);
-        } else {
-            self.load_catalog_editor(p, name, false);
+            return;
+        }
+        if self.hardware.connected.contains(&p.pid)
+            && let Some(profiles) = self.library.products.get(&p.model)
+        {
+            use crate::catalog::buttons::live::{Plan, Request};
+            match Plan::manual(
+                p,
+                profiles,
+                name,
+                self.hardware.plates.get(&p.pid).copied(),
+                self.active_catalog_slot(p.pid),
+            ) {
+                Ok(Some(plan)) => {
+                    self.confirmation = Some(Job::LiveButtons(Request { plan, focus: None }));
+                    return;
+                }
+                Err(e) => {
+                    self.info(format!("{e:#}"));
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
+        self.load_catalog_editor(p, name, false);
+    }
+    pub(super) fn live_buttons_applied(&mut self, plan: crate::catalog::buttons::live::Plan) {
+        if self.product.opened(plan.pid) {
+            self.product.invalidate_live();
+        }
+        if let Some(name) = plan.selection() {
+            self.load_catalog_editor(&PRODUCTS[&plan.pid], name, false);
+            self.msg = format!(
+                "{name} · {} live side button assignments verified",
+                plan.len()
+            );
         }
     }
     pub(super) fn preview_catalog_profile(&mut self, p: &Product, name: &str) {

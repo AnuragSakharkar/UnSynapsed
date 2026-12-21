@@ -29,6 +29,7 @@ serde_json_canonicalizer = "0.3"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 anyhow = "1"
 directories = "6"
+raw-window-handle = "0.6"
 tempfile = "3"
 snap = "1.1.1"
 crc32c = "0.6"
@@ -107,7 +108,6 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-raw-window-handle = "0.6"
 windows-future = "0.3.2"
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [

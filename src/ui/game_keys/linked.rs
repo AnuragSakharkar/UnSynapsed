@@ -409,6 +409,13 @@ impl App {
                 self.game_keys.failed_link = Some(s.game.clone());
                 self.info(format!("Local key playback stopped. {e:#}"))
             } else {
+                if focused
+                    && let Some(request) = s.local_buttons()
+                    && self.worker.submit(Job::LiveButtons(request)).is_err()
+                {
+                    self.worker_stopped();
+                    return;
+                }
                 if focused && let Some((pid, _)) = s.config.live_dpi {
                     let expected = if self.online && pid == self.pid {
                         Some(self.snap.slot)
@@ -578,6 +585,10 @@ impl App {
                             caption(ui, c.warning(game.mouse.is_some()));
                             caption(ui, "Use standard device outputs. A button that already runs an onboard macro may have no separate key to intercept.");
                             caption(ui, "Games using raw input may ignore these mappings.");
+                        }
+                        if let Some(buttons) = &c.live_buttons {
+                            ui.label(format!("Temporary side buttons   {}", buttons.len()));
+                            caption(ui, "These buttons change directly on the mouse while this program has focus. UnSynapsed restores them when you switch away.");
                         }
                         if let Some((_, [x,y])) = c.live_dpi {
                             ui.label(format!("Temporary DPI   {x} × {y}"));

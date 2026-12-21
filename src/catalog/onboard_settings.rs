@@ -85,6 +85,9 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    pub(crate) fn has_lighting(&self) -> bool {
+        self.entries.iter().any(|e| e.control.device_lighting())
+    }
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -667,6 +670,32 @@ mod tests {
         let disabled = project(&PRODUCTS[&0xa7], &profiles, BTreeMap::new());
         assert_eq!(disabled[ALL_LEVELS], Value::Brightness(0));
         assert!(project(&PRODUCTS[&0xa5], &profiles, BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn lighting_in_a_mixed_onboard_plan_requires_permission() {
+        let mut plan = Plan {
+            pid: 0xa7,
+            slot: 1,
+            entries: vec![Entry {
+                control: Control::Dpi { tx: 31, max: 30000 },
+                before: Value::Dpi(800, 800),
+                target: Value::Dpi(1600, 1600),
+            }],
+            included: vec![],
+            skipped: vec![],
+        };
+        assert!(!plan.has_lighting());
+        plan.entries.push(Entry {
+            control: Control::Brightness {
+                tx: 31,
+                extended: true,
+                zone: 5,
+            },
+            before: Value::Brightness(10),
+            target: Value::Brightness(50),
+        });
+        assert!(plan.has_lighting());
     }
 
     #[test]

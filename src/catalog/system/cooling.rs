@@ -14,6 +14,13 @@ pub(in crate::catalog) mod sensors;
 pub(crate) mod session;
 const THERMAL: u8 = 13;
 const PROFILE: u8 = 1;
+// The shared 07/8F power register also controls boost, one-time override
+// and display dimming. Only bit 1 is the fan switch on these controllers.
+const MAX_FAN: u8 = 1 << 1;
+
+fn supports_max_fan(pid: u16) -> bool {
+    matches!(pid, 0x029d..=0x02a0 | 0x02b6..=0x02b8)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
@@ -116,7 +123,7 @@ pub struct Setting {
     pub levels: Option<[u8; 2]>,
     /// The firmware Max fan override, where it is known to be readable.
     #[serde(default)]
-    pub max_fan: Option<bool>,
+    max_fan: Option<bool>,
 }
 impl Setting {
     pub fn fixed(self) -> bool {
@@ -144,14 +151,42 @@ impl Setting {
     pub fn name(self) -> &'static str {
         mode_name(self.pid, self.code)
     }
+    pub(crate) fn stop_max_fan(self) -> Option<Self> {
+        (supports_max_fan(self.pid)
+            && self.max_fan == Some(true)
+            && !self.battery
+            && self.adequate
+            && self.code == 4
+            && !self.fixed())
+        .then_some(Self {
+            max_fan: Some(false),
+            ..self
+        })
+    }
+    pub(crate) fn fan_warning(self) -> Option<&'static str> {
+        match self.max_fan {
+            None if supports_max_fan(self.pid) => Some(
+                "Could not read Max fan status. Refresh fan settings before changing the mode or fan speed.",
+            ),
+            Some(true) if self.stop_max_fan().is_some() => Some(
+                "Max fan is on. Turn it off in Performance Modes before changing the mode or fan speed.",
+            ),
+            Some(true) => Some(
+                "Max fan is on. It can only be turned off in Custom mode on the recommended power adapter. Check power and refresh fan settings.",
+            ),
+            _ => None,
+        }
+    }
     pub fn display(self) -> String {
-        let control = if self.fixed() {
+        let control = if self.max_fan == Some(true) {
+            "Max fan".into()
+        } else if self.max_fan.is_none() && supports_max_fan(self.pid) {
+            "Max fan status unavailable".into()
+        } else if self.fixed() {
             self.target().map_or_else(
                 || "individual fan speeds".into(),
                 |v| format!("{} RPM", u16::from(v) * 100),
             )
-        } else if self.max_fan == Some(true) {
-            "Max fan".into()
         } else {
             "Auto".into()
         };
@@ -175,10 +210,18 @@ impl Setting {
     }
     pub(crate) fn validate_change(self, next: Self) -> Result<()> {
         ensure!(self != next, "No change");
-        ensure!(
-            self.max_fan != Some(true) || (self.code == next.code && self.fans == next.fans),
-            "Max fan is on. Turn it off before changing the mode or fan speed."
-        );
+        if self.max_fan != next.max_fan {
+            ensure!(
+                self.stop_max_fan() == Some(next),
+                "Turn off Max fan separately while plugged in and in Custom mode."
+            );
+            return Ok(());
+        }
+        if (self.code != next.code || self.fans != next.fans)
+            && let Some(reason) = self.fan_warning()
+        {
+            bail!("{reason}");
+        }
         let m = mode(self.pid, next.code, self.battery)?;
         ensure!(
             !m.pad && self.code != 7,
@@ -417,7 +460,13 @@ fn read_with(link: &mut Link, power: Power) -> Result<Setting> {
             );
         }
     }
-    let max_fan = max_fan(link)?;
+    // Keep the other readings available if this firmware does not expose
+    // the optional register. Unknown is distinct from a confirmed Auto.
+    let max_fan = if supports_max_fan(link.pid) {
+        super::get_byte(link, 15).ok().map(|v| v & MAX_FAN != 0)
+    } else {
+        None
+    };
     ensure!(power()? == battery, "Power changed. Refresh and try again.");
     Ok(Setting {
         pid: link.pid,
@@ -428,16 +477,6 @@ fn read_with(link: &mut Link, power: Power) -> Result<Setting> {
         limits,
         levels,
         max_fan,
-    })
-}
-/// Blade 16 (029F) only: bit 1 of the shared power control byte (07:8F)
-/// is the firmware Max fan override, read back on this model by Lazer.
-/// While it is set the fans run at full speed and the mode still reads Auto.
-fn max_fan(link: &mut Link) -> Result<Option<bool>> {
-    Ok(if link.pid == 0x29f {
-        Some(super::get_byte(link, 15)? & 2 != 0)
-    } else {
-        None
     })
 }
 
@@ -588,6 +627,25 @@ fn change_with(link: &mut Link, power: Power, old: Setting, new: Setting) -> Res
         old.pid == link.pid && read_with(link, power)? == old,
         "Fan settings changed. Refresh before applying this edit."
     );
+    if old.max_fan != new.max_fan {
+        // Read the whole shared byte on both sides of the final AC check.
+        // Never replay this write or restore a stale copy of unrelated bits.
+        let before = super::get_byte(link, 15).context("Could not read Max fan status")?;
+        ensure_power(link, power, old)?;
+        ensure!(
+            before & MAX_FAN != 0 && super::get_byte(link, 15)? == before && !power()?,
+            "Power controls changed. Refresh before turning off Max fan."
+        );
+        let after = before & !MAX_FAN;
+        let unconfirmed = "Could not confirm Max fan was turned off. Refresh before trying again.";
+        link.request(TX, 7, 15, 1, &[after]).context(unconfirmed)?;
+        ensure!(
+            super::get_byte(link, 15).context(unconfirmed)? == after
+                && read_with(link, power).context(unconfirmed)? == new,
+            "{unconfirmed}"
+        );
+        return Ok(());
+    }
     if old.code == new.code && old.levels != new.levels {
         let a = old.levels.context("Read CPU and GPU levels")?;
         let b = new.levels.context("Select CPU or GPU level")?;

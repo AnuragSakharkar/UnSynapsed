@@ -289,4 +289,49 @@ mod tests {
         let output = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
         assert!(output.viewport_commands.is_empty());
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_minimizes_for_both_close_paths_only_with_a_tray_host() {
+        use crate::tray::{Tray, WindowMode};
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.tray = Some(Tray::mock_window(&ctx, true, false, WindowMode::Minimize));
+        app.startup = Startup::ToTray(Some(std::time::Instant::now()));
+        let out = ctx.run_logic(&RawInput::default(), |ctx| app.try_start_in_tray(ctx));
+        assert_eq!(
+            out.viewport_commands[&ViewportId::ROOT],
+            [ViewportCommand::Minimized(true)]
+        );
+        app.seq.steps.push(Step::Delay(100));
+        let out = ctx.run_logic(&RawInput::default(), |ctx| app.close_window(ctx));
+        assert_eq!(
+            out.viewport_commands[&ViewportId::ROOT],
+            [ViewportCommand::Minimized(true)]
+        );
+        let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
+        assert_eq!(
+            out.viewport_commands[&ViewportId::ROOT],
+            [
+                ViewportCommand::Minimized(true),
+                ViewportCommand::CancelClose
+            ]
+        );
+        assert!(app.dirty() && !app.closing);
+        app.tray = Some(Tray::mock_window(&ctx, false, false, WindowMode::Minimize));
+        let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
+        assert_eq!(
+            out.viewport_commands[&ViewportId::ROOT],
+            [ViewportCommand::CancelClose]
+        );
+        assert!(app.dirty() && !app.closing);
+        app.seq.steps.clear();
+        let out = ctx.run_logic(&close_event(), |ctx| app.guard_window_close(ctx));
+        assert!(out.viewport_commands.is_empty());
+        let out = ctx.run_logic(&RawInput::default(), |ctx| app.close_window(ctx));
+        assert_eq!(
+            out.viewport_commands[&ViewportId::ROOT],
+            [ViewportCommand::Close]
+        );
+    }
 }

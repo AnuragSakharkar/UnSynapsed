@@ -235,9 +235,13 @@ impl App {
                 if !unchanged {
                     ui.label("The device or profile changed. Review it again.");
                 }
+                let blocked = self.hardware.lighting_disabled && review.settings.has_lighting();
+                if blocked {
+                    caption(ui, "This update includes lighting. Enable Manage device lighting in Settings to save it to the device.");
+                }
                 ui.horizontal_wrapped(|ui| {
                     back = command(ui, "Back").clicked();
-                    store = primary(ui, if upload { "Upload macros and save to device" } else { "Save to device" }, unchanged);
+                    store = primary(ui, if upload { "Upload macros and save to device" } else { "Save to device" }, unchanged && !blocked);
                 });
                 return;
             }
@@ -261,6 +265,10 @@ impl App {
                         ui.label(c.actions.join(", "));
                         if let Some(reason) = &c.local_only {
                             caption(ui, reason);
+                            return;
+                        }
+                        if c.model == WIRED && self.hardware.lighting_disabled {
+                            caption(ui, "This update includes lighting. Enable Manage device lighting in Settings to save it to the mouse.");
                             return;
                         }
                         let pid = if c.model == WIRED {

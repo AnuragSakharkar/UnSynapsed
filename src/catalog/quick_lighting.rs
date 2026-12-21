@@ -1,8 +1,8 @@
 //! Unified brightness and presets write only the live decorative zones on
-//! this connection. A stored brightness control cannot authorize a live edit.
+//! this connection. A separate confirmed keyboard frame never edits a zone.
 use super::{
     Change, Control, Link, PRODUCTS, Session, Value, effect_control, onboard, presets, regions,
-    scenes,
+    scenes, system::static_frame,
 };
 use anyhow::{Context, Result, bail, ensure};
 
@@ -70,6 +70,7 @@ impl Zone {
 }
 pub struct Plan {
     edits: Vec<Change>,
+    frame: Option<static_frame::Frame>,
     pub pid: u16,
     zones: Vec<Control>,
 }
@@ -80,6 +81,18 @@ impl Plan {
         level: Option<u8>,
         effect: Option<Value>,
     ) -> Result<Self> {
+        if let (static_frame::PID, Some(Value::Effect(1, color))) = (pid, effect) {
+            ensure!(
+                level.is_none(),
+                "Apply keyboard color and brightness separately."
+            );
+            return Ok(Self {
+                pid,
+                edits: Vec::new(),
+                zones: Vec::new(),
+                frame: Some(static_frame::Frame::prepare(pid, actual, color)?),
+            });
+        }
         let zones = Zone::read(pid, actual)?;
         let mut edits = Vec::new();
         if let Some(next) = effect {
@@ -124,19 +137,26 @@ impl Plan {
         Ok(Self {
             pid,
             edits,
+            frame: None,
             zones: zones.into_iter().map(Zone::control).collect(),
         })
     }
     pub fn external(&self) -> bool {
-        self.edits
-            .iter()
-            .any(|c| matches!(c.previous, Value::Effect(8, _)))
+        self.frame.is_some()
+            || self
+                .edits
+                .iter()
+                .any(|c| matches!(c.previous, Value::Effect(8, _)))
     }
     pub fn confirmation(&self) -> String {
         let mut msg = format!(
             "Apply lighting to {} (1532:{:04X})?\n",
             PRODUCTS[&self.pid].name, self.pid
         );
+        if let Some(frame) = &self.frame {
+            msg.push_str(&frame.confirmation());
+            return msg;
+        }
         for c in self.edits.iter().filter(|c| c.previous != c.next) {
             msg.push_str(&format!(
                 "\n{} · {} → {}",
@@ -174,6 +194,9 @@ impl Session {
             "Wrong lighting connection"
         );
         onboard::guard(&mut l, slot)?;
+        if let Some(frame) = &plan.frame {
+            return frame.apply(&mut l, &allowed);
+        }
         plan.verify_zones(&mut l)?;
         for c in &plan.edits {
             ensure!(

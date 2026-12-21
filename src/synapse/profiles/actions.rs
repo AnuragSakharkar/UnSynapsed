@@ -494,7 +494,7 @@ fn physical(panel: Option<&str>, id: &str) -> Result<u16> {
 
 pub(super) fn map_rows(p: &mut Profile, panel: Option<&str>, rows: &Value) -> Result<()> {
     for row in rows.as_array().context("Invalid button assignments")? {
-        let id = row["inputID"].as_str().context("Unknown button")?;
+        let (id, panel) = input_identity(WIRED, row, panel).context("Unknown button or plate")?;
         let shift = match row.get("isHyperShift") {
             None => false,
             Some(value) => value.as_bool().context("Invalid layer")?,

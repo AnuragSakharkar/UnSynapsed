@@ -32,6 +32,9 @@ fn take_rule<T>(rules: &mut BTreeMap<u16, T>, only: Option<u16>) -> Option<(u16,
 }
 
 impl Devices {
+    pub(super) fn forget_power_lighting(&mut self) {
+        self.power.clear();
+    }
     pub fn get(&mut self, pid: u16) -> &mut Editor {
         if pid == crate::catalog::hanbo::PID
             || system::dual_power(pid)

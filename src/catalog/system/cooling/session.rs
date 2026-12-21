@@ -108,6 +108,9 @@ impl Rule {
 
     pub(super) fn select(&mut self) -> Result<()> {
         let current = self.status.setting;
+        if let Some(reason) = current.fan_warning() {
+            bail!("{reason}");
+        }
         let pid = current.pid;
         let bank = self.status.plan.bank(current.battery);
         let m = bank.definition(pid, current.battery)?;
@@ -174,6 +177,9 @@ impl Rule {
 
     fn set_targets(&mut self, targets: [u8; 2]) -> Result<()> {
         let old = self.status.setting;
+        if let Some(reason) = old.fan_warning() {
+            bail!("{reason}");
+        }
         let ids = old.fans.map(|f| f.id);
         ensure!(
             !old.battery

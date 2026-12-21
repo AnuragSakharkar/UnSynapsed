@@ -108,6 +108,11 @@ impl<T: Wire> Lights<T> {
         }
         Ok(())
     }
+    /// The external controller may already be using the same custom-mode
+    /// flags. Relinquish our claim without resetting those flags on drop.
+    pub(in crate::catalog) fn relinquish(&mut self) {
+        self.owned = [false; 2];
+    }
     pub(in crate::catalog) fn stop(&mut self) -> Result<()> {
         if !self.owned.contains(&true) {
             return Ok(());
@@ -183,6 +188,15 @@ mod tests {
         assert!(l.show(rows, &pixels, true).is_err());
         l.stop()?;
         assert_eq!(l.pipe.flags, [0; 2]);
+        Ok(())
+    }
+    #[test]
+    fn handoff_does_not_reset_custom_mode_on_cleanup() -> Result<()> {
+        let mut l = Lights::new(Mock::default());
+        l.begin(None, [true; 3])?;
+        l.relinquish();
+        l.stop()?;
+        assert_eq!(l.pipe.flags, [1, 1]);
         Ok(())
     }
     #[test]

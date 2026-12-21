@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     bindings::{ActionKind, Sequence, key_name},
+    catalog::buttons::live::Plan as ButtonPlan,
     catalog::onboard::{
         self,
         local::{
@@ -52,9 +53,8 @@ fn keyboard_source(base: &crate::bindings::Binding) -> Option<u8> {
 }
 fn usage(p: &Product, b: &Input) -> Option<u8> {
     let special = onboard::inputs::route(p, b);
-    // Some mice send a standard number row from an independent keypad.
-    // Keep the device-specific option. In a focused game a separately
-    // reviewed session can also replace those key usages on all keyboards.
+    // Older keypads without a device-specific mapping can expose number
+    // keys. Never use that fallback for a physical button handled below.
     let number_pad = (p.family == "Keypad" || onboard::keypad::side(p.pid))
         && matches!(special, Some(onboard::inputs::Route::Keypad(_)));
     if !b.layer_editable(p, false) || (special.is_some() && !number_pad) {
@@ -241,6 +241,9 @@ impl Config {
         };
         let row = FunctionRow::for_profile(p, Some((set, &set.selected)), None);
         let layers = set.entries.get(&set.selected).context("Select a profile")?;
+        if let Some(s) = sources {
+            config.live_buttons = ButtonPlan::for_profile(p, layers, s.plate)?;
+        }
         let mut table = Table::default();
         // A mouse accessed through a receiver uses the wired layout but the
         // session still belongs to the actual connection, including in a pair.
@@ -248,6 +251,33 @@ impl Config {
         table.profiles.push((pid, set.selected.clone()));
         let mut has_shift = false;
         for b in &p.layout().buttons {
+            // A numbered plate switch may already emit another key or
+            // nothing at all. Never turn it into a keyboard-wide filter,
+            // even when a particular plate or assignment is unavailable.
+            if sources.is_some() && ButtonPlan::covers(p, b) {
+                for (i, layer) in layers.iter().enumerate() {
+                    let Some(a) = layer.get(&b.id) else { continue };
+                    if row.original(p, b, i == 1, a) {
+                        continue;
+                    }
+                    if i == 1 {
+                        table.skipped.push(format!(
+                            "Hypershift + {} · Only Standard is available for temporary side buttons",
+                            b.label
+                        ));
+                    } else if !config
+                        .live_buttons
+                        .as_ref()
+                        .is_some_and(|plan| plan.handles(b))
+                    {
+                        table.skipped.push(format!(
+                            "{} · No temporary mapping for this action or plate",
+                            b.label
+                        ));
+                    }
+                }
+                continue;
+            }
             let Some(key) = sources.unwrap_or_default().source(p, b) else {
                 if sources.is_some()
                     && layers.iter().enumerate().any(|(i, layer)| {
@@ -330,6 +360,9 @@ impl Config {
             table.routing.retain(|_, r| r[0].is_some());
             table.labels.retain(|s| !s.starts_with("Hypershift + "));
         }
+        if let Some(buttons) = &config.live_buttons {
+            table.labels.extend(buttons.labels());
+        }
         config.assignments = table;
         Ok(config)
     }
@@ -342,6 +375,7 @@ impl Config {
             "Mouse profile cannot claim keyboard rules"
         );
         self.live_dpi = other.live_dpi;
+        self.live_buttons = other.live_buttons;
         let mut table = other.assignments;
         for &k in table.routing.keys() {
             ensure!(
@@ -364,7 +398,9 @@ impl Config {
         Ok(self)
     }
     pub(crate) fn warning(&self, mouse: bool) -> &'static str {
-        if mouse && self.sources().any(|&key| !pointer::Button::source(key)) {
+        if self.live_buttons.is_some() {
+            "Software mappings apply to matching inputs on all devices while the program is focused. Temporary side buttons apply only to this mouse."
+        } else if mouse && self.sources().any(|&key| !pointer::Button::source(key)) {
             "These mappings apply to all mice and keyboards while the program is focused. A number pad on a mouse can send the same keys as your keyboard."
         } else if mouse {
             "These mappings apply to all mice while the program is focused. Tilt requires a horizontal scroll signal."
@@ -582,6 +618,107 @@ mod tests {
         let unsupported = plan(12, Some((crate::model::DOCK, &blocked)))?;
         assert!(unsupported.empty() && !unsupported.skipped().is_empty());
         assert!(!Config::reviewed(p, Some(&set), &macros)?.uses(30));
+        Ok(())
+    }
+    fn numbered_plate(output: u16) -> Result<Config> {
+        let mut set = Profiles::default();
+        let layers = set.entries.get_mut(&set.selected).unwrap();
+        layers[0].insert(
+            "side-2-KEY_2".into(),
+            assigned(ActionKind::Shortcut, output),
+        );
+        layers[1].insert("side-2-KEY_3".into(), assigned(ActionKind::Disabled, 0));
+        Config::linked(
+            &PRODUCTS[&0xa7],
+            &set,
+            &[],
+            Sources {
+                plate: Some(6),
+                live: None,
+            },
+        )
+    }
+    #[test]
+    fn linked_numbered_plate_uses_physical_buttons_and_leaves_the_keyboard_alone() -> Result<()> {
+        use crate::games::{Game, LocalKeys};
+        let mouse = numbered_plate(33)?;
+        assert!(!mouse.empty() && !mouse.needs_filter());
+        assert!(!mouse.uses(31) && !mouse.uses(32) && !mouse.uses(33));
+        assert_eq!(mouse.live_buttons.as_ref().unwrap().len(), 1);
+        assert_eq!(mouse.assigned().len(), 1);
+        assert!(
+            mouse
+                .skipped()
+                .iter()
+                .any(|label| label.contains("Hypershift"))
+        );
+        let game = Game {
+            program: Some(std::env::temp_dir().join("example")),
+            mouse: Some(LocalKeys {
+                model: 0xa7,
+                profile: Profiles::default().selected,
+            }),
+            ..Default::default()
+        };
+        let mut changed = mouse.clone();
+        changed.live_buttons = numbered_plate(34)?.live_buttons;
+        assert_ne!(mouse.approval(&game)?, changed.approval(&game)?);
+
+        // The keyboard may independently remap its own "2" in the same game.
+        let mut set = Profiles::default();
+        set.entries.get_mut(&set.selected).unwrap()[0]
+            .insert("KEY_2".into(), assigned(ActionKind::Disabled, 0));
+        let board = Config::linked(&PRODUCTS[&0x203], &set, &[], Sources::default())?;
+        let both = board.with_mouse(mouse.clone())?;
+        assert!(both.needs_filter() && both.uses(31));
+        assert!(both.includes(0x203) && both.includes(0xa7));
+        assert_eq!(both.live_buttons, mouse.live_buttons);
+        Ok(())
+    }
+    #[test]
+    fn focus_grants_one_button_and_dpi_lease_until_release() -> Result<()> {
+        let mut config = numbered_plate(33)?;
+        config.live_dpi = Some((0xa7, [1600; 2]));
+        let mut s = Session {
+            pid: 0xa7,
+            game: "Game".into(),
+            profile: "Playing".into(),
+            path: std::env::temp_dir().join("example"),
+            config,
+            stream: None,
+            typing: false,
+            active: None,
+            dpi_lease: None,
+            button_lease: None,
+        };
+        let target = Target {
+            app: "example".into(),
+            window: 10,
+        };
+        assert!(s.local_buttons().is_none());
+        s.active = Some((target.clone(), None));
+        let (owner, buttons) = s.local_buttons().unwrap().focus.unwrap();
+        assert_eq!(owner, target);
+        let crate::catalog::sensitivity::Trigger::Focus(_, dpi) =
+            s.local_sensitivity(None).unwrap().trigger
+        else {
+            panic!()
+        };
+        assert!(buttons.upgrade().is_some() && dpi.upgrade().is_some());
+        assert!(s.local_buttons().is_none() && s.local_sensitivity(None).is_none());
+        buttons
+            .upgrade()
+            .unwrap()
+            .store(false, std::sync::atomic::Ordering::Release);
+        let (_, refocused) = s.local_buttons().unwrap().focus.unwrap();
+        assert!(refocused.upgrade().is_some() && buttons.upgrade().is_none());
+        s.release_focus();
+        assert!(refocused.upgrade().is_none() && dpi.upgrade().is_none());
+        s.active = Some((target, None));
+        let (_, next) = s.local_buttons().unwrap().focus.unwrap();
+        assert!(next.upgrade().is_some() && buttons.upgrade().is_none());
+        s.stop()?;
+        assert!(next.upgrade().is_none());
         Ok(())
     }
     #[test]

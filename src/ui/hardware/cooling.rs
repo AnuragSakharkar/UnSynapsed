@@ -21,6 +21,10 @@ pub(super) fn editor(ui: &mut Ui, pid: u16, v: &mut Setting) {
         ui.label("HyperBoost is controlled by the active cooling pad policy.");
         return;
     }
+    if let Some(reason) = v.fan_warning() {
+        caption(ui, reason);
+        return;
+    }
     if !v.adequate {
         ui.label("Only Balanced with automatic cooling is available. Check the power adapter.");
     }

@@ -10,6 +10,7 @@ use crate::{
 use anyhow::bail;
 use anyhow::{Context, Result, ensure};
 
+pub(crate) mod live;
 mod stored;
 /// Fixed-table boards can address switch rules without a profile directory.
 pub(super) fn keyboard_switch(model: u16, input: &str) -> Option<u8> {

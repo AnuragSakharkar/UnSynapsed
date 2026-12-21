@@ -5,6 +5,7 @@ pub(crate) mod cooling;
 pub(crate) mod follow;
 pub(crate) mod panel;
 pub(crate) mod screen;
+pub(crate) mod static_frame;
 use super::{Control, Link, Value};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};

@@ -1,5 +1,7 @@
 //! Serialize all HID operations off the UI thread. Reading a device never arms automation.
-use crate::catalog::{backlight, onboard::actuation, scenes, sensitivity};
+use crate::catalog::{
+    backlight, buttons::live as side_buttons, onboard::actuation, scenes, sensitivity,
+};
 use crate::studio::{Group, Output};
 mod lighting_groups;
 use crate::catalog::polling::{Rule, Status};
@@ -30,6 +32,7 @@ pub enum Job {
     #[cfg(windows)]
     LightingOwner(u16, crate::catalog::dynamic_lighting::Owner),
     Sensitivity(sensitivity::Request),
+    LiveButtons(side_buttons::Request),
     CalibrateKeys(Box<actuation::magnetic::Request>),
     Actuation(actuation::Request),
     GlobalBrightness(crate::brightness::Request),
@@ -212,6 +215,7 @@ pub enum Reply {
     HeadsetRestored(crate::catalog::units::Unit, Result<usize, String>),
     GamePresets(Vec<crate::catalog::game_audio::Report>),
     Sensitivity(Result<sensitivity::Change, String>),
+    LiveButtons(Result<side_buttons::Plan, String>),
     CalibrateKeys(u16, Result<actuation::magnetic::Reply, String>),
     Actuation(u16, Result<Box<actuation::Snapshot>, String>),
     GlobalBrightness(crate::brightness::Report),
@@ -333,6 +337,7 @@ impl Delivery {
 pub struct Worker {
     tx: Sender<Request>,
     monitor_dpi: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    lighting_disabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub rx: Receiver<Delivery>,
     last_id: u64,
     handle: Option<thread::JoinHandle<()>>,
@@ -360,6 +365,10 @@ pub(crate) fn next_frame(start: Instant, end: Instant, quiet: Duration) -> Insta
 }
 
 impl Worker {
+    pub fn manage_lighting(&self, enabled: bool) {
+        self.lighting_disabled
+            .store(!enabled, std::sync::atomic::Ordering::Release);
+    }
     pub fn monitor_dpi(&self, enabled: bool) {
         self.monitor_dpi
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
@@ -375,6 +384,8 @@ impl Worker {
         let (res, rx) = channel();
         let monitor_dpi = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = monitor_dpi.clone();
+        let lighting_disabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blocked = lighting_disabled.clone();
         let handle = thread::spawn(crate::catalog::units::scoped(move || {
             let deliver = |completed, reply| {
                 let _ = res.send(Delivery { completed, reply });
@@ -409,6 +420,7 @@ impl Worker {
             let mut fan_tick = Instant::now();
             let mut colors = Instant::now();
             let mut clutch: Option<sensitivity::Clutch> = None;
+            let mut side_keys: Option<side_buttons::Active> = None;
             let release = |held: sensitivity::Clutch| {
                 send(Reply::Sensitivity(
                     held.release()
@@ -489,6 +501,8 @@ impl Worker {
                 };
                 let wake = if clutch.is_some() || state.held_map.is_some() {
                     wake.min(Instant::now() + Duration::from_millis(10))
+                } else if side_keys.is_some() {
+                    wake.min(Instant::now() + Duration::from_millis(60))
                 } else {
                     wake
                 };
@@ -511,6 +525,28 @@ impl Worker {
                 // must not increase polling or frame rates on other devices.
                 let wake = state.freyja.deadline().map_or(wake, |t| wake.min(t));
                 let received = request.recv_timeout(wake.saturating_duration_since(Instant::now()));
+                // Recheck on both queued requests and timer wakes, before
+                // another frame, profile operation or shutdown restoration.
+                state.manage_lighting(!blocked.load(std::sync::atomic::Ordering::Acquire));
+                if let Some(keys) = side_keys.as_ref() {
+                    let stopped = match &received {
+                        Err(RecvTimeoutError::Disconnected) => true,
+                        Ok(req) => req.job.ends_side_buttons(keys.pid()),
+                        _ => false,
+                    };
+                    if (stopped || !keys.current())
+                        && let Some(keys) = side_keys.take()
+                    {
+                        let result = if stopped {
+                            keys.restore()
+                        } else {
+                            keys.release_focus()
+                        };
+                        if let Err(e) = result {
+                            send(Reply::LiveButtons(Err(format!("{e:#}"))));
+                        }
+                    }
+                }
                 if matches!(received, Err(RecvTimeoutError::Timeout)) && Instant::now() < deadline {
                     continue;
                 }
@@ -622,6 +658,26 @@ impl Worker {
                         // A scan will be requested by the UI once the pairing completes.
                         // Reject, never buffer, writes targeting the previous occupant.
                         finish(id, reject_for_pairing(job));
+                    }
+                    Ok(Request {
+                        id,
+                        job: Job::LiveButtons(request),
+                    }) => {
+                        let plan = request.plan.clone();
+                        let result = (|| -> Result<_> {
+                            if let Some(previous) = side_keys.take() {
+                                previous.restore()?;
+                            }
+                            anyhow::ensure!(
+                                state.usb.contains(&plan.pid)
+                                    || state.radios.contains_key(&plan.pid),
+                                "Reconnect the mouse and select the profile again"
+                            );
+                            side_keys = request.apply(&state.radios)?;
+                            Ok(plan)
+                        })()
+                        .map_err(|e| format!("Side button mapping failed. {e:#}"));
+                        finish(id, Reply::LiveButtons(result));
                     }
                     Ok(Request {
                         id,
@@ -898,6 +954,7 @@ impl Worker {
             rx,
             last_id: 0,
             monitor_dpi,
+            lighting_disabled,
             handle: Some(handle),
         }
     }
@@ -920,6 +977,7 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::SelectRaptor(_) => Reply::Raptor(Err(reason)),
         Job::Discover => Reply::Products(Err(reason), true),
         Job::Sensitivity(_) => Reply::Sensitivity(Err(reason)),
+        Job::LiveButtons(_) => Reply::LiveButtons(Err(reason)),
         Job::CalibrateKeys(r) => Reply::CalibrateKeys(r.pid, Err(reason)),
         Job::Actuation(r) => Reply::Actuation(r.pid, Err(reason)),
         Job::GlobalBrightness(_) => Reply::GlobalBrightness(crate::brightness::Report {
@@ -970,6 +1028,7 @@ struct Session {
     #[cfg(windows)]
     owners: crate::catalog::dynamic_lighting::Owners,
     browser: Option<crate::wheel::Browser>,
+    lighting_disabled: bool,
     lighting: crate::lighting::Lighting,
     live: crate::live_effects::LiveEffects,
     panels: scenes::Bank,
@@ -2134,6 +2193,16 @@ mod delivery_tests {
 mod preflight_tests;
 
 impl Job {
+    fn ends_side_buttons(&self, pid: u16) -> bool {
+        use crate::catalog::onboard::Request as Memory;
+        match self {
+            Self::Quit | Self::Pair(..) | Self::Unpair(..) => true,
+            Self::Switch(s) => s.pid == pid,
+            Self::Memory(r @ (Memory::Store(_) | Memory::Activate(..))) => r.pid() == pid,
+            Self::Button(t, Some(_)) => t.pid == pid,
+            _ => false,
+        }
+    }
     fn ends_clutch(&self) -> bool {
         use crate::catalog::{Control, onboard::Request as Memory};
         matches!(

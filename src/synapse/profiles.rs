@@ -3,7 +3,7 @@
 use super::{from_engine, store};
 use crate::{
     bindings::{ActionKind, Binding, key_id},
-    catalog::Product,
+    catalog::{Product, onboard::keypad::NUMBERS},
     model::*,
     product::{Assignment, Layers},
 };
@@ -58,6 +58,55 @@ pub fn import_buttons(dir: &Path, p: &Product, lib: &Library) -> Result<(Library
     })
 }
 
+// Synapse middleware names these switches HPAD/SPAD, even though both
+// panels can report the same KeyInput usage. Resolve the plate before
+// applying the older KEY_* heuristics. Never infer it from the output.
+fn input_identity<'a>(
+    model: u16,
+    row: &'a Value,
+    panel: Option<&'a str>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let id = row["inputID"].as_str()?;
+    let (position, count, expected) = if let Some(pos) = id.strip_prefix("HPAD_NUM_") {
+        match model {
+            0x50 | 0x67 | 0x93 => (pos, 7, "7ButtonSide"),
+            0x8f | 0xa7 | WIRED => (pos, 6, "6ButtonSide"),
+            _ => return None,
+        }
+    } else if let Some(pos) = id.strip_prefix("SPAD_NUM_") {
+        match model {
+            0x53 | 0x67 | 0x8d | 0x8f | 0x93 | 0x96 | 0xa7 | 0xb4 | WIRED => {
+                (pos, 12, "12ButtonSide")
+            }
+            _ => return None,
+        }
+    } else {
+        return Some((
+            match id {
+                "KEY_HYPHEN" | "KEY_MINUS" => "KEY_HYPEN",
+                _ => id,
+            },
+            panel,
+        ));
+    };
+    let index = position.parse::<usize>().ok()?;
+    if index > count
+        || index.to_string() != position
+        || panel.is_some_and(|name| name != expected)
+        || row.get("inputType").is_some_and(|kind| kind != "KeyInput")
+    {
+        return None;
+    }
+    let (key, usage, _) = NUMBERS[index.checked_sub(1)?];
+    if let Some(input) = row.get("keyInput") {
+        let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+        if number(&input["pageID"]) != Some(7) || number(&input["HID"]) != Some(usage.into()) {
+            return None;
+        }
+    }
+    Some((key, Some(expected)))
+}
+
 // A key such as KEY_1 can occur on several interchangeable panels. Match
 // the panel by its actual switch count, and reject ambiguous unqualified IDs.
 fn input_for<'a>(p: &'a Product, row: &Value, panel: Option<&str>) -> Option<(usize, &'a str)> {
@@ -65,33 +114,7 @@ fn input_for<'a>(p: &'a Product, row: &Value, panel: Option<&str>) -> Option<(us
         None => 0,
         Some(v) => usize::from(v.as_bool()?),
     };
-    let id = match row["inputID"].as_str()? {
-        "KEY_HYPHEN" | "KEY_MINUS" => "KEY_HYPEN",
-        pad if pad.starts_with("HPAD_NUM_") || pad.starts_with("SPAD_NUM_") => {
-            let prefix = match p.model {
-                0x50 => "HPAD_NUM_",
-                0x53 => "SPAD_NUM_",
-                _ => return None,
-            };
-            let pos = pad.strip_prefix(prefix)?;
-            let index = pos.parse::<usize>().ok()?;
-            let &(key, usage, _) =
-                crate::catalog::onboard::keypad::switches(p.model).get(index.checked_sub(1)?)?;
-            if index.to_string() != pos {
-                return None;
-            }
-            if let Some(input) = row.get("keyInput") {
-                let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
-                if number(&input["pageID"]) != Some(7)
-                    || number(&input["HID"]) != Some(usage.into())
-                {
-                    return None;
-                }
-            }
-            key
-        }
-        id => id,
-    };
+    let (id, panel) = input_identity(p.model, row, panel)?;
     let buttons = &p.layout().buttons;
     let panel = panel.or_else(|| {
         if p.family != "Mouse" || !id.starts_with("KEY_") {
@@ -815,12 +838,9 @@ fn parse_record(data: &Value, target: Target, notes: &mut Vec<String>) -> Result
     }
     // A profile specifies overrides only. Include standard keys explicitly so
     // switching away from a macro restores the number row on this plate.
-    for (i, code) in [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, (_, code, _)) in NUMBERS.into_iter().enumerate() {
         p.maps.entry(64 + i as u16).or_insert(Binding {
-            value: code,
+            value: code.into(),
             ..Default::default()
         });
     }
@@ -875,6 +895,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn middleware_pad_names_match_the_right_panel_and_hid_usage() {
+        for (model, small) in [
+            (0x67, 7),
+            (0x8d, 0),
+            (0x8f, 6),
+            (0x93, 7),
+            (0x96, 0),
+            (0xa7, 6),
+            (0xb4, 0),
+            (WIRED, 6),
+        ] {
+            let p = &crate::catalog::PRODUCTS[&model];
+            for (prefix, count) in [("HPAD", small), ("SPAD", 12)] {
+                for (i, &(key, usage, _)) in NUMBERS.iter().enumerate() {
+                    let mut row = json!({
+                        "inputID":format!("{prefix}_NUM_{}",i+1),
+                        "inputType":"KeyInput",
+                        "keyInput":{"pageID":"7","HID":usage.to_string()}
+                    });
+                    if i >= count {
+                        assert!(input_for(p, &row, None).is_none());
+                        continue;
+                    }
+                    let plate = format!("{count}ButtonSide");
+                    let (_, mapped) = input_for(p, &row, None).unwrap();
+                    let b = p.layout().buttons.iter().find(|b| b.id == mapped).unwrap();
+                    assert_eq!(b.input, key);
+                    assert_eq!(
+                        p.layout()
+                            .buttons
+                            .iter()
+                            .filter(|k| k.view == b.view)
+                            .count(),
+                        count
+                    );
+                    assert_eq!(input_for(p, &row, Some(&plate)), Some((0, mapped)));
+                    let wrong = if count == 12 {
+                        "6ButtonSide"
+                    } else {
+                        "12ButtonSide"
+                    };
+                    assert!(input_for(p, &row, Some(wrong)).is_none());
+                    row["keyInput"]["HID"] = json!(usage + 1);
+                    assert!(input_for(p, &row, None).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flat_and_grouped_pad_assignments_survive_both_importers() -> Result<()> {
+        let mut data = example();
+        data["mappings"] = json!([
+            {"inputID":"HPAD_NUM_2","inputType":"KeyInput","keyInput":{"pageID":"7","HID":"31"},
+             "outputType":"keyboardGroup","keyboardGroup":{"key":{"pageID":"7","HID":"33","flag":0},"modifiers":[]}},
+            {"inputID":"HPAD_NUM_3","inputType":"KeyInput","keyInput":{"pageID":7,"HID":32},
+             "outputType":"disableGroup"}
+        ]);
+        data["sidePanelMappings"] = json!({"12ButtonSide":[
+            {"inputID":"SPAD_NUM_2","inputType":"KeyInput","isHyperShift":true,
+             "keyInput":{"pageID":"7","HID":"31"},"outputType":"keyboardGroup","keyboardGroup":{"key":"KEY_5"}}
+        ]});
+        let docs = [
+            json!({"path":"/account/devices/167/profiles/","common":{"itemsMap":{"id":true}}}),
+            doc("/account/devices/167/profiles/id", data.clone()),
+        ];
+        let (library, _) = convert_buttons(
+            &crate::catalog::PRODUCTS[&0xa8],
+            &Library::default(),
+            &docs,
+            &[],
+        )?;
+        let layers = &library.products[&0xa7].entries["First"];
+        assert_eq!(layers[0]["side-2-KEY_2"].binding.value, 33);
+        assert_eq!(layers[0]["side-2-KEY_3"].binding.kind, ActionKind::Disabled);
+        assert_eq!(layers[1]["side-3-KEY_2"].binding.value, 34);
+        let profile = parse(&data, Target::Mouse)?;
+        assert_eq!(profile.maps[&81].value, 33);
+        assert_eq!(profile.maps[&82].kind, ActionKind::Disabled);
+        assert_eq!(profile.maps[&(65 + 256)].value, 34);
+        data["sidePanelMappings"]["12ButtonSide"][0]["inputID"] = json!("HPAD_NUM_2");
+        assert!(parse(&data, Target::Mouse).is_err());
+        Ok(())
     }
 
     fn convert(lib: &Library, docs: &[Value], macros: &[Value]) -> Result<(Library, String)> {

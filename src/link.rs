@@ -202,7 +202,8 @@ impl Link {
             None
         };
         let mut empty_reads = 0;
-        // Only GETs may be reissued. A timeout on a flash write is ambiguous.
+        // Only GETs may be reissued on timeout. A flash write is ambiguous.
+        let mut busy_retries = 2;
         for _ in 0..if op == 0x8c || (class == 4 && op == 0x86) {
             10
         } else if op >= 128 {
@@ -252,6 +253,14 @@ impl Link {
                     continue;
                 }
                 match b[0] {
+                    1 if busy_retries > 0
+                        && crate::catalog::system::static_frame::retry_busy(self.pid, &cmd) =>
+                    {
+                        busy_retries -= 1;
+                        thread::sleep(Duration::from_millis(1));
+                        self.io.send(&cmd)?;
+                        continue;
+                    }
                     0 | 1 => continue,
                     2 => {
                         let reply = &b[8..8 + b[5] as usize];

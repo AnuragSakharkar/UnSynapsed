@@ -24,6 +24,9 @@ struct Fans {
     fail: usize,
     reply: [u8; 90],
     power: u8,
+    power_reads: usize,
+    power_drift: Option<usize>,
+    ignore_power: bool,
 }
 impl Default for Fans {
     fn default() -> Self {
@@ -44,6 +47,9 @@ impl Default for Fans {
             fail: 0,
             reply: [0; 90],
             power: 0,
+            power_reads: 0,
+            power_drift: None,
+            ignore_power: false,
         }
     }
 }
@@ -72,7 +78,21 @@ impl Transport for Ec {
                 r[8..10].copy_from_slice(&[0, ec.adapter[1]]);
             }
             (7, 140, 2) => r[8..10].copy_from_slice(&ec.adapter),
-            (7, 143, 1) => r[8] = ec.power,
+            (7, 143, 1) => {
+                ec.power_reads += 1;
+                if ec.unsupported == Some(143) {
+                    bail!("Power register unavailable");
+                }
+                if ec.power_drift == Some(ec.power_reads) {
+                    ec.power ^= 8;
+                }
+                r[8] = ec.power;
+            }
+            (7, 15, 1) => {
+                if !ec.ignore_power {
+                    ec.power = b[8];
+                }
+            }
             (13, 128, 80) => {
                 r[8] = 2;
                 r[9..11].copy_from_slice(&ec.ids);
@@ -174,6 +194,22 @@ fn fixed_speed_uses_firmware_limits_and_checks_each_fan() {
     assert_eq!(read_with(&mut l, ac).unwrap(), v);
     change_with(&mut l, ac, v, old).unwrap();
     assert_eq!(read_with(&mut l, ac).unwrap(), old);
+}
+
+#[test]
+fn blade_16_uses_the_system_control_interface_on_both_generations() {
+    for pid in [0x029f, 0x02b7] {
+        let p = &crate::catalog::PRODUCTS[&pid];
+        assert_eq!(p.interface, Some(if cfg!(windows) { 2 } else { 1 }));
+        for control in [
+            crate::catalog::Control::BladeBrightness,
+            crate::catalog::Control::PerformanceMode,
+            crate::catalog::Control::SystemFans,
+            crate::catalog::Control::System(super::super::Field::Charge),
+        ] {
+            assert!(p.controls.contains(&control), "{pid:04X} {control:?}");
+        }
+    }
 }
 
 #[test]
@@ -548,7 +584,103 @@ fn blade_16_max_fan_is_read_and_blocks_mode_or_speed_edits() -> Result<()> {
     assert_eq!(s.max_fan, Some(false));
     assert_eq!(s.display(), "Custom · Auto · CPU Boost / GPU High");
     // Other laptops do not read the byte at all.
-    let (mut other, _) = mock();
+    let (mut other, other_ec) = mock();
     assert_eq!(read_with(&mut other, ac)?.max_fan, None);
+    assert_eq!(other_ec.borrow().power_reads, 0);
+    Ok(())
+}
+
+#[test]
+fn max_fan_off_preserves_other_power_controls_and_requires_ac_custom() -> Result<()> {
+    for pid in (0x29d..=0x2a0).chain(0x2b6..=0x2b8) {
+        let (mut link, ec) = mock();
+        link.pid = pid;
+        ec.borrow_mut().mode.fill([4, 0]);
+        ec.borrow_mut().power = 0xeb;
+        let old = read_with(&mut link, ac)?;
+        let new = old.stop_max_fan().unwrap();
+        assert!(
+            Setting {
+                battery: true,
+                ..old
+            }
+            .stop_max_fan()
+            .is_none()
+        );
+        assert!(
+            Setting {
+                adequate: false,
+                ..old
+            }
+            .stop_max_fan()
+            .is_none()
+        );
+        assert!(Setting { code: 0, ..old }.stop_max_fan().is_none());
+        let mut fixed = old;
+        fixed.set_rpm(40);
+        assert!(fixed.display().contains("Max fan"));
+        assert!(fixed.stop_max_fan().is_none());
+        assert!(old.validate_change(Setting { code: 0, ..new }).is_err());
+        assert!(new.validate_change(old).is_err());
+        change_with(&mut link, ac, old, new)?;
+        assert_eq!(ec.borrow().writes, [vec![0xe9]]);
+        assert_eq!(read_with(&mut link, ac)?, new);
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_max_fan_status_preserves_readings_and_blocks_mode_edits() -> Result<()> {
+    let (mut link, ec) = mock();
+    link.pid = 0x2b7;
+    ec.borrow_mut().mode.fill([4, 0]);
+    ec.borrow_mut().unsupported = Some(143);
+    let old = read_with(&mut link, ac)?;
+    assert_eq!(old.levels, Some([1, 1]));
+    assert!(old.display().contains("Max fan status unavailable"));
+    assert!(old.stop_max_fan().is_none());
+    let mut next = old;
+    next.select(0);
+    assert!(change_with(&mut link, ac, old, next).is_err());
+    assert!(ec.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn fan_curves_cannot_bypass_max_fan_on_power_transitions() -> Result<()> {
+    for unsupported in [None, Some(143)] {
+        let (mut link, ec) = mock();
+        link.pid = 0x29f;
+        ec.borrow_mut().power = MAX_FAN;
+        ec.borrow_mut().unsupported = unsupported;
+        let live = read_with(&mut link, ac)?;
+        let mut rule = session::Rule::new(link, ac, profile::Plan::default(), "Work".into(), live);
+        assert!(rule.select().is_err());
+        assert!(rule.simulate_curve([45, 43]).is_err());
+        rule.stop()?;
+        assert!(ec.borrow().writes.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn max_fan_off_refuses_drift_and_never_replays_an_uncertain_write() -> Result<()> {
+    for (drift, ignore, fail, writes) in [
+        (Some(4), false, 0, 0), // unrelated bit changes between the two reads
+        (Some(5), false, 0, 1), // unrelated bit changes at read-back
+        (None, true, 0, 1),     // firmware acknowledges but ignores the write
+        (None, false, 1, 1),    // interrupted write
+    ] {
+        let (mut link, ec) = mock();
+        link.pid = 0x29f;
+        ec.borrow_mut().mode.fill([4, 0]);
+        ec.borrow_mut().power = 0xeb;
+        ec.borrow_mut().power_drift = drift;
+        ec.borrow_mut().ignore_power = ignore;
+        ec.borrow_mut().fail = fail;
+        let old = read_with(&mut link, ac)?;
+        assert!(change_with(&mut link, ac, old, old.stop_max_fan().unwrap()).is_err());
+        assert_eq!(ec.borrow().writes.len(), writes);
+    }
     Ok(())
 }

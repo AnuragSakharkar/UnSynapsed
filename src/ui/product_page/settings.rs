@@ -1180,6 +1180,10 @@ impl App {
             self.stream_mixer(ui, p.pid);
             return;
         }
+        if section == "Lighting" && self.hardware.lighting_disabled {
+            self.lighting_paused(ui);
+            return;
+        }
         #[cfg(windows)]
         if section == "Lighting"
             && self.hardware.owners.get(&p.pid)

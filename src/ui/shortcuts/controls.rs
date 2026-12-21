@@ -23,6 +23,10 @@ impl State {
 
 impl App {
     pub(super) fn perform_macro_control(&mut self, r: playback::controls::Request, focused: bool) {
+        if self.hardware.lighting_disabled && r.action.lighting() {
+            r.complete(Ok(()));
+            return;
+        }
         match self.issue_macro_control(&r.action, focused) {
             Ok(id) => self.shortcuts.device_step = Some((id, r)),
             Err(e) => r.complete(Err(e)),
@@ -85,7 +89,9 @@ impl App {
             } => {
                 // Check the scene before issuing the first request as well as
                 // when the player comes back with the confirmed profile.
-                if let Some(s) = scene {
+                if !self.hardware.lighting_disabled
+                    && let Some(s) = scene
+                {
                     self.checked_macro_scene(s.target, &s.name, s.revision)?;
                 }
                 let mut choices = self

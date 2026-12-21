@@ -169,6 +169,44 @@ fn editing_polling_rules_preserves_the_active_override_until_the_last_rule_is_of
 }
 
 #[test]
+fn lighting_opt_out_leaves_the_last_frame_untouched_even_on_exit() -> Result<()> {
+    let (mut session, writes) = recording_session(crate::simulation::mock(false));
+    let mut profile = Profile {
+        target: Target::Dock,
+        ..Default::default()
+    };
+    profile.lights.insert(
+        DOCK_ZONE,
+        Light {
+            effect: 7,
+            ..Light::for_zone(DOCK_ZONE)
+        },
+    );
+    session
+        .live
+        .start(session.link.as_mut().unwrap(), &profile, Some(2))?;
+    assert!(!writes.borrow().is_empty());
+    writes.borrow_mut().clear();
+    session.manage_lighting(false);
+    session
+        .live
+        .tick(session.link.as_mut().unwrap(), Some(95), &session.lighting)?;
+    session.restore()?;
+    assert!(writes.borrow().is_empty());
+    let apply = |area| Job::Apply(area, Box::default(), vec![]);
+    for area in [Area::All, Area::Lights] {
+        assert!(session.before_lighting_change(&apply(area)).is_err());
+    }
+    for area in [Area::Keys, Area::Power, Area::Sensor, Area::Wheel] {
+        session.before_lighting_change(&apply(area))?;
+    }
+    session.manage_lighting(true);
+    session.before_lighting_change(&apply(Area::Lights))?;
+    assert!(writes.borrow().is_empty());
+    Ok(())
+}
+
+#[test]
 fn automatic_lighting_checks_stored_state_and_never_writes_unselected_zones_or_dimming() {
     let mut link = crate::simulation::mock(false);
     let snap = link.snapshot(false).unwrap();

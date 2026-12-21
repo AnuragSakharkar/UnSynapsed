@@ -109,7 +109,8 @@ impl App {
         values: &Preferences,
         keys: &[String],
     ) {
-        if crate::catalog::system::dual_power(p.pid)
+        if self.hardware.lighting_disabled
+            || crate::catalog::system::dual_power(p.pid)
             || !scenes::adaptive::candidate(p.pid)
             || self.pending.is_some()
         {

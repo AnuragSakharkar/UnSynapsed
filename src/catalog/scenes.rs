@@ -452,6 +452,12 @@ impl Player {
 #[derive(Default)]
 pub(crate) struct Bank(BTreeMap<Output, Player>, Option<Box<cooler::Cooler>>);
 impl Bank {
+    pub(crate) fn relinquish(&mut self) {
+        self.0.clear();
+        if let Some(mut cooler) = self.1.take() {
+            cooler.relinquish();
+        }
+    }
     pub fn tokens(&self) -> impl Iterator<Item = (Output, u64)> + '_ {
         self.0
             .iter()

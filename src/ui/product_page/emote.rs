@@ -309,6 +309,10 @@ impl Editor {
 
 impl App {
     pub(super) fn display_emote(&mut self, ui: &mut Ui, p: &Product) {
+        if self.hardware.lighting_disabled {
+            self.lighting_paused(ui);
+            return;
+        }
         let profiles = self.library.products.get(&p.model);
         let name = profiles.map_or("Default", |s| &s.selected).to_owned();
         let original = match profiles

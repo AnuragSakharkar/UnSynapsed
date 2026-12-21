@@ -105,6 +105,7 @@ impl Pairs {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub live_dpi: Option<(u16, [u16; 2])>,
+    pub live_buttons: Option<crate::catalog::buttons::live::Plan>,
     pub pairs: Vec<[u8; 2]>,
     pub travel: Option<stream::Plan>,
     assignments: assignments::Table,
@@ -121,6 +122,7 @@ impl Config {
                 && game.program.is_some()
                 && game.local_inputs().next().is_some()
                 && game.local_dpi == self.live_dpi.is_some()
+                && (self.live_buttons.is_none() || game.mouse.is_some())
                 && !self.empty()
                 && self.travel.is_none(),
             "Choose a supported local profile and program first."
@@ -137,9 +139,13 @@ impl Config {
             #[cfg(windows)]
             self.block,
         );
-        Ok(digest(&SHA256, &serde_json::to_vec(&reviewed)?)
-            .as_ref()
-            .try_into()?)
+        // Preserve approvals for untouched links. Moving from a keyboard
+        // filter to a device-specific overlay requires an explicit review.
+        let bytes = match &self.live_buttons {
+            Some(plan) => serde_json::to_vec(&("linked-buttons-v1", reviewed, plan))?,
+            None => serde_json::to_vec(&reviewed)?,
+        };
+        Ok(digest(&SHA256, &bytes).as_ref().try_into()?)
     }
     pub fn saved(p: &Product, store: Option<&Profiles>) -> Result<Self> {
         let mut result = Self::default();
@@ -207,6 +213,7 @@ impl Config {
             return false;
         }
         self.live_dpi.is_none()
+            && self.live_buttons.is_none()
             && self.pairs.is_empty()
             && self.travel.is_none()
             && self.assignments.is_empty()
@@ -314,6 +321,7 @@ pub(crate) struct Session {
     typing: bool,
     active: Option<(Target, Option<platform::Guard>)>,
     dpi_lease: Option<std::sync::Arc<()>>,
+    button_lease: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 impl Session {
     pub fn new(
@@ -350,6 +358,7 @@ impl Session {
             config,
             active: None,
             dpi_lease: None,
+            button_lease: None,
         })
     }
     pub fn active(&self) -> bool {
@@ -369,7 +378,7 @@ impl Session {
             if let Some(stream) = &self.stream {
                 stream.type_instead(on);
             }
-            self.active = None;
+            self.release_focus();
             self.typing = on;
         }
     }
@@ -383,6 +392,7 @@ impl Session {
     }
     pub fn release_focus(&mut self) {
         self.dpi_lease = None;
+        self.button_lease = None;
         self.active = None;
     }
     pub fn stop(&mut self) -> Result<()> {
@@ -411,6 +421,22 @@ impl Session {
             trigger,
             expected,
         })
+    }
+    pub fn local_buttons(&mut self) -> Option<crate::catalog::buttons::live::Request> {
+        if self.typing
+            || self
+                .button_lease
+                .as_ref()
+                .is_some_and(|active| active.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return None;
+        }
+        let (target, _) = self.active.as_ref()?;
+        let plan = self.config.live_buttons.as_ref()?.clone();
+        let lease = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let focus = Some((target.clone(), std::sync::Arc::downgrade(&lease)));
+        self.button_lease = Some(lease);
+        Some(crate::catalog::buttons::live::Request { plan, focus })
     }
     pub fn poll(&mut self) -> Result<()> {
         if let Some(stream) = &mut self.stream {

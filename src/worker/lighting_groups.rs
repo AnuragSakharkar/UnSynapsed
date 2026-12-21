@@ -1,7 +1,43 @@
 //! Route one synchronized play or stop across dedicated and discovered zones.
 use super::*;
 use crate::catalog::{Control, onboard::Request as Memory};
+impl Job {
+    pub(crate) fn writes_lighting(&self) -> bool {
+        match self {
+            Self::GlobalBrightness(_)
+            | Self::Backlight(_)
+            | Self::Scene(_)
+            | Self::QuickLighting(_)
+            | Self::Emote(Some(_))
+            | Self::ReviewOnboard(_)
+            | Self::StoreOnboard(_)
+            | Self::Edit(_, _, Area::Lights | Area::All, ..)
+            | Self::Apply(Area::Lights | Area::All, ..) => true,
+            Self::Change(c) => c.control.device_lighting(),
+            Self::LightingRule(r) => r.target.is_some(),
+            Self::PowerLight(r) => r.action != crate::catalog::system::follow::Action::Stop,
+            Self::Memory(Memory::Store(review)) => review.settings.has_lighting(),
+            _ => false,
+        }
+    }
+}
 impl Session {
+    pub(super) fn manage_lighting(&mut self, enabled: bool) {
+        if !enabled && !self.lighting_disabled {
+            // Drop ownership without using stop/restore. Another app may
+            // already have written different colors or brightness.
+            self.extra.forget_power_lighting();
+            self.lighting = Default::default();
+            self.live = Default::default();
+            self.panels.relinquish();
+            self.adaptive = Default::default();
+            self.global = Default::default();
+            self.backlight = Default::default();
+            self.emote = Default::default();
+            crate::activity::stop();
+        }
+        self.lighting_disabled = !enabled;
+    }
     pub(super) fn scene_tokens(&self) -> BTreeMap<Output, u64> {
         self.live
             .tokens()
@@ -70,6 +106,10 @@ impl Session {
         extra
     }
     pub(super) fn before_lighting_change(&mut self, job: &Job) -> Result<()> {
+        anyhow::ensure!(
+            !self.lighting_disabled || !job.writes_lighting(),
+            "This operation includes lighting. Enable Manage device lighting in Settings → UnSynapsed first."
+        );
         #[cfg(windows)]
         match job {
             Job::Backlight(r) => self.require_app_lighting(r.pid)?,
@@ -266,6 +306,35 @@ impl Session {
 mod tests {
     use super::*;
     use crate::brightness::{Request, Targets, Turns};
+    #[test]
+    fn global_opt_out_covers_catalog_lights_and_preserves_unrelated_controls() {
+        use crate::catalog::{Change, Value, system, timers};
+        let mut session = Session::default();
+        session.manage_lighting(false);
+        for (control, blocked) in [
+            (Control::Zone { tx: 31, zone: 5 }, true),
+            (Control::Ports, true),
+            (Control::HeadsetIndicator(1), true),
+            (Control::System(system::Field::Lid), true),
+            (Control::System(system::Field::Charge), false),
+            (Control::Timer(timers::Field::Dim, 31), true),
+            (Control::Timer(timers::Field::Automatic, 31), false),
+            (Control::Fan(1), false),
+            (Control::PlaybackEq, false),
+        ] {
+            let job = Job::Change(Change {
+                pid: 1,
+                control,
+                previous: Value::Brightness(0),
+                next: Value::Brightness(1),
+            });
+            assert_eq!(
+                session.before_lighting_change(&job).is_err(),
+                blocked,
+                "{control:?}"
+            );
+        }
+    }
     #[test]
     fn global_dial_checks_the_link_and_slot_and_leaves_stored_profiles_alone() -> Result<()> {
         let mut l = crate::simulation::mock(false);

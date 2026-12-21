@@ -2840,6 +2840,38 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_local_side_plate_reviews_changes_and_rejects_a_late_plate_swap() {
+        let mut app = App::workspace(&Context::default());
+        let p = &PRODUCTS[&0xa7];
+        app.hardware.connected.push(p.pid);
+        app.hardware.plates.insert(p.pid, 6);
+        app.product.select(p);
+        let profiles = app.library.products.entry(p.model).or_default();
+        let previous = profiles.selected.clone();
+        let mut keys = crate::product::Layers::default();
+        keys[0].insert(
+            "side-2-KEY_2".into(),
+            crate::product::Assignment {
+                binding: Binding::from_report(&[2, 2, 0, 33, 0, 0, 0]).unwrap(),
+                name: None,
+            },
+        );
+        profiles.entries.insert("Game".into(), keys);
+        app.select_catalog_profile(p, "Game");
+        let Some(Job::LiveButtons(request)) = app.confirmation.take() else {
+            panic!("The mouse needs a live mapping review")
+        };
+        assert!(request.focus.is_none());
+        assert_eq!(request.plan.selection(), Some("Game"));
+        assert_eq!(request.plan.len(), 1);
+        assert_eq!(app.library.products[&p.model].selected, previous);
+        app.hardware.plates.insert(p.pid, 12);
+        app.send(Job::LiveButtons(request));
+        assert!(app.pending.is_none());
+        assert!(app.desk.message.is_some());
+        assert_eq!(app.library.products[&p.model].selected, previous);
+    }
+    #[test]
     fn explicit_local_editing_does_not_require_saving_any_slots() {
         let mut app = App::workspace(&Context::default());
         for pid in [0xa7, 0x203] {

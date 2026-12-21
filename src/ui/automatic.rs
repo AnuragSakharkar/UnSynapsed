@@ -356,6 +356,11 @@ impl ProfileEdits {
 }
 
 impl Writes {
+    pub(super) fn cancel_lighting(&mut self) {
+        self.waiting.retain(
+            |item| !matches!(item, Pending::Controls(edit) if edit.area == Section::Lights),
+        );
+    }
     pub(super) fn in_progress(&self) -> bool {
         !self.waiting.is_empty()
     }
@@ -426,6 +431,9 @@ impl App {
     }
 
     pub(super) fn queue_edit(&mut self, area: Section, before: Profile) {
+        if area == Section::Lights && self.hardware.lighting_disabled {
+            return;
+        }
         let after = if before.target == Target::Dock {
             &self.desk.dock
         } else {

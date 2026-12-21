@@ -495,6 +495,7 @@ mod tests {
             let mut keys = std::collections::BTreeSet::new();
             for c in p.controls.iter().copied().filter(|c| eligible(*c)) {
                 assert!(!c.live_only() && !c.read_only());
+                assert!(!c.device_lighting(), "{:04X} {c:?}", p.pid);
                 assert!(keys.insert(setting_key(c)), "{:04X} {c:?}", p.pid);
                 assert!(!matches!(
                     c,

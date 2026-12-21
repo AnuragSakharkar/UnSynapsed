@@ -80,6 +80,7 @@ Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and b
 - **BlackShark V3 X HyperSpeed**, including the PlayStation and Xbox editions, has a separate 64-byte USB report path. It supports charge status, Do Not Disturb, power saving and 15, 30, 45 or 60 minute timeouts. The receiver must report a connected headset. Bluetooth and Xbox console mode are excluded.
 - Selected **Leviathan V2, Nommo V2 and Seiren V3** connections use numbered lighting reports. **Clio, Clio X, Kraken Kitty V3 BT and Barracuda V2 X** have battery, power saving after silence and timeout controls on specific USB connections. Other connections can have different controls.
 - **Laptop fans** have separate plugged-in and battery settings. Check **On device** for the active mode and target speed. A mode change starts in Auto. Once the laptop reports its new limits, use **Review fan speed** to apply a saved target. **Follow power changes** runs the saved settings and curves while UnSynapsed is open. On Windows and Linux, check **Display** or **Performance** for the refresh rates the operating system reports for the built-in panel.
+- **Max fan** overrides normal fan speeds on some laptops. If it’s active, plug in the laptop and review **Turn off Max fan** in Custom mode. If the override status is unavailable, refresh before changing modes or fan speeds.
 - **Laptop Cooling Pad** needs external power and its physical power button on. **Off** stops the fan. Choose a preset or fixed speed to restart it. If the pad doesn’t report a usable setting, confirm a single change first. Curves require a verified setting to restore.
 - **Other cooling controls** vary by connection. The PWM PC Fan Controller reports speeds and runs fan programs on selected ports. Core X V2 supports automatic control and temperature curves. Supported Hanbo coolers report temperature and pump RPM. Check the temperature source and fan connections before starting a session.
 - **Bluetooth** uses devices already connected through your operating system. Pair the device in system settings first. Choose **Devices & Modules → Scan paired Bluetooth**, then **Read controls**. Select Kitty headsets support brightness and sleep timers. The Head Cushion supports brightness when all its zones agree. Use **Read Control Pod** for battery and mode information. Pairing and switching the Pod to Audio mode require an explicit action.
@@ -230,6 +231,8 @@ Choose **On mouse** to edit the active onboard slot, including one created in Sy
 
 The profile menu shows **Active** or a slot number beside a linked name. Select the name to switch to that slot. Use **Preview without switching** to keep edits on this computer. Use **Onboard profiles** to review a full profile write.
 
+On supported mice with numbered side buttons, choosing a local profile with no linked slot opens a review of compatible **Standard** assignments for the attached plate. Confirm to change only the listed live buttons. The mouse keeps its saved slots. Macro uploads and Hypershift assignments use their separate controls.
+
 ## Importing and recovering local data
 
 UnSynapsed reads dropped exports, Synapse profiles and named macros in the background. You can cancel while the source is being read. Manual imports merge entries into the local library when the read finishes. First-launch setup offers a preview before saving. Neither flow applies settings to a device.
@@ -261,7 +264,9 @@ Alt+Tab or click another window to switch. An unlinked window gets your normal i
 
 Existing links need one initial review. UnSynapsed remembers a fingerprint of the program path, device connection, mappings and macro actions. Changing an assignment or editing an assigned macro requires a new review. Local links never upload macros or save slots. Temporary DPI uses the live setting and restores the previous value if the slot and DPI still match.
 
-These mappings use standard input events. The same key on another keyboard or mouse can also trigger them. Use the device’s normal button outputs where possible. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. Linux requires a local X11 session for focus detection.
+Supported numbered side buttons use the mouse’s live assignments while the program has focus. For example, mapping side button 2 to 4 leaves the keyboard’s 2 key alone. On focus loss, UnSynapsed restores the previous assignments if the plate, slot and live values still match.
+
+Other software mappings use standard input events. The same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. Linux requires a local X11 session for focus detection.
 
 **Onboard profiles, audio and lighting** have a separate timing option. **While focused** follows the active window. **While running** activates on launch and restores on exit. Existing links retain their timing. An onboard link selects a previously stored slot and restores the previous one unless you switch manually. Physical slot cycling still works with UnSynapsed closed on supported devices. Automatic app detection requires UnSynapsed to be running.
 
@@ -378,6 +383,8 @@ Automatic polling requires UnSynapsed to keep running. On Windows it continues i
 
 ### Lighting and calibration
 
+On a 2024 Blade 16 (USB ID `02B7`), link the keyboard zones, select **Static** under **Quick Effect** and confirm the color. The app sends a temporary color to the whole keyboard. The keyboard acknowledges the commands but cannot report that color back. Sleep or reconnect can reset it.
+
 On mice with custom surface calibration, choose your own mat under **Calibration** and name it. Click **Start**, move in a zigzag without lifting the mouse, then click **Finish** if prompted. Wait for the sensor to finish before choosing **Save**. Models that offer only tracking distance use the distance controls instead.
 
 Automatic edits require a known lighting zone. To replace an unknown effect, use **… → Replace mouse lighting** or apply the dock lighting profile and confirm the replacement. Failed reads, malformed data and mismatched zones block that write. Full-profile writes and temporary live effects require a recognized effect. Static settings for Off, Spectrum and Wave accept complete unused color entries. Temporary effects require a restorable live scene. Animation leaves 75–100 ms after a frame for other work and skips missed frames. It checks the active profile and reads the zone before each change. Other device commands invalidate cached identity checks.
@@ -391,6 +398,10 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 - **Performance → Sensitivity Matcher** accepts a known DPI or compares two drags over the same measured distance. Pointer acceleration and movement speed affect this estimate. Choosing a match updates the active DPI stage.
 
 ### Desktop preferences
+
+To use another RGB app, turn off **Settings → UnSynapsed → Device lighting → Manage device lighting**. This stops effects, lighting rules and lighting shortcuts across devices without switching off LEDs or restoring earlier colors. If you want the previous effect back, stop the live scene first. The choice survives restarts. Wi-Fi lights and Philips Hue remain independent.
+
+You can still edit other settings individually. Onboard saves that include lighting require turning management back on. Switching onboard slots can still recall colors stored by the firmware. UnSynapsed keeps its device connection for other controls. If the RGB app needs exclusive access, exit UnSynapsed.
 
 Use **Settings → UnSynapsed** for sign-in launch, tray startup and notices. Sign-in launch defaults to off and applies to the current account and executable. Turn it off before moving the executable. If a tray is unavailable, the window stays open.
 
@@ -482,6 +493,8 @@ The Sidewinder logo, interface icons and [device artwork](../assets/devices/READ
 Opening another copy with the same local data directory brings back the existing window. Only one instance of UnSynapsed can manage the devices at a time. This also applies across portable folders. Quit other device controllers before changing settings. They do not share UnSynapsed’s lock.
 
 On Windows, **X** and **Alt+F4** hide the window when the tray icon is available. Click the icon or right-click and choose **Show Window** to return. Right-click and choose **Exit** to stop UnSynapsed. Closing the window during a recording stops capture and keeps the draft open. Exiting prompts you to save unsaved macro changes.
+
+On native Wayland with a tray icon, **X** and the taskbar’s **Close** command minimize the window. If **Show Window** only highlights it, select it in the taskbar or app switcher. Choose **Exit** in the tray to quit.
 
 Exit the desktop app to run `--status`, `--probe`, `--check-device` or `--read-controls`. Inventory, catalog queries and offline draft checks can run while the app is open.
 

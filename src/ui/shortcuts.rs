@@ -348,6 +348,7 @@ impl App {
             .iter()
             .filter(|l| {
                 l.enabled
+                    && !(self.hardware.lighting_disabled && l.action.lighting_only())
                     && match &l.action {
                         Destination::Keymap { pid, .. } => self.hardware.connected.contains(pid),
                         Destination::MouseButton6 { model } => self.button6_available(*model),
@@ -567,6 +568,9 @@ impl App {
     }
     fn run_shortcut(&mut self, ctx: &Context, key: Chord, action: Destination) {
         use Destination::*;
+        if self.hardware.lighting_disabled && action.lighting_only() {
+            return;
+        }
         let options = self.stored_choices();
         let selected = match action {
             Profile { model, slot, scene } => {
@@ -575,6 +579,7 @@ impl App {
                     .filter(|s| s.model == model && slot.matches(&s.slot));
                 let mut found = matched.next().filter(|_| matched.next().is_none());
                 if let Some((target, title)) = scene
+                    && !self.hardware.lighting_disabled
                     && let Some(selected) = &mut found
                 {
                     selected.origin = switching::Origin::Shortcut(target, title);
@@ -1224,21 +1229,23 @@ impl App {
     }
 }
 impl Destination {
+    fn lighting_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Room(_)
+                | Self::Lighting { .. }
+                | Self::Backlight { .. }
+                | Self::GlobalBrightness(_)
+        )
+    }
+
     fn must_wait(&self, queued: bool, ready: bool, dimming: bool) -> bool {
         self.device_shortcut()
             && (queued || !(ready || (dimming && matches!(self, Self::GlobalBrightness(_)))))
     }
 
     fn device_shortcut(&self) -> bool {
-        matches!(
-            self,
-            Self::Profile { .. }
-                | Self::Cycle { .. }
-                | Self::Lighting { .. }
-                | Self::Room(_)
-                | Self::Backlight { .. }
-                | Self::GlobalBrightness(_)
-        )
+        self.lighting_only() || matches!(self, Self::Profile { .. } | Self::Cycle { .. })
     }
 
     #[cfg(target_os = "linux")]
@@ -1247,10 +1254,7 @@ impl Destination {
         match self {
             Self::Macro { .. } => Some(Kind::Macro),
             Self::Profile { .. } | Self::Cycle { .. } => Some(Kind::Profile),
-            Self::Lighting { .. }
-            | Self::Room(_)
-            | Self::Backlight { .. }
-            | Self::GlobalBrightness(_) => Some(Kind::Lighting),
+            _ if self.lighting_only() => Some(Kind::Lighting),
             _ => None,
         }
     }
@@ -1380,6 +1384,26 @@ mod tests {
         app.hardware.units[0] = Unit::new(pid, b"unit", 1);
         app.switching.observed.insert(pid, 2);
         assert!(before != Targets::capture(&app));
+    }
+    #[test]
+    fn lighting_opt_out_preserves_profile_shortcuts_and_skips_their_scenes() {
+        let mut app = App::workspace(&Context::default());
+        app.online = true;
+        app.snap.slot = 1;
+        let target = crate::studio::Output::Mouse;
+        assert!(app.can_play_target(target));
+        app.set_lighting_management(false);
+        assert!(!app.can_play_target(target));
+        assert!(app.brightness_targets().is_empty());
+        assert!(Destination::GlobalBrightness(backlight::Action::Toggle).lighting_only());
+        let profile = Destination::Profile {
+            model: WIRED,
+            slot: Slot::named(1, "Example"),
+            scene: Some((target, "Stars".into())),
+        };
+        assert!(!profile.lighting_only());
+        app.set_lighting_management(true);
+        assert!(app.can_play_target(target));
     }
     #[test]
     fn lighting_shortcuts_follow_only_the_selected_scene() {

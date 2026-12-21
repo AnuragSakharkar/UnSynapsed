@@ -31,10 +31,13 @@ impl Pending {
 
 impl App {
     pub(super) fn brightness_targets(&self) -> Targets {
+        if self.hardware.lighting_disabled {
+            return Targets::default();
+        }
         let mut products = BTreeMap::new();
         let mut seen = BTreeMap::new();
         for &pid in &self.hardware.connected {
-            if scenes::adaptive::candidate(pid) {
+            if self.hardware.allows_lighting(pid) && scenes::adaptive::candidate(pid) {
                 let model = PRODUCTS[&pid].model;
                 if let Some(&old) = seen.get(&model) {
                     products.remove(&old);

@@ -175,7 +175,8 @@ mod platform {
 #[cfg(unix)]
 mod platform {
     use super::*;
-    use eframe::egui::{Context, ViewportCommand, ViewportId};
+    use crate::tray::WindowMode;
+    use eframe::egui::Context;
     use std::os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
         net::UnixDatagram,
@@ -191,7 +192,7 @@ mod platform {
     }
 
     pub fn listen(root: &Path, cc: &eframe::CreationContext<'_>) -> Result<Listener> {
-        bind(root, cc.egui_ctx.clone())
+        bind(root, cc.egui_ctx.clone(), WindowMode::for_window(cc))
     }
 
     pub(super) fn endpoint(root: &Path) -> Result<PathBuf> {
@@ -220,7 +221,7 @@ mod platform {
         Ok(dir.join("show.sock"))
     }
 
-    pub(super) fn bind(root: &Path, ctx: Context) -> Result<Listener> {
+    pub(super) fn bind(root: &Path, ctx: Context, window: WindowMode) -> Result<Listener> {
         let path = endpoint(root)?;
         if let Ok(meta) = path.symlink_metadata() {
             ensure!(meta.file_type().is_socket(), "Unexpected activation file");
@@ -242,15 +243,7 @@ mod platform {
                         break;
                     }
                     match received {
-                        Ok(1) if buf[0] == 1 => {
-                            for cmd in [
-                                ViewportCommand::Visible(true),
-                                ViewportCommand::Minimized(false),
-                                ViewportCommand::Focus,
-                            ] {
-                                ctx.send_viewport_cmd_to(ViewportId::ROOT, cmd);
-                            }
-                        }
+                        Ok(1) if buf[0] == 1 => window.show(&ctx),
                         Ok(_) => {}
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(_) => break,

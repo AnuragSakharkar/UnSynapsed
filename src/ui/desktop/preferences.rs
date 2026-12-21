@@ -81,6 +81,7 @@ struct Preferences {
     #[serde(flatten)]
     extensions: BTreeMap<String, serde_json::Value>,
     welcome_complete: bool,
+    manage_lighting: bool,
     #[serde(skip_serializing_if = "macros::RecordSettings::is_default")]
     record: macros::RecordSettings,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -124,6 +125,7 @@ impl Default for Preferences {
             schema_version: 1,
             extensions: Default::default(),
             welcome_complete: false,
+            manage_lighting: true,
             record: Default::default(),
             tutorials: Vec::new(),
             start_in_tray: false,
@@ -462,6 +464,9 @@ impl App {
     pub(in crate::ui) fn start_desktop(&mut self) {
         match path().and_then(|file| Preferences::read(&file)) {
             Ok(data) => {
+                if self.devices.current.is_none() {
+                    self.set_lighting_management(data.manage_lighting);
+                }
                 self.desk.hide_notices = data.hide_notices;
                 self.wifi.hue.presets = data.hue.clone();
                 if data.record.valid() {
@@ -474,8 +479,18 @@ impl App {
                 }
                 self.desk.prefs.data = data;
             }
-            Err(e) => self.info(format!("Could not load desktop preferences. {e:#}")),
+            Err(e) => {
+                self.set_lighting_management(false);
+                self.desk.prefs.data.manage_lighting = false;
+                self.info(format!("Could not load desktop preferences. {e:#}"));
+            }
         }
+    }
+
+    pub(in crate::ui) fn save_lighting_management(&mut self, enabled: bool) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.manage_lighting = enabled;
+        self.store_preferences(next)
     }
 
     pub(in crate::ui) fn finish_welcome(&mut self) -> bool {
@@ -868,10 +883,24 @@ impl App {
             }
             caption(ui, "Turn off sign-in launch before moving the executable.");
             let mut tray = self.start_in_tray();
+            #[cfg(target_os = "linux")]
+            let taskbar = self
+                .tray
+                .as_ref()
+                .is_some_and(crate::tray::Tray::uses_taskbar);
+            #[cfg(not(target_os = "linux"))]
+            let taskbar = false;
             if ui
                 .add_enabled(
                     self.tray.is_some() || tray,
-                    Checkbox::new(&mut tray, "Minimize to the system tray on startup"),
+                    Checkbox::new(
+                        &mut tray,
+                        if taskbar {
+                            "Start minimized"
+                        } else {
+                            "Minimize to the system tray on startup"
+                        },
+                    ),
                 )
                 .changed()
             {
@@ -881,13 +910,33 @@ impl App {
             }
             caption(
                 ui,
-                "Open the app again or choose Show Window in the tray. If the tray is unavailable the window stays open.",
+                if taskbar {
+                    "On Wayland, closing the window minimizes it while the tray is available. Reopen it from the taskbar or app switcher. Choose Exit in the tray to quit."
+                } else {
+                    "Open the app again or choose Show Window in the tray. If the tray is unavailable the window stays open."
+                },
             );
         });
-        #[cfg(windows)]
-        if crate::catalog::dynamic_lighting::supported() {
-            card(left, |ui| self.lighting_owner_settings(ui));
-        }
+        card(left, |ui| {
+            heading(ui, "Device lighting");
+            let mut enabled = !self.hardware.lighting_disabled;
+            let ready = self.pending.is_none() && !self.writes.in_progress();
+            if ui
+                .add_enabled(ready, Checkbox::new(&mut enabled, "Manage device lighting"))
+                .changed()
+            {
+                self.devices.lighting_request = Some(enabled);
+            }
+            caption(
+                ui,
+                "Turn this off to use another RGB app. UnSynapsed stops sending effects without changing the current colors. Switching onboard profiles can still recall saved lighting.",
+            );
+            #[cfg(windows)]
+            if crate::catalog::dynamic_lighting::supported() {
+                ui.add_space(12.);
+                self.lighting_owner_settings(ui);
+            }
+        });
         card(left, |ui| {
             heading(ui, "Notifications");
             let mut show = !self.desk.hide_notices;
@@ -1208,6 +1257,13 @@ impl App {
             });
         });
         self.store_preferences(next);
+        if self.hardware.lighting_disabled {
+            caption(
+                ui,
+                "Scenes are saved locally. Enable Manage device lighting in Settings to play them on devices.",
+            );
+            return;
+        }
         let chosen = self.desk.prefs.light;
         let name = self.desk.prefs.name.clone();
         self.scene_stop_controls(ui);
@@ -1306,7 +1362,7 @@ impl App {
 impl App {
     fn lighting_owner_settings(&mut self, ui: &mut Ui) {
         use crate::catalog::dynamic_lighting::Owner;
-        heading(ui, "Device lighting");
+        ui.label("Windows Dynamic Lighting");
         if self.hardware.owners.is_empty() {
             caption(
                 ui,
@@ -1557,6 +1613,11 @@ mod tests {
                 .iter()
                 .any(|s| s == "Mouse lighting" || s == "Stage both")
         );
+        app.set_lighting_management(false);
+        let paused = room(&mut app);
+        assert!(paused.iter().any(|s| s == "WI-FI LIGHTS"));
+        assert!(paused.iter().any(|s| s == "LIGHTING SCENES"));
+        assert!(!paused.iter().any(|s| s == "SYNC LIGHTING"));
     }
 
     #[test]
@@ -1597,6 +1658,9 @@ mod tests {
         let file = temp.path().join("desktop.json");
         let old = Preferences::read(&file).unwrap();
         let mut next = old.clone();
+        assert!(old.manage_lighting);
+        assert!(Preferences::decode(Some(b"{}")).unwrap().manage_lighting);
+        next.manage_lighting = false;
         next.hide_notices = true;
         next.pages[1] = 12;
         next.pages[2] = product_shortcut(0x46);

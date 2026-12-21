@@ -353,6 +353,9 @@ impl App {
         }
     }
     pub(super) fn linked_lighting(&mut self, running: &[String]) {
+        if self.hardware.lighting_disabled {
+            return;
+        }
         if !self.scene_ready()
             || self.import_modal()
             || self.desk.games_open
@@ -418,6 +421,9 @@ impl App {
         }
     }
     pub(super) fn can_play_target(&self, t: Output) -> bool {
+        if self.hardware.lighting_disabled {
+            return false;
+        }
         match t {
             Output::Mouse => self.online && self.snap.slot > 0,
             Output::Dock => self.online && self.snap.slot > 0 && route(self.pid).paired().is_some(),
@@ -456,6 +462,9 @@ impl App {
         self.start_scene("Quick Effects".into(), [(target, program)].into(), false)
     }
     pub(super) fn play_profile_scene(&mut self, target: Output, name: String) {
+        if self.hardware.lighting_disabled {
+            return;
+        }
         if self.can_play_target(target)
             && let Some(p) = self
                 .room_scenes()

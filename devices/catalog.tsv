@@ -290,7 +290,7 @@
 02B4	02B3	Receiver	Keyboard	2	0	E1F00	1F/4000	1F	1F	game-live,timers=1F	BlackWidow V4 Pro 75%
 02B5	02B3	BLE	Keyboard	-	0	-	-	-	-	-	BlackWidow V4 Pro 75%
 02B6	02B6	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 14
-02B7	02B7	Main	Laptop	2	0	-	-	-	1F	blade,logo	Blade 16
+02B7	02B7	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 16
 02B8	02B8	Main	Laptop	1/2	0	-	-	-	1F	blade,logo	Blade 18
 02B9	02B9	Main	Keyboard	3	0	E1F05	-	1F	1F	game,timers=1F	BlackWidow V4 Mini Hyperspeed
 02BA	02B9	Receiver	Keyboard	3	0	E9F05	-	9F	9F	game,timers=9F	BlackWidow V4 Mini Hyperspeed

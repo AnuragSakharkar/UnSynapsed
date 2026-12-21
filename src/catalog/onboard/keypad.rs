@@ -10,7 +10,7 @@ pub(crate) fn side(pid: u16) -> bool {
 
 // The Hex V2 (HPAD_NUM_1..7) and Chroma (SPAD_NUM_1..12) use
 // page 7 KeyInput. The controller's DKM list is not a key map.
-const NUMBERS: [(&str, u8, u16); 12] = [
+pub(crate) const NUMBERS: [(&str, u8, u16); 12] = [
     ("KEY_1", 30, 2),
     ("KEY_2", 31, 3),
     ("KEY_3", 32, 4),

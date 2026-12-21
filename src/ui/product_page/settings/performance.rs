@@ -462,7 +462,18 @@ impl App {
             if v.battery != battery {
                 caption(ui, "Edits are saved for the selected power source.");
             }
-            if command(ui, "Follow power changes").clicked() && self.pending.is_none() {
+            if let Some(reason) = v.fan_warning() {
+                caption(ui, reason);
+                if !battery
+                    && let Some(next) = v.stop_max_fan()
+                    && self.pending.is_none()
+                    && !self.hardware.pending_read(pid)
+                    && self.confirmation.is_none()
+                    && command(ui, "Turn off Max fan…").clicked()
+                {
+                    self.confirmation = Some(Job::Change(change(pid, v, next)));
+                }
+            } else if command(ui, "Follow power changes").clicked() && self.pending.is_none() {
                 self.confirmation = Some(Job::Cooling(Box::new(Request {
                     pid,
                     profile: profile_name,

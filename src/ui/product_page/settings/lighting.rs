@@ -4,6 +4,7 @@ use super::*;
 use crate::catalog::{
     Control, Value, presets,
     quick_lighting::{Plan, Zone},
+    system::static_frame,
 };
 use crate::ui::preset::Editor;
 fn brightness(label: &str) -> String {
@@ -243,17 +244,21 @@ impl Form {
 }
 impl App {
     fn live_rows(&self, pid: u16) -> Vec<(Control, Value)> {
-        if self.hardware.selected != Some(pid)
-            || !self.hardware.connected.contains(&pid)
-            || self.hardware.readings.iter().any(|(c, v, _)| {
-                matches!(c, Control::Zone { .. } | Control::Chroma(_)) && v.is_err()
-            })
-        {
+        if self.hardware.selected != Some(pid) || !self.hardware.connected.contains(&pid) {
             return Vec::new();
         }
+        let incomplete =
+            self.hardware.readings.iter().any(|(c, v, _)| {
+                matches!(c, Control::Zone { .. } | Control::Chroma(_)) && v.is_err()
+            });
         self.hardware
             .readings
             .iter()
+            // A partial discovery must never enable a subset of a linked
+            // zone edit. The separate keyboard endpoint needs no Chroma data.
+            .filter(|(c, _, _)| {
+                !incomplete || (pid == static_frame::PID && *c == Control::BladeBrightness)
+            })
             .filter_map(|(c, v, _)| v.as_ref().ok().map(|v| (*c, *v)))
             .collect()
     }
@@ -268,7 +273,8 @@ impl App {
         let actual = self.live_rows(p.pid);
         let live = Live::read(p.pid, &actual);
         let preview = self.catalog_preview(p.pid);
-        let can_write = live.is_some() && !preview;
+        let frame = !level && static_frame::available(p.pid, &actual);
+        let can_write = (live.is_some() || frame) && !preview;
         let extras = g
             .fields
             .iter()
@@ -304,7 +310,14 @@ impl App {
             );
             return;
         }
-        let mask = live.as_ref().and_then(|state| state.common_mask);
+        let mut mask = live.as_ref().and_then(|state| state.common_mask);
+        if frame && can_write {
+            mask = Some(mask.unwrap_or_default() | 2);
+            caption(
+                ui,
+                "Static sets the entire keyboard until sleep or reconnect. The keyboard cannot report this color back.",
+            );
+        }
         if !level && can_write {
             if mask.is_none() {
                 let any = actual
@@ -361,13 +374,10 @@ impl App {
                 }
             }
         };
-        let Some(live) = live
-            .as_ref()
-            .filter(|_| can_write && together && (level || mask.is_some()))
-        else {
+        if !can_write || !together || (!level && mask.is_none()) {
             self.local_gesture(ui, p, form, show);
             return;
-        };
+        }
         let ready = self.pending.is_none() && self.confirmation.is_none();
         let before = form.draft.clone();
         let profile = self.library.products.get(&p.model).map(|set| &set.selected);
@@ -389,14 +399,18 @@ impl App {
         }
         self.product.saved_lighting.include(&changed);
         let (raw, effect) = if level {
-            (live.changed_level(form.live_level()), None)
+            (
+                live.as_ref()
+                    .and_then(|v| v.changed_level(form.live_level())),
+                None,
+            )
         } else {
             (
                 None,
-                form.preset()
-                    .ok()
-                    .flatten()
-                    .filter(|v| Some(*v) != live.effect),
+                form.preset().ok().flatten().filter(|v| {
+                    (frame && matches!(v, Value::Effect(1, _)))
+                        || Some(*v) != live.as_ref().and_then(|l| l.effect)
+                }),
             )
         };
         if raw.is_none() && effect.is_none() {
@@ -455,21 +469,30 @@ impl App {
             .as_ref()
             .filter(|_| levels)
             .and_then(|v| v.changed_level(form.live_level()));
-        let effect = (if effects { form.preset() } else { Ok(None) })
-            .map(|e| e.filter(|&v| live.as_ref().and_then(|l| l.effect) != Some(v)));
+        let effect = if effects { form.preset() } else { Ok(None) };
+        let frame = matches!(effect, Ok(Some(Value::Effect(1, _))))
+            && static_frame::available(pid, &actual);
+        let effect =
+            effect.map(|e| e.filter(|&v| frame || live.as_ref().and_then(|l| l.effect) != Some(v)));
         let ready =
             !self.catalog_preview(pid) && self.pending.is_none() && self.confirmation.is_none();
         let edit_effect = !matches!(effect, Ok(None));
         if ready
-            && live.is_some()
+            && (live.is_some() || frame)
             && (level.is_some() || edit_effect)
             && ui.ctx().dragged_id().is_none()
         {
-            let plan = effect.and_then(|value| Plan::build(pid, &actual, level, value));
+            let plan =
+                effect.and_then(|value| Plan::build(pid, &actual, level.filter(|_| !frame), value));
             ui.horizontal_wrapped(|ui| {
                 match plan {
                     Ok(plan) => {
-                        if primary(ui, "Write lighting preview", ready) {
+                        let label = if frame {
+                            "Send keyboard color…"
+                        } else {
+                            "Write lighting preview"
+                        };
+                        if primary(ui, label, ready) {
                             self.confirmation = Some(Job::QuickLighting(plan));
                         }
                     }

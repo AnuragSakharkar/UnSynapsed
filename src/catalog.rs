@@ -1221,6 +1221,16 @@ impl Control {
             _ => bail!("Expected a switch"),
         })
     }
+    /// Some lighting controls live on Power or Customize instead of Lighting.
+    pub(crate) fn device_lighting(self) -> bool {
+        match self {
+            Self::Timer(field, _) => field.dim(),
+            Self::Ports | Self::HeadsetIndicator(_) => true,
+            #[cfg(not(target_os = "macos"))]
+            Self::BoardLeds => true,
+            _ => self.tab() == "Lighting",
+        }
+    }
     pub fn tab(&self) -> &'static str {
         match self {
             Self::Seiren(s) => s.tab(),
@@ -3607,6 +3617,13 @@ mod tests {
             0x05, 0x19, 0x03, 0x06, 0x10, 0x04, 0x19, 0x05, 0x01, 0x01, 0x00,
         ];
         assert_eq!(region_records(&real).unwrap(), &real[..10]);
+        for padding in 1..=4 {
+            let mut padded = real[..10].to_vec();
+            padded.resize(10 + padding, 0);
+            assert_eq!(region_records(&padded).unwrap(), &real[..10]);
+            padded[9 + padding] = 1;
+            assert!(region_records(&padded).is_err());
+        }
         let mut sim = Simulated::default();
         sim.values.insert((15, 0, 0, 0), real.to_vec());
         let mut link = Link {

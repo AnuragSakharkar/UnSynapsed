@@ -21,6 +21,7 @@ use crate::product::{Preference, StageOptions, preference_key};
 
 #[derive(Default)]
 pub(super) struct Browser {
+    pub lighting_disabled: bool,
     pub units: Vec<crate::catalog::units::Unit>,
     #[cfg(target_os = "linux")]
     pub raptors: crate::catalog::display::Ports,
@@ -161,6 +162,9 @@ impl Browser {
         ids
     }
     pub(super) fn allows_lighting(&self, pid: u16) -> bool {
+        if self.lighting_disabled {
+            return false;
+        }
         #[cfg(windows)]
         if self.owners.get(&pid) == Some(&crate::catalog::dynamic_lighting::Owner::Windows) {
             return false;
@@ -1031,6 +1035,10 @@ impl App {
                     && (show_single || !matches!(c, Control::Dpi { .. }))
             }) {
                 ui.push_id((pid, &name, "draft", i), |ui| {
+                    if self.hardware.lighting_disabled && c.device_lighting() {
+                        caption(ui, format!("{} · Manage device lighting is off in Settings.", c.label()));
+                        return;
+                    }
                     if c.label() == "Polling" {
                         ui.label("The frequency (Hz) of data updates in a second.");
                     }
@@ -1167,6 +1175,10 @@ impl App {
                 continue;
             }
             ui.push_id((pid, &name, prefer_saved, i), |ui| {
+                if self.hardware.lighting_disabled && c.device_lighting() {
+                    caption(ui, format!("{} · Manage device lighting is off in Settings.", c.label()));
+                    return;
+                }
                 let show_name = filter.is_none_or(|(_, group)| !group.eq_ignore_ascii_case(control_title(pid, *c)));
                 if show_name && !matches!(c, Control::Processor(_)) {
                     ui.separator();

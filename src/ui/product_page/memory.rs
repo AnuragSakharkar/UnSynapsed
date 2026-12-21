@@ -357,7 +357,9 @@ impl App {
                 request = ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 210.).max(120.))
                     .id_salt(("slots", dialog.review.is_some()))
-                    .show(ui, |ui| dialog.contents(ui, p, &self.library))
+                    .show(ui, |ui| {
+                        dialog.contents(ui, p, &self.library, self.hardware.lighting_disabled)
+                    })
                     .inner;
             }
             ui.separator();
@@ -383,7 +385,13 @@ impl App {
 }
 
 impl Dialog {
-    fn contents(&mut self, ui: &mut Ui, p: &Product, lib: &Library) -> Option<Request> {
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        lib: &Library,
+        lighting_disabled: bool,
+    ) -> Option<Request> {
         if !self.message.is_empty() {
             ui.label(&self.message);
             ui.add_space(8.);
@@ -395,6 +403,10 @@ impl Dialog {
             if !unchanged {
                 ui.label("The local profile changed. Go back and review it again.");
             }
+            let blocked = lighting_disabled && review.settings.has_lighting();
+            if blocked {
+                ui.label("This profile includes lighting. Enable Manage device lighting in Settings to save it to the device.");
+            }
             let store = ui
                 .horizontal_wrapped(|ui| {
                     back = ui.button("Back").clicked();
@@ -403,7 +415,8 @@ impl Dialog {
                     } else {
                         "Save to device"
                     };
-                    ui.add_enabled(unchanged, Button::new(label)).clicked()
+                    ui.add_enabled(unchanged && !blocked, Button::new(label))
+                        .clicked()
                 })
                 .inner;
             if back {

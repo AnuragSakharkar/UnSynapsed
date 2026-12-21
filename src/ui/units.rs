@@ -37,6 +37,7 @@ pub(super) struct Navigation {
     pub current: Option<(Unit, usize)>,
     pub primary: Vec<u16>,
     pub cards: Vec<Card>,
+    pub lighting_request: Option<bool>,
     next: Option<Destination>,
 }
 impl Navigation {
@@ -46,6 +47,22 @@ impl Navigation {
 }
 
 impl App {
+    pub(super) fn set_lighting_management(&mut self, enabled: bool) {
+        let disabled = !enabled;
+        if self.hardware.lighting_disabled == disabled {
+            return;
+        }
+        self.hardware.lighting_disabled = disabled;
+        self.worker.manage_lighting(enabled);
+        if !enabled {
+            self.writes.cancel_lighting();
+            self.studio = Default::default();
+            self.emote_running = false;
+            self.snap.rules.clear();
+            self.hardware.lighting_rules.clear();
+            self.hardware.power_rules.clear();
+        }
+    }
     pub(super) fn change_device(&mut self, dest: Destination) {
         if self.defer_assignment(assignment::Leave::Physical(dest)) {
             return;
@@ -161,6 +178,7 @@ impl Window {
                 Scope::Device(unit)
                     .run(|| App::secondary(ctx, self.main.artwork.clone(), unit, number))
             });
+            app.set_lighting_management(!self.main.hardware.lighting_disabled);
             if Some(unit) != active {
                 Scope::Device(unit).run(|| app.background(ctx));
             }
@@ -230,14 +248,30 @@ impl eframe::App for Window {
         self.synchronize(ctx);
     }
     fn ui(&mut self, root: &mut Ui, frame: &mut eframe::Frame) {
-        let next = self.foreground(|a| {
+        let (next, lighting) = self.foreground(|a| {
             if let Some((unit, _)) = a.devices.current {
                 root.push_id(unit, |ui| a.ui(ui, frame));
             } else {
                 a.ui(root, frame);
             }
-            a.devices.next.take()
+            (a.devices.next.take(), a.devices.lighting_request.take())
         });
+        // All independent device windows share the primary preference. Never
+        // write it to a secondary device's isolated desktop settings file.
+        if let Some(enabled) = lighting {
+            if self
+                .primary
+                .run(|| self.main.save_lighting_management(enabled))
+            {
+                self.main.set_lighting_management(enabled);
+                for app in self.peers.values_mut() {
+                    app.set_lighting_management(enabled);
+                }
+            } else if self.active.is_some() {
+                self.foreground(|app| app.info("Could not save the device lighting preference."));
+            }
+            root.ctx().request_repaint();
+        }
         if let Some(dest) = next {
             self.navigate(dest);
             root.ctx().request_repaint();
@@ -279,7 +313,12 @@ mod tests {
             window.peers.insert(unit, app);
         }
         window.main.hardware.units = vec![first, second];
+        window.main.set_lighting_management(false);
         window.synchronize(&ctx);
+        assert!(window.peers.values().all(|a| a.hardware.lighting_disabled));
+        window.main.set_lighting_management(true);
+        window.synchronize(&ctx);
+        assert!(window.peers.values().all(|a| !a.hardware.lighting_disabled));
         assert_eq!(window.main.devices.cards.len(), 2);
         for (unit, profile) in [
             (first, "profile 0"),

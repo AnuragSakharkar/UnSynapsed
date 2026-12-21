@@ -118,6 +118,9 @@ impl Cooler {
     pub(super) fn stop(&mut self) -> Result<()> {
         self.lights.stop()
     }
+    pub(super) fn relinquish(&mut self) {
+        self.lights.relinquish();
+    }
 }
 fn render(program: &Program, now: Duration, peak: f32) -> Result<[u8; 162]> {
     let map = layout::find(PID, 0).context("Missing cooler light map")?;

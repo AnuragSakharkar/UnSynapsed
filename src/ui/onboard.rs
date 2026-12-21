@@ -325,7 +325,10 @@ impl App {
                 .show(ui, |ui| match &d.step {
                     Step::Choose => {
                         d.choices(ui, self);
-                        allowed = d.source(&self.library).is_some();
+                        if self.hardware.lighting_disabled {
+                            caption(ui, "Saving a mouse profile includes lighting. Enable Manage device lighting in Settings to save it.");
+                        }
+                        allowed = !self.hardware.lighting_disabled && d.source(&self.library).is_some();
                     }
                     Step::Reading | Step::Exporting => {
                         ui.spinner();

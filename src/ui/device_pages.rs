@@ -195,7 +195,24 @@ impl App {
             );
         }
     }
+    pub(super) fn lighting_paused(&mut self, ui: &mut Ui) {
+        ui.add_space(18.);
+        card(ui, |ui| {
+            heading(ui, "Device lighting");
+            caption(
+                ui,
+                "UnSynapsed is leaving device lighting to other apps. Enable Manage device lighting to use these controls.",
+            );
+            if command(ui, "Open device lighting settings").clicked() {
+                self.go(Screen::Settings);
+            }
+        });
+    }
     pub(super) fn lights(&mut self, ui: &mut Ui) {
+        if self.hardware.lighting_disabled {
+            self.lighting_paused(ui);
+            return;
+        }
         let o = surface(ui, 616.);
         let dock = self.page == Screen::DockLighting;
         let zone = if dock { DOCK_ZONE } else { self.zone };
@@ -733,7 +750,7 @@ impl App {
                     ui.checkbox(&mut self.p.eco, "Cap polling at the low battery threshold");
                     hz_menu(ui, "cap", &mut self.p.eco_hz, route(self.pid).rates);
                 }
-                if self.page == Screen::Lighting {
+                if !self.hardware.lighting_disabled && self.page == Screen::Lighting {
                     ui.horizontal(|ui| {
                         for &(k, name) in route(self.pid).model.zones {
                             ui.selectable_value(&mut self.zone, k, name);
@@ -777,7 +794,8 @@ impl App {
                     {
                         self.open_onboard();
                     }
-                    if self.page == Screen::Lighting
+                    if !self.hardware.lighting_disabled
+                        && self.page == Screen::Lighting
                         && self.needs_apply(Section::Lights)
                         && command(ui, "Replace mouse lighting…").clicked()
                     {
@@ -788,7 +806,9 @@ impl App {
                             vec![],
                         ));
                     }
-                    if matches!(self.page, Screen::DockLighting | Screen::Pairing) {
+                    if self.hardware.lighting_disabled {
+                        caption(ui, "Full profile writes include lighting. Enable Manage device lighting in Settings to use them.");
+                    } else if matches!(self.page, Screen::DockLighting | Screen::Pairing) {
                         if primary(
                             ui,
                             "Apply full profile",
