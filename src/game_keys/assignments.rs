@@ -1,5 +1,5 @@
-//! Local assignments for ordinary switches on devices without onboard
-//! mapping storage. These only run in the selected foreground program.
+//! Local assignments for ordinary switches. Linked programs can use the
+//! same outputs independently of the device editor's storage capabilities.
 use super::*;
 use crate::{
     bindings::{ActionKind, Sequence, key_name},
@@ -28,25 +28,20 @@ pub(crate) fn mouse(p: &Product) -> bool {
 pub(crate) fn supported(p: &Product) -> bool {
     board(p) || mouse(p)
 }
+
+/// Keep this separate from available(): opting into a program link must
+/// never change what Save does in the normal device editor.
+pub(crate) fn linkable(p: &Product, pointer: bool) -> bool {
+    (if pointer {
+        p.family == "Mouse"
+    } else {
+        matches!(p.family, "Keyboard" | "Laptop" | "Keypad")
+    }) && p.layout().buttons.iter().any(|b| usage(p, b).is_some())
+}
 pub(crate) fn momentary(p: &Product, b: &Input) -> bool {
     mouse(p) && pointer::Button::from_input(b).is_some_and(|k| pointer::Button::pulse(k as u8))
 }
-fn usage(p: &Product, b: &Input) -> Option<u8> {
-    let special = onboard::inputs::route(p, b);
-    // Some mice send a standard number row from an independent keypad.
-    // Keep the device-specific option. In a focused game a separately
-    // reviewed session can also replace those key usages on all keyboards.
-    let number_pad =
-        onboard::keypad::side(p.pid) && matches!(special, Some(onboard::inputs::Route::Keypad(_)));
-    if !b.layer_editable(p, false) || (special.is_some() && !number_pad) {
-        return None;
-    }
-    if mouse(p)
-        && let Some(button) = pointer::Button::from_input(b)
-    {
-        return Some(button as u8);
-    }
-    let base = defaults::binding(p.model, &b.id, false)?;
+fn keyboard_source(base: &crate::bindings::Binding) -> Option<u8> {
     let key = u8::try_from(base.value).ok()?;
     // Leave Escape, system keys, locks and modifier switches alone.
     (base.kind == ActionKind::Shortcut
@@ -55,8 +50,100 @@ fn usage(p: &Product, b: &Input) -> Option<u8> {
         && supports_key(key))
     .then_some(key)
 }
+fn usage(p: &Product, b: &Input) -> Option<u8> {
+    let special = onboard::inputs::route(p, b);
+    // Some mice send a standard number row from an independent keypad.
+    // Keep the device-specific option. In a focused game a separately
+    // reviewed session can also replace those key usages on all keyboards.
+    let number_pad = (p.family == "Keypad" || onboard::keypad::side(p.pid))
+        && matches!(special, Some(onboard::inputs::Route::Keypad(_)));
+    if !b.layer_editable(p, false) || (special.is_some() && !number_pad) {
+        return None;
+    }
+    if p.family == "Mouse"
+        && let Some(button) = pointer::Button::from_input(b)
+    {
+        return Some(button as u8);
+    }
+    keyboard_source(&defaults::binding(p.model, &b.id, false)?)
+}
 pub(crate) fn available(p: &Product, b: &Input) -> bool {
     supported(p) && usage(p, b).is_some()
+}
+
+/// The dedicated editor stores physical addresses, including the plate
+/// and layer. Project those into the same review as a catalog profile.
+pub(crate) fn project_mouse(profile: &crate::model::Profile) -> Profiles {
+    let p = &crate::catalog::PRODUCTS[&crate::model::WIRED];
+    let mut layers = crate::product::Layers::default();
+    for b in &p.layout().buttons {
+        let Some(id) = crate::catalog::buttons::mouse_id(p, &b.input, &b.view) else {
+            continue;
+        };
+        for (i, layer) in layers.iter_mut().enumerate() {
+            let key = u16::from(id) + 256 * i as u16;
+            if let Some(binding) = profile.maps.get(&key)
+                && binding.kind != ActionKind::SavedSetting
+            {
+                layer.insert(
+                    b.id.clone(),
+                    Assignment {
+                        binding: binding.clone(),
+                        name: profile
+                            .macro_names
+                            .get(&key)
+                            .cloned()
+                            .filter(|_| binding.kind.is_macro()),
+                    },
+                );
+            }
+        }
+    }
+    Profiles {
+        selected: profile.name.clone(),
+        entries: BTreeMap::from([(profile.name.clone(), layers)]),
+        ..Profiles::default()
+    }
+}
+
+type Reports = BTreeMap<u16, [u8; 7]>;
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Sources<'a> {
+    pub plate: Option<u8>,
+    pub live: Option<(u16, &'a Reports)>,
+}
+impl Sources<'_> {
+    fn source(self, p: &Product, b: &Input) -> Option<u8> {
+        let default = usage(p, b)?;
+        if p.family != "Mouse" {
+            return Some(default);
+        }
+        let Some(id) = crate::catalog::buttons::mouse_id(p, &b.input, &b.view) else {
+            return Some(default);
+        };
+        if let Some(count) = self.plate {
+            let matches = match id {
+                4 | 5 => count == 2,
+                64..=75 => count == 12,
+                80..=86 => count == 6 || count == 7,
+                _ => true,
+            };
+            if !matches {
+                return None;
+            }
+        }
+        // A switch already playing a firmware macro is not a key press.
+        // Never bind a guessed key or try to suppress the macro's output.
+        if let Some((_, live)) = self.live {
+            let source = crate::bindings::Binding::from_report(live.get(&u16::from(id))?)?;
+            return match source.kind {
+                ActionKind::Mouse => pointer::Button::from_code(source.value).map(|b| b as u8),
+                ActionKind::Shortcut => keyboard_source(&source),
+                _ => None,
+            };
+        }
+        Some(default)
+    }
 }
 fn check_source(wheel: bool, kind: ActionKind) -> Result<()> {
     ensure!(
@@ -76,12 +163,12 @@ pub(crate) fn validate(p: &Product, b: &Input, a: &Assignment, library: &[Sequen
     Actions::default().insert(a, library).map(drop)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 enum Output {
     Shift,
     Program(usize),
 }
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Table {
     actions: Actions,
     profiles: Vec<(u16, String)>,
@@ -128,17 +215,54 @@ impl Table {
 }
 impl Config {
     pub fn reviewed(p: &Product, store: Option<&Profiles>, macros: &[Sequence]) -> Result<Self> {
+        Self::compile(p, store, macros, None)
+    }
+    pub(crate) fn linked(
+        p: &Product,
+        store: &Profiles,
+        macros: &[Sequence],
+        sources: Sources<'_>,
+    ) -> Result<Self> {
+        ensure!(
+            linkable(p, p.family == "Mouse"),
+            "No local input assignments on this device"
+        );
+        Self::compile(p, Some(store), macros, Some(sources))
+    }
+    fn compile(
+        p: &Product,
+        store: Option<&Profiles>,
+        macros: &[Sequence],
+        sources: Option<Sources<'_>>,
+    ) -> Result<Self> {
         let mut config = Self::saved(p, store)?;
-        let Some(set) = store.filter(|_| supported(p)) else {
+        let Some(set) = store.filter(|_| sources.is_some() || supported(p)) else {
             return Ok(config);
         };
         let row = FunctionRow::for_profile(p, Some((set, &set.selected)), None);
         let layers = set.entries.get(&set.selected).context("Select a profile")?;
         let mut table = Table::default();
-        table.profiles.push((p.pid, set.selected.clone()));
+        // A mouse accessed through a receiver uses the wired layout but the
+        // session still belongs to the actual connection, including in a pair.
+        let pid = sources.and_then(|s| s.live).map_or(p.pid, |(pid, _)| pid);
+        table.profiles.push((pid, set.selected.clone()));
         let mut has_shift = false;
         for b in &p.layout().buttons {
-            let Some(key) = usage(p, b) else { continue };
+            let Some(key) = sources.unwrap_or_default().source(p, b) else {
+                if sources.is_some()
+                    && layers.iter().enumerate().any(|(i, layer)| {
+                        layer
+                            .get(&b.id)
+                            .is_some_and(|a| !row.original(p, b, i == 1, a))
+                    })
+                {
+                    table.skipped.push(format!(
+                        "{} · No matching local input on this device or plate",
+                        b.label
+                    ));
+                }
+                continue;
+            };
             if config.sources().any(|&s| s == key) {
                 if layers.iter().any(|m| m.contains_key(&b.id)) {
                     table
@@ -178,7 +302,7 @@ impl Config {
                 if !row.editable(p, b, shift) || row.original(p, b, shift, a) {
                     continue;
                 }
-                let label = if mouse(p) && !pointer::Button::source(key) {
+                let label = if p.family == "Mouse" && !pointer::Button::source(key) {
                     format!("{} · keyboard {}", b.label, key_name(key))
                 } else {
                     b.label.clone()
@@ -217,6 +341,7 @@ impl Config {
             other.pairs.is_empty() && other.travel.is_none(),
             "Mouse profile cannot claim keyboard rules"
         );
+        self.live_dpi = other.live_dpi;
         let mut table = other.assignments;
         for &k in table.routing.keys() {
             ensure!(
@@ -384,6 +509,80 @@ mod tests {
         assert_eq!(r.route(4, false), press(0));
         assert!(r.held.is_empty());
         assert_eq!(r.shifts, 0)
+    }
+    #[test]
+    fn local_profiles_cover_standard_inputs_regardless_of_onboard_memory() -> Result<()> {
+        let mut coverage = BTreeMap::new();
+        for p in PRODUCTS.values() {
+            if !linkable(p, p.family == "Mouse") {
+                continue;
+            }
+            let mut set = Profiles::default();
+            let keys = &mut set.entries.get_mut(&set.selected).unwrap()[0];
+            for b in &p.layout().buttons {
+                if usage(p, b).is_some() {
+                    keys.insert(b.id.clone(), assigned(ActionKind::Shortcut, 5));
+                }
+            }
+            let cfg = Config::linked(p, &set, &[], Sources::default())?;
+            assert!(!cfg.assignments.is_empty(), "{} {:04X}", p.name, p.pid);
+            assert!(!cfg.uses(41));
+            assert!(!cfg.uses(0));
+            assert!(cfg.includes(p.pid));
+            coverage
+                .entry(p.family)
+                .or_insert_with(std::collections::BTreeSet::new)
+                .insert(p.model);
+        }
+        for (family, models) in [
+            ("Mouse", 77),
+            ("Keyboard", 70),
+            ("Laptop", 41),
+            ("Keypad", 3),
+        ] {
+            assert!(
+                coverage[family].len() >= models,
+                "{family}: {}",
+                coverage[family].len()
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn linked_mouse_uses_the_attached_plate_and_never_intercepts_a_firmware_macro() -> Result<()> {
+        let p = &PRODUCTS[&crate::model::WIRED];
+        let mut profile = crate::model::Profile::default();
+        profile
+            .maps
+            .insert(64, Binding::new(ActionKind::MacroRepeat));
+        profile.macro_names.insert(64, "Test".into());
+        let macros = [Sequence {
+            name: "Test".into(),
+            steps: vec![Step::Down(6), Step::Up(6)],
+        }];
+        let set = project_mouse(&profile);
+        let plan = |plate, live| {
+            Config::linked(
+                p,
+                &set,
+                &macros,
+                Sources {
+                    plate: Some(plate),
+                    live,
+                },
+            )
+        };
+        assert!(plan(12, None)?.uses(30));
+        assert!(plan(2, None)?.empty());
+        let live = BTreeMap::from([(64, assigned(ActionKind::Shortcut, 33).binding.encode()?)]);
+        let cfg = plan(12, Some((crate::model::DOCK, &live)))?;
+        assert!(cfg.includes(crate::model::DOCK));
+        assert!(cfg.uses(33) && !cfg.uses(30));
+        let blocked = BTreeMap::from([(64, Binding::new(ActionKind::MacroRepeat).encode()?)]);
+        let unsupported = plan(12, Some((crate::model::DOCK, &blocked)))?;
+        assert!(unsupported.empty() && !unsupported.skipped().is_empty());
+        assert!(!Config::reviewed(p, Some(&set), &macros)?.uses(30));
+        Ok(())
     }
     #[test]
     fn reviewed_host_keys_exclude_onboard_and_protected_switches() -> Result<()> {

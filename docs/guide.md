@@ -4,7 +4,7 @@
 
 - **Setup** · [Build and permissions](#building) · [First launch](#first-launch) · [System tray](#opening-the-app-and-using-the-tray)
 - **Devices** · [Support](#device-support) · [Pairing](#pairing-a-mouse) · [Wi-Fi](#add-wifi-device) · [Catalog controls](#editing-a-catalog-device) · [Dedicated controls](#dedicated-mouse-and-dock-controls)
-- **Profiles and macros** · [Import profiles](#moving-device-profiles-from-synapse-4) · [Import macros](#moving-macros-from-synapse) · [Record and edit](#editing-and-recording-macros) · [Recovery](#importing-and-recovering-local-data)
+- **Profiles and macros** · [Linked Games](#linked-games) · [Import profiles](#moving-device-profiles-from-synapse-4) · [Import macros](#moving-macros-from-synapse) · [Record and edit](#editing-and-recording-macros) · [Recovery](#importing-and-recovering-local-data)
 - **App** · [Privacy and storage](#privacy-and-files) · [Verify a download](#verify-a-download) · [Updates](#manual-updates) · [Diagnostics](#diagnostics)
 - **Development** · [Testing and limitations](#validation-and-limits) · [Contributing](../CONTRIBUTING.md) · [References](#references)
 
@@ -204,6 +204,23 @@ The library, button labels, desktop settings and Wi-Fi light list use separate w
 **Settings → Profiles** lists connected devices with profile controls and devices with saved profiles, even when unplugged. **Load** opens a profile in its editor. For a linked slot, **Switch** requests activation. Where available, **Preview** opens the local copy without switching. **Remove** deletes the local profile and its assignments. The macro library, profiles on other devices and onboard settings stay intact.
 
 If you remove the profile open in the dedicated mouse or dock editor, that editor returns to the last device read. Cancel the removal and save a copy first to keep unsaved changes. Choosing **Remove and discard edits** clears the unsaved changes as well. The last removal clears the saved group. A catalog editor may show a temporary **Default** until you save a new profile.
+
+## Linked Games
+
+Use a different set of buttons in each program, even if your device has no free onboard slots.
+
+1. Save a local profile for each program. Choose **Preview without switching** in the device profile menu to edit assignments locally.
+2. In **Linked Games**, add or edit a program. Use **Browse** or **Running programs** to select the executable that owns its window.
+3. Under **Local profiles**, choose a mouse and/or keyboard or keypad profile. On supported mice you can also use the profile’s active DPI while focused. Leave the onboard slot set to **None** for that device.
+4. Save the link. Under **Local input profiles**, review the mappings and skipped inputs. Choose **Enable automatically** for one link or enable all available links. For a temporary test, check **This session only** before enabling.
+
+Alt+Tab or click another window to switch. An unlinked window gets your normal inputs. Automatic links resume when UnSynapsed starts, including in the tray. **Pause local profile switching** pauses all local mappings across restarts. **Disable** forgets an individual approval and keeps its program link.
+
+Existing links need one initial review. UnSynapsed remembers a fingerprint of the program path, device connection, mappings and macro actions. Changing an assignment or editing an assigned macro requires a new review. Local links never upload macros or save slots. Temporary DPI uses the live setting and restores the previous value if the slot and DPI still match.
+
+These mappings use standard input events. The same key on another keyboard or mouse can also trigger them. Use the device’s normal button outputs where possible. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. Linux requires a local X11 session for focus detection.
+
+**Onboard profiles, audio and lighting** have a separate timing option. **While focused** follows the active window. **While running** activates on launch and restores on exit. Existing links retain their timing. An onboard link selects a previously stored slot and restores the previous one unless you switch manually. Physical slot cycling still works with UnSynapsed closed on supported devices. Automatic app detection requires UnSynapsed to be running.
 
 ## Moving device profiles from Synapse 4
 

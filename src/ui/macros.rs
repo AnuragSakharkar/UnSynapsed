@@ -314,6 +314,7 @@ impl App {
             self.macro_library_changed();
         }
         self.library = lib;
+        self.review_changed_links();
         Ok(())
     }
     fn staged_macro(&self) -> Result<Library> {

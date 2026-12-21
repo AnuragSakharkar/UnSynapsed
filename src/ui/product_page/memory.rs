@@ -77,7 +77,8 @@ impl App {
         expected.matches(key).then_some(id)
     }
     pub(in crate::ui) fn catalog_preview(&self, pid: u16) -> bool {
-        self.catalog_inactive(pid, true)
+        (self.product.edit_locally && self.product.preview && self.product.opened(pid))
+            || self.catalog_inactive(pid, true)
     }
     // Background sessions follow the actual slot and its identity even
     // while a different product's editor is open.
@@ -277,6 +278,7 @@ impl App {
                 if visible {
                     self.product.memory.active = None;
                     self.product.preview = false;
+                    self.product.edit_locally = false;
                     self.catalog_slot(pid, inv.active, inv.key(inv.active).ok());
                 }
                 let id = inv.active;

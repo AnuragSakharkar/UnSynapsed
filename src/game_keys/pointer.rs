@@ -1,4 +1,4 @@
-//! Conventional mouse events for zero-memory models. These private codes
+//! Conventional mouse events for local profiles. These private codes
 //! never go to a USB device or the OS. They occupy a range outside the
 //! keyboard usages accepted by the game rules.
 use super::{Change, State};
@@ -16,6 +16,19 @@ pub(crate) enum Button {
     RightTilt,
 }
 impl Button {
+    pub(crate) fn from_code(value: u16) -> Option<Self> {
+        Some(match value {
+            2 => Self::Right,
+            3 => Self::Middle,
+            4 => Self::Back,
+            5 => Self::Forward,
+            9 => Self::Up,
+            10 => Self::Down,
+            104 => Self::LeftTilt,
+            105 => Self::RightTilt,
+            _ => return None,
+        })
+    }
     pub(crate) fn from_input(b: &Input) -> Option<Self> {
         Some(match b.input.as_str() {
             "RightClick" => Self::Right,

@@ -213,6 +213,9 @@ impl App {
                     match d.group {
                         Group::Dedicated(t) => {
                             if d.op == Action::Rename {
+                                if t == Target::Mouse {
+                                    self.follow_key_link(WIRED, &d.old, Some(&name));
+                                }
                                 let draft = if t == Target::Dock {
                                     &mut self.desk.dock
                                 } else {

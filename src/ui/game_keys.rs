@@ -1,5 +1,5 @@
 //! Opt in to foreground-only game rules for one profile and executable.
-//! Program links may be saved, playback permissions never are.
+//! Linked Games can remember explicitly reviewed mappings. Device tests are temporary.
 mod linked;
 use super::*;
 use crate::{
@@ -13,6 +13,9 @@ pub(super) struct State {
     selected: Option<String>,
     armed: Option<Session>,
     linked: Vec<Session>,
+    session_only: bool,
+    retry_link: Option<(String, Instant)>,
+    failed_link: Option<String>,
     tester: Option<PadTest>,
     check: Option<Instant>,
     pub(super) blocks: Option<crate::game_keys::blocking::Session>,

@@ -62,7 +62,7 @@ impl App {
         self.games.mixes.get(&model)?.get(audio::Output)
     }
     pub(super) fn update_game_audio(&mut self) {
-        let desired = audio::wanted(self.game_links(), &self.games.monitor.running);
+        let desired = audio::wanted(self.game_links(), &self.games.active);
         if self.games.mixes != desired {
             self.games.mixes = desired;
             self.follow_game_monitor();
@@ -118,7 +118,7 @@ impl App {
         }
         linked.sort_by_cached_key(|(label, ..)| label.to_lowercase());
         other.sort_by_cached_key(|(label, ..)| label.to_lowercase());
-        let running = &self.games.monitor.running;
+        let running = &self.games.active;
         let active = running
             .iter()
             .rev()

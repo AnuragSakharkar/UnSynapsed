@@ -22,7 +22,7 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Block(u8);
 impl Block {
     pub(super) fn saved(prefs: &Preferences, enabled: Option<&crate::catalog::Value>) -> Self {

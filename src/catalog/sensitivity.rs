@@ -206,10 +206,24 @@ impl Sensor {
     }
 }
 
+/// A program may temporarily hold the live DPI just like a clutch key.
+/// Dropping the session invalidates even a request still in the worker queue.
+pub(crate) enum Trigger {
+    Key(u8),
+    Focus(crate::foreground::Target, std::sync::Weak<()>),
+}
+impl Trigger {
+    fn pressed(&self) -> Result<bool> {
+        match self {
+            Self::Key(key) => crate::controls::pressed(*key),
+            Self::Focus(target, lease) => Ok(lease.upgrade().is_some() && target.focused()),
+        }
+    }
+}
 pub(crate) struct Request {
     pub sensor: Sensor,
     pub action: Action,
-    pub trigger: u8,
+    pub trigger: Trigger,
     pub expected: Option<u8>,
 }
 #[derive(Clone, Copy, Debug)]
@@ -252,13 +266,14 @@ pub(crate) struct Clutch {
     slot: u8,
     before: [u16; 2],
     held: [u16; 2],
-    trigger: u8,
+    trigger: Trigger,
     start: Instant,
 }
 impl Clutch {
     pub fn pressed(&self) -> bool {
-        self.start.elapsed() < Duration::from_secs(120)
-            && crate::controls::pressed(self.trigger).unwrap_or(false)
+        (matches!(self.trigger, Trigger::Focus(..))
+            || self.start.elapsed() < Duration::from_secs(120))
+            && self.trigger.pressed().unwrap_or(false)
     }
     pub fn release(mut self) -> Result<Change> {
         self.sensor
@@ -291,7 +306,7 @@ impl Request {
         let before = sensor.read(&mut link)?;
         let target = sensor.target(&mut link, slot, before, action)?;
         let clutch = matches!(action, Action::Clutch(_)) && target != before;
-        if clutch && !crate::controls::pressed(trigger)? {
+        if clutch && !trigger.pressed()? {
             return Ok((
                 Change {
                     pid: sensor.pid,
@@ -367,6 +382,20 @@ mod tests {
         fn recv(&mut self) -> Result<[u8; 90]> {
             Ok(self.1)
         }
+    }
+    #[test]
+    fn ending_a_local_session_cancels_even_queued_dpi_requests() -> Result<()> {
+        let owner = std::sync::Arc::new(());
+        let trigger = Trigger::Focus(
+            crate::foreground::Target {
+                app: "test".into(),
+                window: 0,
+            },
+            std::sync::Arc::downgrade(&owner),
+        );
+        drop(owner);
+        assert!(!trigger.pressed()?);
+        Ok(())
     }
     #[test]
     fn cycling_wraps_but_stepping_stops_at_the_ends() -> Result<()> {

@@ -10,6 +10,7 @@ use crate::{
     worker::profiles::Switched,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 use switching::{Origin, Selection};
 
 #[derive(Default)]
@@ -32,27 +33,63 @@ struct Held {
 pub(super) struct State {
     draft: Draft,
     monitor: Monitor,
+    active: Vec<String>,
+    focus_poll: Option<Instant>,
+    pub(super) focus: Option<std::path::PathBuf>,
     audio_game: bool,
     presets: crate::catalog::game_audio::Request,
     mixes: crate::catalog::game_audio::Rules,
     covers: covers::Cache,
     view: gallery::View,
     order: gallery::Order,
-    // Exactly one opportunity per launch, even if a user subsequently changes
+    // Exactly one opportunity per activation, even if a user subsequently changes
     // profile. A failed switch is never retried in a background loop.
     requested: BTreeMap<u16, (String, u16, Slot)>,
     held: BTreeMap<u16, Held>,
     overridden: BTreeMap<u16, BTreeSet<String>>,
 }
 impl State {
+    fn sample_focus(&mut self, ctx: &Context, games: &crate::games::Games) {
+        let needed = games
+            .values()
+            .any(|g| !g.removed && (g.while_focused || g.local_inputs().next().is_some()));
+        if needed {
+            let interval = Duration::from_millis(120);
+            ctx.request_repaint_after(interval);
+            if self.focus_poll.is_none_or(|t| t.elapsed() >= interval) {
+                self.focus_poll = Some(Instant::now());
+                self.focus = crate::foreground::target()
+                    .and_then(|target| target.executable())
+                    .filter(|path| {
+                        games
+                            .iter()
+                            .any(|(key, game)| game.matches_focus(key, path))
+                    });
+            }
+        } else {
+            self.focus_poll = None;
+            self.focus = None;
+        }
+        self.active = crate::games::effective(games, &self.monitor.running, self.focus.as_deref());
+    }
+    pub(super) fn still_requested(&mut self, selection: &Selection) -> bool {
+        if let Origin::Game(game) = &selection.origin
+            && !self.active.contains(game)
+        {
+            // Re-evaluate the model, including any held slot, after the queue drains.
+            self.requested.remove(&selection.model);
+            return false;
+        }
+        true
+    }
     pub(super) fn game_open(&self) -> bool {
-        !self.monitor.failed && !self.monitor.running.is_empty()
+        !self.monitor.failed && !self.active.is_empty()
     }
     pub(super) fn manual(&mut self, model: u16) {
         self.held.remove(&model);
-        if !self.monitor.running.is_empty() {
+        if !self.active.is_empty() {
             self.overridden
-                .insert(model, self.monitor.running.iter().cloned().collect());
+                .insert(model, self.active.iter().cloned().collect());
         }
     }
     pub(super) fn confirmed(&mut self, s: &Selection, r: &Switched) {
@@ -81,13 +118,14 @@ impl State {
     ) -> Vec<Selection> {
         let mut actions = Vec::new();
         self.overridden.retain(|_, games| {
-            games.retain(|g| self.monitor.running.contains(g));
+            games.retain(|g| self.active.contains(g));
             !games.is_empty()
         });
         for model in self
             .requested
             .keys()
             .copied()
+            .chain(self.held.keys().copied())
             .chain(wanted.keys().copied())
             .collect::<BTreeSet<_>>()
         {
@@ -180,7 +218,10 @@ impl App {
             return;
         }
         if self.game_links().is_empty()
+            && self.games.active.is_empty()
             && self.games.requested.is_empty()
+            && self.games.held.is_empty()
+            && self.games.focus_poll.is_none()
             && self.games.monitor.running.is_empty()
             && !self.games.audio_game
             && self.games.presets.is_empty()
@@ -189,8 +230,9 @@ impl App {
         {
             return;
         }
-        let games = self.game_links().clone();
-        self.games.monitor.poll(ctx, &games);
+        let games = self.desk.game_links();
+        self.games.monitor.poll(ctx, games);
+        self.games.sample_focus(ctx, games);
         if self.assignment_pending()
             || self.games.monitor.failed
             || self.macro_update_open()
@@ -205,7 +247,7 @@ impl App {
             return;
         }
         self.update_game_audio();
-        let playing = !self.games.monitor.running.is_empty();
+        let playing = !self.games.active.is_empty();
         if self.games.audio_game != playing {
             if self.worker.submit(Job::AudioGames(playing)).is_err() {
                 self.worker_stopped();
@@ -213,9 +255,20 @@ impl App {
             }
             self.games.audio_game = playing;
         }
-        let choices = self.stored_choices();
+        let games = self.game_links();
+        let choices = if self.games.held.is_empty()
+            && !self
+                .games
+                .active
+                .iter()
+                .any(|key| games.get(key).is_some_and(|g| !g.devices.is_empty()))
+        {
+            Vec::new()
+        } else {
+            self.stored_choices()
+        };
         let mut wanted = BTreeMap::new();
-        for game in &self.games.monitor.running {
+        for game in &self.games.active {
             if let Some(rule) = games.get(game) {
                 for item in &choices {
                     if rule
@@ -231,7 +284,7 @@ impl App {
         for s in self.games.transitions(wanted, &choices) {
             self.request_switch(s);
         }
-        self.linked_lighting(&self.games.monitor.running.clone());
+        self.linked_lighting(&self.games.active.clone());
     }
 
     pub(super) fn edit_game(&mut self, name: Option<String>) {
@@ -240,7 +293,7 @@ impl App {
                 .as_ref()
                 .and_then(|n| self.game_links().get(n))
                 .cloned()
-                .unwrap_or_default(),
+                .unwrap_or_else(Game::new_link),
             name: name
                 .as_ref()
                 .map(|n| {
@@ -298,7 +351,7 @@ impl App {
         let mut first = None;
         let mut skipped = 0;
         for p in paths {
-            let mut rule = Game::default();
+            let mut rule = Game::new_link();
             let Ok(name) = rule.target(&p.display().to_string()) else {
                 skipped += 1;
                 continue;
@@ -331,6 +384,10 @@ impl App {
         let choices = self.stored_choices();
         let keyboard_profiles = self.linkable_keys(false);
         let mouse_profiles = self.linkable_keys(true);
+        let sensitivities: Vec<_> = mouse_profiles
+            .iter()
+            .filter_map(|key| self.linked_dpi(key).map(|(_, pair)| (key, pair)))
+            .collect();
         let mut games = self.game_links().clone();
         let scenes = self.room_scenes();
         let mut outputs = self.scene_outputs();
@@ -432,21 +489,56 @@ impl App {
                     caption(ui, "A full path matches one installation. A file name matches any program with that name.");
                     if d.rule.removed {
                         caption(ui, "Removed games keep their links paused until you restore them.");
-                    } else {
-                        caption(
-                            ui,
-                            "When the program starts, select a stored profile. On exit, restore the previous slot unless you switched manually.",
-                        );
                     }
                     ui.separator();
-                    overline(ui, "DEVICE PROFILES");
-                    if choices.is_empty()
-                        && d.rule.devices.is_empty()
-                        && keyboard_profiles.is_empty()
-                        && mouse_profiles.is_empty()
-                        && d.rule.local_inputs().next().is_none()
-                    {
-                        caption(ui, "Store a profile on a connected device to link it here.");
+                    overline(ui, "LOCAL PROFILES");
+                    caption(ui, "Switch supported inputs when this program has focus. No onboard slot required.");
+                    let old_mouse = d.rule.mouse.clone();
+                    for (label, profiles, key) in [
+                        ("Keyboard or keypad", &keyboard_profiles, &mut d.rule.keyboard),
+                        ("Mouse", &mouse_profiles, &mut d.rule.mouse),
+                    ] {
+                        if profiles.is_empty() && key.is_none() {
+                            continue;
+                        }
+                        ui.label(label);
+                        let title = |k: &crate::games::LocalKeys| format!("{} · {}", device_name(k.model), k.profile);
+                        ComboBox::from_id_salt(("game-local", label))
+                            .width(320.0f32.min(ui.available_width()))
+                            .truncate()
+                            .selected_text(key.as_ref().map_or_else(|| "None".into(), title))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(key, None, "None");
+                                for k in profiles {
+                                    ui.selectable_value(key, Some(k.clone()), title(k));
+                                }
+                            });
+                    }
+                    if old_mouse != d.rule.mouse {
+                        d.rule.local_dpi = false;
+                    }
+                    if let Some((_, [x,y])) = sensitivities.iter().find(|(k,_)| Some(*k) == d.rule.mouse.as_ref()) {
+                        let value = if x == y { x.to_string() } else { format!("{x} × {y}") };
+                        ui.checkbox(&mut d.rule.local_dpi, format!("Use {value} DPI while focused"));
+                    } else if d.rule.local_dpi {
+                        ui.checkbox(&mut d.rule.local_dpi, "Use profile DPI while focused (unavailable)");
+                    }
+                    if d.rule.local_inputs().next().is_some() {
+                        caption(ui, "Choose the full program path. After saving, review and enable the mappings in Linked Games. You can remember them between restarts.");
+                    } else if keyboard_profiles.is_empty() && mouse_profiles.is_empty() {
+                        caption(ui, "Save a profile with supported assignments on the device page to link it here.");
+                    }
+                    ui.separator();
+                    overline(ui, "ONBOARD PROFILES, AUDIO AND LIGHTING");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut d.rule.while_focused, true, "While focused");
+                        ui.selectable_value(&mut d.rule.while_focused, false, "While running");
+                    });
+                    if cfg!(target_os = "linux") {
+                        caption(ui, "Focus detection requires X11.");
+                    }
+                    if !choices.is_empty() || !d.rule.devices.is_empty() {
+                        caption(ui, "Optional. Select an existing slot and restore the previous one afterward unless you switch manually.");
                     }
                     for model in choices.iter().map(|s| s.model).chain(d.rule.devices.keys().copied()).collect::<BTreeSet<_>>() {
                         let selected = d.rule.devices.get(&model);
@@ -459,7 +551,7 @@ impl App {
                         };
                         ui.label(device_name(model));
                         let mut pick = selected.cloned();
-                        ComboBox::from_id_salt(("game-profile", model)).width(320.).selected_text(label).show_ui(ui, |ui| {
+                        ComboBox::from_id_salt(("game-profile", model)).width(320.0f32.min(ui.available_width())).truncate().selected_text(label).show_ui(ui, |ui| {
                             ui.selectable_value(&mut pick, None, "None");
                             for c in choices.iter().filter(|s| s.model == model) {
                                 ui.selectable_value(&mut pick, Some(c.slot.clone()), format!("{} · Slot {}", c.name, c.slot.id));
@@ -470,32 +562,6 @@ impl App {
                         } else {
                             d.rule.devices.remove(&model);
                         }
-                    }
-                    for (label, profiles, key) in [
-                        ("Local keyboard profile", &keyboard_profiles, &mut d.rule.keyboard),
-                        ("Local mouse profile", &mouse_profiles, &mut d.rule.mouse),
-                    ] {
-                        if profiles.is_empty() && key.is_none() {
-                            continue;
-                        }
-                        ui.label(label);
-                        let title = |k: &crate::games::LocalKeys| format!("{} · {}", device_name(k.model), k.profile);
-                        ComboBox::from_id_salt(label)
-                            .width(320.0f32.min(ui.available_width()))
-                            .truncate()
-                            .selected_text(key.as_ref().map_or_else(|| "None".into(), title))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(key, None, "None");
-                                for k in profiles {
-                                    ui.selectable_value(key, Some(k.clone()), title(k));
-                                }
-                            });
-                    }
-                    if d.rule.local_inputs().next().is_some() {
-                        caption(
-                            ui,
-                            "Choose the full executable path. Enable the reviewed inputs in Linked Games for this session. They run only while that program has focus.",
-                        );
                     }
                     audio::linked(ui, &mut d.rule);
                     if !scenes.is_empty() || !d.rule.scenes.is_empty() {
@@ -591,6 +657,16 @@ impl App {
                         "Choose the program file before linking a local input profile.".into();
                     return;
                 }
+                if let Some(key) = item
+                    .local_inputs()
+                    .find(|key| item.devices.contains_key(&key.model))
+                {
+                    d.error = format!(
+                        "Choose either a local profile or an onboard slot for {}.",
+                        device_name(key.model)
+                    );
+                    return;
+                }
                 if games.keys().any(|n| n.eq_ignore_ascii_case(&name))
                     || games.len() >= 512
                     || !item.valid(&name)
@@ -629,7 +705,14 @@ impl App {
                     {
                         pick = Some(Some(name.clone()));
                     }
-                    if self.games.monitor.running.contains(name) {
+                    if self
+                        .games
+                        .focus
+                        .as_deref()
+                        .is_some_and(|path| rule.matches_focus(name, path))
+                    {
+                        ui.colored_label(GREEN, "In focus");
+                    } else if self.games.monitor.running.contains(name) {
                         ui.colored_label(GREEN, "Running");
                     }
                     for n in rule.scenes.values().collect::<BTreeSet<_>>() {
@@ -680,6 +763,27 @@ mod tests {
         );
     }
     #[test]
+    fn tabbing_away_discards_a_queued_switch_and_restores_only_the_confirmed_slot() {
+        let choices = [pick(1), pick(2), pick(3)];
+        let mut state = State {
+            active: vec!["a".into()],
+            ..Default::default()
+        };
+        let first = launch(&mut state, "a", 2, &choices).remove(0);
+        assert!(state.still_requested(&first));
+        switched(&mut state, &first, 1);
+        state.active = vec!["b".into()];
+        let queued = launch(&mut state, "b", 3, &choices).remove(0);
+        state.active.clear();
+        assert!(!state.still_requested(&queued));
+        let restore = state.transitions(BTreeMap::new(), &choices).remove(0);
+        assert!(state.still_requested(&restore));
+        assert_eq!(restore.from, Some(pick(2).slot));
+        assert_eq!(restore.slot, pick(1).slot);
+        assert!(state.transitions(BTreeMap::new(), &choices).is_empty());
+        assert!(state.still_requested(&pick(3)));
+    }
+    #[test]
     fn nested_games_restore_in_order_and_never_retry_a_manual_override() {
         let choices = [pick(1), pick(2), pick(3)];
         let mut state = State::default();
@@ -705,13 +809,13 @@ mod tests {
     fn manual_choice_takes_priority_over_every_game_already_open() {
         let mut state = State::default();
         let choices = [pick(1), pick(2), pick(3)];
-        state.monitor.running = vec!["one".into(), "two".into()];
+        state.active = vec!["one".into(), "two".into()];
         let action = launch(&mut state, "two", 3, &choices);
         switched(&mut state, &action[0], 1);
         state.manual(WIRED);
-        state.monitor.running.pop();
+        state.active.pop();
         assert!(launch(&mut state, "one", 2, &choices).is_empty());
-        state.monitor.running.clear();
+        state.active.clear();
         assert!(state.transitions(BTreeMap::new(), &choices).is_empty());
         assert_eq!(launch(&mut state, "one", 2, &choices).len(), 1);
     }

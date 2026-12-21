@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub(super) enum Key {
     Keyboard(u8),
     Mouse(u8),
@@ -31,8 +31,11 @@ impl Key {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(super) enum Program {
+    // A linked profile only runs the subset accepted by Program::compile.
+    // Never issue a remembered approval for a device-specific map bank.
+    #[serde(skip)]
     Bank(super::maps::Bank),
     Navigate(crate::bindings::keymaps::Action),
     Disabled,

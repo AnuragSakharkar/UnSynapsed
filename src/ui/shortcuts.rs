@@ -562,7 +562,7 @@ impl App {
                     self.send(Job::Sensitivity(crate::catalog::sensitivity::Request {
                         sensor,
                         action,
-                        trigger: key.usage,
+                        trigger: crate::catalog::sensitivity::Trigger::Key(key.usage),
                         expected,
                     }));
                 }

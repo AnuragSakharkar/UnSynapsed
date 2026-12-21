@@ -209,10 +209,13 @@ impl App {
         if let Some(choice) = self.catalog_selection(p, name) {
             self.request_switch(choice);
         } else {
-            self.preview_catalog_profile(p, name);
+            self.load_catalog_editor(p, name, false);
         }
     }
     pub(super) fn preview_catalog_profile(&mut self, p: &Product, name: &str) {
+        self.load_catalog_editor(p, name, true);
+    }
+    fn load_catalog_editor(&mut self, p: &Product, name: &str, edit_locally: bool) {
         let mut next = self.library.clone();
         let profiles = next.products.entry(p.model).or_default();
         if !profiles.entries.contains_key(name) {
@@ -222,6 +225,7 @@ impl App {
         if next == self.library || self.update_library(next) {
             self.stop_playback(p.pid);
             self.product.preview = true;
+            self.product.edit_locally = edit_locally;
             self.product.selected_catalog_profile();
         }
     }
@@ -371,7 +375,9 @@ impl App {
         let Some(s) = self.switching.queue.pop_front() else {
             return;
         };
-        self.begin_switch(s);
+        if self.games.still_requested(&s) {
+            self.begin_switch(s);
+        }
     }
     pub(super) fn begin_switch(&mut self, s: Selection) {
         if !self.save_profile_edits() {
@@ -443,6 +449,7 @@ impl App {
                 }
                 if self.product.opened(s.pid) {
                     self.product.preview = false;
+                    self.product.edit_locally = false;
                     self.product.selected_catalog_profile();
                 }
                 self.catalog_slot(s.pid, inv.active, inv.key(inv.active).ok());

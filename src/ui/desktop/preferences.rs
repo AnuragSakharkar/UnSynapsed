@@ -100,6 +100,7 @@ struct Preferences {
     scenes: BTreeMap<String, Light>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     games: crate::games::Games,
+    pause_linked_inputs: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     global: Vec<shortcuts::Link>,
     #[serde(skip_serializing_if = "MixerBank::pristine")]
@@ -130,6 +131,7 @@ impl Default for Preferences {
             tested_switches: Default::default(),
             scenes: BTreeMap::new(),
             games: Default::default(),
+            pause_linked_inputs: false,
             global: Vec::new(),
             mixer: MixerBank::default(),
             speaker_pairs: Default::default(),
@@ -654,12 +656,40 @@ impl App {
         self.store_preferences(next)
     }
     pub(in crate::ui) fn game_links(&self) -> &crate::games::Games {
-        &self.desk.prefs.data.games
+        self.desk.game_links()
     }
-    pub(in crate::ui) fn save_game_links(&mut self, games: crate::games::Games) -> bool {
+    pub(in crate::ui) fn linked_inputs_paused(&self) -> bool {
+        self.desk.prefs.data.pause_linked_inputs
+    }
+    pub(in crate::ui) fn pause_linked_inputs(&mut self, paused: bool) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.pause_linked_inputs = paused;
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn save_input_approvals(
+        &mut self,
+        changes: &[(String, Option<[u8; 32]>)],
+    ) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        for (id, approval) in changes {
+            let Some(game) = next.games.get_mut(id) else {
+                return false;
+            };
+            game.local_approval = *approval;
+        }
+        self.store_preferences(next)
+    }
+    pub(in crate::ui) fn save_game_links(&mut self, mut games: crate::games::Games) -> bool {
+        for (id, game) in &mut games {
+            game.retain_approval(self.game_links().get(id));
+        }
         let mut next = self.desk.prefs.data.clone();
         next.games = games;
-        self.store_preferences(next)
+        let saved = self.store_preferences(next);
+        if saved {
+            self.review_changed_links();
+        }
+        saved
     }
     pub(in crate::ui) fn timelines(&self) -> &BTreeMap<String, crate::studio::Timeline> {
         &self.desk.prefs.data.timelines
@@ -1267,6 +1297,9 @@ impl App {
 }
 
 impl Desktop {
+    pub(in crate::ui) fn game_links(&self) -> &crate::games::Games {
+        &self.prefs.data.games
+    }
     pub(in crate::ui) fn room_timelines(&self) -> &BTreeMap<String, crate::studio::Timeline> {
         &self.prefs.data.timelines
     }
@@ -1275,6 +1308,85 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_links_restore_only_reviewed_actions_after_restart() -> Result<()> {
+        use crate::{
+            bindings::{ActionKind, Binding, Sequence, Step},
+            game_keys::Config,
+            games::{Game, LocalKeys},
+            product::{Assignment, Profiles},
+        };
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("desktop.json");
+        let program = temp.path().join("demo.exe");
+        fs::write(&program, [])?;
+        let p = &PRODUCTS[&0x203];
+        let mut set = Profiles::default();
+        set.entries.get_mut(&set.selected).unwrap()[0].insert(
+            "KEY_A".into(),
+            Assignment {
+                binding: Binding {
+                    value: 1,
+                    ..Binding::new(ActionKind::MacroRepeat)
+                },
+                name: Some("Parent".into()),
+            },
+        );
+        let macros = vec![
+            Sequence {
+                name: "Parent".into(),
+                steps: vec![Step::Macro("Child".into())],
+            },
+            Sequence {
+                name: "Child".into(),
+                steps: vec![Step::Down(6), Step::Up(6)],
+            },
+        ];
+        let mut game = Game {
+            program: Some(program.clone()),
+            keyboard: Some(LocalKeys {
+                model: p.model,
+                profile: set.selected.clone(),
+            }),
+            ..Game::new_link()
+        };
+        let config = Config::linked(p, &set, &macros, Default::default())?;
+        game.local_approval = Some(config.approval(&game)?);
+        let prefs = Preferences {
+            games: BTreeMap::from([("demo.exe".into(), game)]),
+            welcome_complete: true,
+            ..Preferences::default()
+        };
+        prefs.save(&file, &Preferences::default())?;
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.library.products.insert(p.model, set);
+        app.library.macros = macros;
+        app.hardware.discovered(Ok(vec![p.pid]));
+        app.games.focus = Some(program);
+        let restart = |app: &mut App| -> Result<bool> {
+            app.game_keys = Default::default();
+            app.desk.prefs.data = Preferences::read(&file)?;
+            app.poll_game_keys(&ctx);
+            Ok(app.foreground_inputs(p.pid))
+        };
+        assert!(restart(&mut app)?);
+        app.library.macros[1].steps = vec![Step::Down(7), Step::Up(7)];
+        app.review_changed_links();
+        assert!(!app.foreground_inputs(p.pid));
+        assert!(!restart(&mut app)?);
+        app.library.macros[1].steps = vec![Step::Down(6), Step::Up(6)];
+        let mut paused = prefs.clone();
+        paused.pause_linked_inputs = true;
+        paused.save(&file, &prefs)?;
+        assert!(!restart(&mut app)?);
+        let mut disabled = prefs.clone();
+        disabled.games.get_mut("demo.exe").unwrap().local_approval = None;
+        disabled.save(&file, &paused)?;
+        assert!(!restart(&mut app)?);
+        Ok(())
+    }
 
     #[test]
     fn saved_navigation_ids_roundtrip_and_retired_previews_stay_closed() {

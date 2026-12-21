@@ -104,6 +104,7 @@ impl Pairs {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
+    pub live_dpi: Option<(u16, [u16; 2])>,
     pub pairs: Vec<[u8; 2]>,
     pub travel: Option<stream::Plan>,
     assignments: assignments::Table,
@@ -111,6 +112,35 @@ pub struct Config {
     block: windows::Block,
 }
 impl Config {
+    /// Only the digest is stored. The routing and compiled programs include
+    /// both layers, playback modes and the expanded steps of nested macros.
+    pub(crate) fn approval(&self, game: &crate::games::Game) -> Result<[u8; 32]> {
+        use ring::digest::{SHA256, digest};
+        ensure!(
+            !game.removed
+                && game.program.is_some()
+                && game.local_inputs().next().is_some()
+                && game.local_dpi == self.live_dpi.is_some()
+                && !self.empty()
+                && self.travel.is_none(),
+            "Choose a supported local profile and program first."
+        );
+        let reviewed = (
+            "linked-inputs-v1",
+            std::env::consts::OS,
+            &game.program,
+            &game.keyboard,
+            &game.mouse,
+            &self.assignments,
+            &self.pairs,
+            self.live_dpi,
+            #[cfg(windows)]
+            self.block,
+        );
+        Ok(digest(&SHA256, &serde_json::to_vec(&reviewed)?)
+            .as_ref()
+            .try_into()?)
+    }
     pub fn saved(p: &Product, store: Option<&Profiles>) -> Result<Self> {
         let mut result = Self::default();
         let Some(set) = store else {
@@ -164,7 +194,7 @@ impl Config {
             )
             .chain(self.assignments.sources())
     }
-    fn needs_filter(&self) -> bool {
+    pub(crate) fn needs_filter(&self) -> bool {
         #[cfg(windows)]
         if self.block != windows::Block::default() {
             return true;
@@ -176,7 +206,10 @@ impl Config {
         if self.block != windows::Block::default() {
             return false;
         }
-        self.pairs.is_empty() && self.travel.is_none() && self.assignments.is_empty()
+        self.live_dpi.is_none()
+            && self.pairs.is_empty()
+            && self.travel.is_none()
+            && self.assignments.is_empty()
     }
 }
 
@@ -280,6 +313,7 @@ pub(crate) struct Session {
     stream: Option<stream::Stream>,
     typing: bool,
     active: Option<(Target, Option<platform::Guard>)>,
+    dpi_lease: Option<std::sync::Arc<()>>,
 }
 impl Session {
     pub fn new(
@@ -315,6 +349,7 @@ impl Session {
             path,
             config,
             active: None,
+            dpi_lease: None,
         })
     }
     pub fn active(&self) -> bool {
@@ -346,12 +381,36 @@ impl Session {
             stream.enable();
         }
     }
-    pub fn stop(&mut self) -> Result<()> {
+    pub fn release_focus(&mut self) {
+        self.dpi_lease = None;
         self.active = None;
+    }
+    pub fn stop(&mut self) -> Result<()> {
+        self.release_focus();
         if let Some(mut stream) = self.stream.take() {
             stream.stop()?;
         }
         Ok(())
+    }
+    pub fn local_sensitivity(
+        &mut self,
+        expected: Option<u8>,
+    ) -> Option<crate::catalog::sensitivity::Request> {
+        use crate::catalog::sensitivity::{Action, Request, Sensor, Trigger};
+        let (pid, pair) = self.config.live_dpi?;
+        let (target, _) = self.active.as_ref()?;
+        if self.dpi_lease.is_some() {
+            return None;
+        }
+        let lease = std::sync::Arc::new(());
+        let trigger = Trigger::Focus(target.clone(), std::sync::Arc::downgrade(&lease));
+        self.dpi_lease = Some(lease);
+        Some(Request {
+            sensor: Sensor::new(pid)?,
+            action: Action::Clutch(pair),
+            trigger,
+            expected,
+        })
     }
     pub fn poll(&mut self) -> Result<()> {
         if let Some(stream) = &mut self.stream {
@@ -373,7 +432,7 @@ impl Session {
             if let Some(s) = &mut self.stream {
                 s.poll(None, true)?;
             }
-            self.active = None;
+            self.release_focus();
         }
         let Some(target) = crate::foreground::target().filter(|t| t.matches_program(&self.path))
         else {

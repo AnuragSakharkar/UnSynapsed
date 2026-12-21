@@ -523,7 +523,10 @@ impl App {
                     }
                 }
                 ui.separator();
-                if target == Target::Mouse && self.online && !self.library.onboard.is_empty() {
+                if target == Target::Mouse
+                    && self.online
+                    && self.library.profiles.iter().any(|p| p.target == target)
+                {
                     ui.menu_button("Preview without switching", |ui| {
                         for (i, p) in self
                             .library
@@ -803,6 +806,9 @@ impl App {
     }
 
     fn profile_removed(&mut self, group: Group, name: &str, active: bool) {
+        if group == Group::Dedicated(Target::Mouse) {
+            self.follow_key_link(WIRED, name, None);
+        }
         if let Group::Dedicated(target) = group
             && active
         {

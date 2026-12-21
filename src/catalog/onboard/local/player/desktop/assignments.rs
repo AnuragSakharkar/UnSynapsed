@@ -10,7 +10,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Actions(Vec<Program>);
 impl Actions {
     pub fn insert(&mut self, a: &Assignment, library: &[Sequence]) -> Result<usize> {

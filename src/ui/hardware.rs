@@ -1315,7 +1315,7 @@ fn has_stage_options(pid: u16, v: Value) -> bool {
         || crate::catalog::local_stages(pid) && matches!(v, Value::Dpi(..))
 }
 
-fn selected_dpi(value: Value) -> Option<Value> {
+pub(super) fn selected_dpi(value: Value) -> Option<Value> {
     match value {
         Value::Stages { active, count, dpi }
             if (1..=5).contains(&count) && (1..=count).contains(&active) =>

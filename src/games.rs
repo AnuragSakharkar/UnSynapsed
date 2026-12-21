@@ -1,4 +1,4 @@
-//! Process-lifetime links. Keep only configured names or paths and never run an
+//! Process and foreground links. Keep only configured names or paths and never run an
 //! executable. A failed scan is unknown rather than a game exit.
 use crate::model::Slot;
 use std::{
@@ -8,7 +8,7 @@ use std::{
 };
 pub(crate) mod installed;
 /// A named, local input profile is separate from an onboard slot.
-/// Names can be changed offline, permission to play never survives exit.
+/// Only an explicit review of an exact program and input plan grants playback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LocalKeys {
     pub model: u16,
@@ -21,6 +21,11 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Game {
+    // Absent in existing libraries. Keep the original process-lifetime behavior.
+    pub while_focused: bool,
+    pub local_dpi: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_approval: Option<[u8; 32]>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -38,6 +43,35 @@ pub(crate) struct Game {
     pub audio: crate::catalog::game_audio::Rules,
 }
 impl Game {
+    /// Ordinary link edits cannot grant permission or revive a removed link.
+    pub fn retain_approval(&mut self, previous: Option<&Self>) {
+        self.local_approval = previous
+            .filter(|old| {
+                !self.removed
+                    && !old.removed
+                    && self.program == old.program
+                    && self.keyboard == old.keyboard
+                    && self.mouse == old.mouse
+                    && self.local_dpi == old.local_dpi
+            })
+            .and_then(|old| old.local_approval);
+    }
+    pub fn new_link() -> Self {
+        Self {
+            while_focused: true,
+            ..Self::default()
+        }
+    }
+    pub fn matches_focus(&self, key: &str, path: &Path) -> bool {
+        !self.removed
+            && match &self.program {
+                Some(program) => same_path(program, path),
+                None => path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| key.eq_ignore_ascii_case(n)),
+            }
+    }
     pub fn title<'a>(&'a self, key: &'a str) -> &'a str {
         if self.title.is_empty() {
             self.filename(key)
@@ -118,6 +152,7 @@ impl Game {
             && !self.title.chars().any(char::is_control)
             && self.audio.iter().all(|(&model, item)| item.valid(model))
             && self.devices.values().all(|s| (1..=8).contains(&s.id))
+            && (!self.local_dpi || self.mouse.is_some())
             && self.local_inputs().all(|k| {
                 self.program.is_some()
                     && !k.profile.trim().is_empty()
@@ -146,6 +181,29 @@ pub(crate) fn same_path(expected: &Path, actual: &Path) -> bool {
     }
 }
 pub(crate) type Games = BTreeMap<String, Game>;
+
+/// The focused application takes precedence over background launch rules.
+/// Never reorder the process history or count a focus change as a launch.
+pub(crate) fn effective(games: &Games, running: &[String], focus: Option<&Path>) -> Vec<String> {
+    let mut result: Vec<_> = running
+        .iter()
+        .filter(|key| {
+            games
+                .get(*key)
+                .is_some_and(|g| !g.removed && !g.while_focused)
+        })
+        .cloned()
+        .collect();
+    if let Some(path) = focus {
+        result.extend(
+            games
+                .iter()
+                .filter(|(key, g)| g.while_focused && g.matches_focus(key, path))
+                .map(|(key, _)| key.clone()),
+        );
+    }
+    result
+}
 
 pub(crate) fn basename(s: &str) -> Option<String> {
     let n = s
@@ -442,6 +500,88 @@ mod tests {
         let file = temp.path().join("demo.exe");
         std::fs::write(&file, "A document")?;
         assert!(Game::default().target(file.to_str().unwrap()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn input_approval_survives_display_edits_but_never_moves_to_another_link() {
+        let approved = Game {
+            program: Some(std::env::temp_dir().join("app.exe")),
+            mouse: Some(LocalKeys {
+                model: 42,
+                profile: "Play".into(),
+            }),
+            local_approval: Some([7; 32]),
+            ..Game::new_link()
+        };
+        let mut renamed = approved.clone();
+        renamed.title = "Game".into();
+        renamed.retain_approval(Some(&approved));
+        assert_eq!(renamed.local_approval, approved.local_approval);
+        for mut changed in [
+            Game {
+                program: Some(std::env::temp_dir().join("other/app.exe")),
+                ..approved.clone()
+            },
+            Game {
+                mouse: None,
+                ..approved.clone()
+            },
+            Game {
+                local_dpi: true,
+                ..approved.clone()
+            },
+            Game {
+                removed: true,
+                ..approved.clone()
+            },
+        ] {
+            changed.retain_approval(Some(&approved));
+            assert_eq!(changed.local_approval, None);
+        }
+        renamed.retain_approval(None);
+        assert_eq!(renamed.local_approval, None);
+    }
+    #[test]
+    fn foreground_links_follow_alt_tab_without_changing_legacy_launch_order() -> Result<()> {
+        let a = std::env::temp_dir().join("work").join("app.exe");
+        let b = std::env::temp_dir().join("play").join("app.exe");
+        let old: Game = serde_json::from_str(r#"{"title":"Legacy"}"#)?;
+        assert!(!old.while_focused && !old.local_dpi);
+        let game = |file: &Path| Game {
+            program: Some(file.into()),
+            ..Game::new_link()
+        };
+        let games = Games::from([
+            ("legacy.exe".into(), old),
+            ("app.exe".into(), game(&a)),
+            ("other".into(), game(&b)),
+            ("editor.exe".into(), Game::new_link()),
+            (
+                "paused.exe".into(),
+                Game {
+                    removed: true,
+                    ..Game::new_link()
+                },
+            ),
+        ]);
+        let running = vec!["app.exe".into(), "legacy.exe".into(), "other".into()];
+        for (window, active) in [(&a, "app.exe"), (&b, "other"), (&a, "app.exe")] {
+            assert_eq!(
+                effective(&games, &running, Some(window)),
+                ["legacy.exe", active]
+            );
+        }
+        for window in [
+            None,
+            Some(Path::new("elsewhere/app.exe")),
+            Some(Path::new("paused.exe")),
+        ] {
+            assert_eq!(effective(&games, &running, window), ["legacy.exe"]);
+        }
+        assert_eq!(
+            effective(&games, &[], Some(Path::new("Editor.exe"))),
+            ["editor.exe"]
+        );
         Ok(())
     }
     #[test]

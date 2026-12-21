@@ -232,7 +232,7 @@ impl Target {
     pub fn focused(&self) -> bool {
         identity() == Some(self.window)
     }
-    pub fn matches_program(&self, expected: &std::path::Path) -> bool {
+    pub fn executable(&self) -> Option<std::path::PathBuf> {
         #[cfg(windows)]
         let file = {
             let mut pid = 0;
@@ -249,7 +249,11 @@ impl Target {
         let file = x11::executable(self.window as u32);
         #[cfg(target_os = "macos")]
         let file = crate::games::process_path((self.window >> 32) as i32);
-        file.is_some_and(|p| crate::games::same_path(expected, &p)) && self.focused()
+        file.filter(|_| self.focused())
+    }
+    pub fn matches_program(&self, expected: &std::path::Path) -> bool {
+        self.executable()
+            .is_some_and(|p| crate::games::same_path(expected, &p))
     }
 }
 pub(crate) fn target() -> Option<Target> {

@@ -103,6 +103,7 @@ pub(super) struct Position {
     view: usize,
     layer: usize,
     preview: bool,
+    edit_locally: bool,
 }
 
 #[derive(Default)]
@@ -139,6 +140,8 @@ pub(super) struct Page {
     profile_name: String,
     keymap_name: String,
     pub(super) preview: bool,
+    // Explicit offline editing also works before the first slot has been saved.
+    pub(super) edit_locally: bool,
     manage: bool,
     memory: memory::Dialog,
     joystick: Option<crate::catalog::onboard::joystick::State>,
@@ -174,6 +177,7 @@ impl Page {
             view: self.view,
             layer: self.layer,
             preview: self.preview,
+            edit_locally: self.edit_locally,
         })
     }
     pub(super) fn return_to(&mut self, pos: Position) {
@@ -183,6 +187,7 @@ impl Page {
         self.view = pos.view.min(input_views(p).len().saturating_sub(1));
         self.layer = pos.layer.min(1);
         self.preview = pos.preview;
+        self.edit_locally = pos.edit_locally;
         if self.preview {
             self.profile_selected();
         }
@@ -335,6 +340,7 @@ impl Page {
         self.invalidate_live();
         self.memory = Default::default();
         self.preview = false;
+        self.edit_locally = false;
         self.wheels = Default::default();
         self.joystick = None;
         self.joystick_mode = None;
@@ -566,6 +572,7 @@ impl App {
             self.product.select(p);
         }
         self.product.preview = from_profiles;
+        self.product.edit_locally = false;
         if from_profiles {
             self.product.profile_selected();
         }
@@ -671,7 +678,10 @@ impl App {
                             choice = Some(name.clone())
                         }
                     }
-                    if !profiles.onboard.is_empty() && self.hardware.connected.contains(&p.pid) {
+                    if self.hardware.connected.contains(&p.pid)
+                        && (!profiles.onboard.is_empty()
+                            || crate::game_keys::assignments::linkable(p, p.family == "Mouse"))
+                    {
                         ui.separator();
                         ui.menu_button("Preview without switching", |ui| {
                             for name in profiles.entries.keys() {
@@ -1789,6 +1799,7 @@ impl App {
                             self.product.profile_selected();
                             self.product.preview = i != 2 || self.product.preview;
                             if i == 2 {
+                                self.follow_key_link(p.model, &existing.selected, Some(&name));
                                 self.product.local.rename(p.model, &existing.selected, &name);
                                 self.product.wheels.rename(&existing.selected, &name);
                             }
@@ -2649,6 +2660,24 @@ fn assignment_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_local_editing_does_not_require_saving_any_slots() {
+        let mut app = App::workspace(&Context::default());
+        for pid in [0xa7, 0x203] {
+            let p = &PRODUCTS[&pid];
+            app.hardware.connected.push(pid);
+            app.product.select(p);
+            let set = app.library.products.entry(p.model).or_default();
+            let name = set.selected.clone();
+            assert!(set.onboard.is_empty());
+            app.preview_catalog_profile(p, &name);
+            assert!(app.catalog_preview(pid));
+            assert!(!app.catalog_inactive(pid, false));
+            app.select_catalog_profile(p, &name);
+            assert!(!app.catalog_preview(pid));
+            assert!(app.library.products[&p.model].onboard.is_empty());
+        }
+    }
     #[test]
     fn same_name_in_a_different_onboard_profile_remains_a_preview() {
         let ctx = Context::default();
