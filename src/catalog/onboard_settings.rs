@@ -224,6 +224,13 @@ impl Control {
             }
             Self::Effect { tx, zone, mask } => {
                 let mut b = l.request(tx, 15, 0x82, 80, &[slot, zone])?;
+                // The Thunderbolt 5 Dock Chroma reports spectrum cycling at
+                // startup with speed 4 and a single red palette entry.
+                if (l.pid, tx, slot, zone) == (0xf52, 0x1f, 0, 5)
+                    && b == [0, 5, 3, 0, 4, 1, 255, 0, 0]
+                {
+                    b = vec![0, 5, 3, 0, 0, 0];
+                }
                 // The 165 Hz stand omits the empty palette for spectrum cycling.
                 if (l.pid, tx, slot, zone) == (super::display::FAST, 0x1f, 0, 5) && b == [0, 5, 3] {
                     b.resize(6, 0);
