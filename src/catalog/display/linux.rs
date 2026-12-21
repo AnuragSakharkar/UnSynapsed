@@ -80,7 +80,18 @@ pub(crate) struct Ports {
     pub panels: usize,
 }
 impl Ports {
-    pub fn scan() -> Self {
+    pub fn lost_stand(&self) -> bool {
+        self.usb
+            .iter()
+            .any(|port| !Path::new("/sys/bus/usb/devices").join(port).is_dir())
+    }
+    pub fn selected_missing(&self) -> bool {
+        TARGET.with_borrow(|t| {
+            t.as_ref()
+                .is_some_and(|(target, _)| !self.usb.contains(&target.usb))
+        })
+    }
+    fn usb_ports() -> Vec<String> {
         let mut usb = Vec::new();
         for entry in fs::read_dir("/sys/bus/usb/devices")
             .into_iter()
@@ -95,13 +106,22 @@ impl Ports {
                 usb.push(entry.file_name().to_string_lossy().into_owned());
             }
         }
+        usb.sort();
+        usb
+    }
+    pub fn scan(connected: &[u16]) -> Self {
+        if !connected.contains(&FAST) {
+            return Self::default();
+        }
         let panels = all_displays()
             .unwrap_or_default()
             .into_iter()
             .filter(|d| series(d.product) == Some(FAST))
             .count();
-        usb.sort();
-        Self { usb, panels }
+        Self {
+            usb: Self::usb_ports(),
+            panels,
+        }
     }
 }
 
@@ -145,18 +165,18 @@ fn unique_id(wanted: Option<PanelId>, stands: &[Option<PanelId>]) -> Option<Pane
 // Keep identities on the serialized hardware worker. They never enter the
 // profile library, inventory, UI or logs. Diagnostics use their own thread.
 thread_local! {
-    static TARGET: std::cell::RefCell<Option<(Target,Option<PanelId>)>> = const { std::cell::RefCell::new(None) };
+    static TARGET: std::cell::RefCell<Option<(Target, Option<PanelId>)>> = const { std::cell::RefCell::new(None) };
 }
 impl Target {
     pub fn activate(&self) -> Result<()> {
-        let ports = Ports::scan();
+        let ports = Ports::usb_ports();
         ensure!(
-            ports.usb.contains(&self.usb),
+            ports.contains(&self.usb),
             "The selected Raptor stand disconnected. Refresh devices."
         );
         let mut wanted = None;
         let mut ids = Vec::new();
-        for usb in ports.usb {
+        for usb in ports {
             TARGET.set(Some((Target { usb: usb.clone() }, None)));
             let id = crate::catalog::PRODUCTS[&FAST]
                 .open_controls()

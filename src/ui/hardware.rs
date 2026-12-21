@@ -62,11 +62,21 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    #[cfg(target_os = "linux")]
+    fn lost_raptor(&self, next: &crate::worker::Inventory) -> bool {
+        self.raptor.as_ref().is_some_and(|t| {
+            self.raptors.usb.contains(&t.usb) && !next.raptors.usb.contains(&t.usb)
+        })
+    }
     pub(super) fn lost_connections(&self, next: &crate::worker::Inventory) -> Vec<u16> {
         self.connected
             .iter()
             .copied()
             .filter(|pid| {
+                #[cfg(target_os = "linux")]
+                if *pid == crate::catalog::display::FAST && self.lost_raptor(next) {
+                    return true;
+                }
                 (!next.usb.contains(pid) && !next.radios.contains_key(pid))
                     || self.radios.get(pid) != next.radios.get(pid)
             })
@@ -166,6 +176,10 @@ impl Browser {
                 // The worker retains the selected device's handle while that
                 // connection stays present. An unrelated hotplug must not drop
                 // its pending edits. Removal still invalidates the whole read.
+                #[cfg(target_os = "linux")]
+                let explicit = explicit
+                    || (self.selected == Some(crate::catalog::display::FAST)
+                        && self.lost_raptor(&data));
                 let retained = self.selected.is_some_and(|pid| {
                     self.connected.contains(&pid)
                         && data.usb.contains(&pid)

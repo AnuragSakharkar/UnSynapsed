@@ -938,7 +938,10 @@ impl App {
                 #[cfg(target_os = "linux")]
                 Reply::Raptor(result) => match result {
                     Ok(target) => self.raptor_selected(target),
-                    Err(message) => self.info(message),
+                    Err(message) => {
+                        self.desk.raptor_jump = None;
+                        self.info(message);
+                    }
                 },
                 Reply::Controls(pid, result) => {
                     self.verify_keyboard_blocks(pid, result.as_ref().ok());

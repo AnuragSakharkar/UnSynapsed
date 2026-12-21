@@ -962,6 +962,8 @@ struct Session {
     last_scan: Option<Instant>,
     last_presence: Option<Instant>,
     usb: Vec<u16>,
+    #[cfg(target_os = "linux")]
+    raptors: crate::catalog::display::Ports,
     radios: crate::pairing::radio::Routes,
     shows: crate::catalog::oled::Shows,
     emote: crate::catalog::emote::Display,
@@ -1027,6 +1029,10 @@ impl Session {
     }
 
     fn needs_scan(&self, usb: &[u16]) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.raptors.lost_stand() {
+            return true;
+        }
         self.usb != usb
             || self.last_scan.is_none_or(|t| t.elapsed() >= INVENTORY_INTERVAL)
             // An asleep mouse may wake behind a receiver without a USB event.
@@ -1038,7 +1044,17 @@ impl Session {
         self.last_scan = Some(Instant::now());
         self.usb.clone_from(&usb);
         let (radios, shared_dock) = crate::pairing::radio::discover(&usb);
-        let changed = |pid: &u16| self.radios.get(pid) != radios.get(pid);
+        #[cfg(target_os = "linux")]
+        {
+            self.raptors = crate::catalog::display::Ports::scan(&usb);
+        }
+        let changed = |pid: &u16| {
+            #[cfg(target_os = "linux")]
+            if *pid == crate::catalog::display::FAST && self.raptors.selected_missing() {
+                return true;
+            }
+            self.radios.get(pid) != radios.get(pid)
+        };
         let mut devices = usb.clone();
         devices.extend(radios.keys().copied());
         let retained = devices
@@ -1134,11 +1150,7 @@ impl Session {
         }
         Inventory {
             #[cfg(target_os = "linux")]
-            raptors: if usb.contains(&crate::catalog::display::FAST) {
-                crate::catalog::display::Ports::scan()
-            } else {
-                Default::default()
-            },
+            raptors: self.raptors.clone(),
             #[cfg(windows)]
             owners: self.owners.clone(),
             plates,
@@ -1931,6 +1943,21 @@ mod delivery_tests {
         assert!(s.link.is_none());
         assert_eq!(s.power, (None, false));
         assert!(s.needs_scan(&[DOCK]));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raptor_port_change_triggers_a_scan_even_with_the_same_model() {
+        let pid = crate::catalog::display::FAST;
+        let s = Session {
+            raptors: crate::catalog::display::Ports {
+                usb: vec!["test-a".into(), "test-b".into()],
+                panels: 2,
+            },
+            last_scan: Some(Instant::now()),
+            usb: vec![pid],
+            ..Default::default()
+        };
+        assert!(s.needs_scan(&[pid]));
     }
     #[test]
     fn background_messages_cannot_complete_other_work() {

@@ -9,6 +9,8 @@ mod tabs;
 
 #[derive(Default)]
 pub(super) struct Desktop {
+    #[cfg(target_os = "linux")]
+    pub(super) raptor_jump: Option<bool>,
     back: Vec<Location>,
     forward: Vec<Location>,
     pub(super) positions: std::collections::BTreeMap<u16, product_page::Position>,
@@ -109,20 +111,37 @@ fn device_tiles(browser: &hardware::Browser) -> Vec<Tile> {
     tiles
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Location {
+    #[cfg(target_os = "linux")]
+    raptor: Option<crate::catalog::display::Target>,
     page: Screen,
     device: Option<product_page::Position>,
     macro_tab: usize,
 }
 
+impl Desktop {
+    fn history(&mut self, forward: bool) -> (&mut Vec<Location>, &mut Vec<Location>) {
+        if forward {
+            (&mut self.forward, &mut self.back)
+        } else {
+            (&mut self.back, &mut self.forward)
+        }
+    }
+}
+
 impl App {
     fn location(&self) -> Location {
+        let device = (self.page == Screen::Product)
+            .then(|| self.product.position())
+            .flatten();
         Location {
             page: self.page,
-            device: (self.page == Screen::Product)
-                .then(|| self.product.position())
-                .flatten(),
+            #[cfg(target_os = "linux")]
+            raptor: device
+                .filter(|p| p.pid == crate::catalog::display::FAST)
+                .and_then(|_| self.hardware.raptor.clone()),
+            device,
             macro_tab: if self.page == Screen::Macro {
                 self.editor.view
             } else {
@@ -173,20 +192,41 @@ impl App {
         if self.recorder.is_some() || self.editor.game_take.is_some() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        {
+            let (history, _) = self.desk.history(forward);
+            while let Some(target) = history.last().and_then(|l| l.raptor.as_ref()) {
+                if !self.hardware.raptors.usb.contains(&target.usb) {
+                    history.pop();
+                    continue;
+                }
+                if self.hardware.raptor.as_ref() != Some(target) {
+                    let target = target.clone();
+                    self.switch_raptor(target, Some(forward));
+                    return;
+                }
+                break;
+            }
+        }
+        self.finish_jump(forward);
+    }
+    fn finish_jump(&mut self, forward: bool) {
         let current = self.keep_position();
-        let (a, b) = if forward {
-            (&mut self.desk.forward, &mut self.desk.back)
-        } else {
-            (&mut self.desk.back, &mut self.desk.forward)
-        };
-        if let Some(location) = a.pop() {
-            b.push(current);
+        let (history, opposite) = self.desk.history(forward);
+        if let Some(location) = history.pop() {
+            opposite.push(current);
             self.product.close_assignment();
             self.reset_assignment_link();
             self.product.stop_video();
             self.product.oled.leave();
             self.page = location.page;
             if let Some(pos) = location.device {
+                #[cfg(target_os = "linux")]
+                if let Some(target) = location.raptor
+                    && self.hardware.raptor.as_ref() != Some(&target)
+                {
+                    self.hardware.select_raptor(target);
+                }
                 self.hardware.select(pos.pid);
                 self.product.return_to(pos);
                 self.hardware.queue_read(pos.pid);
@@ -198,6 +238,18 @@ impl App {
             self.desk.buttons.close();
             self.desk.more = false;
         }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn resume_raptor_jump(&mut self, target: &crate::catalog::display::Target) -> bool {
+        let Some(forward) = self.desk.raptor_jump.take() else {
+            return false;
+        };
+        let (history, _) = self.desk.history(forward);
+        if history.last().and_then(|l| l.raptor.as_ref()) != Some(target) {
+            return false;
+        }
+        self.finish_jump(forward);
+        true
     }
     pub(super) fn header(&mut self, ui: &mut Ui) {
         if self.onboard.is_none() {
