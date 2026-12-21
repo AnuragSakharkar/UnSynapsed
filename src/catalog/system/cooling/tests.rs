@@ -21,6 +21,7 @@ struct Fans {
     writes: Vec<Vec<u8>>,
     fail: usize,
     reply: [u8; 90],
+    power: u8,
 }
 impl Default for Fans {
     fn default() -> Self {
@@ -38,6 +39,7 @@ impl Default for Fans {
             writes: vec![],
             fail: 0,
             reply: [0; 90],
+            power: 0,
         }
     }
 }
@@ -60,6 +62,7 @@ impl Transport for Ec {
                 r[8..10].copy_from_slice(&[0, ec.adapter[1]]);
             }
             (7, 140, 2) => r[8..10].copy_from_slice(&ec.adapter),
+            (7, 143, 1) => r[8] = ec.power,
             (13, 128, 80) => {
                 r[8] = 2;
                 r[9..11].copy_from_slice(&ec.ids);
@@ -463,5 +466,34 @@ fn curve_defaults_and_units_are_stable_and_sensor_loss_blocks_a_write() -> Resul
     let p = c.gpu[0];
     c.gpu[1] = p;
     assert!(c.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn blade_16_max_fan_is_read_and_blocks_mode_or_speed_edits() -> Result<()> {
+    let (mut link, ec) = mock();
+    link.pid = 0x29f;
+    // Live Blade 16 state: Custom, firmware Auto, CPU Boost / GPU High.
+    ec.borrow_mut().mode = [[4, 0]; 2];
+    ec.borrow_mut().levels = [3, 2];
+    ec.borrow_mut().power = 0xeb;
+    let s = read_with(&mut link, ac)?;
+    assert_eq!(s.max_fan, Some(true));
+    assert_eq!(s.display(), "Custom · Max fan · CPU Boost / GPU High");
+    let mut next = s;
+    next.select(0);
+    assert!(change_with(&mut link, ac, s, next).is_err());
+    assert!(
+        ec.borrow().writes.is_empty(),
+        "Max fan must block the mode write"
+    );
+    // The other bits of 07:8F do not count as Max fan.
+    ec.borrow_mut().power = 0xe9;
+    let s = read_with(&mut link, ac)?;
+    assert_eq!(s.max_fan, Some(false));
+    assert_eq!(s.display(), "Custom · Auto · CPU Boost / GPU High");
+    // Other laptops do not read the byte at all.
+    let (mut other, _) = mock();
+    assert_eq!(read_with(&mut other, ac)?.max_fan, None);
     Ok(())
 }
