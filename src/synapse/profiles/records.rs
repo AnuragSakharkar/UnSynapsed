@@ -10,6 +10,7 @@ pub(super) struct Record {
 pub(super) fn summary(warnings: &[String]) -> String {
     match warnings.len() {
         0 => String::new(),
+        1 => format!("\n1 import warning\n{}", warnings[0]),
         n => format!("\n{n} import warnings\n{}", warnings.join("\n")),
     }
 }

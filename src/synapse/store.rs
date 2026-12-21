@@ -7,10 +7,15 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::Path,
 };
 
-const LIMIT: usize = 128 * 1024 * 1024;
+mod external;
+#[cfg(test)]
+mod import_tests;
+
+pub(super) const LIMIT: usize = 128 * 1024 * 1024;
 type Rows = BTreeMap<Vec<u8>, (u64, Vec<u8>)>;
 
 pub(super) fn take<'a>(src: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
@@ -177,8 +182,8 @@ fn block(
 
 fn update(rows: &mut Rows, key: &[u8], sequence: u64, kind: u8, v: &[u8]) -> Result<()> {
     ensure!(kind <= 1, "Unknown record type");
-    // Keep only metadata and object rows. Index keys are not macro records.
-    if !matches!(prefix(key), Some((_, _, 0 | 1, _))) {
+    // Keep metadata, object rows and their external object references.
+    if !matches!(prefix(key), Some((_, _, 0 | 1 | 3, _))) {
         return Ok(());
     }
     if rows.get(key).is_none_or(|old| sequence > old.0) {
@@ -270,9 +275,6 @@ fn inventory(dir: &Path) -> Result<BTreeMap<String, (u64, std::time::SystemTime)
     }
     Ok(list)
 }
-pub(super) fn read(dir: &Path) -> Result<Vec<Value>> {
-    read_store(dir, "macros")
-}
 #[derive(Debug)]
 struct SnapshotChanged;
 
@@ -283,11 +285,21 @@ impl std::fmt::Display for SnapshotChanged {
 }
 impl std::error::Error for SnapshotChanged {}
 
-pub(super) fn read_store(dir: &Path, store: &str) -> Result<Vec<Value>> {
-    let folders = store == "editorProfiles";
-    let name = if folders { "nodes" } else { store };
-    let store_name: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
-    retry_snapshot(|| snapshot(dir, &store_name, folders))
+pub(super) fn read_store(
+    dir: &Path,
+    store: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Value>> {
+    let mut notes = Vec::new();
+    let documents = retry_snapshot(|| {
+        notes.clear();
+        snapshot(dir, store, &mut notes)
+    })?;
+    if documents.is_empty() && !notes.is_empty() {
+        bail!("Could not read any matching records. {}", notes.join("\n"));
+    }
+    warnings.extend(notes);
+    Ok(documents)
 }
 fn retry_snapshot(mut read: impl FnMut() -> Result<Vec<Value>>) -> Result<Vec<Value>> {
     // A running Synapse can append to its WAL while we take a snapshot.
@@ -302,9 +314,8 @@ fn retry_snapshot(mut read: impl FnMut() -> Result<Vec<Value>>) -> Result<Vec<Va
     }
     unreachable!()
 }
-fn snapshot(dir: &Path, store_name: &[u8], folders: bool) -> Result<Vec<Value>> {
-    let list = inventory(dir)
-        .context("Local Razer version 4 database not found. Drop an exported XML or backup here")?;
+fn snapshot(dir: &Path, store: &str, notes: &mut Vec<String>) -> Result<Vec<Value>> {
+    let list = inventory(dir).context("Could not open the Synapse 4 database folder")?;
     let mut remaining = LIMIT;
     let mut load = |name: &str| -> Result<Vec<u8>> {
         let len = usize::try_from(list.get(name).context("Database changed or incomplete")?.0)?;
@@ -342,10 +353,41 @@ fn snapshot(dir: &Path, store_name: &[u8], folders: bool) -> Result<Vec<Value>> 
         }
     }
     ensure!(list == inventory(dir)?, SnapshotChanged);
+    let documents = documents(dir, &rows, store, &mut remaining, &mut budget, notes)?;
+    // The browser may have replaced a blob reference while we read its file.
+    ensure!(list == inventory(dir)?, SnapshotChanged);
+    Ok(documents)
+}
+
+// IndexedDB string keys contain a type tag and a count of UTF-16 code units.
+// Only use a verified absolute path to rule out a node before unpacking.
+fn node_path(mut key: &[u8]) -> Option<&[u8]> {
+    if byte(&mut key).ok()? != 1 {
+        return None;
+    }
+    let len = int(&mut key).ok()?.checked_mul(2)?;
+    (len == key.len() && key.starts_with(b"\0/")).then_some(key)
+}
+
+fn documents(
+    dir: &Path,
+    rows: &Rows,
+    category: &str,
+    remaining: &mut usize,
+    budget: &mut usize,
+    notes: &mut Vec<String>,
+) -> Result<Vec<Value>> {
+    let (name, label, filter) = match category {
+        "nodes" => ("nodes", "device profile", "/devices/"),
+        "editorProfiles" => ("nodes", "macro folder", "/macro/editorProfiles"),
+        "macros" => ("macros", "macro", ""),
+        _ => bail!("Unknown Synapse store"),
+    };
+    let store_name: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
     let mut stores = BTreeSet::new();
-    for (k, (_, v)) in &rows {
+    for (k, (_, v)) in rows {
         if let Some((db, 0, 0, [50, tail @ ..])) = prefix(k)
-            && v == store_name
+            && v == &store_name
         {
             let mut key = tail;
             let id = int(&mut key)?;
@@ -356,34 +398,61 @@ fn snapshot(dir: &Path, store_name: &[u8], folders: bool) -> Result<Vec<Value>> 
     }
     ensure!(!stores.is_empty(), "Razer data store missing");
     let mut result = vec![];
-    let filter = if folders {
-        "/macro/editorProfiles"
-    } else {
-        "/devices/"
-    };
+    // Synapse uses UTF-16BE path keys. For older opaque keys, look for
+    // the path inside the unpacked value before parsing a shared node.
+    let key_path = filter
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect::<Vec<_>>();
     let wide = filter
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect::<Vec<_>>();
-    for (k, (_, v)) in &rows {
-        if let Some((db, store, 1, _)) = prefix(k)
-            && stores.contains(&(db, store))
-            && !v.is_empty()
-        {
-            // The nodes store is shared. Do not deserialize unrelated
-            // documents, including device profiles for a macro-only import.
-            if store_name != b"\x00m\x00a\x00c\x00r\x00o\x00s"
-                && ![filter.as_bytes(), wide.as_slice()]
-                    .iter()
-                    .any(|pattern| v.windows(pattern.len()).any(|w| w == *pattern))
-            {
-                continue;
-            }
-            result.push(
-                value::decode(v)
-                    .with_context(|| format!("Cannot read Razer record {}", result.len() + 1))?,
-            );
+    let mut skipped = 0;
+    for (k, (_, v)) in rows {
+        let Some((db, store, 1, key)) = prefix(k) else {
+            continue;
+        };
+        if !stores.contains(&(db, store)) || v.is_empty() {
+            continue;
         }
+        let path = node_path(key);
+        if !filter.is_empty()
+            && path.is_some_and(|p| !p.windows(key_path.len()).any(|w| w == key_path))
+        {
+            continue;
+        }
+        let data = value::unpack(v, budget, |size| {
+            external::read(dir, rows, k, db, key.len(), size, remaining)
+        });
+        if !filter.is_empty()
+            && path.is_none()
+            && let Ok(bytes) = &data
+            && ![filter.as_bytes(), wide.as_slice()]
+                .iter()
+                .any(|p| bytes.windows(p.len()).any(|w| w == *p))
+        {
+            continue;
+        }
+        match data.and_then(|bytes| value::decode_record(&bytes, budget)) {
+            Ok(doc) => result.push(doc),
+            Err(e) if e.is::<SnapshotChanged>() => return Err(e),
+            Err(e) => {
+                skipped += 1;
+                if skipped <= 8 {
+                    notes.push(format!(
+                        "Skipped {label} record {} · {e:#}",
+                        result.len() + skipped
+                    ));
+                }
+            }
+        }
+    }
+    if skipped > 8 {
+        notes.push(format!(
+            "Skipped {} more unreadable {label} records",
+            skipped - 8
+        ));
     }
     Ok(result)
 }

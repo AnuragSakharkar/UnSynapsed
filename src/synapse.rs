@@ -37,7 +37,7 @@ pub fn read(paths: &[PathBuf]) -> Result<Vec<Sequence>> {
 pub struct Group {
     pub drafts: Vec<Sequence>,
     folders: Folders,
-    warnings: Vec<String>,
+    pub warnings: Vec<String>,
 }
 pub(crate) fn verify_backup(path: &Path, macros: &[Sequence], folders: &Folders) -> Result<()> {
     let restored = read_group(&[path.to_owned()]).context("Could not read the new backup")?;
@@ -91,10 +91,10 @@ fn read_one(
 ) -> Result<Vec<Sequence>> {
     if path.is_dir() {
         if path.join("CURRENT").is_file() {
-            let records = store::read(path)?;
+            let records = store::read_store(path, "macros", warnings)?;
             let drafts = convert(&records)?;
             record_delays(folders, &records);
-            match store::read_store(path, "editorProfiles") {
+            match store::read_store(path, "editorProfiles", warnings) {
                 Ok(rows) => folders.import(&folders::from_records(&rows, &records), &drafts, None),
                 Err(e) => warnings.push(format!("Could not load macro folders · {e:#}")),
             }

@@ -37,7 +37,8 @@ pub fn can_import(p: &Product) -> bool {
 /// aliases share the primary PID, even when their HID capabilities differ.
 pub fn import_buttons(dir: &Path, p: &Product, lib: &Library) -> Result<(Library, String)> {
     ensure!(can_import(p), "No supported profile fields for this device");
-    let docs = store::read_store(dir, "nodes")?;
+    let mut warnings = Vec::new();
+    let docs = store::read_store(dir, "nodes", &mut warnings)?;
     let target = format!("/devices/{}/profiles/", p.model);
     let needs_macros = docs.iter().any(|doc| {
         doc["path"]
@@ -48,12 +49,12 @@ pub fn import_buttons(dir: &Path, p: &Product, lib: &Library) -> Result<(Library
                 .is_some_and(|s| s.contains("macroGroup"))
     });
     let macros = if needs_macros {
-        store::read(dir)?
+        store::read_store(dir, "macros", &mut warnings)?
     } else {
         vec![]
     };
-    stage_buttons(p, lib, &docs, &macros, || {
-        store::read_store(dir, "editorProfiles")
+    stage_buttons(p, lib, &docs, &macros, warnings, |notes| {
+        store::read_store(dir, "editorProfiles", notes)
     })
 }
 
@@ -123,7 +124,11 @@ struct Batch {
 impl Batch {
     // Profiles can import their own macro dependencies before the user imports
     // the rest of the library. Copy folder metadata on that first import only.
-    fn place_new_macros(&mut self, lib: &Library, read: impl FnOnce() -> Result<Vec<Value>>) {
+    fn place_new_macros(
+        &mut self,
+        lib: &Library,
+        read: impl FnOnce(&mut Vec<String>) -> Result<Vec<Value>>,
+    ) {
         let new = &self.out.macros[lib.macros.len()..];
         if new.is_empty() || self.names.is_empty() {
             return;
@@ -141,7 +146,7 @@ impl Batch {
         if ids.is_empty() {
             return;
         }
-        match read() {
+        match read(&mut self.warnings) {
             Ok(rows) => {
                 let folders = super::folders::collect(&rows, &ids);
                 self.out.folders.import(&folders, new, None);
@@ -182,7 +187,7 @@ fn convert_buttons(
     docs: &[Value],
     macros: &[Value],
 ) -> Result<(Library, String)> {
-    stage_buttons(p, lib, docs, macros, || Ok(Vec::new()))
+    stage_buttons(p, lib, docs, macros, Vec::new(), |_| Ok(Vec::new()))
 }
 
 fn stage_buttons(
@@ -190,9 +195,11 @@ fn stage_buttons(
     lib: &Library,
     docs: &[Value],
     macros: &[Value],
-    folders: impl FnOnce() -> Result<Vec<Value>>,
+    warnings: Vec<String>,
+    folders: impl FnOnce(&mut Vec<String>) -> Result<Vec<Value>>,
 ) -> Result<(Library, String)> {
     let mut batch = Batch::new(lib);
+    batch.warnings = warnings;
     let CatalogSummary {
         found,
         added,
@@ -854,7 +861,7 @@ mod tests {
     }
 
     fn convert(lib: &Library, docs: &[Value], macros: &[Value]) -> Result<(Library, String)> {
-        welcome::stage(lib, true, false, |store| match store {
+        welcome::stage(lib, true, false, |store, _| match store {
             "nodes" => Ok(docs.to_vec()),
             "macros" => Ok(macros.to_vec()),
             "editorProfiles" => Ok(Vec::new()),

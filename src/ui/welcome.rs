@@ -113,7 +113,7 @@ impl Welcome {
         self.pending = None;
         match result {
             Ok(review) => self.review = Some(review),
-            Err(e) => self.error = Some(format!("Could not read this source. {e:#}")),
+            Err(e) => self.error = Some(format!("{e:#}")),
         }
     }
 
@@ -269,7 +269,7 @@ impl Welcome {
     fn choose_source(&mut self, ui: &mut Ui) {
         if let Some(path) = &self.detected {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(GREEN, "Synapse 4 detected")
+                ui.colored_label(GREEN, "Synapse 4 database found")
                     .on_hover_text(path.display().to_string());
                 ui.separator();
                 if ui

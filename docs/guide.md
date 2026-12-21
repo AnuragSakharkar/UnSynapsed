@@ -105,7 +105,9 @@ Exit Synapse and copy this entire folder, including `CURRENT`, to the destinatio
 %LOCALAPPDATA%\Razer\RazerAppEngine\User Data\Default\IndexedDB\https_apps.razer.com_0.indexeddb.leveldb
 ```
 
-On the destination computer, open **Settings → UnSynapsed → Open setup**. If a database is already detected, select **Use a backup**. Drop the copied folder or paste its path, then choose **Review import**.
+If you see `https_apps.razer.com_0.indexeddb.blob` beside the database, copy that folder too. Keep the two folders together so setup can read large records.
+
+On the destination computer, open **Settings → UnSynapsed → Open setup**. If a database is already detected, select **Use a backup**. Drop the `.leveldb` folder or paste its path, then choose **Review import**.
 
 The **Import Razer profiles** buttons in Settings and on device pages use a detected database directly. If none is available, drop the copied folder or paste its full path and select **Import**. A catalog device page imports only the selected model. The dedicated mouse and dock profile menus use the same all-device import as Settings. Use setup for a preview before saving.
 

@@ -10,19 +10,21 @@ pub fn welcome(
     profiles: bool,
     macros: bool,
 ) -> Result<(Library, String)> {
-    stage(lib, profiles, macros, |name| store::read_store(dir, name))
+    stage(lib, profiles, macros, |name, warnings| {
+        store::read_store(dir, name, warnings)
+    })
 }
 
 pub(super) fn stage(
     lib: &Library,
     profiles: bool,
     macros: bool,
-    mut read: impl FnMut(&str) -> Result<Vec<Value>>,
+    mut read: impl FnMut(&str, &mut Vec<String>) -> Result<Vec<Value>>,
 ) -> Result<(Library, String)> {
     ensure!(profiles || macros, "Select profiles or macros to import");
     let mut batch = Batch::new(lib);
     let mut load = |store: &str, category: &str, warnings: &mut Vec<String>| {
-        match read(store) {
+        match read(store, warnings) {
             // Setup can still offer the other category for review. A profile-only
             // import must never silently discard bindings when its store fails.
             Err(e) if profiles && macros => {
@@ -57,11 +59,6 @@ pub(super) fn stage(
     let mut summary = Vec::new();
     let named = if macros {
         let n = named_macros(&mut batch, &records);
-        if n == 0 {
-            batch
-                .warnings
-                .push("No supported named macros found".into());
-        }
         summary.push(format!("{n} named macros recognized"));
         n
     } else {
@@ -82,9 +79,6 @@ pub(super) fn stage(
                 *warning = format!("{} · {warning}", p.name);
             }
             devices += usize::from(batch.accepted > before);
-        }
-        if batch.accepted == 0 {
-            batch.warnings.push("No supported profiles found".into());
         }
         let plural = |count| if count == 1 { "" } else { "s" };
         summary.push(format!(
@@ -128,11 +122,11 @@ pub(super) fn stage(
             ));
         }
     }
-    batch.place_new_macros(lib, || read("editorProfiles"));
+    batch.place_new_macros(lib, |warnings| read("editorProfiles", warnings));
     let notes = records::summary(&batch.warnings);
     ensure!(
         named + batch.accepted > 0,
-        "No supported data in the selected categories.{notes}"
+        "No profiles or macros could be imported. Check the selected Synapse 4 database and categories. Nothing was saved.{notes}"
     );
     if macros || references {
         summary.push(format!(
@@ -248,7 +242,7 @@ mod tests {
                 {"inputID":"KEY_A","outputType":"keyboardGroup","keyboardGroup":{"key":"KEY_PAGE_UP","modifiers":["SHIFT"]}}
             ]}),
         );
-        let read = |store: &str| {
+        let read = |store: &str, _: &mut Vec<String>| {
             assert_eq!(store, "nodes");
             Ok(docs.to_vec())
         };
@@ -267,7 +261,7 @@ mod tests {
 
     #[test]
     fn profile_only_import_stops_if_referenced_macros_cannot_be_read() {
-        let err = stage(&Library::default(), true, false, |store| {
+        let err = stage(&Library::default(), true, false, |store, _| {
             if store == "nodes" {
                 return Ok(source(599, json!({"guid":"id","name":"Typing","mappings":[
                     {"inputID":"KEY_A","outputType":"macroGroup","macroGroup":{"guid":"g","macroPlaybackOption":"Once"}}
@@ -304,7 +298,7 @@ mod tests {
                 if reversed {
                     rows.reverse();
                 }
-                let mut read = |store: &str| {
+                let mut read = |store: &str, _: &mut Vec<String>| {
                     Ok(if store == "nodes" {
                         docs.clone()
                     } else {
@@ -345,7 +339,7 @@ mod tests {
             )
         };
         let folders = vec![folder("g", "Games", 420), folder("other", "More", 123)];
-        let read = |store: &str| {
+        let read = |store: &str, _: &mut Vec<String>| {
             Ok(match store {
                 "nodes" => docs.to_vec(),
                 "macros" => rows.to_vec(),
@@ -358,7 +352,10 @@ mod tests {
         let (mut first, _) = stage(&lib, true, false, read)?;
         assert_eq!(
             first,
-            stage_buttons(product, &lib, &docs, &rows, || Ok(folders.clone()))?.0
+            stage_buttons(product, &lib, &docs, &rows, Vec::new(), |_| Ok(
+                folders.clone()
+            ))?
+            .0
         );
         assert_eq!(
             first.folders.created,
@@ -418,7 +415,7 @@ mod tests {
         ];
         for all in [false, true] {
             let mut reads = Vec::new();
-            let mut read = |store: &str| {
+            let mut read = |store: &str, _: &mut Vec<String>| {
                 reads.push(store.to_owned());
                 Ok(if store == "nodes" {
                     docs.clone()
@@ -463,7 +460,7 @@ mod tests {
             json!({"name":"Damaged","appEngine":{"events":[{"type":"unknown"}]}}),
             json!({}),
         ];
-        let (out, report) = stage(&Library::default(), false, true, |store| {
+        let (out, report) = stage(&Library::default(), false, true, |store, _| {
             if store == "editorProfiles" {
                 return Ok(vec![]);
             }
@@ -483,14 +480,14 @@ mod tests {
         let lib = Library::default();
         let mut bad = source(599, json!({"guid":"id","name":"Broken","mappings":false})).to_vec();
         bad.extend(source(65535, example()));
-        let err = stage(&lib, true, false, |_| Ok(bad.clone()))
+        let err = stage(&lib, true, false, |_, _| Ok(bad.clone()))
             .unwrap_err()
             .to_string();
         assert!(err.contains("Invalid button list") && err.contains("unsupported device FFFF"));
         let mut good = example();
         good["sidePanelMappings"] = Value::Null;
         bad.extend(source(167, good));
-        let (out, report) = stage(&lib, true, false, |store| {
+        let (out, report) = stage(&lib, true, false, |store, _| {
             assert_eq!(store, "nodes");
             Ok(bad.clone())
         })
@@ -499,7 +496,7 @@ mod tests {
         assert!(
             report.contains("Invalid button list") && report.contains("unsupported device FFFF")
         );
-        let (out, report) = stage(&lib, true, true, |store| {
+        let (out, report) = stage(&lib, true, true, |store, _| {
             if store == "nodes" {
                 bail!("Damaged nodes")
             }
@@ -508,13 +505,13 @@ mod tests {
         .unwrap();
         assert_eq!(out.macros.len(), 1);
         assert!(report.contains("Damaged nodes"));
-        assert!(stage(&lib, false, false, |_| panic!("must not read")).is_err());
-        assert!(stage(&lib, false, true, |_| Ok(vec![json!({})])).is_err());
+        assert!(stage(&lib, false, false, |_, _| panic!("must not read")).is_err());
+        assert!(stage(&lib, false, true, |_, _| Ok(vec![json!({})])).is_err());
     }
 
     #[test]
     fn ambiguous_guids_do_not_reassign_buttons_when_importing_all_macros() {
-        let (out, report) = stage(&Library::default(), true, true, |store| {
+        let (out, report) = stage(&Library::default(), true, true, |store, _| {
             Ok(if store == "nodes" {
                 source(WIRED, example()).to_vec()
             } else {

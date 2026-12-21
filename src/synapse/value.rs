@@ -1,10 +1,46 @@
-//! A small non-executing reader for Chromium's structured-clone macro objects.
+//! Non-executing reader for Chromium's structured-clone records.
 use super::store::{byte, field, int, take};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 
-pub(super) fn decode(mut s: &[u8]) -> Result<Value> {
+// IndexedDB compresses individual values independently of LevelDB blocks.
+// Blink uses the otherwise unused version-17 tag space for these wrappers.
+// See third_party/blink/renderer/modules/indexeddb/idb_value_wrapping.cc.
+pub(super) fn unpack<'a>(
+    mut s: &'a [u8],
+    budget: &mut usize,
+    blob: impl FnOnce(usize) -> Result<Vec<u8>>,
+) -> Result<std::borrow::Cow<'a, [u8]>> {
     int(&mut s)?; // object store version
+    let mut data = if let Some(mut wrapper) = s.strip_prefix(&[255, 17, 1]) {
+        let size = int(&mut wrapper)?;
+        ensure!(
+            int(&mut wrapper)? == 0 && wrapper.is_empty(),
+            "Unsupported multi-part Synapse record"
+        );
+        std::borrow::Cow::Owned(blob(size)?)
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    };
+    if let Some(compressed) = data.strip_prefix(&[255, 17, 2]) {
+        let size = snap::raw::decompress_len(compressed).context("Invalid compressed record")?;
+        ensure!(
+            size <= super::store::LIMIT,
+            "Compressed record exceeds the import limit"
+        );
+        *budget = budget
+            .checked_sub(size)
+            .context("Compressed records exceed the import limit")?;
+        data = std::borrow::Cow::Owned(
+            snap::raw::Decoder::new()
+                .decompress_vec(compressed)
+                .context("Damaged compressed record")?,
+        );
+    }
+    Ok(data)
+}
+
+pub(super) fn decode_record(mut s: &[u8], budget: &mut usize) -> Result<Value> {
     ensure!(byte(&mut s)? == 255, "Missing Chromium value header");
     let version = int(&mut s)?;
     if version >= 21 {
@@ -14,10 +50,16 @@ pub(super) fn decode(mut s: &[u8]) -> Result<Value> {
         );
         take(&mut s, 12)?;
     }
-    ensure!(byte(&mut s)? == 255, "Missing V8 header");
-    int(&mut s)?;
+    // Before Blink version 16 there was only the V8 envelope.
+    if version >= 16 {
+        ensure!(
+            byte(&mut s)? == 255,
+            "Unrecognized Synapse record format (missing V8 header)"
+        );
+        int(&mut s)?;
+    }
     let mut count = 0;
-    let result = parse(&mut s, 0, &mut count)?;
+    let result = parse(&mut s, 0, &mut count, budget)?;
     ensure!(s.iter().all(|b| *b == 0), "Unexpected trailing data");
     Ok(result)
 }
@@ -29,7 +71,7 @@ fn tag(s: &mut &[u8]) -> Result<u8> {
         }
     }
 }
-fn parse(s: &mut &[u8], depth: usize, count: &mut usize) -> Result<Value> {
+fn parse(s: &mut &[u8], depth: usize, count: &mut usize, budget: &mut usize) -> Result<Value> {
     *count += 1;
     ensure!(depth < 64 && *count < 1_000_000, "Macro object too complex");
     Ok(match tag(s)? {
@@ -74,20 +116,55 @@ fn parse(s: &mut &[u8], depth: usize, count: &mut usize) -> Result<Value> {
                     *s = look;
                     break;
                 }
-                let name = parse(s, depth + 1, count)?;
+                let name = parse(s, depth + 1, count, budget)?;
                 let k = name.as_str().context("Non-string macro property")?;
-                let v = parse(s, depth + 1, count)?;
+                let v = parse(s, depth + 1, count, budget)?;
                 m.insert(k.to_owned(), v);
             }
             ensure!(int(s)? == m.len(), "Invalid property count");
             Value::Object(m)
+        }
+        // Synapse also serializes ordinary, fully populated event lists
+        // as V8 sparse arrays. Their indices, not wire order, define playback.
+        b'a' => {
+            let len = int(s)?;
+            ensure!(len <= 100_000, "Macro array too large");
+            // A few bytes can describe a very large number of empty slots.
+            *budget = budget
+                .checked_sub(len * size_of::<Option<Value>>())
+                .context("Sparse arrays exceed the import limit")?;
+            let mut slots = vec![None; len];
+            let mut entries = 0;
+            loop {
+                let mut look = *s;
+                if tag(&mut look)? == b'@' {
+                    *s = look;
+                    break;
+                }
+                let key = parse(s, depth + 1, count, budget)?;
+                let index = key
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .or_else(|| {
+                        let text = key.as_str()?;
+                        let n = text.parse::<usize>().ok()?;
+                        (n.to_string() == text).then_some(n)
+                    })
+                    .context("Invalid array index")?;
+                let slot = slots.get_mut(index).context("Array index out of bounds")?;
+                ensure!(slot.is_none(), "Duplicate array index");
+                *slot = Some(parse(s, depth + 1, count, budget)?);
+                entries += 1;
+            }
+            ensure!(int(s)? == entries && int(s)? == len, "Invalid array counts");
+            Value::Array(slots.into_iter().map(Option::unwrap_or_default).collect())
         }
         b'A' => {
             let len = int(s)?;
             ensure!(len <= 100_000, "Macro array too large");
             let mut a = Vec::new();
             for _ in 0..len {
-                a.push(parse(s, depth + 1, count)?)
+                a.push(parse(s, depth + 1, count, budget)?)
             }
             ensure!(
                 tag(s)? == b'$' && int(s)? == 0 && int(s)? == len,
@@ -98,11 +175,59 @@ fn parse(s: &mut &[u8], depth: usize, count: &mut usize) -> Result<Value> {
         other => bail!("Unsupported structured value 0x{other:02x}"),
     })
 }
+#[cfg(test)]
+fn decode(s: &[u8]) -> Result<Value> {
+    let mut budget = super::store::LIMIT;
+    decode_record(s, &mut budget)
+}
+
 #[test]
 fn unicode_and_truncation() {
-    let bytes = b"\x01\xff\x14\xff\x0fo\x22\x01nc\x02\x22\x6f{\x01";
+    let bytes = b"\xff\x14\xff\x0fo\x22\x01nc\x02\x22\x6f{\x01";
     assert_eq!(decode(bytes).unwrap()["n"], "漢");
+    assert_eq!(decode(&bytes[2..]).unwrap()["n"], "漢");
     for i in 0..bytes.len() {
         assert!(decode(&bytes[..i]).is_err());
     }
+}
+
+#[test]
+fn sparse_arrays_respect_indices_holes_and_declared_counts() -> Result<()> {
+    let record = b"\xff\x0fa\x03I\x04TI\x00F@\x02\x03";
+    assert_eq!(decode(record)?, serde_json::json!([false, null, true]));
+    let mut budget = 3 * size_of::<Option<Value>>();
+    decode_record(record, &mut budget)?;
+    assert!(decode_record(record, &mut budget).is_err());
+    for bad in [
+        &b"\xff\x0fa\x01I\x00TI\x00F@\x02\x01"[..],
+        b"\xff\x0fa\x01I\x02T@\x01\x01",
+        b"\xff\x0fa\x01I\x00T@\x00\x01",
+        b"\xff\x0fa\x01I\x00T@\x01\x02",
+        b"\xff\x0fa\xff\xff\xff\xff\x0f",
+    ] {
+        assert!(decode(bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn indexed_db_snappy_is_bounded_and_distinct_from_blink_17() -> Result<()> {
+    let raw = b"\xff\x11\xff\x0fT";
+    let mut budget = raw.len();
+    let plain = unpack(
+        b"\x81\x01\xff\x11\xff\x0fT",
+        &mut budget,
+        |_| unreachable!(),
+    )?;
+    assert_eq!(decode(&plain)?, true);
+    let mut record = vec![1, 255, 17, 2];
+    record.extend(snap::raw::Encoder::new().compress_vec(raw)?);
+    let expanded = unpack(&record, &mut budget, |_| unreachable!())?;
+    assert_eq!(decode(&expanded)?, true);
+    assert_eq!(budget, 0);
+    assert!(unpack(&record, &mut budget, |_| unreachable!()).is_err());
+    record.pop();
+    let mut budget = raw.len();
+    assert!(unpack(&record, &mut budget, |_| unreachable!()).is_err());
+    Ok(())
 }
