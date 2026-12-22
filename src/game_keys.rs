@@ -395,6 +395,25 @@ impl Session {
             stream.enable();
         }
     }
+    /// Drop old guards and live leases before installing any new mapping,
+    /// including when tabbing backwards. The UI's active indicator also
+    /// depends on typing mode and cannot tell us which leases are held.
+    pub(crate) fn select_link(
+        sessions: &mut [Self],
+        focus: Option<&std::path::Path>,
+    ) -> Option<usize> {
+        let selected = focus.and_then(|path| {
+            sessions
+                .iter()
+                .position(|s| crate::games::same_path(path, &s.path))
+        });
+        for (i, session) in sessions.iter_mut().enumerate() {
+            if selected != Some(i) {
+                session.release_focus();
+            }
+        }
+        selected
+    }
     pub fn release_focus(&mut self) {
         self.dpi_lease = None;
         self.button_lease = None;

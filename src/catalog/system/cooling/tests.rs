@@ -25,6 +25,7 @@ struct Fans {
     limits: [u8; 3],
     limits_after_mode: Option<[u8; 3]>,
     adapter_after_mode: Option<[u8; 2]>,
+    adapter_after_manual_limits: Option<[u8; 2]>,
     override_mode: Option<[u8; 2]>,
     levels: [u8; 2],
     ids: [u8; 2],
@@ -56,6 +57,7 @@ impl Default for Fans {
             limits: [29, 40, 51],
             limits_after_mode: None,
             adapter_after_mode: None,
+            adapter_after_manual_limits: None,
             override_mode: None,
             levels: [1, 1],
             ids: [1, 2],
@@ -124,7 +126,14 @@ impl Transport for Ec {
                 };
                 r[10..12].copy_from_slice(&observed);
             }
-            (13, 131, 12) => [r[14], r[16], r[18]] = ec.limits,
+            (13, 131, 12) => {
+                [r[14], r[16], r[18]] = ec.limits;
+                if ec.mode[0][1] == 1
+                    && let Some(rating) = ec.adapter_after_manual_limits.take()
+                {
+                    ec.adapter = rating;
+                }
+            }
             (13, 135, 3) => r[10] = ec.levels[idx],
             (13, 136, 3) => r[10] = [32, 37][idx],
             (13, 2, 4) if ec.paired => {
@@ -292,6 +301,16 @@ fn blade_16_2026_performance_and_manual_speed_respect_the_reported_adapter() -> 
     ec.borrow_mut().adapter = [17, 17];
     let balanced = read_with(&mut link, ac)?;
     assert!(balanced.adapter_warning().is_none());
+    assert!(
+        balanced
+            .display()
+            .contains("AC · Adapter 280 W, 280 W recommended")
+    );
+    assert!(balanced.display().contains("Range 2900–5100 RPM"));
+    let on_battery = read_with(&mut link, dc)?;
+    assert!(on_battery.display().ends_with(" · Battery"));
+    assert!(!on_battery.display().contains("Adapter"));
+    assert!(!on_battery.display().contains("Range"));
     let mut next = balanced;
     next.select(2);
     change_with(&mut link, ac, balanced, next)?;
@@ -303,8 +322,41 @@ fn blade_16_2026_performance_and_manual_speed_respect_the_reported_adapter() -> 
     assert_eq!(read_with(&mut link, ac)?, manual);
     assert_eq!(ec.borrow().mode, [[2, 1]; 2]);
     assert_eq!(ec.borrow().speeds, [42, 42]);
+    assert!(manual.display().contains("Target 4200 RPM"));
+    assert_eq!(current_rpm(&mut link)?[..2], [3200, 3700]);
     change_with(&mut link, ac, manual, auto)?;
     assert_eq!(read_with(&mut link, ac)?, auto);
+    Ok(())
+}
+
+#[test]
+fn blade_16_power_drop_during_fan_changes_cannot_confirm_a_performance_mode_or_send_speed()
+-> Result<()> {
+    // 07/8C changes from a 280 W adapter to 100 W USB-C. Windows still
+    // reports AC throughout, including after the second 0D/02 reply.
+    for (pid, code) in [(0x29f, 5), (0x2b7, 1), (0x2c6, 2), (0x2e0, 2)] {
+        for manual in [false, true] {
+            let (mut link, ec) = mock();
+            link.pid = pid;
+            ec.borrow_mut().adapter = [17, 17];
+            let old = read_with(&mut link, ac)?;
+            let mut new = old;
+            if manual {
+                new.set_rpm(42);
+                ec.borrow_mut().adapter_after_manual_limits = Some([7, 17]);
+            } else {
+                new.select(code);
+                ec.borrow_mut().adapter_after_mode = Some([7, 17]);
+            }
+            assert!(change_with(&mut link, ac, old, new).is_err(), "{pid:04X}");
+            let state = ec.borrow();
+            assert_eq!(state.adapter, [7, 17]);
+            assert_eq!(state.mode, [[0, 0]; 2]);
+            assert_eq!(state.speeds, [38, 39]);
+            assert!(state.writes.iter().all(|v| v.len() == 4));
+            assert_eq!(state.writes.len(), 4);
+        }
+    }
     Ok(())
 }
 
@@ -902,7 +954,10 @@ fn blade_16_max_fan_is_read_and_blocks_mode_or_speed_edits() -> Result<()> {
     ec.borrow_mut().power = 0xeb;
     let s = read_with(&mut link, ac)?;
     assert_eq!(s.max_fan, Some(true));
-    assert_eq!(s.display(), "Custom · Max fan · CPU Boost / GPU High");
+    assert_eq!(
+        s.display(),
+        "Custom · Max fan · CPU Boost / GPU High · AC · Adapter 330 W, 250 W recommended"
+    );
     let mut next = s;
     next.select(0);
     assert!(change_with(&mut link, ac, s, next).is_err());
@@ -914,7 +969,10 @@ fn blade_16_max_fan_is_read_and_blocks_mode_or_speed_edits() -> Result<()> {
     ec.borrow_mut().power = 0xe9;
     let s = read_with(&mut link, ac)?;
     assert_eq!(s.max_fan, Some(false));
-    assert_eq!(s.display(), "Custom · Auto · CPU Boost / GPU High");
+    assert_eq!(
+        s.display(),
+        "Custom · Auto · CPU Boost / GPU High · AC · Adapter 330 W, 250 W recommended"
+    );
     // Other laptops do not read the byte at all.
     let (mut other, other_ec) = mock();
     assert_eq!(read_with(&mut other, ac)?.max_fan, None);

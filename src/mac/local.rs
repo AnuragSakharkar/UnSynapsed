@@ -372,7 +372,7 @@ impl Drop for LocalInput {
     }
 }
 
-fn string_property(d: &Owned, name: &std::ffi::CStr) -> Result<Option<String>> {
+pub(super) fn string_property(d: &Owned, name: &std::ffi::CStr) -> Result<Option<String>> {
     let key = cf_string(name)?;
     let mut buf = [0i8; 128];
     // SAFETY: the property belongs to the retained HID object. Verify

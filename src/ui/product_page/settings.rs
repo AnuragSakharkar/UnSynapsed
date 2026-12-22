@@ -7,6 +7,10 @@ use crate::{
 };
 use std::collections::BTreeMap;
 mod adaptive;
+#[cfg(target_os = "linux")]
+mod app_audio;
+#[cfg(target_os = "linux")]
+pub(crate) use app_audio::app_audio_routes;
 mod boss;
 mod display;
 mod equalizer;
@@ -1056,7 +1060,10 @@ impl App {
                 }
                 return;
             }
-            if g.name == "Brightness" && p.pid == crate::catalog::hanbo::PID {
+            if g.name == "Brightness"
+                && (p.pid == crate::catalog::hanbo::PID
+                    || crate::catalog::speakers::v2::lighting(p.pid))
+            {
                 self.product_controls(ui, p.pid, Some((section, g.name)));
                 return;
             }
@@ -1340,7 +1347,13 @@ impl App {
                     ui.label(&self.hardware.message);
                     ui.add_space(6.);
                 }
-                if crate::catalog::scenes::candidate(p.pid) && section == "Lighting" && p.pid != crate::catalog::hanbo::PID {
+                #[cfg(target_os = "linux")]
+                if !preview && self.hardware.selected == Some(p.pid) && self.hardware.connected.contains(&p.pid) {
+                    self.app_audio_card(ui, p, section, &form);
+                }
+                if crate::catalog::scenes::candidate(p.pid) && section == "Lighting"
+                    && p.pid != crate::catalog::hanbo::PID && !crate::catalog::speakers::v2::lighting(p.pid)
+                {
                     self.quick_lighting_apply(ui, p.pid, &mut form);
                     ui.add_space(12.);
                 }

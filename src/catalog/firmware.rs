@@ -188,6 +188,16 @@ fn query(link: &mut Link, protocol: Protocol, via: Option<u16>) -> Result<Instal
     Ok(installed)
 }
 
+/// Use the already opened mouse or dock in a read-only diagnostic. Only
+/// issue its registered standard GETs, with no scan or network lookup.
+pub(crate) fn diagnostic_versions(link: &mut Link) -> Installed {
+    let Some(kind @ Protocol::Standard { .. }) = PRODUCTS.get(&link.pid).and_then(protocol) else {
+        return Installed::default();
+    };
+    let via = link.io.paired_receiver().map(|(pid, _)| pid);
+    query(link, kind, via).unwrap_or_default()
+}
+
 impl Target {
     pub(crate) fn device_label(self) -> &'static str {
         if audio::firmware::receiver_listing(self.pid) {

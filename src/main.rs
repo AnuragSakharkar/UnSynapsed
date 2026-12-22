@@ -4,6 +4,7 @@ mod audit;
 mod bindings;
 mod brightness;
 mod catalog;
+mod chroma;
 mod controls;
 mod daytime;
 mod device;
@@ -44,6 +45,9 @@ use eframe::egui;
 const APP_NAME: &str = env!("CARGO_BIN_NAME");
 
 fn main() -> eframe::Result {
+    // wayland-client removes WAYLAND_SOCKET when the event loop connects.
+    #[cfg(target_os = "linux")]
+    std::sync::LazyLock::force(&foreground::LINUX_SESSION);
     let args: Vec<_> = std::env::args().skip(1).collect();
     #[cfg(windows)]
     if let [flag, pid] = args.as_slice()
@@ -163,9 +167,14 @@ fn main() -> eframe::Result {
                     return catalog::switchblade::check(pid);
                 }
                 let mut session = catalog::Session::default();
+                let direct = catalog::polling::diagnostic::direct(pid);
                 let rows = if let Some(rx) = receiver {
-                    let rows = catalog::read_paired_mouse(pid, rx)?;
-                    println!("Paired mouse {pid:04X} via receiver {rx:04X}");
+                    let (rows, info) = catalog::read_paired_mouse(pid, rx)?;
+                    println!("Paired mouse {pid:04X} via receiver {rx:04X}\n{info}");
+                    rows
+                } else if let Some(p) = direct {
+                    let (rows, info) = catalog::polling::diagnostic::read(p, p.open_controls()?)?;
+                    println!("Direct mouse connection {pid:04X}\n{info}");
                     rows
                 } else {
                     if catalog::PRODUCTS
@@ -183,7 +192,7 @@ fn main() -> eframe::Result {
                     }
                     if v.is_ok() {
                         read += 1;
-                        if receiver.is_some()
+                        if (receiver.is_some() || direct.is_some())
                             && let Some(info) = catalog::polling::paired_diagnostic(pid, ctrl)
                         {
                             println!("{info}");
@@ -195,7 +204,7 @@ fn main() -> eframe::Result {
                         v.map(|n| n.display()).unwrap_or_else(|e| e)
                     );
                 }
-                if let Some(summary) = session.tilt_diagnostic() {
+                if let Some(summary) = session.button_layer_diagnostic() {
                     println!("{summary}");
                 }
                 anyhow::ensure!(read > 0, "No controls returned valid values");

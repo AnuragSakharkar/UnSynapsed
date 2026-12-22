@@ -333,7 +333,7 @@ fn target(model: u16) -> Option<Target> {
     }
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Portable {
     version: u8,
@@ -463,9 +463,13 @@ impl Portable {
         self.check()?;
         Ok(self)
     }
-    pub(super) fn merge(self, lib: &Library) -> Result<(Library, String)> {
+    pub(super) fn merge(
+        self,
+        lib: &Library,
+        choices: &crate::model::reuse::Choices,
+    ) -> Result<(Library, String)> {
         let mut out = lib.clone();
-        let names = out.merge_group(&self.macros)?;
+        let names = out.merge_group(&self.macros, choices)?;
         let mut messages = Vec::new();
         for (old, new) in &names {
             if old != new {

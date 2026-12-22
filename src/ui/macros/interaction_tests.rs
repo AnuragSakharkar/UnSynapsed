@@ -498,6 +498,43 @@ fn check_saved_catalog_binding(keyboard: &'static crate::catalog::Product, shift
 }
 
 #[test]
+fn older_name_only_rows_stay_inactive_until_a_unique_target_is_clicked() {
+    let old: Sequence =
+        serde_json::from_str(r#"{"name":"Caller","steps":[{"Macro":"Tap"}]}"#).unwrap();
+    let mut h = Harness::new(old.steps.clone());
+    h.app.seq.name = old.name.clone();
+    h.app.library.macros = vec![
+        Sequence {
+            name: "Tap".into(),
+            steps: vec![Delay(25)],
+        },
+        Sequence {
+            name: "Broken".into(),
+            steps: vec![Macro("Missing".into())],
+        },
+        Sequence {
+            name: "Loop".into(),
+            steps: vec![Macro("Caller".into())],
+        },
+    ];
+    let before = h.app.library.clone();
+    h.click(470., 95.);
+    h.click_text("Broken");
+    h.click_text("Loop");
+    assert_eq!(h.app.seq, old);
+    assert!(h.app.seq.encode_in(&before.macros).is_err());
+    h.click_text("Tap");
+    assert_eq!(h.app.seq.steps, [Macro("Tap".into())]);
+    assert_eq!(
+        h.app.seq.playable(&before.macros).unwrap().steps,
+        [Delay(25)]
+    );
+    assert_eq!(h.app.library, before);
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    assert_eq!(h.app.seq, old);
+}
+
+#[test]
 fn nested_named_editor_rows_relink_rename_and_block_cycles_before_saving() {
     let mut h = Harness::new(vec![Macro(String::new())]);
     h.app.seq.name = "Caller".into();

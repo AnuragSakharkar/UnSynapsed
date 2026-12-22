@@ -450,10 +450,14 @@ mod tests {
             store_tx: Some(MOUSE),
             query,
         };
+        let stored = Profile {
+            slot: 1,
+            receiver: Some((HYPERPOLLING, false)),
+        };
         for (query, before, code, warning) in [
             (None, 0, 8, Some(RATE_UNKNOWN)),
-            (Some(Profile(1)), 1000, 8, Some(RATE_UNKNOWN)),
-            (Some(Profile(1)), 4000, 0, Some(RATE_UNKNOWN)),
+            (Some(stored), 1000, 8, Some(RATE_UNKNOWN)),
+            (Some(stored), 4000, 0, Some(RATE_UNKNOWN)),
             (Some(Standard), 1000, 0, Some(RATE_UNKNOWN)),
             (Some(Standard), 2000, 4, Some(RATE_WARNING)),
             (Some(Standard), 1000, 4, Some(RATE_WARNING)),

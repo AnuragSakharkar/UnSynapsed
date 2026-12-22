@@ -154,8 +154,7 @@ impl Keyboard {
                 "No Linux typing interface for the selected keyboard"
             );
             ensure!(
-                std::env::var_os("WAYLAND_DISPLAY").is_none()
-                    && std::env::var("XDG_SESSION_TYPE").as_deref() != Ok("wayland"),
+                !crate::foreground::LINUX_SESSION.wayland,
                 "On Wayland, layered Reactive needs read access to the selected keyboard's input"
             );
         }

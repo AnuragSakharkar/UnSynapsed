@@ -130,6 +130,20 @@ fn deathstalker_studio_keeps_the_parameter_and_restores_only_live_lighting() -> 
 }
 
 #[test]
+fn chroma_studio_probe_rejects_a_replaced_profile_without_writes() -> Result<()> {
+    let (player, state) = deathstalker()?;
+    let pid = player.link.pid;
+    let mut bank = Bank::default();
+    bank.0.insert(Output::Product(pid), player);
+    let routes = radio::Routes::new();
+    assert_eq!(bank.probe(pid, &routes)?.lighting_map(), Some((1, true)));
+    state.borrow_mut().identity += 1;
+    assert!(bank.probe(pid, &routes).is_err());
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
 fn changing_only_the_parameter_blocks_further_frames_and_restore() -> Result<()> {
     let (mut player, state) = deathstalker()?;
     player.frame()?;

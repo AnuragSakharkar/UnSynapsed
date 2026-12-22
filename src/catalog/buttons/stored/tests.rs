@@ -12,6 +12,9 @@ struct State {
     writes: Vec<[u8; 10]>,
     reads: Vec<(u8, [u8; 3])>,
     alter_read: Option<AlterRead>,
+    corrupt_at: Option<usize>,
+    last_write_mode: bool,
+    clobber_sibling: bool,
     bad_layer: bool,
 }
 
@@ -44,7 +47,7 @@ impl Transport for Device {
         if cmd[6] == 2 && cmd[7] == 0x84 {
             assert_eq!(cmd[5], 80);
             match self.pid {
-                TRINITY => self.reply[8..12].copy_from_slice(&[3, 1, 52, 53]),
+                TRINITY => self.reply[8..14].copy_from_slice(&[5, 1, 11, 12, 52, 53]),
                 MOUSE_PID => self.reply[8..11].copy_from_slice(&[2, 1, 65]),
                 _ => panic!("Unexpected button inventory"),
             }
@@ -63,12 +66,24 @@ impl Transport for Device {
                 assert_ne!(address[0], 0);
                 state.writes.push(cmd[8..18].try_into()?);
                 state.actions.insert(address, cmd[11..18].try_into()?);
+                if state.clobber_sibling {
+                    let [slot, id, layer] = address;
+                    state.actions.entry([slot, id, layer ^ 1]).or_default()[2] ^= 1;
+                }
             } else {
                 state.reads.push((cmd[1], address));
                 let record = state.actions.get(&address).copied().unwrap_or_default();
                 self.reply[11..18].copy_from_slice(&record);
                 if let Some(alter) = state.alter_read {
                     alter(state.reads.len(), &mut self.reply);
+                }
+                if state.corrupt_at == Some(state.reads.len()) {
+                    self.reply[13] ^= 1;
+                }
+                if state.last_write_mode
+                    && let Some(last) = state.writes.iter().rev().find(|w| w[..2] == address[..2])
+                {
+                    self.reply[10] = last[2];
                 }
                 if state.bad_layer {
                     self.reply[10] ^= 1;
@@ -153,8 +168,115 @@ fn trinity_never_writes_on_ambiguous_or_malformed_tilt_reads() {
     assert!(state.borrow().writes.is_empty());
 }
 
+// Issue #17, firmware 1.2.0.0. The trace only reported selector bytes.
+// Use synthetic actions so independent values can be checked on both layers.
+fn fixed_mode(_: usize, reply: &mut [u8; 90]) {
+    match reply[8] {
+        1 => reply[10] = 1,
+        2 => reply[10] = 0,
+        _ => (),
+    }
+}
+
 #[test]
-fn trinity_diagnostic_checks_both_tilts_and_never_prints_actions() {
+fn trinity_stored_actions_follow_requested_layer_even_when_mode_is_fixed() -> Result<()> {
+    for (slot, id, key, layer) in [
+        (1, 52, "RepeatScrollLeft", 0),
+        (2, 53, "RepeatScrollRight", 1),
+        (2, 11, "DKM_M_01", 1),
+    ] {
+        let (mut link, state) = device(TRINITY);
+        let other = [slot, id, 1 - layer];
+        let sibling = [1, 1, 105, 0, 0, 0, 0];
+        {
+            let mut state = state.borrow_mut();
+            state.alter_read = Some(fixed_mode);
+            state.last_write_mode = true;
+            state.actions.insert(other, sibling);
+        }
+        let mut layers = edit(key, ActionKind::Mouse, 104);
+        layers.swap(0, layer as usize);
+        let plan = review_stored(&mut link, 0, slot, &layers)?;
+        {
+            let state = state.borrow();
+            assert!(state.writes.is_empty());
+            assert_eq!(state.reads.len(), 7);
+            assert!(state.reads.windows(2).all(|r| r[0].0 != r[1].0));
+            assert_eq!(state.reads[5].1, [slot, id, 1]);
+            assert_eq!(state.reads[6].1, [slot, id, 0]);
+        }
+        plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))?;
+        assert_eq!(
+            state.borrow().writes,
+            [[slot, id, layer, 1, 1, 104, 0, 0, 0, 0]]
+        );
+        assert_eq!(state.borrow().actions[&other], sibling);
+        let saved = snapshot_keys(&mut link, slot, &mut vec![])?;
+        assert_eq!(saved[layer as usize][key].binding.value, 104);
+        assert_eq!(saved[(1 - layer) as usize][key].binding.value, 105);
+        assert_eq!(state.borrow().writes.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn fixed_mode_requires_both_stable_actions_and_never_authorizes_a_live_read() {
+    let layers = edit("DKM_M_01", ActionKind::Mouse, 104);
+    for n in 1..=7 {
+        let (mut link, state) = device(TRINITY);
+        state.borrow_mut().alter_read = Some(fixed_mode);
+        state.borrow_mut().corrupt_at = Some(n);
+        assert!(review_stored(&mut link, 0, 2, &layers).is_err(), "GET {n}");
+        assert!(state.borrow().writes.is_empty());
+    }
+    let (mut link, state) = device(TRINITY);
+    state.borrow_mut().alter_read = Some(|_, reply| reply[10] = 0);
+    assert!(reserved(&mut link, 0, &[1, 2]).is_err());
+    assert!(state.borrow().writes.is_empty());
+}
+
+#[test]
+fn trinity_stops_after_one_write_if_the_other_action_changes() -> Result<()> {
+    let (mut link, state) = device(TRINITY);
+    state.borrow_mut().alter_read = Some(fixed_mode);
+    state.borrow_mut().clobber_sibling = true;
+    let mut layers = edit("DKM_M_01", ActionKind::Mouse, 104);
+    layers[1] = edit("DKM_M_01", ActionKind::Mouse, 105)[0].clone();
+    let plan = review_stored(&mut link, 0, 2, &layers)?;
+    assert!(
+        plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))
+            .is_err()
+    );
+    assert_eq!(state.borrow().writes, [[2, 11, 0, 1, 1, 104, 0, 0, 0, 0]]);
+    Ok(())
+}
+
+#[test]
+fn trinity_reserves_all_ids_including_delayed_replies() -> Result<()> {
+    let (mut link, state) = device(TRINITY);
+    {
+        let mut st = state.borrow_mut();
+        st.alter_read = Some(|n, reply| {
+            fixed_mode(n, reply);
+            if n == 1 {
+                reply[10] = 1;
+                reply[11..18].copy_from_slice(&[3, 2, 0, 31, 0, 0, 0]);
+            }
+        });
+        for (slot, layer, id) in [(1, 0, 41), (1, 1, 42), (2, 0, 43), (2, 1, 44)] {
+            st.actions.insert([slot, 52, layer], [3, 2, 0, id, 0, 0, 0]);
+        }
+    }
+    assert_eq!(
+        reserved(&mut link, 0, &[1, 2])?,
+        BTreeSet::from([31, 41, 42, 43, 44])
+    );
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn trinity_diagnostic_checks_dpi_and_tilts_and_never_prints_actions() {
     use crate::catalog::Session;
     let (link, state) = device(TRINITY);
     state.borrow_mut().alter_read = Some(|_, b| {
@@ -164,11 +286,13 @@ fn trinity_diagnostic_checks_both_tilts_and_never_prints_actions() {
         }
     });
     let summary = Session(Some((link, vec![])), None, Some(1))
-        .tilt_diagnostic()
+        .button_layer_diagnostic()
         .unwrap();
     assert!(summary.contains("firmware 1.2.3.4, mode standalone"));
     assert!(summary.contains("[1, 52, 0] verified"));
-    assert!(summary.contains("[1, 52, 1] unverified"));
+    assert!(summary.contains("[1, 52, 1] verified pair (fixed mode)"));
+    assert!(summary.contains("[1, 11, 1] verified"));
+    assert!(summary.contains("[1, 12, 0] verified"));
     assert!(summary.contains("[1, 53, 0] verified"));
     assert!(summary.contains("[1, 53, 1] verified"));
     assert!(!summary.contains("212"));
@@ -176,7 +300,7 @@ fn trinity_diagnostic_checks_both_tilts_and_never_prints_actions() {
     let (link, state) = device(MOUSE_PID);
     assert!(
         Session(Some((link, vec![])), None, Some(1))
-            .tilt_diagnostic()
+            .button_layer_diagnostic()
             .is_none()
     );
     assert!(state.borrow().reads.is_empty());

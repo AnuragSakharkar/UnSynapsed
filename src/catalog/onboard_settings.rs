@@ -136,9 +136,13 @@ impl Control {
     // Ordinary edits use the selected physical profile. Legacy LED, live
     // and device-global selectors have separate meanings and stay untouched.
     pub(super) fn edit_slot(self, l: &mut Link) -> Result<u8> {
-        if let Some(slot) = self.profile_polling_slot() {
+        if let Self::FastPolling {
+            query: super::polling::Query::Profile { slot, receiver },
+            ..
+        } = self
+        {
             ensure!(
-                l.io.paired_receiver().is_some() && onboard::active(l)? == slot,
+                l.io.paired_receiver() == receiver && onboard::active(l)? == slot,
                 "Active polling profile changed. Read controls again"
             );
             return Ok(slot);
@@ -218,27 +222,15 @@ impl Control {
             }
             Self::ProfilePolling(p) => p.read_slot(l, slot),
             Self::FastPolling { tx, query, .. } => {
-                ensure!(
-                    slot != 0 || self.profile_polling_slot().is_none(),
-                    "No live polling reading for this mouse"
-                );
-                let len = if slot == 0 && query == super::polling::Query::ShortLive {
-                    ensure!(
-                        l.io.paired_receiver() == Some((crate::pairing::HYPERPOLLING, false)),
-                        "Polling receiver changed. Read controls again"
-                    );
-                    1
-                } else if l.io.paired_receiver().is_some()
-                    || slot != 0 && super::polling::bundled_profile(l.pid)
-                {
-                    2
-                } else {
-                    super::polling::request_size(l.pid)
-                };
-                // The mouse handles both GETs. On 00C3 only the saved
+                let len = query.size(l, slot)?;
+                // The mouse handles both GETs. On 0091/00C3 only the saved
                 // SET uses the distinct FF address in store_tx.
-                let [id, code] = l.request(tx, 0, 0xc0, len, &[slot])?[..] else {
-                    bail!("Invalid polling response")
+                let reply = l.request(tx, 0, 0xc0, len, &[slot])?;
+                let [id, code] = reply[..] else {
+                    bail!(
+                        "Polling selector {slot} returned {} bytes, expected 2",
+                        reply.len()
+                    )
                 };
                 ensure!(
                     id == slot && code.is_power_of_two(),

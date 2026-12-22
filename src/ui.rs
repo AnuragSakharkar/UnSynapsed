@@ -131,6 +131,11 @@ pub struct App {
     pending_turn: Option<crate::catalog::turn::Pending>,
     mixer: mixer::State,
     surround: Option<crate::catalog::levels::surround::Session>,
+    #[cfg(target_os = "linux")]
+    app_audio: std::collections::BTreeMap<
+        crate::catalog::levels::Flow,
+        crate::catalog::levels::surround::Session,
+    >,
     playback: std::collections::BTreeMap<u16, crate::catalog::onboard::local::Session>,
     playback_errors: std::collections::BTreeMap<u16, (String, String)>,
     worker: Worker,
@@ -225,6 +230,8 @@ impl App {
             devices: Default::default(),
             mixer: Default::default(),
             surround: None,
+            #[cfg(target_os = "linux")]
+            app_audio: Default::default(),
             playback: Default::default(),
             playback_errors: Default::default(),
             tray: None,
@@ -631,6 +638,10 @@ impl App {
     }
     fn disconnect_catalog(&mut self, pid: u16) {
         self.mixer.clear(pid);
+        #[cfg(target_os = "linux")]
+        for session in self.app_audio.values().filter(|s| s.route.pid == pid) {
+            session.stop();
+        }
         self.notices.disconnected(pid);
         self.studio.disconnected(pid);
         if let Some(session) = &self.surround
@@ -1712,6 +1723,8 @@ impl App {
             self.info(error);
         }
         self.poll_surround(ctx);
+        #[cfg(target_os = "linux")]
+        self.poll_app_audio(ctx);
         self.poll_broadcast(ctx);
         self.guard_window_close(ctx);
         self.poll_tray(ctx);

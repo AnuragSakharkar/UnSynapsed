@@ -117,6 +117,7 @@ impl Bank {
     pub(crate) fn sample_keys(&mut self) -> Option<Instant> {
         self.0
             .values_mut()
+            .filter(|player| player.game.is_none())
             .filter_map(|player| {
                 let input = player.stream.as_mut()?.reactive.as_mut()?;
                 if input.failed.is_some() {

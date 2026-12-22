@@ -3,6 +3,7 @@
 //! Command layouts from AudioAvneraDevice, AudioKrakenBase / Krystal,
 //! AudioMxicDevice / Mabel and rzDeviceKateT2 in the product middleware.
 pub(crate) mod cosplay;
+mod mxic_input;
 pub(crate) mod wired;
 use super::{Change, Control, Product, Readings, Value, bands};
 use anyhow::{Context, Result, bail, ensure};
@@ -548,9 +549,9 @@ fn mxic(io: &mut dyn Reports, id: u8, new: Option<bool>) -> Result<bool> {
 fn mxic_field(io: &mut dyn Reports, id: u8, field: u8, new: Option<u8>) -> Result<u8> {
     remote(io, id, |io| {
         let cmd = if new.is_some() { field | 128 } else { field };
-        idle(io)?;
+        mxic_input::idle(io, id, false)?;
         mxic_send(io, id, cmd, new)?;
-        mxic_reply(id, cmd, &io.input(150)?)
+        mxic_reply(id, cmd, &mxic_input::read(io, id)?)
     })
 }
 fn remote<T>(
@@ -559,9 +560,9 @@ fn remote<T>(
     op: impl FnOnce(&mut dyn Reports) -> Result<T>,
 ) -> Result<T> {
     let exchange = |io: &mut dyn Reports, cmd: u8, value: Option<u8>| -> Result<u8> {
-        idle(io)?;
+        mxic_input::idle(io, id, false)?;
         mxic_send(io, id, cmd, value)?;
-        mxic_reply(id, cmd, &io.input(150)?)
+        mxic_reply(id, cmd, &mxic_input::read(io, id)?)
     };
     let restore = exchange(io, 224, None)? == 0;
     let mode = |io: &mut dyn Reports, on: bool| -> Result<()> {
@@ -587,6 +588,25 @@ fn remote<T>(
 // BlackShark V2 Pro uses the same protocolAudio payload inside a
 // legacy PA/PI transaction. Keep remote mode scoped to a single operation.
 struct Eq<'a>(&'a mut dyn Reports);
+fn with_eq<T>(io: &mut dyn Reports, apply: impl FnOnce(&mut Eq<'_>) -> Result<T>) -> Result<T> {
+    remote(io, 2, |io| {
+        let mut eq = Eq(io);
+        // On a silent link even a receiver already in remote mode can
+        // drop the first wake. Repeat only the wake, never a setting.
+        // https://github.com/openrazer/openrazer/pull/2862#issuecomment-5781629008
+        eq.arm()?;
+        apply(&mut eq)
+    })
+}
+impl Eq<'_> {
+    // The 0555 dongle can doze between commands. Synapse reasserts
+    // remote mode on each one. The outer remote() restores it on exit.
+    fn arm(&mut self) -> Result<()> {
+        mxic_send(self.0, 2, 225, Some(1))?;
+        thread::sleep(Duration::from_millis(15));
+        Ok(())
+    }
+}
 impl bands::Io for Eq<'_> {
     fn pid(&self) -> u16 {
         0x555
@@ -598,9 +618,12 @@ impl bands::Io for Eq<'_> {
         sent[9] += args.len() as u8;
         sent[12] = args.len() as u8;
         sent[13..13 + args.len()].copy_from_slice(&args);
-        idle(self.0)?;
+        let writing = matches!(op, bands::Op::SetBands(_));
+        mxic_input::idle(self.0, 2, writing)?;
+        self.arm()?;
+        mxic_input::idle(self.0, 2, writing)?;
         mxic_deliver(self.0, 2, &sent)?;
-        let incoming = self.0.input(150)?;
+        let incoming = mxic_input::read(self.0, 2)?;
         ensure!(
             incoming.len() == 64
                 && incoming[..5] == [2, (13 + n) as u8, 80, 73, 8]
@@ -608,6 +631,11 @@ impl bands::Io for Eq<'_> {
             "Unexpected receiver EQ response"
         );
         Ok(incoming[15..15 + n].to_vec())
+    }
+    fn settle(&mut self) -> Result<()> {
+        self.arm()?;
+        thread::sleep(Duration::from_millis(100));
+        Ok(())
     }
 }
 fn ripsaw(io: &mut dyn Reports, cmd: u8, level: u8) -> Result<[u8; 17]> {
@@ -701,12 +729,11 @@ impl Session {
         target: Option<(bands::Bank, bands::Bank)>,
     ) -> Result<Value> {
         ensure!(self.pid == 0x555, "Unsupported receiver EQ");
-        remote(self.io.as_mut(), 2, |io| {
-            let mut eq = Eq(io);
+        with_eq(self.io.as_mut(), |eq| {
             if let Some((old, next)) = target {
-                bands::change(&mut eq, old, next.selection())?;
+                bands::change(eq, old, next.selection())?;
             }
-            bands::read(&mut eq).map(Value::BandEq)
+            bands::read(eq).map(Value::BandEq)
         })
     }
     pub(super) fn update_game_eq(&mut self, pid: u16, read: Option<Value>) {
@@ -728,9 +755,7 @@ impl Session {
                 c.previous == Value::BandEq(old),
                 "Read the receiver equalizer again"
             );
-            return remote(self.io.as_mut(), 2, |io| {
-                bands::change(&mut Eq(io), old, new)
-            });
+            return with_eq(self.io.as_mut(), |eq| bands::change(eq, old, new));
         }
         let Control::Sound(setting) = c.control else {
             bail!("Expected a sound control")
@@ -870,7 +895,7 @@ pub(super) fn open_selected(
         rows.push((Control::Sound(s), result.map_err(|e| format!("{e:#}"))));
     }
     if p.pid == 0x555 && selected(Control::PlaybackEq) {
-        let live = remote(session.io.as_mut(), 2, |io| bands::read(&mut Eq(io)));
+        let live = with_eq(session.io.as_mut(), |eq| bands::read(eq));
         session.bank = live.as_ref().ok().copied();
         rows.push((
             Control::PlaybackEq,

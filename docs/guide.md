@@ -118,6 +118,7 @@ A failed read after submission can still mean a change took effect. Check the de
 ### Audio and haptics
 
 - On Linux, headset volume and mute can use `pactl` or native PipeWire with `pw-dump` and `wpctl`. Uneven channel levels use `pw-cli` to preserve your balance. The app checks which USB device owns the output or microphone before adjusting it.
+- For mic EQ and local enhancements in games or calls, see [Linux audio for other apps](controls.md#linux-audio-for-other-apps). If playback EQ cannot read the receiver, check [USB audio permissions](#usb-audio-permissions).
 - **Leviathan V2 Pro** supports subwoofer level, soundbar or headset output, input source and audio modes over USB. If a read fails, include the full error and connection ID in your report.
 - On supported **Wolverine** PC connections, open **Individual motors** to adjust or mute each motor. The main strength slider changes all four together.
 - On the **Kraken V4 Pro**, choose an **Audio-to-Haptics** preset and adjust its intensity separately from the main haptic settings.
@@ -317,6 +318,8 @@ In the V3 editor, local macro bindings follow the saved name. When you save a bu
 4. Search the macro selector by name. Case and Unicode are preserved. Use the local database, a profile package or a native JSON backup for Phased and Sequence macros. Use JSON when exporting to keep section boundaries. Identical imports are skipped. Different macros with the same name get a numbered suffix. Import callers and their targets together so renamed links follow the correct copy.
 5. Use **… → Export → Export saved library JSON** to back up saved macros and folders. **Export current JSON** includes unsaved edits and the saved macros the selection calls. The app reopens the JSON before finishing the export. For compatible events, you can also export XML. Some Synapse versions skip multimedia rows in XML, so keep the JSON backup and check the imported timeline. Files go to the local `exports` directory.
 
+When the preview finds **Macros with matching actions** under different names, it keeps both by default. Choose **Reuse** to point incoming assignments and calls at an existing macro. Review the updated preview before saving. Reuse leaves existing macros and assignments alone.
+
 Older XML files may use keyboard scan codes and different mouse button numbers. Keep the original version tag. Check the key names, scroll directions and movement mode in the timeline before assigning an imported macro. Mixed movement modes cannot share a single XML macro. Use JSON to preserve the complete timeline.
 
 ### Editing and recording macros
@@ -427,6 +430,18 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 - The V3 Pro uses a segmented 100 to 50,000 DPI scale with single-DPI adjustment. The V2 Pro uses a linear 100 to 30,000 scale in steps of 50. In the V2 editor, **DPI** and **DPI stages** are separate device settings. After reading controls, finish a DPI stage edit to send the stage table.
 - **Performance → Sensitivity Matcher** accepts a known DPI or compares two drags over the same measured distance. Pointer acceleration and movement speed affect this estimate. Choosing a match updates the active DPI stage.
 
+### Game lighting
+
+1. In **Settings → UnSynapsed → Device lighting**, leave **Manage device lighting** on and enable **Allow Chroma game lighting**. The option starts off. Close other Chroma servers first.
+2. Launch a game or app that uses the [Chroma REST API](https://assets.razerzone.com/dev_portal/REST/html/index.html). Keep UnSynapsed running, including in the tray. Settings shows connected apps and whether they are sending colors.
+3. Exit the game or turn off **Allow Chroma game lighting** to resume your previous lighting where the device permits it. A stalled game session expires after 15 seconds without a valid request. If another controller has changed a zone, UnSynapsed leaves that change alone.
+
+Games have priority over background lighting apps. Among clients of the same type, the newest session sending colors to a device takes priority. Editing lighting yourself takes that device back from the current game. Automatic brightness rules can also take precedence.
+
+Support depends on a live lighting route for each device. Keyboard, mouse, headset, mouse mat, keypad and Chroma Link effects use the available LEDs or zones. A connected game can send colors even if no device can display them. Game colors never go into onboard profiles. The lighting service does not capture keyboard or mouse input.
+
+Games that require Razer’s native SDK libraries or its secure WebSocket service need a different integration. This build handles local HTTP REST clients in the app itself. It does not install a driver or library for game lighting.
+
 ### Desktop preferences
 
 To use another RGB app, turn off **Settings → UnSynapsed → Device lighting → Manage device lighting**. This stops effects, lighting rules and lighting shortcuts across devices without switching off LEDs or restoring earlier colors. If you want the previous effect back, stop the live scene first. The choice survives restarts. Wi-Fi lights and Philips Hue remain independent.
@@ -449,7 +464,9 @@ Global launch shortcuts work on Windows, macOS and Linux with X11. On Wayland, a
 
 ## Privacy and files
 
-UnSynapsed has no telemetry, account, automatic update checks, cloud sync, web view or HTTP server. It uses local system fonts with a bundled fallback and local HID interfaces. Manual app update checks and approved downloads contact GitHub. Manual firmware checks contact Razer. Device configuration works offline.
+UnSynapsed has no telemetry, account, automatic update checks, cloud sync or web view. It uses local system fonts with a bundled fallback and local HID interfaces. Manual app update checks and approved downloads contact GitHub. Manual firmware checks contact Razer. Device configuration works offline.
+
+Enabling [game lighting](#game-lighting) starts a local HTTP listener at `http://localhost:54235/razer/chromasdk` and a temporary loopback port per registered client. Other programs on this computer can send lighting requests without a password. App names come from the clients. The service rejects browser-origin requests and accepts no LAN connections. Turn the option off to close the listener and clear the sessions.
 
 Bluetooth and LAN discovery require an explicit action. Hue uses an authenticated local bridge session on TCP port 443. Entertainment streaming also uses DTLS on UDP port 2100. The Wi-Fi dialog has no automatic discovery or reconnection. Explicit discovery uses mDNS for `_wled._tcp.local.` and commands use TCP port 10003. The Key Light's isolated setup address `128.168.1.1` is only used with a matching /24 setup interface, a bound socket and a one-hop limit. Device identifiers are self-reported. The passphrase field clears its undo history and the app clears its passphrase buffer. This cannot guarantee erasure of temporary OS or input-method copies. The local `lights.json` contains the product number, hardware address and IPv4 address of each added light. Building from source normally downloads Rust dependencies once. A built executable needs no internet connection. The app does not configure the operating system firewall.
 
@@ -499,6 +516,17 @@ sudo udevadm control --reload
 Unplug and reconnect the USB device, then start UnSynapsed as your normal user. The Naga V3 Pro stock receiver (`1532:00E8`) uses interface 3 for settings. The v0.1.0 executable and its bundled rule both select interface 0. That receiver needs both the corrected build and the updated rule.
 
 Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use. The [optional pairing rules](../devices/71-unsynapsed-pairing.rules) cover receiver notifications during pairing. They can expose mouse input or keypad keystrokes to processes running as the active desktop user. Install them only when needed on a trusted computer and restrict them to your receiver.
+
+#### USB audio permissions
+
+Audio playback can work even when Linux blocks the separate HID interface for device settings. Check the [optional audio rules](../devices/70-unsynapsed-audio.rules) for your USB ID. Some of these interfaces also carry media keys. Keep only the entries you need, then run the following from the repository root or a package that includes the file.
+
+```sh
+sudo install -m 644 devices/70-unsynapsed-audio.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+Exit UnSynapsed from the tray, reconnect the receiver and try a read as your usual desktop user. For the BlackShark V2 Pro (2023) receiver, run `./UnSynapsed --read-controls 0555`. Substitute your device ID for other models. Leave the headset awake during the check.
 
 ### Multiple Raptor monitors on Linux
 
@@ -585,8 +613,8 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --read-controls PID` | Reads experimental controls by hexadecimal connection ID. A supported Bluetooth control ID requests a scan of the paired device family. Use the desktop app for network lights. |
 | `UnSynapsed --read-controls 00B7 --via 00B3` | Checks a paired DeathAdder V3 Pro through its HyperPolling Wireless Dongle. Substitute the mouse and receiver IDs for another supported pair. Reports the polling source and available rates when the receiver answers. |
 | `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
-| `UnSynapsed --read-controls 0067` | Checks the Naga Trinity’s wheel tilts on both button layers in slot 1 and the active slot. Shows the returned addresses and reply sizes without printing button assignments. |
-| `UnSynapsed --inventory` | Lists Razer product IDs, names, controls, interfaces and usages. It sends no configuration commands. |
+| `UnSynapsed --read-controls 0067` | Checks both layers of the Naga Trinity’s wheel tilts and sensitivity buttons in slot 1 and the active slot. “Verified pair (fixed mode)” means both requests gave consistent results in both orders, with the same mode byte. The report omits assignments. |
+| `UnSynapsed --inventory` | Lists Razer product IDs, names, controls, interfaces and usages. For unknown or shared IDs, check the reported USB product label and revision before sharing the output. It sends no configuration commands. |
 | `UnSynapsed --status` | Reads the connected USB list, V2 charge and verified V3 dock pairing. No writes. |
 | `UnSynapsed --check-device PID` | Checks one dedicated route, including the active settings, live bindings, both layers of all five saved profiles and macro references. It refuses USB writes and exits with an error on incomplete reads. Use 00F1 for Mouse Dock V2 Pro, 00E7 for V3 USB or 00E8 for its receiver. |
 | `UnSynapsed --probe` | Reads supported devices and prints a summary without serials, macro contents or key assignments. |

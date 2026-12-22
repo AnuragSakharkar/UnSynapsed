@@ -337,13 +337,20 @@ pub fn inventory() -> Result<String> {
         .iter()
         .filter(|d| prop(d, c"VendorID") == 0x1532)
         .map(|d| {
-            format!(
-                "1532:{:04X} interface {} usage {:04X}:{:04X}\n",
-                prop(d, c"ProductID"),
+            let pid = prop(d, c"ProductID");
+            let mut row = format!(
+                "1532:{pid:04X} interface {} usage {:04X}:{:04X}",
                 usb_interface(d),
                 prop(d, c"PrimaryUsagePage"),
                 prop(d, c"PrimaryUsage")
-            )
+            );
+            if crate::link::needs_usb_identity(pid as u16) && is_usb(d).unwrap_or(false) {
+                let name = local::string_property(d, c"Product").ok().flatten();
+                let revision = u16::try_from(prop(d, c"VersionNumber")).ok();
+                row.push_str(&crate::link::usb_identity(name.as_deref(), revision));
+            }
+            row.push('\n');
+            row
         })
         .collect())
 }

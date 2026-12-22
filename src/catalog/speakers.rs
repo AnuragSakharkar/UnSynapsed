@@ -6,6 +6,7 @@ use anyhow::{Result, bail, ensure};
 
 pub(crate) mod nommo;
 pub(crate) mod presets;
+pub(crate) mod v2;
 const TX: u8 = 0x1f;
 const CUSTOM: u8 = 16;
 

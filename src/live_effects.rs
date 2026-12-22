@@ -2,6 +2,7 @@
 //! Store the initial scene in memory and yield to a new controller or slot.
 use crate::link::commands as cmd;
 use crate::studio::{Program, Request};
+mod game;
 mod playback;
 use crate::{device::effect_data, link::Link, meter, model::*};
 use anyhow::{Context, Result, ensure};
@@ -67,15 +68,33 @@ impl Zone {
         );
         if change_color {
             let data = effect_data(0, id, next);
-            cmd::EFFECT.write_on(l, tx(id), data.len() as u8, &data)?;
-            self.last = Light {
+            let expected = Light {
                 level: old.level,
-                disabled: false,
+                disabled: old.disabled,
                 ..next
             };
+            if let Err(e) = cmd::EFFECT.write_on(l, tx(id), data.len() as u8, &data) {
+                // The controller may have applied the request before losing
+                // the reply. Only adopt it if both live registers agree.
+                if l.read_light_raw(id, 0)
+                    .is_ok_and(|(v, level)| expected.matches_device(&v) && level == old_raw)
+                {
+                    self.last = expected;
+                }
+                return Err(e);
+            }
+            self.last = expected;
         }
         if change_level {
-            cmd::BRIGHTNESS.write_on(l, tx(id), 3, &[0, id, raw])?;
+            if let Err(e) = cmd::BRIGHTNESS.write_on(l, tx(id), 3, &[0, id, raw]) {
+                if l.read_light_raw(id, 0)
+                    .is_ok_and(|(v, level)| next.matches_device(&v) && level == raw)
+                {
+                    self.last = next;
+                    self.last_raw = raw;
+                }
+                return Err(e);
+            }
             self.last_raw = raw;
         }
         self.last = next;
@@ -172,6 +191,7 @@ fn quiet_after_frame(changed: usize, verified_now: bool) -> Duration {
 
 #[derive(Default)]
 pub struct LiveEffects {
+    games: BTreeMap<Target, (crate::chroma::Paint, Scene)>,
     scenes: BTreeMap<Target, Scene>,
     previews: BTreeMap<Target, (u64, Scene)>,
     // Never used to authorize a stored setting. Only shared within one live session.
@@ -245,13 +265,16 @@ impl LiveEffects {
         Ok((l.slot()?, verify))
     }
     pub fn animated(&self) -> bool {
-        self.previews.values().any(|(_, s)| match &s.program {
-            Some(Program::Preset(l)) => l.live() && l.effect != 7,
-            Some(Program::Layers(t)) => !t.reactive(),
-            _ => true,
-        }) || self.scenes.iter().any(|(target, s)| {
-            !self.previews.contains_key(target) && s.zones.values().any(|z| z.effect.effect != 7)
-        })
+        !self.games.is_empty()
+            || self.previews.values().any(|(_, s)| match &s.program {
+                Some(Program::Preset(l)) => l.live() && l.effect != 7,
+                Some(Program::Layers(t)) => !t.reactive(),
+                _ => true,
+            })
+            || self.scenes.iter().any(|(target, s)| {
+                !self.previews.contains_key(target)
+                    && s.zones.values().any(|z| z.effect.effect != 7)
+            })
     }
     pub fn overlay(&self, profile: &mut Profile) {
         for s in self.scenes.values() {
@@ -262,6 +285,7 @@ impl LiveEffects {
     }
     pub fn stop(&mut self, l: &mut Link, target: Target) -> Result<()> {
         self.invalidate();
+        self.stop_game(l, target)?;
         if let Some((_, scene)) = self.previews.remove(&target) {
             scene.restore(l)?;
         }
@@ -332,6 +356,7 @@ impl LiveEffects {
             .scenes
             .keys()
             .chain(self.previews.keys())
+            .chain(self.games.keys())
             .all(|&target| rules.overriding(target))
         {
             return Ok(quiet_after_frame(0, false));
@@ -344,12 +369,24 @@ impl LiveEffects {
                 // Never replay the old lighting scene on a new connection.
                 self.scenes.clear();
                 self.previews.clear();
+                self.games.clear();
                 return Err(e).context("Lost live lighting connection. Refresh the device");
             }
         };
         let mut changed = 0;
         for target in [Target::Dock, Target::Mouse] {
             if rules.overriding(target) {
+                continue;
+            }
+            if let Some((paint, scene)) = self.games.get_mut(&target) {
+                match scene.game_frame(l, slot, paint, verified_now) {
+                    Ok(n) => changed += n,
+                    Err(e) => {
+                        self.stop_game(l, target)
+                            .context("Check lighting after the interrupted game effect")?;
+                        return Err(e).context("Game lighting stopped");
+                    }
+                }
                 continue;
             }
             if let Some(s) = self

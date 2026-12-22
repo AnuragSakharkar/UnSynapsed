@@ -23,6 +23,21 @@ pub(super) struct Shown {
     pub enabled: bool,
 }
 impl State {
+    #[cfg(target_os = "linux")]
+    pub fn mic_still_selected(&self, route: crate::catalog::levels::surround::Route) -> bool {
+        let Some(panel) = self.0.get(&(route.pid, Flow::Capture)) else {
+            return false;
+        };
+        // A page change briefly clears the list while the same selection
+        // is refreshed. Never follow the picker over to another microphone.
+        if panel.result.is_none() {
+            return panel.selected.is_some();
+        }
+        self.preview_channel(route.pid).is_some_and(|mic| {
+            crate::catalog::levels::surround::voice::input_route(route.pid, mic) == route
+        })
+    }
+
     pub fn preview_channel(&self, pid: u16) -> Option<&crate::catalog::levels::Channel> {
         let panel = self.0.get(&(pid, Flow::Capture))?;
         panel
@@ -381,6 +396,34 @@ mod tests {
         kraken::INLINE,
         levels::{Channel, binding},
     };
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mic_route_survives_panel_refresh_but_never_follows_a_new_input() {
+        let mut state = State::default();
+        let channel = |id: &str| Channel {
+            id: id.into(),
+            label: "Headset".into(),
+            levels: vec![0.2],
+            muted: Some(false),
+        };
+        let pid = 0x0555;
+        let route = crate::catalog::levels::surround::voice::input_route(pid, &channel("usb-1"));
+        let key = (pid, Flow::Capture);
+        assert!(!state.mic_still_selected(route));
+        state.0.entry(key).or_default().selected = Some("usb-1".into());
+        assert!(state.mic_still_selected(route));
+        let list = vec![channel("usb-1"), channel("usb-2")];
+        state.received(pid, Flow::Capture, Ok(list));
+        assert!(state.mic_still_selected(route));
+        state.0.get_mut(&key).unwrap().selected = Some("usb-2".into());
+        assert!(!state.mic_still_selected(route));
+        state.0.get_mut(&key).unwrap().selected = Some("usb-1".into());
+        state.received(pid, Flow::Capture, Ok(vec![channel("usb-2")]));
+        assert!(!state.mic_still_selected(route));
+        state.received(pid, Flow::Capture, Err("disconnected".into()));
+        assert!(!state.mic_still_selected(route));
+    }
 
     #[test]
     fn tournament_controller_never_chooses_between_game_and_chat() {

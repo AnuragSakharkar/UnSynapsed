@@ -157,6 +157,7 @@ impl Link {
         };
         ticket.check(&before, &dest)?;
         if old != id {
+            live.end_games(self, &Default::default())?;
             live.stop_preview(self, None)?;
         }
         self.verify()?;

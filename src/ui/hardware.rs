@@ -3226,7 +3226,10 @@ mod tests {
         let fast = polling::paired_mouse(pid, HYPERPOLLING, false, Some([2, 0, 2, 0])).unwrap();
         let mut stored = fast;
         if let Control::FastPolling { query, .. } = &mut stored {
-            *query = polling::Query::Profile(1);
+            *query = polling::Query::Profile {
+                slot: 1,
+                receiver: Some((HYPERPOLLING, false)),
+            };
         }
         let slow = *PRODUCTS[&pid]
             .controls
@@ -3680,7 +3683,10 @@ mod tests {
         );
         let mut stored = full;
         if let Control::FastPolling { query, .. } = &mut stored {
-            *query = polling::Query::Profile(1);
+            *query = polling::Query::Profile {
+                slot: 1,
+                receiver: Some((HYPERPOLLING, false)),
+            };
         }
         for (control, n, current, caption) in [
             (bundled, 3, 1000, "bundled receiver"),

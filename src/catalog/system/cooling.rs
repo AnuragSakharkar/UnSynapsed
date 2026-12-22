@@ -132,9 +132,9 @@ impl Setting {
         !needs_rating(self.pid, self.battery) || self.adapter.is_some_and(enough_power)
     }
     pub(crate) fn adapter_warning(self) -> Option<String> {
-        if self.adequate() {
-            return None;
-        }
+        (!self.adequate()).then(|| self.adapter_description())
+    }
+    fn adapter_description(self) -> String {
         let [actual, recommended] = self.adapter.unwrap_or_default().map(watts);
         let rating = actual.map_or_else(
             || "Adapter rating unknown".into(),
@@ -144,7 +144,7 @@ impl Setting {
             || "recommended rating unknown".into(),
             |n| format!("{n} W recommended"),
         );
-        Some(format!("{rating}, {required}"))
+        format!("{rating}, {required}")
     }
     pub fn fixed(self) -> bool {
         self.fans[0].target != 0
@@ -204,8 +204,21 @@ impl Setting {
             "Max fan status unavailable".into()
         } else if self.fixed() {
             self.target().map_or_else(
-                || "individual fan speeds".into(),
-                |v| format!("{} RPM", u16::from(v) * 100),
+                || {
+                    self.fans
+                        .iter()
+                        .filter(|f| f.id != 0)
+                        .map(|f| {
+                            format!(
+                                "{} target {} RPM",
+                                fan_name(f.id),
+                                u16::from(f.target) * 100
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                },
+                |v| format!("Target {} RPM", u16::from(v) * 100),
             )
         } else {
             "Auto".into()
@@ -216,21 +229,34 @@ impl Setting {
         let missing = mode(self.pid, self.code, self.battery)
             .ok()
             .filter(|_| !self.battery);
-        let bounds = if missing.is_some_and(|m| m.fixed) && self.limits.is_none() {
-            " · Fan limits unavailable"
+        let bounds = if missing.is_some_and(|m| m.fixed) {
+            self.limits.map_or_else(
+                || " · Fan limits unavailable".into(),
+                |v| {
+                    format!(
+                        " · Range {}–{} RPM",
+                        u16::from(v.min) * 100,
+                        u16::from(v.max) * 100
+                    )
+                },
+            )
         } else {
-            ""
+            String::new()
         };
         let presets = if missing.is_some_and(|m| m.levels) && self.levels.is_none() {
             " · CPU/GPU presets unavailable"
         } else {
             ""
         };
-        let adapter = self
-            .adapter_warning()
-            .map_or_else(String::new, |s| format!(" · {s}"));
+        let power = if self.battery {
+            "Battery".into()
+        } else if needs_rating(self.pid, false) {
+            format!("AC · {}", self.adapter_description())
+        } else {
+            "AC".into()
+        };
         format!(
-            "{} · {control}{levels}{bounds}{presets}{adapter}",
+            "{} · {control}{levels}{bounds}{presets} · {power}",
             self.name()
         )
     }
@@ -595,7 +621,6 @@ fn apply_modes(
     }
     let submitted = (|| -> Result<()> {
         for (i, fan) in from.fans.into_iter().enumerate().filter(|(_, f)| f.id != 0) {
-            ensure_power(link, power, to)?;
             let current = read_mode(link, fan.id)?;
             ensure!(
                 current == before || (i != 0 && current == after),
@@ -607,6 +632,7 @@ fn apply_modes(
                     "Fan speed changed externally"
                 );
             }
+            ensure_power(link, power, to)?;
             touched[i] = true;
             send_mode(link, fan.id, after.0, after.1)?;
         }
@@ -647,7 +673,6 @@ fn apply_targets(
         if id == 0 {
             continue;
         }
-        ensure_power(link, power, to)?;
         ensure!(
             limits(link)? == from.limits,
             "Fan limits changed. Refresh to see the current range."
@@ -664,6 +689,9 @@ fn apply_targets(
                 "Fan speed changed externally"
             );
         }
+        // The charger can renegotiate while the EC reports the current
+        // range and mode. Check its rating immediately before each SET.
+        ensure_power(link, power, to)?;
         touched[i] = true;
         link.request(TX, THERMAL, 1, 3, &[PROFILE, id, fan.target])?;
     }
@@ -907,6 +935,13 @@ fn apply_fans(
     apply_modes(link, power, old, new, touched)?;
     apply_targets(link, power, old, new, touched)?;
     let now = read_with(link, power)?;
+    // A mode change updates its limits and presets, so the full setting
+    // cannot be compared here. Still require a suitable adapter after
+    // the last selector, including when no fixed speed was requested.
+    ensure!(
+        now.adequate() || (now.code == 0 && !now.fixed()),
+        "The adapter no longer supplies the recommended power"
+    );
     ensure!(
         now.code == new.code
             && now.fans == new.fans
