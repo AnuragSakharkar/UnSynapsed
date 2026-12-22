@@ -108,6 +108,9 @@ impl Scene {
         for (&id, z) in &mut self.zones {
             let frame = match &self.program {
                 Some(Program::Preset(light)) if !light.live() => *light,
+                Some(Program::Layers(t)) if t.reactive() => t
+                    .native_reactive()
+                    .context("Choose a single whole-zone Reactive effect for this mouse.")?,
                 Some(Program::Layers(t)) => {
                     let rank = route(l.pid)
                         .model
@@ -244,6 +247,7 @@ impl LiveEffects {
     pub fn animated(&self) -> bool {
         self.previews.values().any(|(_, s)| match &s.program {
             Some(Program::Preset(l)) => l.live() && l.effect != 7,
+            Some(Program::Layers(t)) => !t.reactive(),
             _ => true,
         }) || self.scenes.iter().any(|(target, s)| {
             !self.previews.contains_key(target) && s.zones.values().any(|z| z.effect.effect != 7)

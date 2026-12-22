@@ -8,6 +8,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod diagnostic;
 pub(super) mod keyboard;
 mod snapshot;
 pub(crate) use snapshot::snapshot_keys;
@@ -17,6 +18,7 @@ mod tests;
 const MOUSE: u8 = 0x0c;
 const KEY: u8 = 0x0d;
 const ANALOG: u8 = 0x12;
+const TRINITY: u16 = 0x0067;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Route {
@@ -83,11 +85,52 @@ impl Route {
     }
 
     fn read(self, link: &mut Link, address: [u8; 3]) -> Result<Record> {
-        let once = |link: &mut Link| -> Result<Record> {
-            let reply = link.request(self.tx, 2, self.op | 0x80, 10, &address)?;
+        self.read_checked(link, address, |_, _, _| {})
+    }
+
+    fn read_checked(
+        self,
+        link: &mut Link,
+        address: [u8; 3],
+        mut observe: impl FnMut(u8, &[u8], usize),
+    ) -> Result<Record> {
+        let [slot, id, layer] = address;
+        let mut first = None;
+        let mut consecutive = 0;
+        let mut retries = 2;
+        loop {
+            // Product 103's rzDevice25._getTransactionId cycles through 0..30.
+            // Distinguish successive GETs even when the slot and input agree.
+            // The product's SET address and other devices' routes stay fixed.
+            let tx = if self.pid == TRINITY {
+                use std::sync::atomic::{AtomicU8, Ordering};
+                static NEXT: AtomicU8 = AtomicU8::new(0);
+                NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some((v + 1) % 31))
+                    .unwrap()
+            } else {
+                self.tx
+            };
+            let reply = link.request(tx, 2, self.op | 0x80, 10, &address)?;
+            let echo = &reply[..reply.len().min(3)];
+            observe(tx, echo, reply.len());
+            // The shared 02/8C transport checks only the first two bytes.
+            // Discard a stale sibling and start both samples over. A persistent
+            // mismatch, a short frame or two different actions must still fail.
+            if self.op == MOUSE
+                && !self.controller
+                && retries > 0
+                && reply.len() == 10
+                && reply[4] <= 5
+                && reply.starts_with(&[slot, id, layer ^ 1])
+            {
+                retries -= 1;
+                consecutive = 0;
+                continue;
+            }
             ensure!(
                 reply.starts_with(&address),
-                "Incorrect profile, input or layer echo"
+                "Incorrect profile, input or layer echo. Expected {address:?}, got {echo:?} ({} bytes)",
+                reply.len()
             );
             let body = reply.get(3..10).context("Short assignment reply")?;
             let mut thresholds = [0; 2];
@@ -103,11 +146,17 @@ impl Route {
             );
             let mut action = [0; 7];
             action[..data.len()].copy_from_slice(data);
-            Ok(Record { thresholds, action })
-        };
-        let first = once(link)?;
-        ensure!(once(link)? == first, "Inconsistent assignment reads");
-        Ok(first)
+            let record = Record { thresholds, action };
+            ensure!(
+                first.is_none_or(|previous| record == previous),
+                "Inconsistent assignment reads"
+            );
+            consecutive += 1;
+            if consecutive == 2 {
+                return Ok(record);
+            }
+            first = Some(record);
+        }
     }
 
     fn has_shift(self, id: u8) -> bool {

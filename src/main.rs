@@ -162,6 +162,7 @@ fn main() -> eframe::Result {
                 if receiver.is_none() && catalog::switchblade::supported(pid) {
                     return catalog::switchblade::check(pid);
                 }
+                let mut session = catalog::Session::default();
                 let rows = if let Some(rx) = receiver {
                     let rows = catalog::read_paired_mouse(pid, rx)?;
                     println!("Paired mouse {pid:04X} via receiver {rx:04X}");
@@ -173,7 +174,7 @@ fn main() -> eframe::Result {
                     {
                         catalog::ble::scan_for(Some(pid))?;
                     }
-                    catalog::Session::default().read(pid)?
+                    session.read(pid)?
                 };
                 let mut read = 0;
                 for (ctrl, v) in rows {
@@ -193,6 +194,9 @@ fn main() -> eframe::Result {
                         ctrl.label(),
                         v.map(|n| n.display()).unwrap_or_else(|e| e)
                     );
+                }
+                if let Some(summary) = session.tilt_diagnostic() {
+                    println!("{summary}");
                 }
                 anyhow::ensure!(read > 0, "No controls returned valid values");
                 Ok(())

@@ -128,7 +128,7 @@ fn protocol(p: &Product) -> Option<Protocol> {
     Some(Protocol::Standard { tx, receiver })
 }
 
-fn standard(link: &mut Link, tx: u8, command: u8) -> Result<[u8; 4]> {
+pub(super) fn standard(link: &mut Link, tx: u8, command: u8) -> Result<[u8; 4]> {
     let data = link.request(tx, 0, command, 4, &[])?;
     data.try_into().ok().context("Incomplete firmware version")
 }

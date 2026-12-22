@@ -2680,6 +2680,12 @@ mod tests {
                     _ => bail!("Unexpected write"),
                 }
                 let mut stored = b[8..8 + b[5] as usize].to_vec();
+                if (b[1], class, op, b[9]) == (0x3f, 15, 4, 0) {
+                    // The Trinity's all-region SET changes each stored LED.
+                    for id in [1, 4, 17] {
+                        self.values.insert((15, 4, b[8], id), vec![b[8], id, b[10]]);
+                    }
+                }
                 if (class, op) == (4, 5) {
                     assert_eq!(stored[0], 1);
                     stored[0] = 0;
@@ -3207,6 +3213,64 @@ mod tests {
     }
 
     #[test]
+    fn trinity_brightness_reads_each_real_region_and_confirms_the_selected_slot() -> Result<()> {
+        let mut sim = Simulated::default();
+        let writes = sim.writes.clone();
+        sim.values.insert(
+            (15, 0, 0, 0),
+            vec![4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 17, 1, 1, 1, 1, 0],
+        );
+        // Region zero cannot answer GET, and the other slots have a different level.
+        sim.values.insert((15, 4, 2, 0), vec![]);
+        for zone in [1, 4, 17] {
+            sim.values.insert((15, 4, 2, zone), vec![2, zone, 60]);
+        }
+        let mut link = Link {
+            pid: 0x67,
+            io: Box::new(sim),
+        };
+        let master = Control::Brightness {
+            tx: 0x3f,
+            extended: true,
+            zone: 0,
+        };
+        assert!(PRODUCTS[&link.pid].controls.contains(&master));
+        assert_eq!(master.read_at(&mut link, 2)?, Value::Brightness(60));
+        let mut settings = BTreeMap::from([("Brightness".into(), Value::Brightness(20))]);
+        let plan = onboard_settings::review(&mut link, 2, &settings)?;
+        settings.insert("zone-4".into(), Value::Brightness(90));
+        assert!(onboard_settings::review(&mut link, 2, &settings).is_err());
+        assert!(writes.borrow().is_empty());
+        onboard_settings::store(&mut link, &plan, |_| Ok(()))?;
+        assert_eq!(*writes.borrow(), [vec![0x3f, 15, 4, 2, 0, 20]]);
+        assert_eq!(master.read_at(&mut link, 2)?, Value::Brightness(20));
+        assert_eq!(master.read_at(&mut link, 1)?, Value::Brightness(127));
+        Ok(())
+    }
+
+    #[test]
+    fn trinity_brightness_rejects_missing_extra_duplicate_or_mixed_regions() {
+        for zones in [&[1, 4][..], &[1, 4, 17, 3], &[1, 4, 4], &[1, 4, 17]] {
+            let mut sim = Simulated::default();
+            let writes = sim.writes.clone();
+            sim.values.insert(
+                (15, 0, 0, 0),
+                zones.iter().flat_map(|&id| [id, 1, 1, 1, 1]).collect(),
+            );
+            if zones == [1, 4, 17] {
+                sim.values.insert((15, 4, 2, 17), vec![2, 17, 60]);
+            }
+            let mut link = Link {
+                pid: 0x67,
+                io: Box::new(sim),
+            };
+            let settings = BTreeMap::from([("Brightness".into(), Value::Brightness(20))]);
+            assert!(onboard_settings::review(&mut link, 2, &settings).is_err());
+            assert!(writes.borrow().is_empty());
+        }
+    }
+
+    #[test]
     fn unified_lighting_resolves_only_advertised_decorative_profile_zones() {
         use crate::product::{Preference, Profiles, preference_key};
         let mut profiles = Profiles::default();
@@ -3405,6 +3469,15 @@ mod tests {
                     .insert((11, 5, 0, 0), vec![class, id, 0, 0, 0, 0, 0, 0, 0, 0]);
                 if pid == 0x62 {
                     sim.values.insert((7, 1, 0, 0), vec![13]);
+                }
+                if pid == 0x67 {
+                    sim.values.insert(
+                        (15, 0, 0, 0),
+                        [1, 4, 17]
+                            .into_iter()
+                            .flat_map(|id| [id, 1, 1, 1, 1])
+                            .collect(),
+                    );
                 }
                 sim
             } else {

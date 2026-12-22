@@ -90,6 +90,7 @@ pub(super) struct Stream {
     ports: Option<(strips::Ports, port::OutputPort)>,
     id: u8,
     ids: Vec<u8>,
+    pub(super) reactive: Option<reactive::Input>,
     last: Vec<u8>,
     refresh: Option<Instant>,
 }
@@ -113,7 +114,7 @@ impl Stream {
         let Program::Layers(t) = program else {
             return Ok(None);
         };
-        let Some(id) = t.matrix_layout() else {
+        let Some(id) = panel.stream_layout(t)? else {
             return Ok(None);
         };
         let model = PRODUCTS[&panel.pid].model;
@@ -138,6 +139,10 @@ impl Stream {
         };
         Ok(Some(Self {
             ports,
+            reactive: t
+                .reactive()
+                .then(|| reactive::Input::open(panel, t, &layout))
+                .transpose()?,
             layout,
             tx,
             id,
@@ -146,10 +151,18 @@ impl Stream {
             refresh: None,
         }))
     }
-    pub(super) fn render(&self, t: &Timeline, ms: u32, peak: f32) -> Result<Vec<u8>> {
+    pub(super) fn render(&mut self, t: &Timeline, ms: u32, peak: f32) -> Result<Vec<u8>> {
+        if let Some(input) = &mut self.reactive {
+            input.sample()?;
+        }
         let mut image = vec![0; self.layout.rows as usize * self.layout.cols as usize * 3];
         for cell in &self.layout.cells {
-            let c = t.pixel(ms, zone(cell, &self.ids), &self.layout, cell, peak)?;
+            let press = self
+                .reactive
+                .as_ref()
+                .and_then(|input| input.press(cell.key));
+            let c =
+                t.pixel_with_press(ms, zone(cell, &self.ids), &self.layout, cell, peak, press)?;
             let stride = if self.ports.is_some() { 128 } else { 32 };
             for &address in &cell.leds {
                 let at = ((address / stride) as usize * self.layout.cols as usize

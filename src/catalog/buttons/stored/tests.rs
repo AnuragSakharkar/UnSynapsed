@@ -4,11 +4,14 @@ use std::{cell::RefCell, rc::Rc};
 
 const MOUSE_PID: u16 = 0xa7;
 const KEYBOARD_PID: u16 = 0x257;
+type AlterRead = fn(usize, &mut [u8; 90]);
 
 #[derive(Default)]
 struct State {
     actions: BTreeMap<[u8; 3], [u8; 7]>,
     writes: Vec<[u8; 10]>,
+    reads: Vec<(u8, [u8; 3])>,
+    alter_read: Option<AlterRead>,
     bad_layer: bool,
 }
 
@@ -21,15 +24,33 @@ struct Device {
 impl Transport for Device {
     fn send(&mut self, cmd: &[u8; 90]) -> Result<()> {
         let mut state = self.state.borrow_mut();
-        assert_eq!((cmd[1], cmd[6]), (spec(self.pid).unwrap().tx, 2));
         self.reply = *cmd;
         self.reply[0] = 2;
-        if cmd[7] == 0x84 {
-            assert_eq!(self.pid, MOUSE_PID);
-            self.reply[8..11].copy_from_slice(&[2, 1, 65]);
+        if self.pid == TRINITY && cmd[6] != 2 {
+            match (cmd[1], cmd[5], cmd[6], cmd[7]) {
+                (0xff, 4, 0, 0x87) => self.reply[8..12].copy_from_slice(&[1, 2, 3, 4]),
+                (0, 2, 0, 0x84) => (),
+                (0, 1, 5, 0x84) => self.reply[8] = 1,
+                _ => panic!("Unexpected diagnostic command"),
+            }
         } else {
+            assert_eq!(cmd[6], 2);
+            if self.pid == TRINITY && cmd[7] == 0x8c {
+                assert!(cmd[1] < 31);
+            } else {
+                assert_eq!(cmd[1], spec(self.pid).unwrap().tx);
+            }
+        }
+        if cmd[6] == 2 && cmd[7] == 0x84 {
+            assert_eq!(cmd[5], 80);
+            match self.pid {
+                TRINITY => self.reply[8..12].copy_from_slice(&[3, 1, 52, 53]),
+                MOUSE_PID => self.reply[8..11].copy_from_slice(&[2, 1, 65]),
+                _ => panic!("Unexpected button inventory"),
+            }
+        } else if cmd[6] == 2 {
             let expected = match self.pid {
-                MOUSE_PID | 0xa4c => 0x0c,
+                TRINITY | MOUSE_PID | 0xa4c => 0x0c,
                 0x266 => 0x12,
                 _ => 0x0d,
             };
@@ -43,8 +64,12 @@ impl Transport for Device {
                 state.writes.push(cmd[8..18].try_into()?);
                 state.actions.insert(address, cmd[11..18].try_into()?);
             } else {
+                state.reads.push((cmd[1], address));
                 let record = state.actions.get(&address).copied().unwrap_or_default();
                 self.reply[11..18].copy_from_slice(&record);
+                if let Some(alter) = state.alter_read {
+                    alter(state.reads.len(), &mut self.reply);
+                }
                 if state.bad_layer {
                     self.reply[10] ^= 1;
                 }
@@ -56,6 +81,105 @@ impl Transport for Device {
     fn recv(&mut self) -> Result<[u8; 90]> {
         Ok(self.reply)
     }
+}
+
+#[test]
+fn trinity_discards_delayed_layers_then_requires_two_fresh_matching_reads() -> Result<()> {
+    let (mut link, state) = device(TRINITY);
+    let mut layers = edit("RepeatScrollLeft", ActionKind::Mouse, 104);
+    layers[1] = edit("RepeatScrollRight", ActionKind::Mouse, 105)[0].clone();
+    state.borrow_mut().alter_read = Some(|n, reply| {
+        // The first shifted GET gets the previous Standard reply. The second
+        // GET for the next switch also returns an old layer and stale action.
+        if matches!(n, 3 | 7) {
+            reply[10] ^= 1;
+            reply[11..18].copy_from_slice(&[3, 3, 0, 32, 1, 0, 0]);
+        }
+    });
+    let plan = review_stored(&mut link, 0, 1, &layers)?;
+    assert_eq!(plan.len(), 2);
+    {
+        let state = state.borrow();
+        assert!(state.writes.is_empty());
+        let reads = &state.reads;
+        assert_eq!(reads.len(), 11);
+        assert!(reads.windows(2).all(|pair| pair[0].0 != pair[1].0));
+        assert!(reads[2..5].iter().all(|r| r.1 == [1, 52, 1]));
+        assert!(reads[5..9].iter().all(|r| r.1 == [1, 53, 0]));
+    }
+    plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))?;
+    assert_eq!(
+        state.borrow().writes,
+        [
+            [1, 52, 0, 1, 1, 104, 0, 0, 0, 0],
+            [1, 53, 1, 1, 1, 105, 0, 0, 0, 0],
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn trinity_never_writes_on_ambiguous_or_malformed_tilt_reads() {
+    let layers = edit("RepeatScrollLeft", ActionKind::Mouse, 104);
+    let faults: [AlterRead; 9] = [
+        |_, b| b[8] = 2,
+        |_, b| b[9] = 53,
+        |_, b| b[10] ^= 1,
+        |_, b| b[10] |= 0x80,
+        |_, b| b[5] = 2,
+        |_, b| b[5] = 9,
+        |_, b| b[12] = 6,
+        |n, b| b[13] = n as u8,
+        |n, b| match n {
+            1 => b[13] = 100,
+            2 => b[10] ^= 1,
+            _ => (),
+        },
+    ];
+    for alter in faults {
+        let (mut link, state) = device(TRINITY);
+        state.borrow_mut().alter_read = Some(alter);
+        assert!(review_stored(&mut link, 0, 1, &layers).is_err());
+        assert!(state.borrow().writes.is_empty());
+    }
+    let (mut link, state) = device(TRINITY);
+    let plan = review_stored(&mut link, 0, 1, &layers).unwrap();
+    state.borrow_mut().alter_read = Some(|_, b| b[10] = 0);
+    assert!(
+        plan.commit(&mut link, &BTreeMap::new(), |_| Ok(()))
+            .is_err()
+    );
+    assert!(reserved(&mut link, 0, &[1]).is_err());
+    assert!(state.borrow().writes.is_empty());
+}
+
+#[test]
+fn trinity_diagnostic_checks_both_tilts_and_never_prints_actions() {
+    use crate::catalog::Session;
+    let (link, state) = device(TRINITY);
+    state.borrow_mut().alter_read = Some(|_, b| {
+        b[11..18].copy_from_slice(&[3, 3, 212, 213, 214, 0, 0]);
+        if b[9] == 52 {
+            b[10] = 0;
+        }
+    });
+    let summary = Session(Some((link, vec![])), None, Some(1))
+        .tilt_diagnostic()
+        .unwrap();
+    assert!(summary.contains("firmware 1.2.3.4, mode standalone"));
+    assert!(summary.contains("[1, 52, 0] verified"));
+    assert!(summary.contains("[1, 52, 1] unverified"));
+    assert!(summary.contains("[1, 53, 0] verified"));
+    assert!(summary.contains("[1, 53, 1] verified"));
+    assert!(!summary.contains("212"));
+    assert!(state.borrow().writes.is_empty());
+    let (link, state) = device(MOUSE_PID);
+    assert!(
+        Session(Some((link, vec![])), None, Some(1))
+            .tilt_diagnostic()
+            .is_none()
+    );
+    assert!(state.borrow().reads.is_empty());
 }
 
 fn device(pid: u16) -> (Link, Rc<RefCell<State>>) {

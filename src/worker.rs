@@ -534,8 +534,16 @@ impl Worker {
                     deadline
                 };
                 let wake = wake.min(deadline);
-                // A meter-only wake goes back to the top of the loop. It
-                // must not increase polling or frame rates on other devices.
+                // Local input and meter wakes skip USB and lighting work.
+                // They must not increase polling or frame rates on other devices.
+                let wake = if pairing.is_none()
+                    && !blocked.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some(next) = state.panels.sample_keys()
+                {
+                    wake.min(next)
+                } else {
+                    wake
+                };
                 let wake = state.freyja.deadline().map_or(wake, |t| wake.min(t));
                 let received = request.recv_timeout(wake.saturating_duration_since(Instant::now()));
                 // Recheck on both queued requests and timer wakes, before

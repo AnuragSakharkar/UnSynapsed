@@ -9,6 +9,31 @@ use std::collections::BTreeMap;
 const ALL_LEVELS: &str = "Lighting brightness";
 const ALL_EFFECTS: &str = "Quick effect";
 
+// Trinity's rzDevice25.getBrightness resolves "all regions" through 0F/80
+// before 0F/84. Region 0 is the SET destination. Check every LED in Razer's
+// DeviceManifest_103_0, since a single level must never mask distinct values.
+fn trinity_brightness(l: &mut Link, slot: u8) -> Result<Value> {
+    let tx = 0x1f;
+    let data = l.request(tx, 15, 0x80, 80, &[])?;
+    let mut zones = super::region_records(&data)?
+        .chunks_exact(5)
+        .filter(|row| *row != [0; 5])
+        .map(|row| row[0])
+        .collect::<Vec<_>>();
+    zones.sort_unstable();
+    ensure!(zones == [1, 4, 17], "Unexpected Trinity lighting regions");
+    let mut common = None;
+    for zone in zones {
+        let level = Control::Zone { tx, zone }.read_at(l, slot)?;
+        ensure!(
+            common.is_none_or(|v| v == level),
+            "Wheel, logo and side brightness differ. Check the individual zones"
+        );
+        common = Some(level);
+    }
+    common.context("No Trinity brightness reading")
+}
+
 // Imported unified lighting lives in preference fields. Preserve the user's
 // more specific edits and expand unified requests only after reading the
 // actual decorative regions and checking their effect masks.
@@ -227,6 +252,11 @@ impl Control {
                 Ok(Value::Polling(hz))
             }
             Self::Brightness {
+                tx: 0x3f,
+                extended: true,
+                zone: 0,
+            } if l.pid == 0x67 => trinity_brightness(l, slot),
+            Self::Brightness {
                 tx,
                 extended: true,
                 zone,
@@ -337,6 +367,11 @@ impl Control {
             ) => {
                 if matches!(self, Self::Zone { .. }) {
                     ensure!(regions(l, tx)?.contains(&self), "Lighting zone changed");
+                } else if l.pid == 0x67 && zone == 0 {
+                    ensure!(
+                        tx == 0x3f && trinity_brightness(l, slot)? == before,
+                        "Trinity lighting changed. Read the profile again"
+                    );
                 }
                 l.request(tx, 15, 4, 3, &[slot, zone, raw])?;
             }
@@ -573,6 +608,14 @@ pub(crate) fn review(l: &mut Link, slot: u8, settings: &BTreeMap<String, Value>)
         });
         plan.included
             .push(format!("{} · {}", control.label(), target.display()));
+    }
+    if l.pid == 0x67
+        && let Some(master) = lights.get(&0)
+    {
+        ensure!(
+            lights.values().all(|level| level == master),
+            "Choose either matching brightness or individual Trinity zone levels"
+        );
     }
     // A master brightness command may replace all individual zone values.
     // Set it first and verify all of the requested zones at the end. The

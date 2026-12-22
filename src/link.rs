@@ -223,7 +223,9 @@ impl Link {
                     50
                 } else if dock_write {
                     25
-                } else if assignment {
+                } else if assignment || (self.pid, class, op) == (0x0067, 2, 0x8c) {
+                    // The wired Trinity middleware waits 5 ms before reading
+                    // and between polls, including consecutive layer GETs.
                     5
                 } else if class == 6 && op < 128 {
                     35

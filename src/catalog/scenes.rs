@@ -6,6 +6,7 @@ mod ambient;
 mod cooler;
 mod matrix;
 mod port;
+mod reactive;
 use super::hanbo;
 use super::strips;
 use super::{Control, Link, PRODUCTS, Readings, Session, Value, effect_control, onboard, regions};
@@ -183,13 +184,17 @@ impl Panel {
                     && self.zones.values().all(|r| r.mask & (1 << l.effect) != 0)
             }
             Program::Layers(t) => {
-                program.supports(false)
-                    && !t
-                        .layers
-                        .iter()
-                        .any(|l| l.enabled() && l.kind == Kind::Battery)
+                if t.validate().is_err() || (program.audio() && !meter::AVAILABLE) {
+                    return false;
+                }
+                let Ok(layout) = self.stream_layout(t) else {
+                    return false;
+                };
+                !t.layers
+                    .iter()
+                    .any(|l| l.enabled() && l.kind == Kind::Battery)
                     && self.zones.keys().any(|id| t.uses(*id))
-                    && if let Some(id) = t.matrix_layout() {
+                    && if let Some(id) = layout {
                         self.lighting_map() == Some((id, true))
                             && (strips::spec(self.pid).is_none()
                                 || self.port_map().is_some_and(|m| {
@@ -204,6 +209,10 @@ impl Panel {
                                     out == Output::Product(PRODUCTS[&self.pid].model)
                                 })
                             })
+                    } else if t.reactive() {
+                        // stream_layout already checked the hardware preset on
+                        // every selected region. Static is not required.
+                        true
                     } else {
                         self.zones
                             .values()
@@ -216,12 +225,12 @@ impl Panel {
 }
 
 #[derive(PartialEq, Eq, Debug)]
-struct Profile(Option<(Slot, bool)>);
+struct Profile(Option<(Slot, onboard::LightingMode)>);
 impl Profile {
     fn current(l: &mut Link) -> Result<Self> {
         Ok(Self(
             onboard::baseline(l)?
-                .map(|id| onboard::active_key(l, id))
+                .map(|id| onboard::lighting_key(l, id))
                 .transpose()?,
         ))
     }
@@ -231,10 +240,13 @@ impl Profile {
     fn check(&self, l: &mut Link, full: bool) -> Result<()> {
         if full {
             ensure!(*self == Self::current(l)?, "Lighting profile changed");
-            Ok(())
         } else {
-            onboard::guard(l, self.id())
+            onboard::guard(l, self.id())?;
+            if let Some((_, mode)) = &self.0 {
+                mode.check(l)?;
+            }
         }
+        Ok(())
     }
 }
 
@@ -251,7 +263,14 @@ impl Frame {
             [0; 3]
         };
         Self {
-            color: Value::Effect(light.effect, rgb),
+            color: if light.effect == 5 {
+                Value::Preset(super::presets::Preset::Reactive {
+                    duration: light.speed,
+                    color: light.rgb,
+                })
+            } else {
+                Value::Effect(light.effect, rgb)
+            },
             level: Value::Brightness(((u16::from(light.brightness()) * 255 + 50) / 100) as u8),
         }
     }
@@ -405,6 +424,9 @@ impl Player {
         for (i, (&id, zone)) in self.zones.iter_mut().enumerate() {
             let light = match &self.program {
                 Program::Preset(light) => *light,
+                Program::Layers(t) if t.reactive() => t
+                    .native_reactive()
+                    .context("Reactive needs a compatible keyboard layout")?,
                 Program::Layers(t) => Light {
                     effect: 1,
                     level: t.level,
@@ -466,10 +488,9 @@ impl Bank {
     }
     pub fn animated(&self) -> bool {
         self.1.is_some()
-            || self
-                .0
-                .values()
-                .any(|p| matches!(p.program, Program::Layers(_)))
+            || self.0.values().any(|p| {
+                p.stream.is_some() || matches!(&p.program, Program::Layers(t) if !t.reactive())
+            })
     }
     pub fn retain(&mut self, ids: &[u16]) {
         self.0.retain(|_, p| ids.contains(&p.link.pid));
@@ -617,6 +638,8 @@ impl Bank {
     }
 }
 
+#[cfg(test)]
+mod mode_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
