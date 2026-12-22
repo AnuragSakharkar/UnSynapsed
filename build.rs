@@ -29,6 +29,11 @@ fn main() {
         fs::write(out.join(format!("{name}.snap")), packed).unwrap();
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // rfd links this macOS 11 framework for save dialogs. Our open and
+        // folder panels don't use it. Keep it optional on older Intel Macs.
+        if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+            println!("cargo:rustc-link-arg=-Wl,-weak_framework,UniformTypeIdentifiers");
+        }
         let plist = out.join("capture.plist");
         fs::write(&plist,r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
