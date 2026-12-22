@@ -161,6 +161,15 @@ pub(super) struct Page {
     pub(super) grouped: Option<shortcuts::dials::Mode>,
 }
 impl Page {
+    pub(super) fn editing_macro_shortcut(&self) -> bool {
+        self.pid
+            .and_then(|pid| PRODUCTS.get(&pid))
+            .is_some_and(|p| {
+                self.editing
+                    .and_then(|index| p.layout().buttons.get(index))
+                    .is_some_and(|input| input.requires_macro_shortcut(p))
+            })
+    }
     pub(super) fn current_button_binding(&self) -> Option<Binding> {
         self.live
             .and_then(|(_, report)| Binding::from_report(&report))
@@ -1152,6 +1161,15 @@ impl App {
             audio.is_none() && (inputs::route(p, key).is_some() || !row.original(p, key, shift, a))
         });
         let stroke = dynamic.and_then(|m| m.0.get(&key.id));
+        if let Some(a) = custom
+            && stroke.is_none()
+            && a.binding.kind.is_macro()
+            && key.requires_macro_shortcut(p)
+        {
+            // A local draft has no approved trigger. Keep its name visible
+            // without the green highlight used for an active assignment.
+            return (format!("Draft · {}", a.for_product(p)), false, "Macro");
+        }
         let changed = custom.is_some() || stroke.is_some();
         let value = if let Some(rule) = stroke {
             format!("{} · {}", rule.title(), rule.summary())
@@ -1287,7 +1305,13 @@ impl App {
         self.product.start_assignment(i);
         self.product.draft = draft;
         let b = &p.layout().buttons[i];
-        if inputs::route(p, b).is_none()
+        if self.product.draft.binding.kind.is_macro() && b.requires_macro_shortcut(p) {
+            self.product.initial_read = false;
+            self.reopen_macro_picker(
+                self.product.draft.name.clone(),
+                crate::bindings::playback::Playback::from_binding(&self.product.draft.binding),
+            );
+        } else if inputs::route(p, b).is_none()
             && !crate::game_keys::assignments::available(p, b)
             && self.reopen_desktop_macro(
                 &self.product.draft.binding.clone(),
@@ -2355,6 +2379,7 @@ impl App {
             .live
             .filter(|(t, _)| inspected && connected && Some(*t) == target);
         let mut save = None;
+        let mut save_draft = None;
         let mut write = None;
         let local_profile = self.live_catalog_profile(p.pid);
         let preview = self.catalog_preview(p.pid) && !local_profile;
@@ -2503,15 +2528,34 @@ impl App {
                 action.encode().is_ok() && defaults::allows_extra(p, &input.id, layer == 1, action)
             };
             let playback = sequence.map(|s| s.playable(&app.library.macros)).transpose();
+            let needs_trigger = input.requires_macro_shortcut(p);
+            let inactive = if needs_trigger && app.load_error.is_none() {
+                app.shortcuts.unapproved_macro(action)
+            } else {
+                None
+            };
             let live = baseline.filter(|(_, old)| !preview && playback.is_ok()
+                && inactive.is_none() && !(needs_trigger && action.kind.is_macro())
                 && (!local_profile || old[0] != 22 && action.kind != ActionKind::Perfect180));
             let busy = connected && target.is_some() && (app.pending.is_some() || read.is_some());
+            let blocked = app.load_error.as_deref()
+                .or_else(|| app.shortcuts.blocker())
+                .or_else(|| busy.then_some("Waiting for the device. Try again when the current operation finishes."))
+                .or_else(|| (!turn_valid).then_some("Finish setting up the game for this turn."))
+                .or_else(|| local.is_err().then_some("Check the local action above."))
+                .or_else(|| (!valid).then_some(if needs_trigger && action.kind.is_macro() {
+                    "Choose Play in UnSynapsed and then Use macro to create the shortcut."
+                } else if action.kind.is_macro() {
+                    "Choose a local macro first."
+                } else {
+                    "Choose a valid action for this input."
+                }));
             footer.horizontal(|ui| {
                 let label = if live.is_some() { "SAVE" } else { "SAVE LOCALLY" };
                 if ui.add_sized([84., 26.], Button::new("CANCEL")).clicked() {
                     cancel = true;
                 }
-                let enabled = valid && turn_valid && !busy && local.is_ok() && !app.shortcuts.unfinished();
+                let enabled = blocked.is_none();
                 let changed_game = action.kind == ActionKind::Perfect180
                     && app.product.turn.as_ref().is_some_and(|g| {
                         *g != app
@@ -2525,14 +2569,32 @@ impl App {
                 app.desk
                     .changes
                     .note(action, draft.name.as_deref(), app.shortcuts.proposed() || changed_game, enabled);
-                if app.desk.changes.requested(
+                if let Some(local_macro) = inactive.as_ref() {
+                    if ui.push_id("save-inactive", |ui| {
+                        ui.add_sized([121., 26.], Button::new("SAVE DRAFT"))
+                            .on_hover_text("Keep the macro in the local profile. Reopen the button to approve playback. The device stays unchanged.")
+                            .clicked()
+                    }).inner {
+                        save_draft = Some(local_macro.clone());
+                        save = Some(true);
+                    }
+                    return;
+                }
+                let save_button = ui.push_id(label, |ui| {
                     ui.add_enabled(
                         enabled,
                         Button::new(RichText::new(label).color(if enabled { BLACK } else { SOFT }))
                             .min_size(vec2(121., 26.))
                             .fill(if enabled { GREEN } else { TILE }),
                     )
-                    .clicked(),
+                }).inner;
+                let save_button = if let Some(reason) = blocked {
+                    save_button.on_disabled_hover_text(reason)
+                } else {
+                    save_button
+                };
+                if app.desk.changes.requested(
+                    save_button.clicked(),
                     enabled,
                     layer == 0 && action.kind == ActionKind::HyperShift,
                 ) {
@@ -2551,6 +2613,13 @@ impl App {
                     }
                 }
             });
+            if inactive.is_some() {
+                caption(ui, "Save Draft keeps this macro in your local profile. Reopen the button and approve playback to activate it.");
+            } else if let Some(reason) = blocked
+                && (app.load_error.is_some() || busy || !valid && local.is_ok() && !app.shortcuts.unfinished())
+            {
+                caption(ui, reason);
+            }
             if current && !busy && ui.link("Clear local assignment").clicked() {
                 save = Some(false);
             }
@@ -2563,7 +2632,9 @@ impl App {
                 if let Some((_, bytes)) = baseline {
                     ui.label(format!("Current  ·  {}", describe(&bytes, |n| format!("Onboard slot {n}"))));
                 }
-                if live.is_some() {
+                if inactive.is_some() {
+                    caption(ui, "The current mouse button will stay unchanged.");
+                } else if live.is_some() {
                     caption(ui, "Save updates this profile and assigns the button on the mouse.");
                 } else if preview {
                     caption(ui, "Save Locally keeps this edit on your computer. Select the active profile to update the mouse.");
@@ -2632,13 +2703,15 @@ impl App {
             }
         });
         if let Some(set) = save {
-            let set = set && !route.is_some_and(|r| r.native_volume(&self.product.draft.binding));
+            let inactive = save_draft.is_some();
+            let draft = save_draft.as_ref().unwrap_or(&self.product.draft);
+            let set = set && !route.is_some_and(|r| r.native_volume(&draft.binding));
             let mut next = self.library.clone();
             let profiles = next.products.entry(p.model).or_default();
             if dynamic || ports.iter().any(Option::is_some) {
                 strokes::replace(profiles, &input.id, None);
             }
-            let game = if set && self.product.draft.binding.kind == ActionKind::Perfect180 {
+            let game = if set && draft.binding.kind == ActionKind::Perfect180 {
                 self.product.turn.take().map(|mut g| {
                     g.approved_for = None;
                     g
@@ -2656,14 +2729,14 @@ impl App {
             crate::catalog::turn::Game::save(profiles, &input.id, layer == 1, game);
             let assignments = &mut profiles.entries.get_mut(&profiles.selected).unwrap()[layer];
             if set {
-                assignments.insert(input.id.clone(), self.product.draft.clone());
+                assignments.insert(input.id.clone(), draft.clone());
                 if let Some(inputs::Route::Stick(eight)) = route {
                     inputs::set_stick_preference(profiles, eight);
                 }
             } else {
                 assignments.remove(&input.id);
             }
-            let stored = set.then(|| self.product.draft.binding.clone());
+            let stored = set.then(|| draft.binding.clone());
             if self.commit_button_link(stored.as_ref(), Some(next)) {
                 self.desk.changes.saved = true;
                 self.product.editing = None;
@@ -2684,6 +2757,8 @@ impl App {
                     if idle && self.pending.is_some() {
                         self.pending_turn = pending;
                     }
+                } else if inactive {
+                    self.hardware.message = "Draft saved. Reopen the button and approve the shortcut to start playback.".into();
                 } else if route.is_some_and(inputs::Route::local) {
                     self.saved_local_inputs(p, &[&input.id]);
                 } else {
@@ -2954,6 +3029,53 @@ mod tests {
             app.select_catalog_profile(p, &name);
             assert!(!app.catalog_preview(pid));
             assert!(app.library.products[&p.model].onboard.is_empty());
+        }
+    }
+    #[test]
+    fn desktop_macro_drafts_reopen_for_approval_without_arming_a_trigger() {
+        let mut app = App::workspace(&Context::default());
+        for pid in [0xc0, 0xc1, 0xde, 0xdf] {
+            let p = &PRODUCTS[&pid];
+            let (i, input) = p
+                .layout()
+                .buttons
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.input == "Button4")
+                .unwrap();
+            assert!(input.requires_macro_shortcut(p));
+            app.product.select(p);
+            app.hardware.select(pid);
+            app.page = Screen::Product;
+            let binding = Binding {
+                kind: ActionKind::MacroRepeat,
+                count: 3,
+                value: 0,
+                ..Default::default()
+            };
+            let mut profiles = Profiles::default();
+            profiles.entries.get_mut(&profiles.selected).unwrap()[0].insert(
+                input.id.clone(),
+                Assignment {
+                    binding,
+                    name: Some("Example".into()),
+                },
+            );
+            assert!(profiles.validate());
+            let bytes = serde_json::to_vec(&profiles).unwrap();
+            app.library
+                .products
+                .insert(p.model, serde_json::from_slice(&bytes).unwrap());
+            let (label, active, _) = app.input_details(p, input);
+            assert!(label.starts_with("Draft") && label.contains("Example"));
+            assert!(!active);
+            app.edit_product_button(i);
+            assert_eq!(app.shortcuts.panel(), Some(assignment::Extra::DesktopMacro));
+            assert!(!app.assignment_pending());
+            assert!(!app.shortcuts.proposed());
+            assert!(app.global_links().is_empty() && app.pending.is_none());
+            app.product.close_assignment();
+            app.reset_assignment_link();
         }
     }
     #[test]

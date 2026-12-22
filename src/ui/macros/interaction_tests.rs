@@ -3,13 +3,18 @@ use Step::*;
 struct Harness {
     ctx: Context,
     app: App,
+    show_product: bool,
 }
 impl Harness {
     fn new(steps: Vec<Step>) -> Self {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
         app.seq.steps = steps;
-        let mut h = Self { ctx, app };
+        let mut h = Self {
+            ctx,
+            app,
+            show_product: false,
+        };
         h.frame(vec![]);
         h
     }
@@ -21,7 +26,13 @@ impl Harness {
                 events,
                 ..Default::default()
             },
-            |ui| self.app.macros(ui),
+            |ui| {
+                if self.show_product {
+                    self.app.product_page(ui);
+                } else {
+                    self.app.macros(ui);
+                }
+            },
         )
     }
     fn hover(&mut self, pos: Pos2) -> FullOutput {
@@ -835,32 +846,112 @@ fn record_then_assign_requires_a_real_take_and_explicit_save() {
 
 #[test]
 fn viper_key_binds_routes_even_simple_macros_to_desktop_review() {
-    for pid in [0xc0, 0xc1, 0xde] {
-        let mut h = Harness::new(vec![Down(4), Up(4)]);
-        let p = &crate::catalog::PRODUCTS[&pid];
-        h.app.hardware.discovered(Ok(vec![pid]));
-        h.app.seq.name = "Example".into();
-        h.app.library.macros.push(h.app.seq.clone());
-        h.app.open_sequence(h.app.seq.clone(), true);
-        h.app.editor.view = 1;
-        h.click_text("ADD KEY BIND");
-        h.click_text("Choose a control");
-        let b = p
-            .layout()
-            .buttons
-            .iter()
-            .find(|b| b.input == "Button4")
-            .unwrap();
-        h.click_text(&format!("{} · {}", b.view, b.label));
-        h.text_center("Play in UnSynapsed");
-        h.click_text("ASSIGN IN CUSTOMIZE");
-        assert_eq!(
-            h.app.shortcuts.panel(),
-            Some(assignment::Extra::DesktopMacro)
-        );
-        assert!(h.app.global_links().is_empty());
-        assert!(h.app.pending.is_none());
+    for pid in [0xc0, 0xc1, 0xde, 0xdf] {
+        viper_review(pid);
     }
+}
+
+fn viper_review(pid: u16) -> Harness {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
+    let p = &crate::catalog::PRODUCTS[&pid];
+    h.app.hardware.discovered(Ok(vec![pid]));
+    h.app.seq.name = "Example".into();
+    h.app.library.macros.push(h.app.seq.clone());
+    h.app.open_sequence(h.app.seq.clone(), true);
+    h.app.editor.view = 1;
+    h.click_text("ADD KEY BIND");
+    h.click_text("Choose a control");
+    let b = p
+        .layout()
+        .buttons
+        .iter()
+        .find(|b| b.input == "Button4")
+        .unwrap();
+    h.click_text(&format!("{} · {}", b.view, b.label));
+    h.text_center("Play in UnSynapsed");
+    h.click_text("ASSIGN IN CUSTOMIZE");
+    assert_eq!(
+        h.app.shortcuts.panel(),
+        Some(assignment::Extra::DesktopMacro)
+    );
+    assert!(h.app.global_links().is_empty());
+    assert!(h.app.pending.is_none());
+    // Do not start a physical controls read. Continue through the
+    // offline Customize drawer opened by the Key Binds selection.
+    h.app.hardware.connected.clear();
+    h.show_product = true;
+    h.click_text("Use macro");
+    assert!(h.app.shortcuts.panel().is_none());
+    assert!(h.app.shortcuts.proposed());
+    let waiting = h.app.shortcuts.unfinished();
+    #[cfg(target_os = "linux")]
+    assert_eq!(waiting, crate::hotkeys::wayland::session());
+    #[cfg(not(target_os = "linux"))]
+    assert!(!waiting);
+    h.text_center(if waiting {
+        "SAVE DRAFT"
+    } else {
+        "SAVE LOCALLY"
+    });
+    assert_eq!(h.app.desk.changes.can_save(), !waiting);
+    assert!(h.app.global_links().is_empty());
+    assert!(h.app.pending.is_none());
+    h
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wayland_save_draft_preserves_only_the_local_assignment() -> Result<()> {
+    // Exercise the actual Save button and file reload. Isolate both the
+    // desktop session and the library without changing other tests' env.
+    const ROOT: &str = "UNSYNAPSED_TEST_DRAFT_HOME";
+    let Some(root) = std::env::var_os(ROOT) else {
+        let dir = tempfile::tempdir()?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "wayland_save_draft_preserves_only_the_local_assignment",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env(ROOT, dir.path())
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("WAYLAND_DISPLAY", "test-no-compositor")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(dir.path().join("UnSynapsed/library.json").is_file());
+        return Ok(());
+    };
+    let mut h = viper_review(0xc1);
+    let model = route(h.app.pid).model;
+    let path = PathBuf::from(root).join("UnSynapsed/library.json");
+    assert_eq!(Library::path(model)?, path);
+    std::fs::create_dir(path.parent().unwrap())?;
+    h.app.library.save(model, &Library::default())?;
+    h.click_text("SAVE DRAFT");
+    assert!(!h.app.product.assigning());
+    assert!(h.app.pending.is_none() && h.app.global_links().is_empty());
+    let library = Library::load(model)?;
+    assert!(library == h.app.library);
+    let p = &crate::catalog::PRODUCTS[&0xc1];
+    let button = p
+        .layout()
+        .buttons
+        .iter()
+        .find(|b| b.input == "Button4")
+        .unwrap();
+    let profiles = &library.products[&p.model];
+    let saved = &profiles.entries[&profiles.selected][0][&button.id];
+    assert_eq!(saved.name.as_deref(), Some("Example"));
+    assert!(saved.binding.kind.is_macro());
+    assert_eq!(saved.binding.value, 0);
+    Ok(())
 }
 
 #[test]

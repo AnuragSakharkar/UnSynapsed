@@ -371,7 +371,8 @@ Keep UnSynapsed running, including in the tray. The device sends a function key 
 Linux works without OpenRazer. Check [device permissions](#linux-device-permissions) if the app cannot read the button.
 
 - **X11** uses a local key grab and XTest. Playback stops when the active window changes.
-- **Wayland** needs the desktop’s Global Shortcuts and Remote Desktop portals. Approve the suggested key and keyboard and pointer control. No screen sharing is requested. Some layouts display F13 as Tools. If access was denied, use **App Shortcuts → Retry Wayland access**.
+- **Wayland** needs the desktop’s Global Shortcuts and Remote Desktop portals. Approve the suggested key and keyboard and pointer control. No screen sharing is requested. Some layouts display F13 as Tools. If access was denied, use **Retry Wayland access**.
+- For buttons that require a desktop shortcut, **Save Draft** is available while Wayland approval is pending. It keeps the macro name and playback method in the local profile. The button stays unchanged. Reopen it, select **Use macro**, approve the shortcut and save to activate it.
 - Wayland playback supports keys, mouse clicks, scrolling, media controls and delays. It follows keyboard focus across windows. Stay in the intended window until playback ends. Clipboard text, cursor positioning and device switches are unavailable through this path.
 
 ### Onboard macro slots
