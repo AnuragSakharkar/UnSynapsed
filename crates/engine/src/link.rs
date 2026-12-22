@@ -244,6 +244,10 @@ impl Link {
             // Button SETs through the dock need time to reach the mouse.
             // Poll for its reply without sending the assignment a second time.
             let assignment = class == 2 && op == 12 && len == 10;
+            let catalog_button = (class, op, len) == (2, 0x8c, 10)
+                && crate::catalog::PRODUCTS
+                    .get(&self.pid)
+                    .is_some_and(|p| p.family == "Mouse" && !p.dedicated());
             let profile_write = class == 5 && op < 128;
             let dock_write =
                 (assignment || profile_write || (class, op) == (0, 4)) && self.pid == DOCK;
@@ -252,9 +256,9 @@ impl Link {
                     50
                 } else if dock_write {
                     25
-                } else if assignment || (self.pid, class, op) == (0x0067, 2, 0x8c) {
-                    // The wired Trinity middleware waits 5 ms before reading
-                    // and between polls, including consecutive layer GETs.
+                } else if assignment || catalog_button {
+                    // rzDevice25 waits 5 ms before reading and between polls,
+                    // including consecutive single-button layer GETs.
                     5
                 } else if class == 6 && op < 128 {
                     35

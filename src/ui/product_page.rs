@@ -278,6 +278,11 @@ impl Page {
     pub fn opened(&self, pid: u16) -> bool {
         self.pid == Some(pid)
     }
+    pub(super) fn forget_button(&mut self, target: buttons::Target) {
+        if self.live.is_some_and(|(t, _)| t == target) {
+            self.live = None;
+        }
+    }
     pub fn received(
         &mut self,
         target: buttons::Target,
@@ -290,8 +295,10 @@ impl Page {
         match result {
             Ok(value) => {
                 self.live = Some((target, value));
-                if write {
-                    "Assignment verified on the mouse.".into()
+                if write && crate::catalog::onboard::spec(target.pid).is_some_and(|s| s.slots > 1) {
+                    "Live assignment verified. If the old action still plays, check the active slot in Onboard profiles.".into()
+                } else if write {
+                    "Live assignment verified.".into()
                 } else {
                     "Button read from the mouse.".into()
                 }
@@ -508,6 +515,32 @@ fn keycap_line(
     input_line(ui, compact, 10., width, ink)
 }
 impl App {
+    pub(super) fn receive_catalog_button(
+        &mut self,
+        target: buttons::Target,
+        result: Result<[u8; 7], String>,
+        write: bool,
+        review: Option<Box<buttons::SlotEdit>>,
+    ) {
+        let saved = write && result.is_ok();
+        self.hardware.message = self.product.received(target, result, write);
+        if saved
+            && let Some(plan) = review
+            && plan.target() == target
+        {
+            if self.confirmation.is_none() && self.current_button_store(&plan) {
+                self.confirmation = Some(Job::StoreButton(plan));
+            } else if self.product.opened(target.pid)
+                && self.hardware.connected.contains(&target.pid)
+            {
+                self.hardware.message = format!(
+                    "Live change verified. Onboard slot {} had a different assignment. Check the target in Onboard profiles → Review save before replacing it.",
+                    plan.slot()
+                );
+            }
+        }
+    }
+
     // Key Binds opens the normal assignment dialog. Only that dialog can
     // save the draft or start a hardware change.
     pub(super) fn open_product_assignment(
@@ -2780,6 +2813,62 @@ impl App {
 }
 
 impl App {
+    pub(super) fn current_button_store(&self, plan: &buttons::SlotEdit) -> bool {
+        let t = plan.target();
+        self.page == Screen::Product
+            && self.product.opened(t.pid)
+            && self.hardware.selected == Some(t.pid)
+            && self.hardware.connected.contains(&t.pid)
+            && !self.catalog_preview(t.pid)
+            && self.linked_catalog_slot(t.pid) == Some(plan.slot())
+            && self.pending.is_none()
+            && !self.closing
+            && !self.product.assigning()
+            && !self.product.memory_busy()
+            && !self.pair.busy()
+            && !self.switching_busy()
+            && !self.writes.in_progress()
+            && self.product.live.is_some_and(|(target, report)| {
+                target == t
+                    && plan.binding().encode().is_ok_and(|action| {
+                        crate::bindings::key_action(report) == crate::bindings::key_action(action)
+                    })
+            })
+            && plan.matches(&self.library)
+    }
+
+    pub(super) fn stored_button_message(&self, plan: &buttons::SlotEdit) -> String {
+        let t = plan.target();
+        let p = &PRODUCTS[&t.pid];
+        let input = p
+            .layout()
+            .buttons
+            .iter()
+            .find(|b| b.id == plan.input_id())
+            .map_or_else(
+                || format!("Button {}", t.id),
+                |b| {
+                    hand::physical(self.mouse_left_handed(p), &p.layout().buttons, b)
+                        .label
+                        .clone()
+                },
+            );
+        let layer = if t.shift { "Hypershift" } else { "Standard" };
+        let action = |bytes: [u8; 7]| describe(&bytes, |id| format!("Macro {id}"));
+        let from = action(plan.previous());
+        let to = plan
+            .binding()
+            .encode()
+            .map_or_else(|_| "Unknown".into(), action);
+        format!(
+            "{} accepted your live change, but its active onboard profile still has a different assignment. Save this button to the mouse too?\n\nProfile · {}\nSlot {} · {}\n{layer} · {input}\n{from} → {to}\n\nCancel leaves the stored slot unchanged and keeps your local edit.",
+            p.name,
+            plan.profile(),
+            plan.slot(),
+            plan.slot_name()
+        )
+    }
+
     pub(super) fn current_button_upload(&self, t: buttons::Target, edit: &buttons::Edit) -> bool {
         let Some(p) = PRODUCTS.get(&t.pid) else {
             return false;
@@ -3077,6 +3166,84 @@ mod tests {
             app.product.close_assignment();
             app.reset_assignment_link();
         }
+    }
+    #[test]
+    fn stored_button_followup_needs_a_live_save_and_fresh_active_slot() {
+        let review = || {
+            let mut app = App::workspace(&Context::default());
+            let (library, plan) = crate::catalog::onboard::button_slot_sample().unwrap();
+            let t = plan.target();
+            let action = plan.binding().encode().unwrap();
+            let p = &PRODUCTS[&t.pid];
+            let key = library.products[&p.model].stored_slots[&plan.slot()].clone();
+            app.page = Screen::Product;
+            app.library = library;
+            app.hardware.connected.push(t.pid);
+            app.hardware.select(t.pid);
+            app.product.select(p);
+            app.catalog_slot(t.pid, key.id, Some(key.clone()));
+            (app, t, action, key, plan)
+        };
+        let (mut app, t, action, _, plan) = review();
+        app.receive_catalog_button(t, Ok(action), false, Some(plan));
+        assert!(
+            app.confirmation.is_none(),
+            "a read must never offer a write"
+        );
+        let (mut app, t, _, _, plan) = review();
+        app.receive_catalog_button(t, Err("timeout".into()), true, Some(plan));
+        assert!(app.confirmation.is_none());
+        let (mut app, t, action, _, plan) = review();
+        let p = &PRODUCTS[&t.pid];
+        app.receive_catalog_button(t, Ok(action), true, Some(plan));
+        let Some(Job::StoreButton(ticket)) = &app.confirmation else {
+            panic!("missing linked slot review");
+        };
+        assert!(!ticket.approved());
+        let prompt = app.stored_button_message(ticket);
+        for detail in [
+            p.name,
+            "Slot 2",
+            "Stored",
+            "Default",
+            "Standard",
+            "Wheel up → Scroll left",
+        ] {
+            assert!(prompt.contains(detail), "{detail} missing from {prompt}");
+        }
+        app.resolve_confirmation(false);
+        assert!(app.confirmation.is_none() && app.pending.is_none());
+        assert_eq!(app.product.live, Some((t, action)));
+        assert_eq!(
+            app.library.products[&p.model].entries["Default"][0]["ScrollUp"]
+                .binding
+                .encode()
+                .unwrap(),
+            action
+        );
+        let (mut app, t, action, _, plan) = review();
+        app.receive_catalog_button(t, Ok(action), true, Some(plan));
+        assert!(app.confirmation.is_some());
+        app.product.preview = true;
+        app.resolve_confirmation(true);
+        assert!(app.pending.is_none() && app.desk.message.is_some());
+        let (mut app, t, action, mut other, plan) = review();
+        app.receive_catalog_button(t, Ok(action), true, Some(plan));
+        assert!(app.confirmation.is_some());
+        other.identity = Some([19; 16]);
+        app.catalog_slot(t.pid, other.id, Some(other));
+        app.resolve_confirmation(true);
+        assert!(app.pending.is_none() && app.desk.message.is_some());
+        app.receive_catalog_button(
+            t,
+            Ok(action),
+            true,
+            Some(crate::catalog::onboard::button_slot_sample().unwrap().1),
+        );
+        assert!(app.confirmation.is_none());
+        assert!(
+            app.hardware.message.contains("slot 2") && app.hardware.message.contains("Review save")
+        );
     }
     #[test]
     fn same_name_in_a_different_onboard_profile_remains_a_preview() {

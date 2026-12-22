@@ -85,6 +85,7 @@ pub enum Job {
         crate::catalog::buttons::Target,
         Option<crate::catalog::buttons::Edit>,
     ),
+    StoreButton(Box<crate::catalog::buttons::SlotEdit>),
     Oled(Box<crate::catalog::oled::Request>),
     StopOled(u16),
     Emote(Option<crate::catalog::emote::Animation>),
@@ -270,7 +271,9 @@ pub enum Reply {
         crate::catalog::buttons::Target,
         Result<[u8; 7], String>,
         bool,
+        Option<Box<crate::catalog::buttons::SlotEdit>>,
     ),
+    ButtonStored(crate::catalog::buttons::Target, Result<u8, String>),
     Controls(u16, Result<crate::catalog::Readings, String>),
     Mic(Result<String, String>),
     Pod(Result<&'static str, String>),
@@ -1096,7 +1099,8 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::Memory(req) => Reply::Memory(req.pid(), Err(reason)),
         Job::SelectMap(pid, ..) => Reply::Memory(pid, Err(reason)),
         Job::Boss(_) => Reply::Boss(Err(reason)),
-        Job::Button(t, write) => Reply::Button(t, Err(reason), write.is_some()),
+        Job::Button(t, write) => Reply::Button(t, Err(reason), write.is_some(), None),
+        Job::StoreButton(review) => Reply::ButtonStored(review.target(), Err(reason)),
         Job::Inspect(pid) => Reply::Controls(pid, Err(reason)),
         Job::Mic(_) => Reply::Mic(Err(reason)),
         Job::SpeakerPreset(a) => Reply::SpeakerPreset(a.target.pid, Err(reason)),
@@ -1657,10 +1661,16 @@ impl Session {
                             ));
                         }
                         Ok(false) => {}
-                        Err(e) => return Ok(Reply::Button(target, Err(format!("{e:#}")), true)),
+                        Err(e) => {
+                            return Ok(Reply::Button(target, Err(format!("{e:#}")), true, None));
+                        }
                     }
                 }
                 let write = edit.is_some();
+                let saved = edit
+                    .as_ref()
+                    .filter(|e| !e.binding.kind.is_macro() && e.old[0] != 22)
+                    .map(|e| (e.profile.clone(), e.binding.clone()));
                 let result = match edit {
                     Some(edit) if let Some(mut local) = self.extra.local.remove(&target.pid) => {
                         let result = local.edit(self.extra.get(target.pid), target, edit);
@@ -1669,10 +1679,34 @@ impl Session {
                     }
                     edit => self.extra.get(target.pid).button(target, edit),
                 };
+                // Only an explicit live save can offer this follow-up. Missing
+                // or uncertain stored state never turns into a write.
+                let review = saved.and_then(|(profile, binding)| {
+                    let report = *result.as_ref().ok()?;
+                    self.extra
+                        .get(target.pid)
+                        .review_button_slot(target, report, profile, binding)
+                        .ok()
+                        .map(Box::new)
+                });
                 return Ok(Reply::Button(
                     target,
                     result.map_err(|e| format!("{e:#}")),
                     write,
+                    review,
+                ));
+            }
+            Job::StoreButton(review) => {
+                let target = review.target();
+                let result = self.extra.get(target.pid).store_button(*review);
+                if result.is_ok()
+                    && let Some(local) = self.extra.local.get_mut(&target.pid)
+                {
+                    local.stored_button(target);
+                }
+                return Ok(Reply::ButtonStored(
+                    target,
+                    result.map_err(|e| format!("{e:#}")),
                 ));
             }
             Job::Screen(r) => {
@@ -2421,6 +2455,7 @@ impl Job {
             Self::Switch(s) => s.pid == pid,
             Self::Memory(r @ (Memory::Store(_) | Memory::Activate(..))) => r.pid() == pid,
             Self::Button(t, Some(_)) => t.pid == pid,
+            Self::StoreButton(review) => review.target().pid == pid,
             _ => false,
         }
     }
