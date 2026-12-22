@@ -284,7 +284,88 @@ impl Harness {
         let pos = self.text_center(label);
         self.click(pos.x, pos.y);
     }
+    fn right_click(&mut self, x: f32, y: f32) {
+        let pos = pos2(x, y);
+        self.hover(pos);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Secondary,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        self.frame(vec![]);
+    }
 }
+
+#[test]
+fn row_menu_keeps_checked_rows_and_completes_pairs_for_cut_and_paste() {
+    let original = vec![Down(4), Delay(50), Up(4), Delay(300)];
+    let mut h = Harness::new(original.clone());
+    h.click(700., 95.);
+    h.click(700., 221.);
+    h.right_click(700., 95.);
+    h.click_text("Cut");
+    assert_eq!(h.app.editor.clipboard, [Down(4), Up(4), Delay(300)]);
+    assert_eq!(h.app.seq.steps, [Delay(50)]);
+    h.right_click(700., 260.);
+    h.click_text("Paste");
+    assert_eq!(h.app.seq.steps, [Delay(50), Down(4), Up(4), Delay(300)]);
+    assert_eq!(h.app.editor.undo.len(), 2);
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    h.app.editor.undo_redo(&mut h.app.seq, false);
+    assert_eq!(h.app.seq.steps, original);
+}
+
+#[test]
+fn row_menu_retargets_outside_selection_and_keeps_loop_and_clear_rules() {
+    let mut h = Harness::new(vec![LoopStart(2), Delay(80), LoopEnd, Delay(200)]);
+    h.click(700., 221.);
+    h.right_click(928., 179.);
+    h.click_text("Delete");
+    assert_eq!(h.app.seq.steps, [Delay(80), Delay(200)]);
+    h.right_click(700., 95.);
+    h.click_text("Select all");
+    h.right_click(700., 137.);
+    h.click_text("Delete");
+    assert!(matches!(h.app.editor.pending, Some(Intent::Clear)));
+    assert_eq!(h.app.seq.steps, [Delay(80), Delay(200)]);
+    assert_eq!(h.app.editor.undo.len(), 1);
+}
+
+#[test]
+fn row_menu_handles_sequence_commands_and_leaves_recording_alone() {
+    let cmd = [Part(MacroPart::Sequence), Down(4), Up(4)];
+    let mut h = Harness::new(cmd.to_vec());
+    h.right_click(700., 95.);
+    h.click_text("Duplicate");
+    assert_eq!(h.app.seq.steps, [cmd.clone(), cmd].concat());
+    h.app.recorder = Some(Recorder::new(0));
+    h.right_click(700., 95.);
+    assert!(!Popup::is_any_open(&h.ctx));
+    assert!(h.app.recorder.is_some());
+}
+
+#[test]
+fn row_menu_shares_the_keyboard_clipboard_and_respects_the_active_phase() {
+    let mut h = Harness::new(phased_rows());
+    h.right_click(700., 145.);
+    h.click_text("Copy");
+    assert_eq!(h.app.editor.clipboard, [Delay(123)]);
+    assert!(h.app.editor.undo.is_empty());
+    h.click(700., 237.);
+    h.frame(vec![Event::Paste("external text".into())]);
+    let mut expected = phased_rows();
+    expected.insert(4, Delay(123));
+    assert_eq!(h.app.seq.steps, expected);
+    assert_eq!(h.app.editor.undo.len(), 1);
+    h.right_click(700., 237.);
+    h.click_text("Edit");
+    assert_eq!(h.app.editor.inline, Some(3));
+    assert_eq!(h.app.editor.phase.active, 1);
+}
+
 #[test]
 fn inline_mouse_dropdown_changes_both_endpoints_and_converts_to_scroll() {
     let mut h = Harness::new(vec![

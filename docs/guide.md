@@ -347,7 +347,7 @@ Sequence and Phased use **Play in UnSynapsed**. Keep the app running for these a
 **Edit the timeline**
 
 - Click an **Add** item to insert it after the selection. Drag to the green insertion line to place it elsewhere. Click a value to edit it. Hover a press or release to see its partner. Changing a paired input updates both ends.
-- Drag the eight-dot handle to reorder. Use checkboxes for separate rows or Shift-click a range. Use Ctrl+C/X/V to copy, cut and paste within the timeline, Ctrl+D to duplicate, Ctrl+Z to undo and Ctrl+Y to redo. Use Command on macOS.
+- Drag the eight-dot handle to reorder. Use checkboxes for separate rows or Shift-click a range. Right-click a row or selection to cut, copy, paste, duplicate, delete or select all. You can also use Ctrl+C/X/V to copy, cut and paste, Ctrl+D to duplicate, Ctrl+Z to undo and Ctrl+Y to redo. Use Command on macOS.
 - **Loop** inserts Start Loop and End Loop. Add actions between them or choose **Wrap in loop** for a selection. Click either marker to set 1–99,999 total passes. Removing a marker removes its partner and keeps the enclosed actions.
 - **Macro** links a Standard or Sequence macro to another of the same type. **Insert copy instead** makes independent rows. Upload checks for missing or circular references and expands loops and links before checking the 8,192-event limit. Older unverified references need to be reselected or imported together.
 - **Media Key** includes microphone volume and mute. The combined mute option mutes both the default microphone and output if either is live. Using it again unmutes both.
