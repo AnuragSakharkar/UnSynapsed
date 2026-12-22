@@ -105,7 +105,7 @@ fn header(data: &[u8], port: u16) -> io::Result<Option<Head>> {
         }
     }
     let length = length.unwrap_or_default();
-    if !host || (expect && length == 0) {
+    if !host {
         return Err(invalid());
     }
     Ok(Some(Head {
@@ -114,7 +114,9 @@ fn header(data: &[u8], port: u16) -> io::Result<Option<Head>> {
         method: method.into(),
         path: path.into(),
         close,
-        expect,
+        // .NET clients can set Expect on the whole session, including
+        // bodyless heartbeats and DELETE. Reply directly in that case.
+        expect: expect && length != 0,
     }))
 }
 
@@ -226,8 +228,9 @@ mod tests {
             "Upgrade: websocket",
             "Referer: http://localhost/",
             "Sec-Fetch-Site: cross-site",
-            "Expect: 100-continue",
+            "Expect: 100-continue\r\nTransfer-Encoding: chunked",
             "Expect: unknown\r\nContent-Length: 3",
+            "Expect: 100-continue\r\nExpect: 100-continue",
             "Content-Length: 4\r\nExpect: 100-continue\r\nExpect: 100-continue",
         ] {
             assert!(parse(&format!("{valid}\r\n{bad}")).is_err(), "{bad}");

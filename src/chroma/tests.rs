@@ -387,6 +387,43 @@ fn unity_operations_require_registered_classes_and_the_correct_body() {
 }
 
 #[test]
+fn dotnet_expect_continue_with_no_content_gets_only_a_final_response() {
+    with_server(|feed, discovery| {
+        let empty = |port, method, path| {
+            let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            // HttpClient sends a zero length on empty PUTs and omits the
+            // length entirely for GET and DELETE.
+            let length = if method == "PUT" {
+                "Content-Length: 0\r\n"
+            } else {
+                ""
+            };
+            write!(
+                socket,
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nExpect: 100-continue\r\n{length}Connection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut raw = String::new();
+            socket.read_to_string(&mut raw).unwrap();
+            assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+            serde_json::from_str::<Value>(raw.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        let root = "/razer/chromasdk";
+        assert_eq!(empty(discovery, "GET", root)["provider"], "UnSynapsed");
+        let app = send(discovery, "POST", root, &registration("Test", "game"));
+        let port = app["sessionid"].as_u64().unwrap() as u16;
+        assert_eq!(empty(port, "PUT", "/chromasdk/heartbeat")["tick"], 1);
+        assert_eq!(empty(port, "PUT", "/chromasdk/keyboard/none")["result"], 0);
+        assert!(feed.snapshot().active());
+        assert_eq!(empty(port, "DELETE", "/chromasdk")["result"], 0);
+        assert!(feed.state().clients.is_empty());
+    });
+}
+
+#[test]
 fn bounded_local_clients_can_wait_for_continue_and_reconnect_after_exit() {
     with_server(|feed, port| {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
