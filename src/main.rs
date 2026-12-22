@@ -177,6 +177,11 @@ fn main() -> eframe::Result {
                 if receiver.is_none() && catalog::switchblade::supported(pid) {
                     return catalog::switchblade::check(pid);
                 }
+                if receiver.is_none()
+                    && let Some(summary) = catalog::onboard::local::special_input_diagnostic(pid)
+                {
+                    println!("{summary}");
+                }
                 let mut session = catalog::Session::default();
                 let direct = catalog::polling::diagnostic::direct(pid);
                 let rows = if let Some(rx) = receiver {

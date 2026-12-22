@@ -713,6 +713,15 @@ impl App {
             event.finish(&mut self.scan);
             match event.reply {
                 #[cfg(windows)]
+                Reply::InputSupport(pid, report) => {
+                    if completed
+                        && self.hardware.selected == Some(pid)
+                        && self.hardware.connected.contains(&pid)
+                    {
+                        self.info(report);
+                    }
+                }
+                #[cfg(windows)]
                 Reply::LightingOwner(pid, result) => match result {
                     Ok(mode) => {
                         self.hardware.owners.insert(pid, mode);

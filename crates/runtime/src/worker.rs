@@ -33,6 +33,8 @@ pub enum Job {
     SelectRaptor(crate::catalog::display::Target),
     #[cfg(windows)]
     LightingOwner(u16, crate::catalog::dynamic_lighting::Owner),
+    #[cfg(windows)]
+    InputSupport(u16),
     Sensitivity(sensitivity::Request),
     LiveButtons(side_buttons::Request),
     CalibrateKeys(Box<actuation::magnetic::Request>),
@@ -234,6 +236,8 @@ pub enum Reply {
     ObservedDpi(sensitivity::Change),
     #[cfg(windows)]
     LightingOwner(u16, Result<crate::catalog::dynamic_lighting::Owner, String>),
+    #[cfg(windows)]
+    InputSupport(u16, String),
     Panel(u16, Result<scenes::Panel, String>),
     SceneTokens(BTreeMap<Output, u64>),
     LightingRules(scenes::adaptive::Status),
@@ -1621,6 +1625,13 @@ impl Session {
                 self.extra.screens.remove(&pid);
                 *self.extra.get(pid) = Default::default();
                 return Ok(Reply::Raptor(Ok(target)));
+            }
+            #[cfg(windows)]
+            Job::InputSupport(pid) => {
+                return Ok(Reply::InputSupport(
+                    pid,
+                    crate::catalog::onboard::local::windows_support(pid),
+                ));
             }
             Job::Inspect(pid) => {
                 return Ok(Reply::Controls(

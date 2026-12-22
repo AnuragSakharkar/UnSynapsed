@@ -607,9 +607,46 @@ fn all_special_inputs_are_explicit_and_never_matrix_addresses() {
             }] += 1;
         }
     }
-    assert_eq!(direct, 4256);
-    assert_eq!(models.len(), 25);
-    assert_eq!(counts, [4, 9, 46, 13, 12]);
+    assert_eq!(direct, 4262);
+    assert_eq!(models.len(), 27);
+    assert_eq!(counts, [4, 9, 50, 17, 12]);
+}
+
+#[test]
+fn media_buttons_use_physical_keys_only_when_firmware_supports_them() {
+    for pid in [0x0226, 0x0228, 0x025a, 0x025c, 0x028d, 0x02cc] {
+        let p = &PRODUCTS[&pid];
+        for (name, key, code, usage) in [
+            ("DKM_KBMK_01", 201, 0x54, 0xb6),
+            ("DKM_KBMK_02", 205, 0x55, 0xcd),
+            ("DKM_KBMK_03", 202, 0x53, 0xb5),
+            ("DKM_KBMK_04", 200, 0x52, 0xe2),
+        ] {
+            let b = p.layout().buttons.iter().find(|b| b.id == name).unwrap();
+            assert!(b.layer_editable(p, false), "{pid:04X} {name}");
+            assert_eq!(
+                crate::product::defaults::binding(p.model, name, false)
+                    .unwrap()
+                    .value,
+                usage
+            );
+            if pid == 0x0228 {
+                assert_eq!(buttons::stored_address(p, b), None);
+                assert_eq!(inputs::route(p, b), Some(inputs::Route::Special));
+                assert_eq!(reports::code(p.model, name), Some(code));
+                assert!(!b.layer_editable(p, true));
+            } else {
+                assert_eq!(buttons::stored_address(p, b), Some(key));
+                assert_eq!(inputs::route(p, b), None);
+            }
+        }
+        for id in inputs::volume_wheel(p).unwrap() {
+            let b = p.layout().buttons.iter().find(|b| b.id == id).unwrap();
+            assert!(b.layer_editable(p, false));
+            assert_eq!(buttons::stored_address(p, b), None);
+        }
+    }
+    assert!(!local::supported(0x025b));
 }
 
 #[test]

@@ -220,7 +220,7 @@ On supported keyboards, look for **Snap Tap** in **Customize** or **Actuation**.
 
 Synapse can stay closed. Import and back up anything you want to keep before uninstalling it. Onboard profiles, stored macros and ordinary device settings work independently of the optional input filter.
 
-On affected devices, connect by USB or receiver and open **Customize → Local playback → Check Windows support** to check compatibility. This shows which filter Windows reports without opening the controls or changing the device. You can check before creating assignments.
+On affected devices, connect by USB or receiver and open **Customize → Local playback → Check Windows support**. This checks the device’s driver information without opening the controls or changing the device. A keypad can have separate results for its keys and wheel. Use **Test replacement** to confirm that the selected controls suppress their original actions.
 
 Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. UnSynapsed looks for **UnSynapsed Controls** on the selected interfaces first. This independent x64 driver is in development. Its package still needs Microsoft signing and physical testing. The app does not install drivers.
 
@@ -630,7 +630,7 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --catalog [FILTER]` | Lists the offline product catalog, transport IDs and available controls. |
 | `UnSynapsed --check-catalog [FILE]` | Compares the local Synapse dashboard cache or an exported AvailableDevices.json with the compiled table. |
 | `UnSynapsed --audit-catalog` | Emits the compiled model and connection inventory as JSON. No device access or profile reads. |
-| `UnSynapsed --read-controls PID` | Reads experimental controls by hexadecimal connection ID. A supported Bluetooth control ID requests a scan of the paired device family. Use the desktop app for network lights. |
+| `UnSynapsed --read-controls PID` | Reads controls by hexadecimal connection ID. On supported models it also checks button layers, the active slot or the special-key report format without recording input. A supported Bluetooth ID requests a scan of the paired device family. Use the desktop app for network lights. |
 | `UnSynapsed --test-polling PID` | Windows only. Use the USB ID of the connected mouse, receiver or dock from `--inventory`. Keep the test window active and move in wide, fast circles until it closes. The first second is excluded. The next ten measure reports delivered to Windows. Motion, foreground focus and Smart Polling can affect the result. |
 | `UnSynapsed --read-controls 00B7 --via 00B3` | Checks a paired DeathAdder V3 Pro through its HyperPolling Wireless Dongle. Substitute the mouse and receiver IDs for another supported pair. Reports the polling source and available rates when the receiver answers. |
 | `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
