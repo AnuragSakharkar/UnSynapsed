@@ -120,6 +120,11 @@ impl Item {
                     .get(&model)
                     .filter(|p| !p.dedicated() && p.model == model)
                     .context("Unknown profile model")?;
+                let switchblade = crate::catalog::switchblade::supported(p.model);
+                ensure!(
+                    !switchblade || c.buttons[1].is_empty(),
+                    "Switchblade keys only support the standard layer"
+                );
                 for (shift, key, b) in c
                     .buttons
                     .iter()
@@ -199,7 +204,7 @@ impl Item {
                         );
                     }
                 }
-                for value in c.preferences.values() {
+                for (key, value) in &c.preferences {
                     if let crate::product::Preference::Actuation(s) = value {
                         s.validate(p)?;
                     }
@@ -212,6 +217,12 @@ impl Item {
                     if let crate::product::Preference::Emote(animation) = value {
                         animation.validate(p.model)?;
                     }
+                    let screens = matches!(value, crate::product::Preference::Switchblade(_));
+                    ensure!(
+                        screens == (key == crate::catalog::switchblade::KEY)
+                            && (!screens || switchblade),
+                        "Invalid Switchblade image preference for this device"
+                    );
                     if let crate::product::Preference::CameraViews(bank) = value {
                         ensure!(bank.validate(p.model), "Invalid camera presets");
                     }

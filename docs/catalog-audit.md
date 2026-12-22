@@ -53,7 +53,7 @@ The last four groups remain in `excluded_inputs` because they cannot store separ
 
 ## Local controls
 
-The compiled audit groups `local_playback` by connection. Count a layout ID once per model, even when both USB and a receiver support it. Windows, Linux and macOS share the following local playback assignments, including the controls above.
+The compiled audit groups `local_playback` by connection for dashboard products. The table also includes two [legacy Switchblade devices](switchblade.md) from `--catalog`. Count a layout ID once per model, even when both USB and a receiver support it. Windows, Linux and macOS share the following local playback assignments, including the controls above.
 
 | Inputs | Count |
 | --- | ---: |
@@ -64,9 +64,10 @@ The compiled audit groups `local_playback` by connection. Count a layout ID once
 | Number pad buttons on two older mice | 19 |
 | Cooling pad short presses | 2 |
 | Wireless Control Pod gestures | 6 |
-| **Total** | **259 on 48 models** |
+| Switchblade dynamic keys on two legacy devices | 20 |
+| **Total** | **279 on 50 models** |
 
-The connection field `windows_filter_inputs` lists the controls that require a per-device filter to suppress their original Windows action. It covers 141 controls on 29 models. The other 118 Windows controls use a separate signal or device mode. These counts describe code paths. They do not indicate that a filter is installed. See [Windows input support](guide.md#windows-input-support) for availability and testing.
+The connection field `windows_filter_inputs` lists the controls that require a per-device filter to suppress their original Windows action. It covers 141 controls on 29 models. The other 138 Windows controls use a separate signal or device mode. These counts describe code paths. They do not indicate that a filter is installed. See [Windows input support](guide.md#windows-input-support) for availability and testing.
 
 [Local playback](guide.md#local-playback) starts on Save for the selected control. Automatic playback checks the saved action and device access before starting. Some inputs require temporary device modes or a compatible filter. Thumbstick and pod defaults are handled as a group. The manual test remains available to check for unwanted native actions. Coverage uses simulated inputs and still needs physical validation.
 

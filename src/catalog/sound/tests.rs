@@ -2,17 +2,17 @@ use super::*;
 use std::collections::VecDeque;
 
 #[derive(Default)]
-struct Script {
+pub(super) struct Script {
     inputs: VecDeque<Vec<u8>>,
     writes: VecDeque<Vec<u8>>,
 }
 impl Script {
-    fn expect(&mut self, frame: &[u8], len: usize) {
+    pub(super) fn expect(&mut self, frame: &[u8], len: usize) {
         let mut data = frame.to_vec();
         data.resize(len, 0);
         self.writes.push_back(data)
     }
-    fn respond(&mut self, frame: &[u8], len: usize) {
+    pub(super) fn respond(&mut self, frame: &[u8], len: usize) {
         let mut data = frame.to_vec();
         data.resize(len, 0);
         self.inputs.push_back(data)

@@ -431,13 +431,24 @@ fn key_binds_opens_customize_with_saved_name_without_changing_profile() {
 
 #[test]
 fn key_binds_follows_connected_and_saved_catalog_devices_without_a_mouse() {
-    let mut h = Harness::new(vec![Down(4), Up(4)]);
     let keyboard = crate::catalog::PRODUCTS
         .values()
         .find(|p| {
-            p.family == "Keyboard" && p.pid == p.model && p.variant != "Shared" && p.can_assign()
+            p.family == "Keyboard"
+                && p.pid == p.model
+                && p.variant != "Shared"
+                && p.layout().buttons.iter().any(|b| b.accepts_macro(p, true))
         })
         .unwrap();
+    check_saved_catalog_binding(keyboard, true);
+    // Switchblade keys only support the standard layer.
+    for pid in [0x0114, 0x0116] {
+        check_saved_catalog_binding(&crate::catalog::PRODUCTS[&pid], false);
+    }
+}
+
+fn check_saved_catalog_binding(keyboard: &'static crate::catalog::Product, shift: bool) {
+    let mut h = Harness::new(vec![Down(4), Up(4)]);
     h.app.hardware.discovered(Ok(vec![keyboard.pid]));
     h.app.seq.name = "Named action".into();
     h.app.library.macros.push(h.app.seq.clone());
@@ -462,11 +473,11 @@ fn key_binds_follows_connected_and_saved_catalog_devices_without_a_mouse() {
         .find(|b| {
             h.app
                 .function_row(keyboard, None)
-                .can_bind(keyboard, b, true)
+                .can_bind(keyboard, b, shift)
         })
         .unwrap();
     let set = h.app.library.products.entry(keyboard.model).or_default();
-    set.entries.get_mut(&set.selected).unwrap()[1].insert(
+    set.entries.get_mut(&set.selected).unwrap()[usize::from(shift)].insert(
         input.id.clone(),
         crate::product::Assignment {
             name: Some(h.app.seq.name.clone()),

@@ -9,6 +9,7 @@ impl Job {
             | Self::Scene(_)
             | Self::QuickLighting(_)
             | Self::Emote(Some(_))
+            | Self::Switchblade(..)
             | Self::ReviewOnboard(_)
             | Self::StoreOnboard(_)
             | Self::Edit(_, _, Area::Lights | Area::All, ..)
@@ -115,6 +116,7 @@ impl Session {
             Job::Backlight(r) => self.require_app_lighting(r.pid)?,
             Job::LightingRule(r) if r.target.is_some() => self.require_app_lighting(r.pid)?,
             Job::Emote(Some(_)) => self.require_app_lighting(crate::catalog::emote::PID)?,
+            Job::Switchblade(unit, _) => self.require_app_lighting(unit.pid)?,
             Job::QuickLighting(plan) => self.require_app_lighting(plan.pid)?,
             Job::Change(c) if c.control == Control::CoolingLights => {
                 self.require_app_lighting(c.pid)?

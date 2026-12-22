@@ -60,6 +60,7 @@ pub mod sound;
 pub mod speakers;
 pub(crate) mod stream;
 pub(crate) mod strips;
+pub(crate) mod switchblade;
 pub(crate) mod system;
 pub mod timers;
 pub(crate) mod turn;
@@ -136,6 +137,7 @@ pub enum Control {
         tx: u8,
         max: u16,
         store_tx: Option<u8>,
+        query: polling::Query,
     },
     GameMode {
         live: bool,
@@ -475,6 +477,10 @@ pub struct Product {
 }
 impl Product {
     pub(crate) fn open_controls(&self) -> Result<Link> {
+        ensure!(
+            kraken::route(self.pid).is_none(),
+            "Use the headset output and input reports"
+        );
         let interface = self.interface.context("No registered controls")?;
         let io = if self.pid == 0x53e {
             mixer::open(self.pid, interface)?
@@ -494,6 +500,26 @@ impl Product {
     }
     pub fn dedicated(&self) -> bool {
         ROUTES.iter().any(|r| r.pid == self.pid)
+    }
+    pub(crate) fn mouse_receiver(&self) -> bool {
+        // Radio-only mice have no separate receiver entry. Their published
+        // productId and dongleId match, even though the route is marked Main.
+        self.family == "Mouse"
+            && (self.variant == "Receiver"
+                || matches!(
+                    self.pid,
+                    0x62 | 0x83
+                        | 0x94
+                        | 0x9a
+                        | 0x9c
+                        | 0xb4
+                        | 0xb8
+                        | 0xb9
+                        | 0xdd
+                        | 0xe0
+                        | 0xb005
+                        | 0xb007
+                ))
     }
     // The dashboard also assigns catalog IDs to devices without a
     // corresponding Razer USB endpoint.
@@ -515,6 +541,7 @@ impl Product {
     /// lifetime and restoration of fan programs and accessory mode changes.
     pub fn can_write(&self) -> bool {
         self.dedicated()
+            || switchblade::supported(self.pid)
             || onboard::spec(self.pid).is_some()
             || (onboard::bluetooth(self.pid) && onboard::MODELS[&self.model].slots > 1)
             || self.pid == 0x301
@@ -523,7 +550,9 @@ impl Product {
             || crate::pairing::RECEIVERS.iter().any(|r| r.0 == self.pid)
     }
     pub(crate) fn separate_actions(&self) -> &'static [&'static str] {
-        if freyja::supported(self.pid) {
+        if switchblade::supported(self.pid) {
+            &["Show key icons", "Show trackpad image"]
+        } else if freyja::supported(self.pid) {
             &["Test haptic zones", "Audio-reactive pulses"]
         } else if self.controls.contains(&Control::PodBattery) {
             &["Start Bluetooth pairing", "Switch to Audio mode"]
@@ -534,6 +563,9 @@ impl Product {
         }
     }
     pub fn support(&self) -> String {
+        if switchblade::supported(self.pid) {
+            return "10 dynamic keys · Local assignments and macros · Key icons (115×115) · Trackpad LCD (800×480)".into();
+        }
         if self.controls.contains(&Control::PodBattery) {
             return "Bluetooth · Battery · Command mode · Audio mode · Pairing".into();
         }
@@ -730,6 +762,7 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                     tx: address,
                     max,
                     store_tx,
+                    query: polling::Query::Standard,
                 });
             } else {
                 ensure!(family == "Mouse", "Invalid legacy polling route");
@@ -854,9 +887,9 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                         controls.extend(camera::controls(pid));
                     }
                 }
-                "kraken" if family == "Audio" && interface == Some(3) => {
-                    let rgb = kraken::layout(pid)?.rgb.is_some();
-                    controls.push(Control::Kraken { rgb });
+                "kraken" if family == "Audio" && model == pid => {
+                    let (_, control) = kraken::route(pid).context("Unknown Kraken connection")?;
+                    controls.push(control);
                 }
                 "hanbo"
                     if pid == 0xf35 && interface == Some(0) && family == "Liquid controller" =>
@@ -1021,14 +1054,14 @@ fn table() -> Result<BTreeMap<u16, Product>> {
         if chroma != "-" {
             controls.push(Control::Chroma(tx(chroma)?))
         }
-        if controls.iter().any(|c| matches!(c, Control::Kraken { .. })) {
+        if let Some((expected, control)) = kraken::route(pid) {
             ensure!(
-                controls.len() == 1,
-                "Cannot mix headset and feature reports"
+                options == "kraken"
+                    && interface == Some(expected)
+                    && controls == [control]
+                    && (pid != kraken::INLINE || variant == "Main"),
+                "Incorrect Kraken route for {pid:04X}"
             );
-            if pid == kraken::INLINE {
-                controls.push(kraken::MONITOR);
-            }
         }
         if let Some(layout) = audio::layout(pid) {
             let valid = if matches!(pid, 0x55e | 0xf66) {
@@ -1144,6 +1177,7 @@ fn table() -> Result<BTreeMap<u16, Product>> {
             let allowed = (0..=3).contains(&i)
                 || (pid == 0x548 && i == 4)
                 || (pid == 0x53e && i == 6)
+                || (pid == kraken::INLINE && i == 5)
                 || (options == "sound" && i == 5)
                 || (options == "headset" && audio::layout(pid).is_some() && matches!(i, 4 | 5));
             allowed && !p.dedicated() && !p.bluetooth && variant != "Shared" && !custom_endpoint
@@ -1737,10 +1771,13 @@ impl Control {
                 );
                 Value::Sleep(seconds)
             }
-            Self::Threshold(tx) => match l.request(tx, 7, 0x81, 1, &[])?.as_slice() {
-                &[v] if power::readable_threshold(l.pid, v) => Value::Threshold(v),
-                _ => bail!("Unsupported battery threshold"),
-            },
+            Self::Threshold(tx) => {
+                let (get, _) = power::threshold_transactions(l, tx)?;
+                match l.request(get, 7, 0x81, 1, &[])?.as_slice() {
+                    &[v] if power::readable_threshold(l.pid, v) => Value::Threshold(v),
+                    _ => bail!("Unsupported battery threshold"),
+                }
+            }
             Self::DischargeCurve if matches!(l.pid, 0xb8 | 0xe0) => {
                 let [index] = <[u8; 1]>::try_from(l.request(31, 7, 0x94, 1, &[])?.as_slice())?;
                 Value::Chemistry(
@@ -1778,7 +1815,9 @@ impl Control {
                 &[1, raw] => Value::Brightness(raw),
                 _ => bail!("Invalid keyboard brightness"),
             },
-            Self::FastPolling { .. } if polling::profile_keyboard(l.pid) => {
+            Self::FastPolling { .. }
+                if polling::profile_keyboard(l.pid) || self.profile_polling_slot().is_some() =>
+            {
                 let slot = self.edit_slot(l)?;
                 self.read_at(l, slot)?
             }
@@ -2037,9 +2076,15 @@ impl Control {
             (Self::Threshold(tx), Value::Threshold(level))
                 if power::writable_threshold(l.pid, level) =>
             {
-                // The Naga V2 HyperSpeed driver reads on 1F and writes on FF.
-                let tx = if l.pid == 0xb4 { 0xff } else { tx };
-                l.request(tx, 7, 1, 1, &[level])?;
+                let (_, set) = power::threshold_transactions(l, tx)?;
+                if let Err(error) = l.request(set, 7, 1, 1, &[level]) {
+                    // The device can apply a SET even if its reply was lost.
+                    // Verify the exact byte on the same handle, never resend.
+                    if self.read(l).is_ok_and(|actual| actual == new) {
+                        return Ok(());
+                    }
+                    return Err(error.context("Could not verify the battery threshold"));
+                }
             }
             (Self::DischargeCurve, Value::Chemistry(kind)) if matches!(l.pid, 0xb8 | 0xe0) => {
                 l.request(31, 7, 0x14, 1, &[kind as u8])?;
@@ -2078,26 +2123,24 @@ impl Control {
             {
                 profile.write(l, hz)?;
             }
-            (Self::FastPolling { tx, store_tx, .. }, Value::Polling(hz))
+            (Self::FastPolling { store_tx, .. }, Value::Polling(hz))
                 if self.rates_for(l.pid).contains(&hz) =>
             {
-                ensure!(
-                    polling::fits_link(l, hz),
-                    "This receiver cannot use {hz} Hz"
-                );
-                let code = (8000 / hz) as u8;
-                let selector = if polling::profile_keyboard(l.pid) {
-                    slot
-                } else {
-                    0
-                };
-                if let Some(store) = store_tx
-                    && l.io.paired_receiver().is_some()
+                if self.profile_polling_slot().is_some() {
+                    // Only this slot replied. Do not issue an unverified live SET.
+                    self.write_at(l, slot, old, new)?;
+                } else if store_tx.is_some()
+                    && (l.io.paired_receiver().is_some() || polling::bundled_profile(l.pid))
                 {
-                    polling::change_paired_mouse(l, self, slot, old, hz, tx, store)?;
+                    polling::change_live_and_stored(l, self, slot, old, hz)?;
                 } else {
-                    l.request(tx, 0, 0x40, 2, &[selector, code])?;
-                    if let Some(store) = store_tx {
+                    let selector = if polling::profile_keyboard(l.pid) {
+                        slot
+                    } else {
+                        0
+                    };
+                    self.set_fast(l, selector, hz)?;
+                    if store_tx.is_some() {
                         ensure!(
                             self.read(l)? == new,
                             "Live polling rate did not change. Storage was skipped"
@@ -2106,8 +2149,8 @@ impl Control {
                             self.edit_slot(l)? == slot,
                             "Profile changed. Polling rate was not stored"
                         );
-                        l.request(store, 0, 0x40, 2, &[slot, code])
-                            .context("Live rate changed. Saving the rate failed")?;
+                        self.set_fast(l, slot, hz)
+                            .context("Live rate changed. Could not confirm the saved rate")?;
                     }
                 }
             }
@@ -2264,6 +2307,49 @@ fn fan_speed(link: &mut Link, port: u8, ports: &[u8]) -> Result<Value> {
 fn read_controls(p: &Product, link: &mut Link) -> Readings {
     read_controls_with(p, link, Control::read)
 }
+
+fn verified_controls(p: &Product, link: &mut Link) -> Result<(Option<u8>, Readings)> {
+    let receiver = link.io.paired_receiver();
+    let slot = onboard::baseline(link)?;
+    let values = read_controls(p, link);
+    ensure!(
+        onboard::baseline(link)? == slot,
+        "Profile switched during read. Refresh the device."
+    );
+    ensure!(
+        link.io.paired_receiver() == receiver,
+        "Receiver pairing changed during read. Refresh the device."
+    );
+    Ok((slot, values))
+}
+
+/// CLI diagnostics select one receiver explicitly. Do not discover every
+/// dock or fall back to a direct device if the requested child is asleep.
+pub(crate) fn read_paired_mouse(pid: u16, receiver: u16) -> Result<Readings> {
+    use crate::pairing::{radio, supports};
+    let p = PRODUCTS.get(&pid).context("Unknown mouse")?;
+    ensure!(
+        p.mouse_receiver() && !p.dedicated() && supports(receiver, pid),
+        "No catalog mouse route for {pid:04X} via {receiver:04X}"
+    );
+    let routes = radio::Routes::from([(pid, receiver)]);
+    let link = radio::controls(pid, &routes)?;
+    paired_readings(p, receiver, link)
+}
+
+pub(crate) fn paired_readings(p: &Product, receiver: u16, mut link: Link) -> Result<Readings> {
+    ensure!(
+        link.pid == p.pid
+            && link
+                .io
+                .paired_receiver()
+                .is_some_and(|(rx, _)| rx == receiver),
+        "Paired device changed"
+    );
+    link.io = Box::new(crate::link::ReadOnly(link.io));
+    Ok(verified_controls(p, &mut link)?.1)
+}
+
 fn read_controls_with(
     p: &Product,
     link: &mut Link,
@@ -2478,18 +2564,13 @@ impl Session {
             self.1 = Some(SpecialSession::Camera(session));
             return Ok(values);
         }
-        if matches!(p.controls.first(), Some(Control::Kraken { .. })) {
+        if kraken::route(pid).is_some() {
             let (session, rows) = kraken::open(pid)?;
             self.1 = Some(SpecialSession::Kraken(session));
             return Ok(rows);
         }
         let mut link = crate::pairing::radio::controls(pid, routes)?;
-        let slot = onboard::baseline(&mut link)?;
-        let values = read_controls(p, &mut link);
-        ensure!(
-            onboard::baseline(&mut link)? == slot,
-            "Profile switched during read. Refresh the device."
-        );
+        let (slot, values) = verified_controls(p, &mut link)?;
         self.2 = slot;
         let allowed = values
             .iter()
@@ -2536,6 +2617,9 @@ impl Session {
             l.pid == c.pid && allowed.contains(&(c.control, c.previous)),
             "Control not available"
         );
+        if matches!(c.control, Control::Threshold(_)) {
+            power::check_threshold_rate(&mut l, &allowed)?;
+        }
         if let Control::Effect { mask, .. } = c.control {
             ensure!(
                 presets::supported_on(c.pid, mask, c.next, Some(c.previous)),
@@ -4347,6 +4431,7 @@ mod tests {
                 tx: 0x1f,
                 max: 8000,
                 store_tx: Some(0xff),
+                query: polling::Query::Standard,
             },
             Value::Polling(4000),
             &[&[0x1f, 0, 0x40, 0, 2], &[0xff, 0, 0x40, 1, 2]],
@@ -4357,6 +4442,7 @@ mod tests {
                 tx: 0x9f,
                 max: 4000,
                 store_tx: None,
+                query: polling::Query::Standard,
             },
             Value::Polling(250),
             &[&[0x9f, 0, 0x40, 1, 32]],
@@ -4528,6 +4614,7 @@ mod tests {
             tx: 0x1f,
             max: 8000,
             store_tx: Some(0xff),
+            query: polling::Query::Standard,
         };
         let mut sim = Simulated::default();
         sim.values.insert((7, 1, 0, 0), vec![64]);
@@ -5299,13 +5386,9 @@ mod tests {
                 assert_eq!(p.controls, sound::controls(p.pid, p.interface).unwrap());
                 continue;
             }
-            if let [Control::Kraken { .. }, extra @ ..] = p.controls.as_slice() {
-                assert_eq!(p.interface, Some(3));
-                if p.pid == kraken::INLINE {
-                    assert_eq!(extra, [kraken::MONITOR]);
-                } else {
-                    assert!(extra.is_empty());
-                }
+            if let Some((interface, control)) = kraken::route(p.pid) {
+                assert_eq!(p.interface, Some(interface));
+                assert_eq!(p.controls, [control]);
                 continue;
             }
             if p.pid == 0xf35 {

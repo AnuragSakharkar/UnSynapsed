@@ -20,7 +20,7 @@ The number identifies a connection in the current session. UnSynapsed groups the
 
 USB presence is checked about every 2 seconds. A full inventory refresh runs about every 20 seconds or when the list changes. For the active dedicated mouse, battery checks run about every 5 seconds. Dock contact is checked about once per second and a change prompts a fresh charging read. **Rescan USB** requests an immediate update. For the Wireless Control Pod, use **Read controls** to refresh the level manually.
 
-The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct connection IDs from the December 2026 Synapse dashboard, plus five Bluetooth IDs from middleware metadata and 65 additional entries. Three IDs have ambiguous owners. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for coverage by family, conflicting defaults and how to inspect individual connections.
+The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct connection IDs from the December 2026 Synapse dashboard, plus five Bluetooth IDs from middleware metadata and 67 additional entries. Three IDs have ambiguous owners. Product 02A8 has no confirmed name or layout. See [device compatibility](catalog-audit.md) for coverage by family, conflicting defaults and how to inspect individual connections.
 
 | Coverage | What works |
 | --- | --- |
@@ -29,7 +29,7 @@ The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct conne
 | 332 products | The [settings registry](../devices/panels.json) describes 5,757 fields on 979 of 1,119 tabs outside Help. The other tabs contain information, input layouts or controls that depend on live data. |
 | 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 487 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
 | 116 products | [Onboard profiles](#storing-profiles-on-the-device) on supported connections. 81 support multiple slots and 35 have one. Onboard macro storage is a separate capability on 76 models. |
-| 48 products on Windows | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
+| 50 products | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
 | 4 wireless receivers | The [pairing utility](../src/pairing.rs) checks paired devices and scans for compatible mice and keyboards in free slots. |
 | 7 Wi-Fi lights | [Local discovery and lighting](../src/wifi/mod.rs) for Key Light Chroma and six Aether models. |
 | 66 catalog mouse models | Add and remove sensitivity stages on 96 wired or receiver connections. The editor also checks the range, step and independent X/Y support for each sensor. |
@@ -55,6 +55,10 @@ If the slot you need is occupied, **Unpair…** asks you to confirm removal. Hav
 
 The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
 
+For **high polling rates**, open the paired mouse’s **Performance** tab. Available rates depend on the mouse, receiver, firmware and whether a keyboard shares the receiver. A standard 1,000 Hz dongle cannot provide HyperPolling. If the mouse reports a stored slot rate only, the editor identifies that slot. To check the connection from the command line, see [Diagnostics](#diagnostics).
+
+**Low Power Mode** sets the battery percentage at which the mouse starts saving power. On mice with a 5–100% slider, select a live rate of 1,000 Hz or less before adjusting it. UnSynapsed saves the setting to the selected local profile and checks the device after a live change. Synapse can keep its own cached value. Close it before testing and use **Refresh** in UnSynapsed to check the mouse. Sleep time and low-battery lighting are separate settings.
+
 If the keyboard wheel scrolls, close Synapse and open **Customize → Volume wheel**. **Restore volume** clears both local Standard wheel overrides for that profile. If **Check keyboard mode** shows the keyboard is in software mode, review the active slot before choosing **Activate standalone**. For custom wheel playback, connect the keyboard directly or use its own receiver. A shared receiver can report both wheels as the same input.
 
 ### Add WiFi Device
@@ -78,6 +82,9 @@ UnSynapsed remembers the last area on each bridge and each area’s effect, stat
 Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and bridge ID and pins the paired certificate. On Windows, **Remember bridge** stores the key in Windows Credential Manager. Enter the same IP and choose **Use saved key** to reconnect. **Disconnect** ends the session. **Forget saved key** removes the local copy only. Other platforms keep the key in memory for the session. See [Hue v2](https://developers.meethue.com/new-hue-api/) and [individual light resources](https://www.openhue.io/api/openhue-api/light).
 
 ### Other device families
+
+- **Blade Pro (2014) and DeathStalker Ultimate** have ten programmable [Switchblade keys and an LCD trackpad](switchblade.md). Key assignments run locally. Open **Display** to send key icons or a trackpad image.
+- **Kraken Tournament Edition (2019)** needs its USB Audio Controller (`1532:0520`). Use **Mic** for sidetone and microphone level. Under **Sound**, select the system playback channel for Game or Chat when both are available. The physical controls adjust bass and Game/Chat balance. The analog headset alone has no USB settings. THX Spatial Audio processing requires separate software.
 
 - **BlackShark V3 X HyperSpeed**, including the PlayStation and Xbox editions, reports battery percentage and charging status over a USB cable or HyperSpeed receiver. A dash means the app could not read the charge. Wake the headset, check its connection to the receiver and select **Refresh**. Bluetooth and Xbox console mode are excluded. USB controls also include Do Not Disturb, power saving and 15, 30, 45 or 60 minute timeouts.
 - Selected **Leviathan V2, Nommo V2 and Seiren V3** connections use numbered lighting reports. **Clio, Clio X, Kraken Kitty V3 BT and Barracuda V2 X** have battery, power saving after silence and timeout controls on specific USB connections. Other connections can have different controls.
@@ -476,7 +483,7 @@ The `unsynapsed` package builds `UnSynapsed.exe` on Windows and `UnSynapsed` on 
 
 ### Linux device permissions
 
-If the app reports `Permission denied` opening a Naga V2 Pro, Naga V3 Pro or Mouse Dock V2 Pro, install the [control interface rules](../devices/70-unsynapsed-local.rules) from the extracted archive or repository root.
+If the app reports `Permission denied`, check whether your USB ID appears in the [optional access rules](../devices/70-unsynapsed-local.rules). Keep the rules you need and install them from the extracted archive or repository root. The Kraken Tournament Edition uses HID interface 5. For Switchblade, use the [separate Switchblade rules](switchblade.md#check-access).
 
 ```sh
 sudo install -m 644 devices/70-unsynapsed-local.rules /etc/udev/rules.d/
@@ -570,6 +577,8 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --check-catalog [FILE]` | Compares the local Synapse dashboard cache or an exported AvailableDevices.json with the compiled table. |
 | `UnSynapsed --audit-catalog` | Emits the compiled model and connection inventory as JSON. No device access or profile reads. |
 | `UnSynapsed --read-controls PID` | Reads experimental controls by hexadecimal connection ID. A supported Bluetooth control ID requests a scan of the paired device family. Use the desktop app for network lights. |
+| `UnSynapsed --read-controls 00B7 --via 00B3` | Checks a paired DeathAdder V3 Pro through its HyperPolling Wireless Dongle. Substitute the mouse and receiver IDs for another supported pair. Reports the polling source and available rates when the receiver answers. |
+| `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
 | `UnSynapsed --inventory` | Lists Razer product IDs, names, controls, interfaces and usages. It sends no configuration commands. |
 | `UnSynapsed --status` | Reads the connected USB list, V2 charge and verified V3 dock pairing. No writes. |
 | `UnSynapsed --check-device PID` | Checks one dedicated route, including the active settings, live bindings, both layers of all five saved profiles and macro references. It refuses USB writes and exits with an error on incomplete reads. Use 00F1 for Mouse Dock V2 Pro, 00E7 for V3 USB or 00E8 for its receiver. |

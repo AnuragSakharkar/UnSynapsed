@@ -111,6 +111,13 @@ impl Control {
     // Ordinary edits use the selected physical profile. Legacy LED, live
     // and device-global selectors have separate meanings and stay untouched.
     pub(super) fn edit_slot(self, l: &mut Link) -> Result<u8> {
+        if let Some(slot) = self.profile_polling_slot() {
+            ensure!(
+                l.io.paired_receiver().is_some() && onboard::active(l)? == slot,
+                "Active polling profile changed. Read controls again"
+            );
+            return Ok(slot);
+        }
         if matches!(self, Self::FastPolling { .. }) && super::polling::profile_keyboard(l.pid) {
             return Ok(onboard::baseline(l)?.unwrap_or(1));
         }
@@ -185,14 +192,26 @@ impl Control {
                 stages::decode_slot(&stages::fetch_slot(l, tx, slot)?, max, slot)
             }
             Self::ProfilePolling(p) => p.read_slot(l, slot),
-            Self::FastPolling { tx, .. } => {
-                // Paired receivers and keyboards reserve a second byte
-                // for the returned divisor. Keep legacy direct requests.
-                let len = if l.io.paired_receiver().is_some() {
+            Self::FastPolling { tx, query, .. } => {
+                ensure!(
+                    slot != 0 || self.profile_polling_slot().is_none(),
+                    "No live polling reading for this mouse"
+                );
+                let len = if slot == 0 && query == super::polling::Query::ShortLive {
+                    ensure!(
+                        l.io.paired_receiver() == Some((crate::pairing::HYPERPOLLING, false)),
+                        "Polling receiver changed. Read controls again"
+                    );
+                    1
+                } else if l.io.paired_receiver().is_some()
+                    || slot != 0 && super::polling::bundled_profile(l.pid)
+                {
                     2
                 } else {
                     super::polling::request_size(l.pid)
                 };
+                // The mouse handles both GETs. On 00C3 only the saved
+                // SET uses the distinct FF address in store_tx.
                 let [id, code] = l.request(tx, 0, 0xc0, len, &[slot])?[..] else {
                     bail!("Invalid polling response")
                 };
@@ -202,9 +221,7 @@ impl Control {
                 );
                 let hz = 8000 / u16::from(code);
                 ensure!(
-                    self.rates_for(l.pid).contains(&hz)
-                        || l.io.paired_receiver().is_some()
-                            && super::polling::saved_rate(l.pid, hz),
+                    self.rates_for(l.pid).contains(&hz) || super::polling::saved_rate(l.pid, hz),
                     "Unsupported polling rate"
                 );
                 Ok(Value::Polling(hz))
@@ -308,19 +325,7 @@ impl Control {
             }
             (Self::Stages { tx, max }, _) => stages::update(l, tx, max, slot, before, target)?,
             (Self::ProfilePolling(p), Value::Polling(hz)) => p.write_slot(l, slot, hz)?,
-            (Self::FastPolling { tx, store_tx, .. }, Value::Polling(hz)) => {
-                ensure!(
-                    super::polling::fits_link(l, hz),
-                    "This receiver cannot use {hz} Hz"
-                );
-                l.request(
-                    store_tx.unwrap_or(tx),
-                    0,
-                    0x40,
-                    2,
-                    &[slot, (8000 / hz) as u8],
-                )?;
-            }
+            (Self::FastPolling { .. }, Value::Polling(hz)) => self.set_fast(l, slot, hz)?,
             (
                 Self::Brightness {
                     tx,

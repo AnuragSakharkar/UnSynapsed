@@ -3,6 +3,7 @@
 //! Command layouts from AudioAvneraDevice, AudioKrakenBase / Krystal,
 //! AudioMxicDevice / Mabel and rzDeviceKateT2 in the product middleware.
 pub(crate) mod cosplay;
+pub(crate) mod wired;
 use super::{Change, Control, Product, Readings, Value, bands};
 use anyhow::{Context, Result, bail, ensure};
 use std::{thread, time::Duration};
@@ -178,13 +179,8 @@ impl Reports for hidapi::HidDevice {
         Ok(())
     }
     fn output(&mut self, data: &[u8]) -> Result<()> {
-        // Windows HID pads Kraken output to the collection maximum.
         let n = self.write(data)?;
-        ensure!(
-            n == data.len()
-                || (cfg!(windows) && data.len() == 37 && matches!(data[0], 64 | 96) && n == 62),
-            "Short sound report"
-        );
+        ensure!(n == data.len(), "Short sound report");
         Ok(())
     }
     fn input(&mut self, timeout: i32) -> Result<Vec<u8>> {
@@ -235,6 +231,10 @@ impl Reports for MacReports {
 }
 
 fn open_reports(pid: u16, interface: Option<i32>) -> Result<Box<dyn Reports>> {
+    if let (Device::Kraken(_), expected, _) = Device::route(pid)? {
+        ensure!(interface == expected, "Wrong USB headset interface");
+        return Ok(Box::new(wired::open(pid, false)?));
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let index = if let Some(index) = interface {
@@ -405,10 +405,9 @@ fn kraken(io: &mut dyn Reports, region: Option<u8>, new: Option<u8>) -> Result<u
     data[2] = region.unwrap_or(0);
     io.output(&data)?;
     let bytes = io.input(150)?;
-    let complete = bytes.len() == 33
-        || (cfg!(windows) && bytes.len() > 33 && bytes[33..].iter().all(|&v| v == 0));
+    // The wired transport already checked the exact length for this PID.
     ensure!(
-        complete && bytes.starts_with(&[65, 130]),
+        matches!(bytes.len(), 9 | 13 | 15 | 33) && bytes.starts_with(&[65, 130]),
         "Unexpected Kraken brightness response"
     );
     if let Some(id) = region {

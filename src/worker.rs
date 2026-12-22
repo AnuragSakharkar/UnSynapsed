@@ -84,6 +84,10 @@ pub enum Job {
     Oled(Box<crate::catalog::oled::Request>),
     StopOled(u16),
     Emote(Option<crate::catalog::emote::Animation>),
+    Switchblade(
+        crate::catalog::units::Unit,
+        Box<crate::catalog::switchblade::Screens>,
+    ),
     Freyja(crate::catalog::freyja::Request),
     Controller(u16, crate::catalog::gamepad::calibration::Action),
     SampleSurface(crate::catalog::calibration::surfaces::Request),
@@ -156,7 +160,7 @@ pub struct Inventory {
     #[cfg(windows)]
     pub owners: crate::catalog::dynamic_lighting::Owners,
     pub units: Vec<crate::catalog::units::Unit>,
-    pub headsets: BTreeMap<u16, crate::catalog::units::Unit>,
+    pub arrivals: BTreeMap<u16, crate::catalog::units::Unit>,
     pub usb: Vec<u16>,
     pub radios: crate::pairing::radio::Routes,
     pub shared_dock: bool,
@@ -285,6 +289,7 @@ pub enum Reply {
     Oled(u16, bool, Result<crate::catalog::oled::View, String>),
     OledStatus(Vec<u16>),
     Emote(Result<bool, String>),
+    Switchblade(crate::catalog::units::Unit, Result<usize, String>),
     Freyja(Result<&'static str, String>),
     Controller(
         u16,
@@ -1019,6 +1024,7 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::StopOled(_) => Reply::Error(reason),
         Job::Oled(r) => Reply::Oled(r.pid, r.edit.is_some(), Err(reason)),
         Job::Emote(_) => Reply::Emote(Err(reason)),
+        Job::Switchblade(unit, _) => Reply::Switchblade(unit, Err(reason)),
         Job::Freyja(_) => Reply::Freyja(Err(reason)),
         Job::Controller(pid, _) => Reply::Controller(pid, Err(reason)),
         Job::SampleSurface(r) => Reply::Surface(r.pid, Err(reason)),
@@ -1048,7 +1054,7 @@ struct Session {
     last_scan: Option<Instant>,
     last_presence: Option<Instant>,
     units: Vec<crate::catalog::units::Unit>,
-    headsets: BTreeMap<u16, crate::catalog::units::Unit>,
+    arrivals: BTreeMap<u16, crate::catalog::units::Unit>,
     usb: Vec<u16>,
     #[cfg(target_os = "linux")]
     raptors: crate::catalog::display::Ports,
@@ -1108,7 +1114,7 @@ impl Session {
         self.last_presence = Some(Instant::now());
         let found = crate::catalog::units::discover()?;
         self.units = found.units;
-        self.headsets = found.headsets;
+        self.arrivals = found.arrivals;
         Ok(self.scan_usb(found.usb))
     }
 
@@ -1127,11 +1133,11 @@ impl Session {
             }
         };
         (self.units != found.units
-            || self.headsets != found.headsets
+            || self.arrivals != found.arrivals
             || self.needs_scan(&found.usb))
         .then(|| {
             self.units = found.units;
-            self.headsets = found.headsets;
+            self.arrivals = found.arrivals;
             Ok(self.scan_usb(found.usb))
         })
     }
@@ -1266,7 +1272,7 @@ impl Session {
             owners: self.owners.clone(),
             plates,
             units: self.units.clone(),
-            headsets: self.headsets.clone(),
+            arrivals: self.arrivals.clone(),
             usb,
             radios,
             shared_dock,
@@ -1605,7 +1611,7 @@ impl Session {
                 return Ok(Reply::Controls(pid, result));
             }
             Job::HeadsetPresence(unit) => {
-                let result = if self.headsets.get(&unit.pid) == Some(&unit) {
+                let result = if self.arrivals.get(&unit.pid) == Some(&unit) {
                     crate::catalog::units::Scope::Device(unit)
                         .run(|| crate::catalog::audio_presence::online(unit.pid))
                         .map_err(|e| format!("{e:#}"))
@@ -1616,7 +1622,7 @@ impl Session {
             }
             Job::RestoreHeadset(request) => {
                 let unit = request.unit;
-                let result = if self.headsets.get(&unit.pid) == Some(&unit) {
+                let result = if self.arrivals.get(&unit.pid) == Some(&unit) {
                     self.extra
                         .restore_headset(request)
                         .map_err(|e| format!("{e:#}"))
@@ -1648,6 +1654,16 @@ impl Session {
                 return Ok(Reply::Freyja(
                     self.freyja.start(request).map_err(|e| format!("{e:#}")),
                 ));
+            }
+            Job::Switchblade(unit, screens) => {
+                let result = if self.usb.contains(&unit.pid)
+                    && self.arrivals.get(&unit.pid) == Some(&unit)
+                {
+                    screens.show(unit).map_err(|e| format!("{e:#}"))
+                } else {
+                    Err("The Switchblade connection changed. No images sent.".into())
+                };
+                return Ok(Reply::Switchblade(unit, result));
             }
             Job::Emote(clip) => {
                 return Ok(Reply::Emote(

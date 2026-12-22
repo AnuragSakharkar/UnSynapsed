@@ -33,6 +33,30 @@ fn recording_session(mut link: Link) -> (Session, Writes) {
 }
 
 #[test]
+fn switchblade_rejects_a_replacement_at_the_same_port_before_usb_access() -> Result<()> {
+    use crate::catalog::{
+        switchblade::{Screens, Target},
+        units::Unit,
+    };
+    for pid in [0x0114, 0x0116] {
+        let old = Unit::new(pid, b"port", 1);
+        let new = Unit::new(pid, b"port", 2);
+        let mut session = Session {
+            usb: vec![pid],
+            arrivals: BTreeMap::from([(pid, new)]),
+            ..Default::default()
+        };
+        let reply = session.dispatch(Job::Switchblade(
+            old,
+            Box::new(Screens::blank(Target::PANEL)),
+        ))?;
+        assert!(matches!(reply, Reply::Switchblade(unit, Err(ref msg))
+            if unit == old && msg.contains("connection changed")));
+    }
+    Ok(())
+}
+
+#[test]
 fn automatic_edits_write_only_the_requested_fields() {
     // Deliberately change everything in the draft. A saved profile can differ
     // from the device on every control except the one just touched.

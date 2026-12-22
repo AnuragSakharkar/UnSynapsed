@@ -382,6 +382,7 @@ impl App {
                 | Job::Controller(..)
                 | Job::Oled(_)
                 | Job::Emote(_)
+                | Job::Switchblade(..)
                 | Job::Freyja(_)
                 | Job::SampleSurface(_)
                 | Job::QuickLighting(_)
@@ -913,7 +914,7 @@ impl App {
                 Reply::HeadsetRestored(unit, result) => self.headset_restored(unit, result),
                 Reply::Products(result, explicit) => {
                     if let Ok(scan) = &result {
-                        self.headsets.observe(&scan.headsets);
+                        self.headsets.observe(&scan.arrivals);
                         for pid in self.hardware.lost_connections(scan) {
                             self.disconnect_catalog(pid);
                             if self.online && route(self.pid).pid == pid {
@@ -1029,6 +1030,20 @@ impl App {
                 Reply::Oled(pid, writing, result) => self.oled_received(pid, writing, result),
                 Reply::Freyja(result) => {
                     self.hardware.message = result.map(String::from).unwrap_or_else(|e| e);
+                }
+                Reply::Switchblade(unit, result) => {
+                    let message = match result {
+                        Ok(1) => "Sent one image. This display has no read-back.".into(),
+                        Ok(count) => format!("Sent {count} images. This display has no read-back."),
+                        Err(error) => error,
+                    };
+                    if self.hardware.selected == Some(unit.pid)
+                        && self.hardware.arrivals.get(&unit.pid) == Some(&unit)
+                    {
+                        self.hardware.message = message;
+                    } else {
+                        self.info(message);
+                    }
                 }
                 Reply::Emote(result) => {
                     self.hardware.message = match result {

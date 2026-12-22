@@ -369,7 +369,8 @@ fn open_device(pid: u16, interface: i32, fallback: Option<(u16, u16)>) -> Result
             if prop(d, c"VendorID") != 0x1532 || prop(d, c"ProductID") != pid as i32 {
                 return false;
             }
-            if matches!(pid, 0xf66 | crate::catalog::emote::PID)
+            if (matches!(pid, 0xf66 | crate::catalog::emote::PID)
+                || crate::catalog::sound::wired::registered(pid))
                 && (prop(d, c"PrimaryUsagePage"), prop(d, c"PrimaryUsage")) != (12, 1)
             {
                 return false;
@@ -536,8 +537,8 @@ pub(crate) struct Headset {
 }
 
 impl Headset {
-    pub(crate) fn open(pid: u16) -> Result<Self> {
-        Self::open_mode(pid, 3, Framing::Legacy)
+    pub(crate) fn open(pid: u16, interface: i32) -> Result<Self> {
+        Self::open_mode(pid, interface, Framing::Legacy)
     }
     fn open_mode(pid: u16, interface: i32, framing: Framing) -> Result<Self> {
         let device = open_device(pid, interface, None)?;
@@ -596,6 +597,11 @@ impl Headset {
 /// Keep the asynchronous buffer alive through run-loop teardown.
 pub(crate) struct Interrupt(Headset);
 impl Interrupt {
+    pub(crate) fn descriptor(&self) -> Result<Vec<u8>> {
+        let key = cf_string(c"ReportDescriptor")?;
+        local::descriptor(&self.0.device.0, &key)?
+            .ok_or_else(|| anyhow::anyhow!("Missing USB report descriptor"))
+    }
     pub(crate) fn open(pid: u16, interface: i32) -> Result<Self> {
         Ok(Self(Headset::open_mode(pid, interface, Framing::Numbered)?))
     }

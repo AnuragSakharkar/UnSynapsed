@@ -308,8 +308,10 @@ struct Feature {
 #[cfg(not(target_os = "macos"))]
 fn control_collection(pid: u16, usage: (u16, u16)) -> bool {
     match pid {
-        // Marci's other collection accepts lighting frames only.
+        // On wired Krakens the control reports are on Consumer Control.
+        // The Telephony and vendor collections don't carry 04/05.
         0xf66 => usage == (12, 1),
+        _ if super::sound::wired::registered(pid) => usage == (12, 1),
         // Windows enumerates four collections on interface 0. Only FF82:1
         // has feature report 07 (openrazer/openrazer#2844). Linux exposes
         // the whole interface through a single hidraw path.
@@ -321,22 +323,30 @@ fn control_collection(pid: u16, usage: (u16, u16)) -> bool {
 #[cfg(not(target_os = "macos"))]
 pub(super) fn open_usb(pid: u16, interface: i32) -> Result<hidapi::HidDevice> {
     let api = hidapi::HidApi::new()?;
-    let mut choices = api
-        .device_list()
-        .filter(|d| crate::catalog::units::hid(d))
-        .filter(|d| {
-            d.vendor_id() == 0x1532
-                && d.product_id() == pid
-                && d.interface_number() == interface
-                && control_collection(pid, (d.usage_page(), d.usage()))
-                && matches!(d.bus_type(), hidapi::BusType::Usb)
-        });
+    let matches = |d: &hidapi::DeviceInfo| {
+        d.vendor_id() == 0x1532
+            && d.product_id() == pid
+            && d.interface_number() == interface
+            && control_collection(pid, (d.usage_page(), d.usage()))
+            && matches!(d.bus_type(), hidapi::BusType::Usb)
+            && crate::catalog::units::hid(d)
+    };
+    let mut choices = api.device_list().filter(|d| matches(d));
     let d = choices.next().context("Missing USB control interface")?;
     ensure!(
         choices.all(|other| cfg!(target_os = "linux") && other.path() == d.path()),
         "Ambiguous USB control interface"
     );
-    crate::catalog::units::open_hid(d, &api).context("Cannot open USB control interface")
+    let device =
+        crate::catalog::units::open_hid(d, &api).context("Cannot open USB control interface")?;
+    if super::sound::wired::registered(pid) {
+        let opened = device.get_device_info()?;
+        ensure!(
+            opened.path() == d.path() && matches(&opened),
+            "The USB headset changed. Refresh the device list."
+        );
+    }
+    Ok(device)
 }
 
 pub(super) fn open(pid: u16, layout: Layout) -> Result<Box<dyn Transport>> {
@@ -412,6 +422,19 @@ impl Transport for Feature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn tournament_controller_targets_consumer_reports_only() {
+        for pid in [
+            0x520, 0x521, 0x526, 0x527, 0x533, 0x537, 0x549, 0x554, 0x560, 0x56d,
+        ] {
+            assert!(control_collection(pid, (0x0c, 1)));
+            for usage in [(0x0b, 5), (0x0c, 5), (0x0b, 1), (0xffa0, 1), (0, 0)] {
+                assert!(!control_collection(pid, usage));
+            }
+        }
+    }
 
     #[cfg(windows)]
     #[test]

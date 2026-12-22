@@ -80,7 +80,11 @@ impl State {
         let channels = match result {
             Ok(rows) => rows,
             Err(message) => {
-                caption(ui, format!("{message} Edits stay in the local profile."));
+                if pid == crate::catalog::kraken::INLINE && flow == Flow::Playback {
+                    caption(ui, message);
+                } else {
+                    caption(ui, format!("{message} Edits stay in the local profile."));
+                }
                 if primary(ui, "Refresh channels", ready) {
                     shown.request = Some(request);
                 }
@@ -104,6 +108,7 @@ impl State {
             ComboBox::from_id_salt(("audio-channel", pid, flow))
                 .selected_text(label)
                 .width(ui.available_width().min(320.))
+                .truncate()
                 .show_ui(ui, |ui| {
                     for (i, row) in channels.iter().enumerate() {
                         let l = format!("{} · {}", i + 1, row.label);
@@ -115,7 +120,9 @@ impl State {
                             panel.percent = None;
                         }
                     }
-                });
+                })
+                .response
+                .on_hover_text(label);
         }
         let Some(active) = channels
             .iter()
@@ -362,6 +369,52 @@ impl App {
                 .show(ui, pid, connected, self.pending.is_none())
         {
             self.send(Job::MicSource(request));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{
+        PRODUCTS,
+        kraken::INLINE,
+        levels::{Channel, binding},
+    };
+
+    #[test]
+    fn tournament_controller_never_chooses_between_game_and_chat() {
+        let ctx = Context::default();
+        let b = binding(&PRODUCTS[&INLINE], Flow::Playback).unwrap();
+        let pair = (INLINE, Flow::Playback);
+        let mut state = State::default();
+        let draw = |state: &mut State, width| {
+            let mut shown = Shown::default();
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(width);
+                shown = state.show(ui, INLINE, b, true, (None, None), false);
+                assert!(ui.min_rect().width() <= width + 1.);
+            });
+            shown
+        };
+        let query = draw(&mut state, 300.).request.unwrap();
+        assert_eq!((query.pid, query.flow), pair);
+        assert!(query.edit.is_none());
+        let channels = ["Game", "Chat"].map(|name| Channel {
+            id: name.to_owned(),
+            label: format!("Razer USB Audio Controller - {name} (Kraken Tournament Edition)"),
+            levels: vec![0.5],
+            muted: Some(false),
+        });
+        state.received(INLINE, b.flow, Ok(channels.to_vec()));
+        assert!(draw(&mut state, 300.).request.is_none());
+        assert!(state.0[&pair].selected.is_none());
+        state.0.get_mut(&pair).unwrap().selected = Some("Chat".into());
+        for width in [300., 405., 550.] {
+            let shown = draw(&mut state, width);
+            assert!(shown.level && shown.enabled);
+            assert!(shown.request.is_none());
+            assert_eq!(state.0[&pair].selected.as_deref(), Some("Chat"));
         }
     }
 }

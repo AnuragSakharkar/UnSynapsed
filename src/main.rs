@@ -158,21 +158,35 @@ fn main() -> eframe::Result {
         }
         if args[0] == "--read-controls" {
             let result = (|| -> anyhow::Result<()> {
-                anyhow::ensure!(args.len() == 2, "Provide one hexadecimal product ID");
-                let pid = u16::from_str_radix(args[1].trim_start_matches("0x"), 16)?;
-                if catalog::PRODUCTS
-                    .get(&pid)
-                    .is_some_and(|p| p.bluetooth && !p.controls.is_empty())
-                {
-                    catalog::ble::scan_for(Some(pid))?;
+                let (pid, receiver) = control_target(&args[1..])?;
+                if receiver.is_none() && catalog::switchblade::supported(pid) {
+                    return catalog::switchblade::check(pid);
                 }
+                let rows = if let Some(rx) = receiver {
+                    let rows = catalog::read_paired_mouse(pid, rx)?;
+                    println!("Paired mouse {pid:04X} via receiver {rx:04X}");
+                    rows
+                } else {
+                    if catalog::PRODUCTS
+                        .get(&pid)
+                        .is_some_and(|p| p.bluetooth && !p.controls.is_empty())
+                    {
+                        catalog::ble::scan_for(Some(pid))?;
+                    }
+                    catalog::Session::default().read(pid)?
+                };
                 let mut read = 0;
-                for (ctrl, v) in catalog::Session::default().read(pid)? {
+                for (ctrl, v) in rows {
                     if matches!(ctrl, catalog::Control::StreamBrightness) {
                         continue;
                     }
                     if v.is_ok() {
-                        read += 1
+                        read += 1;
+                        if receiver.is_some()
+                            && let Some(info) = catalog::polling::paired_diagnostic(pid, ctrl)
+                        {
+                            println!("{info}");
+                        }
                     }
                     println!(
                         "{}  {}",
@@ -283,7 +297,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         eprintln!(
-            "{APP_NAME} [--inventory | --status | --probe | --check-device PID | --catalog [FILTER] | --check-catalog [FILE] | --audit-catalog | --read-controls PID | --check-buttons PID [DB] | --import-buttons PID [DB] | --check-profiles [DB] | --import-profiles [DB] | --check-drafts FILE | --check-macros [PATH...] | --import-macros [PATH...]]"
+            "{APP_NAME} [--inventory | --status | --probe | --check-device PID | --catalog [FILTER] | --check-catalog [FILE] | --audit-catalog | --read-controls PID [--via RECEIVER] | --check-buttons PID [DB] | --import-buttons PID [DB] | --check-profiles [DB] | --import-profiles [DB] | --check-drafts FILE | --check-macros [PATH...] | --import-macros [PATH...]]"
         );
         return Ok(());
     }
@@ -312,6 +326,29 @@ fn main() -> eframe::Result {
         update.restart().map_err(app_error)?;
     }
     Ok(())
+}
+
+fn control_target(args: &[String]) -> anyhow::Result<(u16, Option<u16>)> {
+    let parse = |id: &str| u16::from_str_radix(id.strip_prefix("0x").unwrap_or(id), 16);
+    match args {
+        [pid] => Ok((parse(pid)?, None)),
+        [pid, flag, receiver] if flag == "--via" => Ok((parse(pid)?, Some(parse(receiver)?))),
+        _ => anyhow::bail!("Use --read-controls PID [--via RECEIVER] with hexadecimal IDs"),
+    }
+}
+
+#[test]
+fn polling_diagnostic_requires_an_explicit_receiver() {
+    let target =
+        |parts: &[&str]| control_target(&parts.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(target(&["00B7"]).unwrap(), (0xb7, None));
+    assert_eq!(
+        target(&["00B7", "--via", "0xb3"]).unwrap(),
+        (0xb7, Some(0xb3))
+    );
+    assert!(target(&["00B7", "00B3"]).is_err());
+    assert!(target(&["00B7", "--via"]).is_err());
+    assert!(target(&["00B7", "--via", "unknown"]).is_err());
 }
 
 fn import_macros(args: &[String]) -> anyhow::Result<()> {
