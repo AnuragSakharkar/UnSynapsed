@@ -30,8 +30,8 @@ The [catalog](../devices/catalog.tsv) covers 336 products and 485 distinct conne
 | 335 products on Windows | 333 have a setting write or pairing command. Two have separate actions for pairing, audio modes or fan sessions. Of 487 unambiguous connections, 413 have a hardware path. Check the specific connection, firmware and platform. |
 | 116 products | [Onboard profiles](#storing-profiles-on-the-device) on supported connections. 81 support multiple slots and 35 have one. Onboard macro storage is a separate capability on 76 models. |
 | 50 products | [Local playback](#local-playback) can replace selected controls while the app runs. Save starts playback after the device and output checks pass. |
-| 4 wireless receivers | The [pairing utility](../src/pairing.rs) checks paired devices and scans for compatible mice and keyboards in free slots. |
-| 7 Wi-Fi lights | [Local discovery and lighting](../src/wifi/mod.rs) for Key Light Chroma and six Aether models. |
+| 4 wireless receivers | The [pairing utility](../crates/engine/src/pairing.rs) checks paired devices and scans for compatible mice and keyboards in free slots. |
+| 7 Wi-Fi lights | [Local discovery and lighting](../crates/wifi/src/wifi/mod.rs) for Key Light Chroma and six Aether models. |
 | 66 catalog mouse models | Add and remove sensitivity stages on 96 wired or receiver connections. The editor also checks the range, step and independent X/Y support for each sensor. |
 | 45 catalog mouse models | Selected physical switches can be queried on compatible routes. Each write depends on successful DPI, switch inventory, layer and assignment reads on the connected device. |
 | Naga V2 Pro | Wired and receiver battery status, model-specific power and sensitivity, mapping, tracking distances, wheel stages and two live lighting zones. The hardware paths are experimental. |
@@ -490,7 +490,7 @@ To recover macro drafts, drop a saved library JSON file onto the macro editor. M
 
 Run these commands from the repository root.
 
-Use a recent stable Rust toolchain with edition 2024 support. These commands keep build files outside the source checkout.
+Use the Rust version pinned in [CI](../.github/workflows/ci.yml). These commands keep build files outside the source checkout. Give each worktree its own target directory to avoid reusing a test binary from another branch.
 
 ```sh
 cargo build --locked --release --target-dir ../UnSynapsed-work/target
@@ -499,6 +499,21 @@ cargo clippy --locked --all-targets --target-dir ../UnSynapsed-work/target -- -D
 ```
 
 The `unsynapsed` package builds `UnSynapsed.exe` on Windows and `UnSynapsed` on Linux and macOS. Look under `../UnSynapsed-work/target/release/`. Once all dependencies for your platform are cached, add `--offline` to Cargo commands.
+
+The app uses five internal crates. The engine depends on the base crate. The importer, Wi-Fi and runtime crates share those two layers and can be tested independently.
+
+| Crate | Contents |
+| --- | --- |
+| [`base`](../crates/base/src/lib.rs) | Operating system services with no device knowledge |
+| [`engine`](../crates/engine/src/lib.rs) | Device protocols, profiles, lighting and the simulator |
+| [`import`](../crates/import/src/lib.rs) | Synapse databases, exported macros and profile files |
+| [`wifi`](../crates/wifi/src/lib.rs) | Wi-Fi and Hue lights |
+| [`runtime`](../crates/runtime/src/lib.rs) | Device worker and live game key handling |
+| [`unsynapsed`](../src/main.rs) | Interface, tray, updates and command line |
+
+For example, run `cargo test --locked -p unsynapsed-wifi --target-dir ../UnSynapsed-work/target` while editing Wi-Fi support. Cargo may build dependencies on the first run. Changes to shared code can still rebuild all the crates that use it. Run the full checks before opening a pull request.
+
+Use a normal `cargo build` or `cargo run` to launch the app. Building every target together can enable the test simulator. A build with simulated hardware refuses to start.
 
 - **Windows** uses the MSVC toolchain and HIDAPI. The portable executable runs without an installer.
 - **macOS** uses the native IOKit HID interface. Build with Xcode Command Line Tools on the Mac. Device permissions may be required. The optional fullscreen detector reads the frontmost app and window through macOS Accessibility. Grant UnSynapsed access under **System Settings → Privacy & Security → Accessibility** to use it. Without that permission the detector reports that it is unavailable.

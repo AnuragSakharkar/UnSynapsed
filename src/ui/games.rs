@@ -231,7 +231,10 @@ impl App {
             return;
         }
         let games = self.desk.game_links();
-        self.games.monitor.poll(ctx, games);
+        self.games.monitor.poll(&self.wake, games);
+        if let Some(delay) = self.games.monitor.interval() {
+            ctx.request_repaint_after(delay);
+        }
         self.games.sample_focus(ctx, games);
         if self.assignment_pending()
             || self.games.monitor.failed
@@ -339,7 +342,7 @@ impl App {
                         && g.program.as_ref().is_none_or(|v| {
                             test.program
                                 .as_ref()
-                                .is_some_and(|p| crate::games::same_path(p, v))
+                                .is_some_and(|p| crate::programs::same_path(p, v))
                         })
                 })
                 .map(|(key, _)| key.clone());

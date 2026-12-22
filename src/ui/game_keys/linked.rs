@@ -335,7 +335,7 @@ impl App {
             .game_keys
             .linked
             .iter()
-            .any(|s| crate::games::same_path(path, &s.path))
+            .any(|s| crate::programs::same_path(path, &s.path))
             || self
                 .game_keys
                 .retry_link
@@ -547,7 +547,7 @@ impl App {
                     .game_keys
                     .linked
                     .iter()
-                    .any(|s| crate::games::same_path(&s.path, path))
+                    .any(|s| crate::programs::same_path(&s.path, path))
             })
             .collect();
         if waiting.is_empty() {
@@ -626,7 +626,7 @@ impl App {
                             caption(ui, "Games using raw input may ignore these mappings.");
                         }
                         if let Some(buttons) = &c.live_buttons {
-                            ui.label(format!("Temporary side buttons   {}", buttons.len()));
+                            ui.label(format!("Temporary side buttons   {}", buttons.key_count()));
                             caption(ui, "These buttons change directly on the mouse while this program has focus. UnSynapsed restores them when you switch away.");
                         }
                         if let Some((_, [x,y])) = c.live_dpi {
@@ -709,7 +709,7 @@ mod tests {
         app.connect_editor(
             route.id,
             Snapshot::default(),
-            crate::synapse::profiles::imported_mouse(),
+            crate::synapse::profiles::fixtures::imported_mouse(),
         );
         let choices = app.linkable_keys(true);
         assert_eq!(choices.len(), 1);

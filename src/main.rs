@@ -1,50 +1,47 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-mod activity;
 mod audit;
-mod bindings;
-mod brightness;
-mod catalog;
-mod chroma;
-mod controls;
-mod daytime;
-mod device;
-mod equalizer;
-mod foreground;
-mod game_keys;
-mod games;
-mod hotkeys;
 mod instance;
-mod launcher;
-mod lighting;
-mod link;
-mod live_effects;
-#[cfg(target_os = "macos")]
-mod mac;
-mod matching;
-mod meter;
-mod model;
-mod pairing;
-mod panels;
-mod pointer;
-mod product;
-mod profile_file;
 mod recorder;
-mod routes;
-mod storage;
-mod studio;
-mod synapse;
-mod tracking;
 mod tray;
 mod ui;
 mod update;
-mod wheel;
-mod wifi;
-mod worker;
 use eframe::egui;
+use storage::APP_NAME;
+use unsynapsed_base::{
+    controls, daytime, foreground, launcher, meter, pointer, programs, storage, wake,
+};
+#[cfg(target_os = "macos")]
+use unsynapsed_engine::mac;
+use unsynapsed_engine::{
+    bindings, brightness, catalog, chroma, device, equalizer, game_keys, games, hotkeys, link,
+    matching, model, pairing, panels, product, routes, studio, wheel,
+};
+use unsynapsed_import::{profile_file, synapse};
+use unsynapsed_runtime::{game_input, worker};
+use unsynapsed_wifi::wifi;
 
-const APP_NAME: &str = env!("CARGO_BIN_NAME");
+#[test]
+fn app_name_matches_the_executable() {
+    assert_eq!(APP_NAME, env!("CARGO_BIN_NAME"));
+}
+
+// The UI and worker must see the same hardware guards as the engine.
+#[cfg(test)]
+const _: () = assert!(unsynapsed_engine::TEST_SUPPORT);
+// A release that skips hardware settle times and safety reads must not build.
+#[cfg(not(any(test, debug_assertions)))]
+const _: () = assert!(
+    !unsynapsed_engine::TEST_SUPPORT,
+    "test-support disables hardware checks and must stay in dev-dependencies"
+);
 
 fn main() -> eframe::Result {
+    // `cargo build --all-targets` builds a debug app with the test features on.
+    #[cfg(not(test))]
+    if unsynapsed_engine::TEST_SUPPORT {
+        eprintln!("This build is for tests only. Use `cargo run` or `cargo build`.");
+        std::process::exit(1);
+    }
     // wayland-client removes WAYLAND_SOCKET when the event loop connects.
     #[cfg(target_os = "linux")]
     std::sync::LazyLock::force(&foreground::LINUX_SESSION);
@@ -391,8 +388,6 @@ fn import_macros(args: &[String]) -> anyhow::Result<()> {
     }
     Ok(())
 }
-#[cfg(test)]
-mod simulation;
 
 // Unlike the short discovery probe this targets one specific route, checks
 // all assignments and returns a failure status for an incomplete result.

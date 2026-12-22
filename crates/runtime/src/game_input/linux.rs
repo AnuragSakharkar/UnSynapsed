@@ -1,0 +1,413 @@
+//! Pair keys under a local X server. The passive grabs are scoped to the
+//! game window, never the root. The game's real key press is replayed as
+//! soon as its paired release has been sent. No XTest or device grab.
+use super::*;
+use crate::game_keys::pointer::Button;
+use crate::keycodes::code;
+use anyhow::{Context, bail};
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use x11rb::{
+    connection::Connection,
+    protocol::{Event, xproto::*},
+    rust_connection::RustConnection,
+};
+mod blackwidow;
+
+pub(super) fn scan(usage: u8) -> Option<u8> {
+    u8::try_from(code(usage)? + 8).ok()
+}
+struct WindowKeys {
+    target: Target,
+    window: Window,
+    conn: RustConnection,
+    pairs: State,
+    switches: BTreeMap<u8, u8>,
+    macro_keys: blackwidow::Keys,
+    buttons: BTreeMap<u8, u8>,
+    chord: BTreeMap<u8, bool>,
+}
+impl WindowKeys {
+    fn new(target: &Target, config: &Config) -> Result<Self> {
+        let display = std::env::var("DISPLAY").unwrap_or_default();
+        ensure!(
+            crate::foreground::x11::local_display(&display),
+            "Local key playback requires a local X11 session"
+        );
+        let (conn, idx) = x11rb::connect(Some(&format!("unix/{display}")))?;
+        let window = Window::try_from(target.window)?;
+        ensure!(
+            window != conn.setup().roots[idx].root && window != 0 && target.focused(),
+            "Select the game window"
+        );
+        let mut buttons = BTreeMap::new();
+        let mut mask = EventMask::FOCUS_CHANGE | EventMask::STRUCTURE_NOTIFY;
+        for &u in config.sources() {
+            if let Some(id) = Button::x_button(u) {
+                buttons.insert(id, u);
+            } else {
+                mask |= EventMask::KEY_RELEASE;
+            }
+        }
+        // The new connection only observes releases on this X window.
+        // They go directly to the game and can restore a still-held key.
+        conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(mask))?
+            .check()?;
+        for &button in buttons.keys() {
+            conn.grab_button(
+                false,
+                window,
+                EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+                GrabMode::SYNC,
+                GrabMode::ASYNC,
+                0u32,
+                0u32,
+                button.into(),
+                ModMask::ANY,
+            )?
+            .check()
+            .context("This mouse button is already in use by the game")?;
+        }
+        let macro_keys = blackwidow::Keys::open(config.legacy_macros())?;
+        let mut switches = BTreeMap::new();
+        for &usage in config.sources().filter(|&&k| !Button::source(k)) {
+            if macro_keys.handles(usage) {
+                // hid-razer already removed these from X11. Do not also
+                // take F13–F17 from an unrelated keyboard in this window.
+                continue;
+            }
+            let key = scan(usage).context("Unsupported X11 key")?;
+            ensure!(
+                switches.insert(key, usage).is_none(),
+                "These keys share a keycode on this desktop"
+            );
+            // Any modifier includes Shift, Caps lock, etc. Replay preserves
+            // the original modifiers and delivers unaltered events normally.
+            conn.grab_key(
+                false,
+                window,
+                ModMask::ANY,
+                key,
+                GrabMode::ASYNC,
+                GrabMode::SYNC,
+            )?
+            .check()
+            .context("A paired key is already in use in this game")?;
+        }
+        Ok(Self {
+            target: target.clone(),
+            window,
+            conn,
+            pairs: State::open(config, target)?,
+            switches,
+            macro_keys,
+            buttons,
+            chord: BTreeMap::new(),
+        })
+    }
+    fn edge(&self, mut e: KeyPressEvent, usage: u8, pressed: bool) -> Result<()> {
+        e.detail = scan(usage).context("Unsupported X11 key")?;
+        e.response_type = if pressed {
+            KEY_PRESS_EVENT
+        } else {
+            KEY_RELEASE_EVENT
+        };
+        let mask = if pressed {
+            EventMask::KEY_PRESS
+        } else {
+            EventMask::KEY_RELEASE
+        };
+        e.event = self.window;
+        self.conn.send_event(false, self.window, mask, e)?;
+        Ok(())
+    }
+    fn event(&mut self, event: Event) -> Result<bool> {
+        match event {
+            Event::ButtonPress(e) if e.response_type == BUTTON_PRESS_EVENT => {
+                let consume = self
+                    .buttons
+                    .get(&e.detail)
+                    .is_some_and(|&u| self.pairs.button(u, true) == Change::Consume);
+                // X can only start a passive grab on the *first* button.
+                // Keep that grab for the chord to catch e.g. Hypershift +
+                // right click. Forward motion and unrelated buttons unchanged.
+                if self.chord.is_empty() {
+                    if consume {
+                        self.conn.allow_events(Allow::ASYNC_POINTER, e.time)?;
+                        self.chord.insert(e.detail, true);
+                    } else {
+                        if let Some(&u) = self.buttons.get(&e.detail) {
+                            self.pairs.button(u, false);
+                        }
+                        self.conn.allow_events(Allow::REPLAY_POINTER, e.time)?;
+                    }
+                } else {
+                    self.chord.insert(e.detail, consume);
+                    if !consume {
+                        self.conn
+                            .send_event(false, self.window, EventMask::BUTTON_PRESS, e)?;
+                    }
+                }
+                self.conn.flush()?;
+            }
+            Event::ButtonRelease(e) if e.response_type == BUTTON_RELEASE_EVENT => {
+                if let Some(consumed) = self.chord.remove(&e.detail) {
+                    if let Some(&u) = self.buttons.get(&e.detail) {
+                        self.pairs.button(u, false);
+                    }
+                    if !consumed {
+                        self.conn
+                            .send_event(false, self.window, EventMask::BUTTON_RELEASE, e)?;
+                        self.conn.flush()?;
+                    }
+                }
+            }
+            Event::MotionNotify(e)
+                if e.response_type == MOTION_NOTIFY_EVENT && !self.chord.is_empty() =>
+            {
+                self.conn.send_event(
+                    false,
+                    self.window,
+                    EventMask::POINTER_MOTION | EventMask::BUTTON_MOTION,
+                    e,
+                )?;
+                self.conn.flush()?;
+            }
+            Event::KeyPress(e) if e.response_type == KEY_PRESS_EVENT => {
+                let mut replay = true;
+                if let Some(&usage) = self.switches.get(&e.detail) {
+                    match self.pairs.change(usage, true) {
+                        Change::Swap { up, .. } => self.edge(e, up, false)?,
+                        Change::Consume => replay = false,
+                        Change::Pass => {}
+                    }
+                }
+                if replay {
+                    self.conn.allow_events(Allow::REPLAY_KEYBOARD, e.time)?;
+                } else {
+                    self.conn.ungrab_keyboard(e.time)?;
+                }
+                self.conn.flush()?;
+            }
+            Event::KeyRelease(e) if e.response_type == KEY_RELEASE_EVENT => {
+                if let Some(&usage) = self.switches.get(&e.detail) {
+                    // Core X11 auto-repeat can deliver a release/press
+                    // pair while the selected key is still physically down.
+                    let bit = usize::from(e.detail);
+                    let held =
+                        self.conn.query_keymap()?.reply()?.keys[bit / 8] & (1 << (bit % 8)) != 0;
+                    if !held && let Change::Swap { down, .. } = self.pairs.change(usage, false) {
+                        self.edge(e, down, true)?;
+                        self.conn.flush()?;
+                    }
+                }
+            }
+            Event::FocusOut(e) if e.mode == NotifyMode::NORMAL => return Ok(false),
+            Event::DestroyNotify(_) | Event::UnmapNotify(_) => return Ok(false),
+            Event::Error(_) => bail!("X11 stopped key playback for this window"),
+            _ => {}
+        }
+        Ok(true)
+    }
+    fn run(mut self, rx: mpsc::Receiver<()>) -> Result<()> {
+        let mut heartbeat = Instant::now();
+        let mut check = Instant::now();
+        loop {
+            while let Some(event) = self.conn.poll_for_event()? {
+                if !self.event(event)? {
+                    return Ok(());
+                }
+            }
+            if !self.macro_keys.drain(&self.target, &mut self.pairs)? {
+                break;
+            }
+            if check.elapsed() >= Duration::from_millis(60) {
+                if !self.target.focused() || !self.pairs.routing.healthy() {
+                    break;
+                }
+                check = Instant::now();
+            }
+            match rx.recv_timeout(Duration::from_millis(2)) {
+                Ok(()) => heartbeat = Instant::now(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if heartbeat.elapsed() > Duration::from_secs(4) =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+        }
+        self.pairs.routing.finish()
+    }
+}
+// A secondary button can be forwarded while another button owns the grab.
+// If focus changes mid-chord, the real release may go to a different window.
+fn pending_button_releases(
+    chord: &BTreeMap<u8, bool>,
+    window: Window,
+    pointer: QueryPointerReply,
+) -> impl Iterator<Item = ButtonReleaseEvent> {
+    // X11 reports state immediately before each release. The physical
+    // buttons may already be up by the time we query the pointer.
+    let bit = |detail: u8| match detail {
+        1..=5 => u16::from(KeyButMask::BUTTON1) << (detail - 1),
+        _ => 0, // Extended buttons have no bit in the core protocol.
+    };
+    let mut mask = u16::from(pointer.mask);
+    for (&detail, &consumed) in chord {
+        if consumed {
+            mask &= !bit(detail);
+        } else {
+            mask |= bit(detail);
+        }
+    }
+    chord.iter().filter_map(move |(&detail, &consumed)| {
+        if consumed {
+            return None;
+        }
+        let state = KeyButMask::from(mask);
+        mask &= !bit(detail);
+        Some(ButtonReleaseEvent {
+            response_type: BUTTON_RELEASE_EVENT,
+            detail,
+            root: pointer.root,
+            event: window,
+            same_screen: pointer.same_screen,
+            state,
+            root_x: pointer.root_x,
+            root_y: pointer.root_y,
+            event_x: pointer.win_x,
+            event_y: pointer.win_y,
+            ..Default::default()
+        })
+    })
+}
+impl Drop for WindowKeys {
+    fn drop(&mut self) {
+        let root = self.conn.setup().roots[0].root;
+        if self.chord.values().any(|&consumed| !consumed) {
+            let pointer = self
+                .conn
+                .query_pointer(self.window)
+                .ok()
+                .and_then(|request| request.reply().ok())
+                .unwrap_or(QueryPointerReply {
+                    root,
+                    same_screen: true,
+                    ..Default::default()
+                });
+            for event in pending_button_releases(&self.chord, self.window, pointer) {
+                let _ = self
+                    .conn
+                    .send_event(false, self.window, EventMask::BUTTON_RELEASE, event);
+            }
+        }
+        let _ = self.conn.ungrab_keyboard(0u32);
+        if !self.buttons.is_empty() {
+            let _ = self.conn.ungrab_pointer(0u32);
+            for &b in self.buttons.keys() {
+                let _ = self.conn.ungrab_button(b.into(), self.window, ModMask::ANY);
+            }
+        }
+        for &k in self.switches.keys() {
+            let _ = self.conn.ungrab_key(k, self.window, ModMask::ANY);
+        }
+        for usage in self.pairs.held() {
+            let _ = self.edge(
+                KeyPressEvent {
+                    root,
+                    same_screen: true,
+                    ..Default::default()
+                },
+                usage,
+                false,
+            );
+        }
+        // Wait for the X server to process all releases before closing our
+        // connection. A final flush alone can lose them on focus changes.
+        if let Ok(sync) = self.conn.get_input_focus() {
+            let _ = sync.reply();
+        }
+    }
+}
+pub(super) struct Guard {
+    driver_enabled: bool,
+    ping: Option<mpsc::SyncSender<()>>,
+    thread: Option<thread::JoinHandle<Result<()>>>,
+}
+impl Guard {
+    pub(super) fn legacy_macros_enabled(&self) -> bool {
+        self.driver_enabled
+    }
+    pub(super) fn start(target: &Target, config: &Config) -> Result<Self> {
+        let owner = WindowKeys::new(target, config)?;
+        let driver_enabled = owner.macro_keys.driver_enabled;
+        let (ping, rx) = mpsc::sync_channel(1);
+        let handle = thread::Builder::new()
+            .name("game pair keys".into())
+            .spawn(crate::catalog::units::scoped(move || owner.run(rx)))?;
+        Ok(Self {
+            driver_enabled,
+            ping: Some(ping),
+            thread: Some(handle),
+        })
+    }
+    fn stop(&mut self) -> Result<()> {
+        self.ping.take();
+        if let Some(t) = self.thread.take() {
+            t.join()
+                .map_err(|_| anyhow::anyhow!("X11 key playback stopped"))??;
+        }
+        Ok(())
+    }
+    pub(super) fn running(&mut self) -> Result<bool> {
+        if let Some(t) = &self.thread
+            && !t.is_finished()
+        {
+            if let Some(p) = &self.ping {
+                let _ = p.try_send(());
+            }
+            return Ok(true);
+        }
+        self.stop()?;
+        Ok(false)
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+#[test]
+fn cancellation_releases_only_outstanding_forwarded_buttons_to_the_game() {
+    let mut chord = BTreeMap::from([(4, true), (1, false), (2, false), (3, false), (8, false)]);
+    chord.remove(&2);
+    let modifiers = KeyButMask::SHIFT | KeyButMask::CONTROL;
+    let pointer = QueryPointerReply {
+        root: 9,
+        win_x: 43,
+        win_y: 72,
+        mask: modifiers | KeyButMask::BUTTON1 | KeyButMask::BUTTON4,
+        ..Default::default()
+    };
+    let events = pending_button_releases(&chord, 42, pointer)
+        .map(|e| {
+            assert_eq!(e.response_type, BUTTON_RELEASE_EVENT);
+            assert_eq!((e.root, e.event, e.event_x, e.event_y), (9, 42, 43, 72));
+            (e.detail, e.state)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events,
+        [
+            (1, modifiers | KeyButMask::BUTTON1 | KeyButMask::BUTTON3),
+            (3, modifiers | KeyButMask::BUTTON3),
+            (8, modifiers),
+        ]
+    );
+}

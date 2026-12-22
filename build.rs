@@ -17,17 +17,13 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // Keep the portable executable small enough for older updaters. The
     // original JSON remains available to catalog tools and contributors.
-    for source in [
-        "devices/layouts.json",
-        "devices/panels.json",
-        "assets/devices/keys.json",
-    ] {
-        println!("cargo:rerun-if-changed={source}");
-        let data = fs::read(source).unwrap();
-        let packed = snap::raw::Encoder::new().compress_vec(&data).unwrap();
-        let name = source.rsplit('/').next().unwrap();
-        fs::write(out.join(format!("{name}.snap")), packed).unwrap();
-    }
+    // The engine packs its own tables in crates/engine/build.rs.
+    let source = "assets/devices/keys.json";
+    println!("cargo:rerun-if-changed={source}");
+    let packed = snap::raw::Encoder::new()
+        .compress_vec(&fs::read(source).unwrap())
+        .unwrap();
+    fs::write(out.join("keys.json.snap"), packed).unwrap();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         // rfd links this macOS 11 framework for save dialogs. Our open and
         // folder panels don't use it. Keep it optional on older Intel Macs.

@@ -636,7 +636,7 @@ impl App {
                     if small(ui, "Retry Wayland access").clicked() {
                         self.shortcuts
                             .registry
-                            .prepare_portal(ui.ctx(), BTreeSet::new());
+                            .prepare_portal(&self.wake, BTreeSet::new());
                     }
                 }
             }
@@ -877,7 +877,6 @@ impl App {
     }
     pub(in crate::ui) fn commit_button_link(
         &mut self,
-        ctx: &Context,
         binding: Option<&Binding>,
         next: Option<Library>,
     ) -> bool {
@@ -920,16 +919,11 @@ impl App {
             self.info(e.to_string());
             return false;
         }
-        self.commit_new_links(ctx, links, next)
+        self.commit_new_links(links, next)
     }
     // Reserve the complete set first. A dial can need three independent
     // keys; a conflict on the last must not change either earlier input.
-    pub(super) fn commit_new_links(
-        &mut self,
-        ctx: &Context,
-        links: Vec<Link>,
-        next: Option<Library>,
-    ) -> bool {
+    pub(super) fn commit_new_links(&mut self, links: Vec<Link>, next: Option<Library>) -> bool {
         let original = self.global_links().to_vec();
         if links == original {
             return next.is_none_or(|lib| self.update_library(lib));
@@ -951,7 +945,7 @@ impl App {
         keys.extend(added.iter().map(|l| l.chord));
         self.shortcuts
             .registry
-            .set_with_mouse(ctx, keys, Link::mouse_triggers(&links));
+            .set_with_mouse(&self.wake, keys, Link::mouse_triggers(&links));
         if let Some((chord, e)) = added.iter().find_map(|l| {
             self.shortcuts
                 .registry
@@ -960,7 +954,9 @@ impl App {
                 .cloned()
                 .map(|e| (l.chord, e))
         }) {
-            self.shortcuts.registry.set_with_mouse(ctx, old, old_mouse);
+            self.shortcuts
+                .registry
+                .set_with_mouse(&self.wake, old, old_mouse);
             self.shortcuts.unavailable.insert(chord);
             self.shortcuts.inline.error =
                 Some("Choose the action again to try the next free shortcut.".into());
@@ -971,12 +967,16 @@ impl App {
             return false;
         }
         if !self.save_global_links(links) {
-            self.shortcuts.registry.set_with_mouse(ctx, old, old_mouse);
+            self.shortcuts
+                .registry
+                .set_with_mouse(&self.wake, old, old_mouse);
             return false;
         }
         if next.is_some_and(|lib| !self.update_library(lib)) {
             self.save_global_links(original);
-            self.shortcuts.registry.set_with_mouse(ctx, old, old_mouse);
+            self.shortcuts
+                .registry
+                .set_with_mouse(&self.wake, old, old_mouse);
             return false;
         }
         self.reset_assignment_link();
@@ -1165,7 +1165,7 @@ mod tests {
         app.back_to_assignment();
         assert_eq!(app.shortcuts.inline.link.as_ref().unwrap().action, target);
         app.library.macros[0].steps = vec![Step::Wheel(true)];
-        assert!(!app.commit_button_link(&ctx, Some(&binding), None));
+        assert!(!app.commit_button_link(Some(&binding), None));
         assert!(app.global_links().is_empty());
         app.shortcuts
             .unavailable

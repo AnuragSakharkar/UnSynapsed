@@ -37,27 +37,6 @@ impl Group {
     }
 }
 
-impl Library {
-    pub(super) fn named_editor_mut(
-        &mut self,
-        target: Target,
-        name: &str,
-    ) -> anyhow::Result<&mut Profile> {
-        let mut profiles = self
-            .profiles
-            .iter_mut()
-            .filter(|p| p.target == target && p.name == name);
-        let saved = profiles
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("Reload the profile before saving."))?;
-        anyhow::ensure!(
-            profiles.next().is_none(),
-            "More than one profile for this device has the same name."
-        );
-        Ok(saved)
-    }
-}
-
 impl App {
     pub(super) fn profile_device_name(&self, target: Target) -> &'static str {
         match target {
@@ -306,7 +285,7 @@ impl App {
         Ok((draft, Some(next)))
     }
 
-    pub(super) fn save_assignment(&mut self, ctx: &Context, key: u16, binding: Option<Binding>) {
+    pub(super) fn save_assignment(&mut self, key: u16, binding: Option<Binding>) {
         let local = match self.button_target(key) {
             assignment::MouseTarget::Local(name) => Some(name.to_owned()),
             _ => None,
@@ -320,7 +299,7 @@ impl App {
             }
         };
         let saved = next.is_some();
-        if !self.commit_button_link(ctx, draft.maps.get(&key), next) {
+        if !self.commit_button_link(draft.maps.get(&key), next) {
             return;
         }
         if let Some(name) = local {
@@ -434,42 +413,6 @@ impl App {
     }
     pub(super) fn live_profile(&self, target: Target) -> Profile {
         self.snap.editor(target)
-    }
-}
-
-impl Snapshot {
-    pub(super) fn editor(&self, target: Target) -> Profile {
-        let mut p = self.profile.clone();
-        p.target = target;
-        p.name = "On mouse".into();
-        p.lights.retain(|id, _| *id != 15);
-        if target == Target::Dock {
-            p = Profile {
-                target,
-                name: "On dock".into(),
-                ..Default::default()
-            };
-            if let Some(l) = self.profile.lights.get(&15) {
-                p.lights.insert(15, *l);
-            }
-        }
-        p.options = self.light_options(target);
-        p
-    }
-
-    pub(super) fn light_options(&self, target: Target) -> LightOptions {
-        let mut options = self.rules.get(&target).cloned().unwrap_or(LightOptions {
-            minutes: 1,
-            percent: 1,
-            ..Default::default()
-        });
-        if target == Target::Mouse
-            && let Some((enabled, value)) = self.native_dim
-        {
-            options.dim = enabled;
-            options.percent = value;
-        }
-        options
     }
 }
 

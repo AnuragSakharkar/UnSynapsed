@@ -33,44 +33,48 @@ Exit the app from the tray before `--read-controls`, `--check-device`, `--status
 
 ## Find the right layer
 
+The app at the root owns the UI. Keep `import`, `runtime` and `wifi` independent of each other. They share `engine` and `base`. Only the app depends on egui. The [guide](docs/guide.md#building) lists the crates.
+
 | Area | Start here |
 | --- | --- |
 | Entry points | `src/main.rs` handles startup and CLI flags. `src/audit.rs` reports compiled capabilities. |
 | Catalog and layouts | `devices/catalog.tsv` uses hexadecimal IDs. `devices/layouts.json` keys models by decimal ID. Neither a layout nor a field in `devices/panels.json` grants hardware access. |
 | Protocol data | Treat changes to `devices/onboard.tsv`, `devices/cooling.tsv` and `devices/leds.tsv` as protocol changes. Rebuild after editing compiled data. |
-| Hardware | `src/catalog.rs` and `src/catalog/` implement shared controls. `src/routes.rs` and `src/device.rs` handle dedicated routes. `src/link.rs` handles USB reports. |
-| Device identity | `src/catalog/units.rs` and `src/ui/units.rs` scope each unit's editor and worker. See `src/pairing/radio.rs` for shared receivers. |
-| Desktop | Follow an action from `src/ui/` through `Job` and `Reply` in `src/worker.rs` and back to `src/ui.rs`. Check `src/ui/automatic.rs` for edit-triggered writes. |
-| Profiles | `src/model.rs` and `src/product.rs` hold saved data. `src/ui/switching.rs` and `src/worker/profiles.rs` handle selection and activation. `src/catalog/onboard.rs` handles catalog storage. |
-| Assignments | `src/bindings.rs` and `src/bindings/` encode actions and macros. See `src/game_keys/` for foreground mappings and `src/catalog/onboard/local.rs` for local playback. |
-| Imports and files | `src/synapse/` reads Synapse data. `src/storage.rs` provides file locks and checked replacement. |
-| Lighting | `src/studio.rs` and `src/studio/` sample the timeline without I/O. `src/live_effects.rs` handles live device effects. |
+| Hardware | `crates/engine/src/catalog.rs` and `crates/engine/src/catalog/` implement shared controls. `crates/engine/src/routes.rs` and `crates/engine/src/device.rs` handle dedicated routes. `crates/engine/src/link.rs` handles USB reports. |
+| Device identity | `crates/engine/src/catalog/units.rs` and `src/ui/units.rs` scope each unit's editor and worker. See `crates/engine/src/pairing/radio.rs` for shared receivers. |
+| Desktop | Follow an action from `src/ui/` through `Job` and `Reply` in `crates/runtime/src/worker.rs` and back to `src/ui.rs`. Check `src/ui/automatic.rs` for edit-triggered writes. |
+| Profiles | `crates/engine/src/model.rs` and `crates/engine/src/product.rs` hold saved data. `src/ui/switching.rs` and `crates/runtime/src/worker/profiles.rs` handle selection and activation. `crates/engine/src/catalog/onboard.rs` handles catalog storage. |
+| Assignments | `crates/engine/src/bindings.rs` and `crates/engine/src/bindings/` encode actions and macros. See `crates/engine/src/game_keys/` for foreground mappings and `crates/engine/src/catalog/onboard/local.rs` for local playback. |
+| Imports and files | `crates/import/src/synapse/` reads Synapse data. `crates/base/src/storage.rs` provides file locks and checked replacement. |
+| Lighting | `crates/engine/src/studio.rs` and `crates/engine/src/studio/` sample the timeline without I/O. `crates/engine/src/live_effects.rs` handles live device effects. |
 
 ## Keep changes compatible
 
 - **Check every affected model and transport.** Share fixes by capability. Derive device and profile names from the catalog and library. Keep general settings device-neutral.
-- **Trace inputs and outputs separately.** The live mouse path maps left tilt to switch 52 in `src/catalog/buttons.rs`. Scroll left is output 104 in `src/bindings.rs`. Never derive either from the diagram order.
+- **Trace inputs and outputs separately.** The live mouse path maps left tilt to switch 52 in `crates/engine/src/catalog/buttons.rs`. Scroll left is output 104 in `crates/engine/src/bindings.rs`. Never derive either from the diagram order.
 - Keep blocking I/O off the UI thread. Recheck the target, slot, layer and old values before writing. Discard stale replies after reconnects, profile changes or plate swaps.
 - Validate lengths, echoed fields and firmware limits. Preserve unrelated register bits. Explain errors with `anyhow`, `ensure!` and `.context()`. Show failed reads as unknown and never write a fallback value.
 
 ### Profiles, macros and imports
 
 - Separate editor drafts, saved profiles, live overrides and onboard slots. Preview and refresh must leave hardware unchanged. Preserve confirmation for full writes and new onboard macro uploads. Respect the lighting opt-out.
-- Slot IDs and names can be reused. Verify macro metadata and events. Keep dedicated recovery in `src/device/flash.rs` separate from `src/catalog/onboard/macros.rs`. After [interrupted uploads](docs/guide.md#interrupted-onboard-writes), leave uncertain slots intact and report their IDs.
+- Slot IDs and names can be reused. Verify macro metadata and events. Keep dedicated recovery in `crates/engine/src/device/flash.rs` separate from `crates/engine/src/catalog/onboard/macros.rs`. After [interrupted uploads](docs/guide.md#interrupted-onboard-writes), leave uncertain slots intact and report their IDs.
 - `product::preference_key` uses section, title and label text. Preserve storage keys and serialized IDs across renames or migrate them and test older files. Use `storage::persist_checked` under the file lock to catch concurrent edits.
 - Treat imported commands as data. Never launch a program, arm playback or write to hardware during import.
 
 ## Run the checks
 
-Use the Rust version pinned in [CI](.github/workflows/ci.yml) and the [platform prerequisites](docs/guide.md#building). From the repository root, fetch missing dependencies once with `cargo fetch --locked`. Start with a focused test such as `cargo test --locked --offline worker::preflight_tests`. Then run the full checks.
+Use the Rust version pinned in [CI](.github/workflows/ci.yml) and the [platform prerequisites](docs/guide.md#building). From the repository root, fetch missing dependencies once with `cargo fetch --locked`. Start with a focused test such as `cargo test --locked --offline -p unsynapsed-runtime worker::preflight_tests`. Then check the whole workspace, including the normal app without test features.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline
+cargo check --locked --offline --config profile.dev.package.unsynapsed.debug-assertions=false
 ```
 
-- Add regression tests beside the fix. Use `src/simulation.rs` or a nearby mock to assert exact bytes. Cover malformed replies, lost acknowledgments and stale state. See `src/worker/preflight_tests.rs` for examples that assert **zero writes** on rejection.
+- Only enable `test-support` in dev-dependencies. For hardware guards use `unsynapsed_engine::TEST_SUPPORT` (`crate::TEST_SUPPORT` inside the engine). Dependencies do not inherit the caller's `cfg(test)`.
+- Add regression tests beside the fix. Use `crates/engine/src/simulation.rs` or a nearby mock to assert exact bytes. Cover malformed replies, lost acknowledgments and stale state. See `crates/runtime/src/worker/preflight_tests.rs` for examples that assert **zero writes** on rejection.
 - Keep platform code behind `cfg`. Check affected platforms, window sizes and display scales. The desktop build works without the [optional Windows driver](drivers/windows/README.md).
 
 ## Prepare a pull request
