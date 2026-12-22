@@ -97,6 +97,7 @@ pub enum Job {
     Controller(u16, crate::catalog::gamepad::calibration::Action),
     SampleSurface(crate::catalog::calibration::surfaces::Request),
     Change(crate::catalog::Change),
+    ReviewStaticColor(crate::catalog::quick_lighting::StaticColor),
     QuickLighting(crate::catalog::quick_lighting::Plan),
     Wheel(u16, Option<Box<crate::wheel::Change>>),
     Open(u16),
@@ -308,7 +309,8 @@ pub enum Reply {
         u16,
         Result<crate::catalog::calibration::surfaces::Mat, String>,
     ),
-    QuickLighting(u16, Result<crate::catalog::Readings, String>),
+    StaticColorReview(u16, Result<crate::catalog::quick_lighting::Plan, String>),
+    QuickLighting(u16, Option<u8>, Result<crate::catalog::Readings, String>),
     Wheel(
         u16,
         Result<Box<crate::wheel::Snapshot>, String>,
@@ -1121,7 +1123,8 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::Fans(r) => Reply::Controls(r.pid, Err(reason)),
         Job::Cooling(r) => Reply::Controls(r.pid, Err(reason)),
         Job::Screen(r) => Reply::ScreenStatus(r.before.pid, Err(reason)),
-        Job::QuickLighting(plan) => Reply::QuickLighting(plan.pid, Err(reason)),
+        Job::ReviewStaticColor(r) => Reply::StaticColorReview(r.pid, Err(reason)),
+        Job::QuickLighting(plan) => Reply::QuickLighting(plan.pid, None, Err(reason)),
         _ => Reply::Error(reason),
     }
 }
@@ -1821,8 +1824,18 @@ impl Session {
                     r.measure(self.extra.get(pid)).map_err(|e| format!("{e:#}")),
                 ));
             }
+            Job::ReviewStaticColor(request) => {
+                let pid = request.pid;
+                let result = self
+                    .extra
+                    .get(pid)
+                    .review_static_color(request)
+                    .map_err(|e| format!("{e:#}"));
+                return Ok(Reply::StaticColorReview(pid, result));
+            }
             Job::QuickLighting(plan) => {
                 let pid = plan.pid;
+                let stored = plan.storage().map(|p| p.slot.id);
                 let result = self
                     .extra
                     .get(pid)
@@ -1830,7 +1843,7 @@ impl Session {
                     .context("Lighting could not be verified. Partial changes may remain. Read controls again")
                     .and_then(|()| self.extra.get(pid).read_via(pid, &self.radios))
                     .map_err(|e| format!("{e:#}"));
-                return Ok(Reply::QuickLighting(pid, result));
+                return Ok(Reply::QuickLighting(pid, stored, result));
             }
             Job::Change(change) => {
                 if let crate::catalog::Value::UsbMode(mode) = change.next {

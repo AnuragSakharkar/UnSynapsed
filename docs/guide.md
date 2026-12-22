@@ -173,6 +173,8 @@ To write a profile to the device, follow these steps.
 
 **The mouse still plays the old action** · Some mice can accept a live assignment while the active onboard slot keeps a different one. When UnSynapsed can verify the slot, its link to your profile and both button layers, it can offer to save just the changed button. Cancel keeps your local edit and leaves the slot alone. If the slot is unlinked, use **Onboard profiles → Review save** to check the full set of changes first. Matching names alone do not link profiles.
 
+If a mouse cannot verify a profile’s automatic Quick Effect, the review lists it under **Excluded from storage**. Check that list before saving. A failed read of an explicit zone setting still stops the review.
+
 **Controllers** can keep more profiles on your computer than on the controller. Use a supported PC connection and the memory chip to choose which local profile to save to each slot. UnSynapsed shows only the slots the controller reports, up to four. Use **Activate** to switch now or the controller's own profile button to switch with UnSynapsed closed.
 
 Only the fields in the review are transferred. The review lists local wheel, special-key and thumbstick assignments separately. These stay in the local profile. An unknown input or an unsupported action on an ordinary key still stops the save. On supported Bluetooth connections, use **Scan paired Bluetooth** to find the device. Bluetooth can list slots and select an occupied one on multi-slot devices. Use USB or a supported receiver for storage.
@@ -409,6 +411,8 @@ The app reads settings before editing and checks device replies after writes. On
 Automatic polling requires UnSynapsed to keep running. On Windows it continues in the tray. Enabling Smart Polling or the low-battery cap activates the corresponding rule. Low battery takes priority. On normal exit the app attempts to restore the base rate only if the connection, polling selector and last rate still match. Cable and stock receiver rates belong to individual onboard slots. The dock has a shared selector. If you switch onboard slots during an override, check the original slot's rate before resuming.
 
 ### Lighting and calibration
+
+If your mouse returns to Spectrum Cycling, refresh **Lighting**. Where available, **Restore saved static color** reapplies just the saved color. **Review static color for onboard slot** checks whether you can save it to the active slot. Confirm only after checking the slot and color. Refreshing alone never changes the lights.
 
 Under **Lighting → Open Studio**, add **Reactive** and hover over a key on the canvas to preview its fade. Fast, Medium and Slow last 0.5, 1.5 and 2 seconds. For the device’s own Reactive effect, use one visible layer at full opacity for the entire timeline, a fixed color and all the lights in a supported zone.
 

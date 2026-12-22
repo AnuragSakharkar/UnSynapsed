@@ -334,6 +334,9 @@ impl App {
         if let Job::StoreButton(plan) = &mut job {
             plan.approve(&self.library);
         }
+        if let Job::QuickLighting(plan) = &mut job {
+            plan.approve_storage();
+        }
         if !matches!(job, Job::Tracking(..)) || self.save_profile_tracking() {
             self.send(job);
         }
@@ -343,6 +346,13 @@ impl App {
             && (!plan.approved() || !self.current_button_store(plan))
         {
             self.info("The mouse, slot or assignment changed. Review this button again.");
+            return;
+        }
+        if let Job::QuickLighting(plan) = &job
+            && let Some(request) = plan.storage()
+            && self.static_color_request(plan.pid).as_ref() != Some(request)
+        {
+            self.info("The device, profile or color changed. Review the color again.");
             return;
         }
         if let Job::Activate(ticket, _) = &job
@@ -420,6 +430,7 @@ impl App {
                 | Job::Switchblade(..)
                 | Job::Freyja(_)
                 | Job::SampleSurface(_)
+                | Job::ReviewStaticColor(_)
                 | Job::QuickLighting(_)
                 | Job::Boss(_)
                 | Job::Button(..)
@@ -1187,17 +1198,37 @@ impl App {
                         );
                     }
                 }
-                Reply::QuickLighting(pid, result) => {
+                Reply::StaticColorReview(pid, result) => {
+                    if self.hardware.selected == Some(pid) && self.product.opened(pid) {
+                        match result {
+                            Ok(plan)
+                                if self.confirmation.is_none()
+                                    && plan.storage().is_some()
+                                    && self.static_color_request(pid).as_ref()
+                                        == plan.storage() =>
+                            {
+                                self.confirmation = Some(Job::QuickLighting(plan));
+                            }
+                            Ok(_) => {
+                                self.hardware.message =
+                                    "Review expired. Check the active profile and color.".into()
+                            }
+                            Err(e) => self.hardware.message = e,
+                        }
+                    }
+                }
+                Reply::QuickLighting(pid, slot, result) => {
                     let ok = result.is_ok();
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
-                        self.hardware.message = if pid == crate::catalog::system::static_frame::PID
-                        {
+                        self.hardware.message = if let Some(slot) = slot {
+                            format!("Static color verified in onboard slot {slot}.")
+                        } else if pid == crate::catalog::system::static_frame::PID {
                             "Lighting command acknowledged. Check the keyboard for the result."
+                                .into()
                         } else {
-                            "Live lighting verified. Onboard profile settings unchanged."
-                        }
-                        .into();
+                            "Live lighting verified. Onboard profile settings unchanged.".into()
+                        };
                     }
                 }
                 Reply::Wheel(pid, result, write, monitor) => {

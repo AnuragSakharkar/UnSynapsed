@@ -3377,6 +3377,56 @@ mod tests {
     }
 
     #[test]
+    fn unverified_quick_effect_does_not_block_other_profile_settings() -> Result<()> {
+        // #17: the device lists live effects but won't confirm a matching
+        // stored effect. Exercise each possible header mismatch separately.
+        for (report, rejected) in [
+            (vec![0, 4, 3, 0, 0, 0], false),
+            (vec![2, 1, 3, 0, 0, 0], true), // link rejects the wrong zone
+            (vec![2, 4, 31, 0, 0, 0], false),
+            (vec![2, 4, 3, 0, 4, 1, 255, 0, 0], false),
+            (vec![2, 4, 1, 0, 0, 1], true),
+        ] {
+            let mut sim = Simulated::default();
+            let writes = sim.writes.clone();
+            sim.values.insert(
+                (15, 0, 0, 0),
+                [1, 4, 17]
+                    .into_iter()
+                    .flat_map(|id| [id, 1, 1, 1, 1])
+                    .collect(),
+            );
+            sim.values.insert((15, 2, 2, 4), report);
+            let mut link = Link {
+                pid: 0x67,
+                io: Box::new(sim),
+            };
+            let target = Value::Effect(1, [1, 2, 3]);
+            let mut settings = BTreeMap::from([
+                ("Brightness".into(), Value::Brightness(20)),
+                ("Quick effect".into(), target),
+            ]);
+            let review = onboard_settings::review(&mut link, 2, &settings);
+            assert!(writes.borrow().is_empty());
+            if rejected {
+                assert!(review.is_err());
+                continue;
+            }
+            let plan = review?;
+            assert_eq!(plan.len(), 1);
+            assert!(
+                matches!(&plan.skipped[..], [note] if note.contains("Quick effect · slot 2") && note.contains("0F/82"))
+            );
+            settings.insert("effect-4".into(), target);
+            assert!(onboard_settings::review(&mut link, 2, &settings).is_err());
+            assert!(writes.borrow().is_empty());
+            onboard_settings::store(&mut link, &plan, |_| Ok(()))?;
+            assert_eq!(*writes.borrow(), [vec![0x3f, 15, 4, 2, 0, 20]]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn unified_lighting_resolves_only_advertised_decorative_profile_zones() {
         use crate::product::{Preference, Profiles, preference_key};
         let mut profiles = Profiles::default();
@@ -3465,6 +3515,123 @@ mod tests {
         settings.insert("effect-4".into(), Value::Effect(1, [255, 0, 0]));
         assert!(onboard_settings::review(&mut link, 2, &settings).is_err());
         assert!(writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn static_color_review_only_changes_restorable_effects_on_the_reviewed_slot() -> Result<()> {
+        use super::quick_lighting::StaticColor;
+        use crate::link::Transport;
+
+        struct Mouse(Simulated, bool);
+        impl Transport for Mouse {
+            fn send(&mut self, b: &[u8; 90]) -> Result<()> {
+                if self.1 && b[6..11] == [15, 2, 1, 4, 1] {
+                    bail!("Second zone rejected the color")
+                }
+                self.0.send(b)
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                self.0.recv()
+            }
+        }
+        let color = [1, 2, 3];
+        for (pid, stored, stale, fail) in [
+            (0xaa, vec![1, 4, 3, 0, 0, 0], false, false),
+            (0xab, vec![1, 4, 3, 0, 0, 0], false, false),
+            (0xcc, vec![1, 4, 3, 0, 0, 0], true, false),
+            (0xcd, vec![1, 4, 3, 0, 0, 0], true, false),
+            (0xcd, vec![1, 4, 3, 0, 0, 0], false, true),
+            (0x67, vec![0, 4, 3, 0, 0, 0], false, false),
+            (0xaa, vec![1, 4, 8, 0, 0, 0], false, false),
+        ] {
+            let mut sim = Simulated::default();
+            let writes = sim.writes.clone();
+            sim.values.insert((0, 4, 0, 0), vec![0, 0]);
+            sim.values
+                .insert((15, 0, 0, 0), vec![1, 1, 1, 1, 1, 4, 1, 1, 1, 1]);
+            let mut allowed = vec![];
+            for zone in [1, 4] {
+                let live = if pid == 0xab {
+                    Value::Effect(3, [0; 3])
+                } else {
+                    Value::Effect(1, color)
+                };
+                sim.values
+                    .insert((15, 2, 0, zone), presets::data(0, zone, live)?);
+                sim.values
+                    .insert((15, 2, 1, zone), vec![1, zone, 3, 0, 0, 0]);
+                allowed.push((Control::Zone { tx: 0x1f, zone }, Value::Brightness(127)));
+                allowed.push((
+                    Control::Effect {
+                        tx: 0x1f,
+                        zone,
+                        mask: 0x10b,
+                    },
+                    live,
+                ));
+            }
+            let unsupported = stored[0] != 1 || stored[2] == 8;
+            sim.values.insert((15, 2, 1, 4), stored);
+            let mut session = Session(
+                Some((
+                    Link {
+                        pid,
+                        io: Box::new(Mouse(sim, fail)),
+                    },
+                    allowed,
+                )),
+                None,
+                Some(1),
+            );
+            let request = StaticColor {
+                pid,
+                slot: crate::model::Slot::named(1, "Default"),
+                profile: "Local".into(),
+                color,
+            };
+            let review = session.review_static_color(request.clone());
+            assert!(writes.borrow().is_empty());
+            if unsupported {
+                assert!(review.is_err());
+                continue;
+            }
+            let mut plan = review?;
+            assert_eq!(plan.storage(), Some(&request));
+            assert!(plan.confirmation().contains("onboard slot 1"));
+            if pid == 0xaa {
+                assert!(session.apply_quick_lighting(plan).is_err());
+                assert!(writes.borrow().is_empty());
+                plan = session.review_static_color(request)?;
+            }
+            plan.approve_storage();
+            if stale && pid == 0xcd {
+                let twin = units::Scope::Device(units::Unit::new(pid, b"twin", 1));
+                let result = twin.run(|| session.apply_quick_lighting(plan));
+                assert!(result.is_err() && writes.borrow().is_empty());
+                continue;
+            }
+            if stale {
+                let (l, _) = session.0.as_mut().unwrap();
+                l.request(0x1f, 15, 2, 6, &[1, 4, 0, 0, 0, 0])?;
+                writes.borrow_mut().clear();
+            }
+            let result = session.apply_quick_lighting(plan);
+            let sent = writes.borrow();
+            if stale {
+                assert!(result.is_err() && sent.is_empty());
+            } else {
+                assert_eq!(sent[0], [0x1f, 15, 2, 1, 1, 1, 0, 0, 1, 1, 2, 3]);
+                assert_eq!(sent.len(), 2);
+                if fail {
+                    assert!(result.is_err());
+                    assert_eq!(sent[1], [0x1f, 15, 2, 1, 1, 3, 0, 0, 0]);
+                } else {
+                    result?;
+                    assert_eq!(sent[1], [0x1f, 15, 2, 1, 4, 1, 0, 0, 1, 1, 2, 3]);
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
