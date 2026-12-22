@@ -57,6 +57,27 @@ impl Transport for hidapi::HidDevice {
     }
 }
 #[cfg(not(target_os = "macos"))]
+fn control_collection(
+    pid: u16,
+    interface: i32,
+    fallback: Option<(u16, u16)>,
+    index: i32,
+    usage: (u16, u16),
+) -> bool {
+    // Windows lists individual HID collections. A pointer or keyboard
+    // collection cannot carry this route's 90-byte feature reports.
+    if cfg!(windows)
+        && let Some(r) = ROUTES.iter().find(|r| r.pid == pid)
+    {
+        return index == interface && index == r.interface && usage == r.usage;
+    }
+    let emote = pid == crate::catalog::emote::PID;
+    (!emote || usage == (12, 1))
+        && (index == interface
+            || ((cfg!(target_os = "linux") || emote) && index < 0 && fallback == Some(usage)))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn open_interface(
     pid: u16,
     interface: i32,
@@ -69,11 +90,13 @@ pub fn open_interface(
         .filter(|d| {
             d.vendor_id() == 0x1532
                 && d.product_id() == pid
-                && (pid != crate::catalog::emote::PID || (d.usage_page(), d.usage()) == (12, 1))
-                && (d.interface_number() == interface
-                    || ((cfg!(target_os = "linux") || pid == crate::catalog::emote::PID)
-                        && d.interface_number() < 0
-                        && fallback == Some((d.usage_page(), d.usage()))))
+                && control_collection(
+                    pid,
+                    interface,
+                    fallback,
+                    d.interface_number(),
+                    (d.usage_page(), d.usage()),
+                )
         });
     #[cfg(target_os = "linux")]
     let mut found = found.filter(|d| {
@@ -82,7 +105,9 @@ pub fn open_interface(
     });
     #[cfg(not(target_os = "linux"))]
     let mut found = found;
-    let d = found.next().context("No matching USB control interface")?;
+    let d = found.next().with_context(|| {
+        format!("No matching USB control interface {interface} on 1532:{pid:04X}. Check --inventory after reconnecting the device.")
+    })?;
     ensure!(
         found.all(|other| cfg!(target_os = "linux") && d.path() == other.path()),
         "Multiple matching interfaces. Connect only one receiver of this type"
@@ -498,6 +523,30 @@ pub fn inventory() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn dedicated_reports_exclude_pointer_keyboard_and_virtual_collections() {
+        for (pid, usage) in [(WIRED, (1, 3)), (DONGLE, (1, 3)), (DOCK, (12, 1))] {
+            let r = route(pid);
+            let accepts =
+                |index, found| control_collection(pid, r.interface, Some(r.usage), index, found);
+            assert!(accepts(3, usage));
+            for (index, found) in [
+                (0, (1, 2)),
+                (1, (1, 6)),
+                (1, (12, 1)),
+                (2, (1, 6)),
+                (-1, (1, 128)),
+            ] {
+                assert!(!accepts(index, found));
+            }
+            assert_eq!(accepts(-1, usage), cfg!(target_os = "linux"));
+            if cfg!(windows) {
+                assert!(!accepts(3, (1, 2)));
+                assert!(!control_collection(pid, 0, Some(usage), 0, (1, 2)));
+            }
+        }
+    }
     #[test]
     fn unresolved_usb_descriptors_are_sanitized_and_never_authorize_controls() {
         let unresolved: Vec<_> = crate::catalog::PRODUCTS
