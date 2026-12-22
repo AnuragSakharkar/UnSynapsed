@@ -1,6 +1,6 @@
 [package]
 name = "unsynapsed"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "Offline control panel for Razer devices"
@@ -9,6 +9,9 @@ repository = "https://github.com/remesis/UnSynapsed"
 [[bin]]
 name = "UnSynapsed"
 path = "src/main.rs"
+
+[build-dependencies]
+snap = "1.1.1"
 
 [dependencies]
 csv = "1.4"

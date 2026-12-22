@@ -14,8 +14,22 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
 }
 
 fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // Keep the portable executable small enough for older updaters. The
+    // original JSON remains available to catalog tools and contributors.
+    for source in [
+        "devices/layouts.json",
+        "devices/panels.json",
+        "assets/devices/keys.json",
+    ] {
+        println!("cargo:rerun-if-changed={source}");
+        let data = fs::read(source).unwrap();
+        let packed = snap::raw::Encoder::new().compress_vec(&data).unwrap();
+        let name = source.rsplit('/').next().unwrap();
+        fs::write(out.join(format!("{name}.snap")), packed).unwrap();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        let plist = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("capture.plist");
+        let plist = out.join("capture.plist");
         fs::write(&plist,r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>NSBluetoothAlwaysUsageDescription</key>
@@ -57,7 +71,7 @@ fn main() {
         group.extend(id.to_le_bytes());
     }
     resource(&mut res, 14, 1, &group);
-    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sidewinder.res");
+    let path = out.join("sidewinder.res");
     fs::write(&path, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", path.display());
 }
