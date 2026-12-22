@@ -2099,7 +2099,7 @@ impl Control {
                 if let Err(error) = l.request(set, 7, 1, 1, &[level]) {
                     // The device can apply a SET even if its reply was lost.
                     // Verify the exact byte on the same handle, never resend.
-                    if self.read(l).is_ok_and(|actual| actual == new) {
+                    if settled_value(old, || self.read(l)).is_ok_and(|actual| actual == new) {
                         return Ok(());
                     }
                     return Err(error.context("Could not verify the battery threshold"));
@@ -2135,7 +2135,8 @@ impl Control {
                 } else {
                     tx
                 };
-                l.request(tx, 0, 5, 1, &[(1000 / hz) as u8])?;
+                let ack = l.request(tx, 0, 5, 1, &[(1000 / hz) as u8]);
+                polling::check_ack(ack, 0, || self.read(l))?;
             }
             (Self::ProfilePolling(profile), Value::Polling(hz))
                 if self.rates_for(l.pid).contains(&hz) =>
@@ -2172,15 +2173,48 @@ impl Control {
             }
             _ => bail!("Invalid or read-only setting"),
         }
-        let actual = self.read(l);
+        let actual = match self {
+            Self::Polling(_)
+            | Self::ProfilePolling(_)
+            | Self::FastPolling { .. }
+            | Self::Threshold(_)
+            | Self::Sleep(_) => settled_value(old, || self.read(l)),
+            _ => self.read(l),
+        };
         if self == Self::Listening(listening::Field::BluetoothSwitch) && actual.is_err() {
             bail!(
                 "Bluetooth switch sent. The USB connection ended before the new source could be verified. Check the input on your device."
             )
         }
-        ensure!(actual? == new, "Device did not confirm the new value");
+        let actual = actual?;
+        if actual != new && matches!(self, Self::Threshold(_) | Self::Sleep(_)) {
+            bail!(
+                "{} returned {} after requesting {}. Refresh to check the device.",
+                self.label(),
+                actual.display(),
+                new.display()
+            );
+        }
+        ensure!(actual == new, "Device did not confirm the new value");
         Ok(())
     }
+}
+
+/// Acknowledgement and activation need not coincide. Retry only a valid
+/// read returning the exact old value, never the write. These are the
+/// first two settle intervals from Link::confirm.
+fn settled_value(previous: Value, mut read: impl FnMut() -> Result<Value>) -> Result<Value> {
+    let mut current = read()?;
+    for delay in [15, 100] {
+        if current != previous {
+            break;
+        }
+        if !crate::TEST_SUPPORT {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        current = read()?;
+    }
+    Ok(current)
 }
 
 pub type Readings = Vec<(Control, Result<Value, String>)>;
