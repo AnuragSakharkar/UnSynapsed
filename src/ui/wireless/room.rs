@@ -339,21 +339,3 @@ impl App {
         }
     }
 }
-
-impl App {
-    pub(in crate::ui) fn dock_pairing_page(&mut self, ui: &mut Ui, p: &crate::catalog::Product) {
-        let (photo, _) = ui.allocate_exact_size(vec2(ui.available_width(), 275.), Sense::hover());
-        if !self.photos.draw(ui, p.model, photo.shrink(10.)) {
-            self.artwork
-                .device_symbol(ui, p.family, photo.center(), 60.);
-        }
-        card(ui, |ui| {
-            heading(ui, "HyperPolling Wireless");
-            ui.horizontal_wrapped(|ui| {
-                if ui.link(tr("Open Pairing Utility")).clicked() {
-                    self.pair.receiver_for(p.pid);
-                }
-            });
-        });
-    }
-}

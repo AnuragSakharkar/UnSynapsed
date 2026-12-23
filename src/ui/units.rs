@@ -84,7 +84,7 @@ impl App {
         }
         if self.pending.is_some()
             || self.confirmation.is_some()
-            || self.writes.in_progress()
+            || self.edits_pending()
             || self.pair.busy()
             || self.writing_import()
             || self.studio_writing()
@@ -116,6 +116,7 @@ impl App {
         self.poll_switches(ctx);
         self.poll_mouse_settings(ctx);
         self.poll_restores(ctx);
+        self.flush_polling_edits(ctx);
         self.poll_controls(ctx);
         self.poll_panels(ctx);
         self.poll_playback(ctx);

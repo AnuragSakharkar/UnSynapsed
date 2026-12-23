@@ -211,6 +211,17 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn each_dock_uses_its_own_product_art() {
+        let photos = Photos::products();
+        let original = index(PRODUCTS).unwrap();
+        let ids = [crate::pairing::DOCK_PRO, crate::model::DOCK];
+        assert_ne!(original[&ids[0]].as_ptr(), original[&ids[1]].as_ptr());
+        for id in ids {
+            assert_eq!(photos.entries[&id].as_ptr(), original[&id].as_ptr());
+        }
+    }
+
+    #[test]
     fn hardware_shortcut_diagrams_fit_the_offline_photo_cache() {
         let ctx = Context::default();
         let photos = Photos::guides();

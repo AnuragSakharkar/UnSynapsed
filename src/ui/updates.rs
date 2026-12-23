@@ -121,7 +121,7 @@ impl App {
             || self.import_modal()
             || self.confirmation.is_some()
             || self.pending.is_some()
-            || self.writes.in_progress()
+            || self.edits_pending()
             || self.studio_writing()
             || self.pair.busy()
             || self.wifi.busy()

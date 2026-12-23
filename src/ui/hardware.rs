@@ -71,6 +71,20 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    // Adding or removing a second device can change the dock's polling
+    // limit without a USB replug. Reopen only the affected connections.
+    pub(super) fn same_connection(&self, pid: u16, next: &crate::worker::Inventory) -> bool {
+        let receiver = next.radios.get(&pid).copied().unwrap_or(pid);
+        (receiver != DOCK || self.shared_dock == next.shared_dock)
+            && crate::catalog::units::same_arrival(
+                pid,
+                &self.arrivals,
+                &self.radios,
+                &next.arrivals,
+                &next.radios,
+            )
+    }
+
     #[cfg(target_os = "linux")]
     fn lost_raptor(&self, next: &crate::worker::Inventory) -> bool {
         self.raptor.as_ref().map_or_else(
@@ -88,13 +102,7 @@ impl Browser {
                     return true;
                 }
                 (!next.usb.contains(pid) && !next.radios.contains_key(pid))
-                    || !crate::catalog::units::same_arrival(
-                        *pid,
-                        &self.arrivals,
-                        &self.radios,
-                        &next.arrivals,
-                        &next.radios,
-                    )
+                    || !self.same_connection(*pid, next)
             })
             .collect()
     }
@@ -207,15 +215,8 @@ impl Browser {
             Ok(mut data) => {
                 let previous = self.editor_route().map(|r| r.id);
                 data.usb.extend(data.radios.keys().copied());
-                let changed = previous.is_some_and(|pid| {
-                    !crate::catalog::units::same_arrival(
-                        route(pid).pid,
-                        &self.arrivals,
-                        &self.radios,
-                        &data.arrivals,
-                        &data.radios,
-                    )
-                });
+                let changed =
+                    previous.is_some_and(|id| !self.same_connection(route(id).pid, &data));
                 let was_awake = previous.is_some_and(|pid| self.batteries.contains_key(&pid));
                 // The worker retains the selected device's handle while that
                 // connection stays present. An unrelated hotplug must not drop
@@ -227,19 +228,16 @@ impl Browser {
                 let retained = self.selected.is_some_and(|pid| {
                     self.connected.contains(&pid)
                         && data.usb.contains(&pid)
-                        && crate::catalog::units::same_arrival(
-                            pid,
-                            &self.arrivals,
-                            &self.radios,
-                            &data.arrivals,
-                            &data.radios,
-                        )
+                        && self.same_connection(pid, &data)
                 });
                 if explicit
                     || self
                         .selected
                         .is_some_and(|pid| self.connected.contains(&pid) && !retained)
-                    || (!retained && (self.connected != data.usb || self.radios != data.radios))
+                    || (!retained
+                        && (self.connected != data.usb
+                            || self.radios != data.radios
+                            || self.shared_dock != data.shared_dock))
                 {
                     self.discovered(Ok(data.usb));
                 } else {
@@ -1021,8 +1019,26 @@ impl App {
 
     pub(super) fn product_controls(&mut self, ui: &mut Ui, pid: u16, filter: Option<(&str, &str)>) {
         let p = &PRODUCTS[&pid];
+        if self.hardware.selected != Some(pid) && !self.hardware.readings.is_empty() {
+            // display_profile updates the edit buffer in place. Never seed it
+            // with another device's settings during a page change.
+            caption(ui, tr("Read the device to check its current settings."));
+            return;
+        }
+        let wheel_card = filter == Some(("Customize", "Scroll Wheel"));
+        let power_card = matches!(
+            filter,
+            Some(("Power", "Wireless Power Saving" | "Low Power Mode"))
+        );
+        let performance_card = p.family == "Mouse"
+            && matches!(
+                filter,
+                Some(("Performance", "Sensitivity" | "Polling Rate"))
+            );
         let online = self.hardware.connected.contains(&pid);
         let preview = self.catalog_preview(pid);
+        let polling_preview = self.polling_preview(pid);
+        let polling_pending = self.polling_profile_pending(pid);
         let fallback = crate::product::Profiles::default();
         let profiles = self.library.products.get(&p.model).unwrap_or(&fallback);
         let name = profiles.selected.clone();
@@ -1128,6 +1144,17 @@ impl App {
             });
             return;
         }
+        if filter.is_some_and(|(_, group)| group == "Polling Rate")
+            && self.hardware.readings.is_empty()
+            && online
+            && !preview
+        {
+            caption(ui, tr("Read this device's polling rate first"));
+            if primary(ui, tr("Read controls"), self.pending.is_none()) {
+                self.send(Job::Inspect(pid));
+            }
+            return;
+        }
         if let Some((tab, group)) = filter
             && self.hardware.readings.is_empty()
         {
@@ -1142,7 +1169,7 @@ impl App {
                         caption(ui, trf!("{0} · Manage device lighting is off in Settings.", tr(c.label())));
                         return;
                     }
-                    if c.label() == "Polling" {
+                    if c.label() == "Polling" && !performance_card {
                         ui.label(tr("The frequency (Hz) of data updates in a second."));
                     }
                     let show_name = c.label() != "Polling" && !group.eq_ignore_ascii_case(c.label());
@@ -1179,6 +1206,9 @@ impl App {
                         {
                             options.disabled.push([x, y]);
                         }
+                        if wheel_card && matches!(c, Control::SmartReel) {
+                            ui.separator();
+                        }
                         let choice = profile_menu(ui, pid, *c, *draft, stored, None, show_name);
                         if choice == Choice::Load
                             && let Some(value) = stored
@@ -1197,10 +1227,10 @@ impl App {
                             && filter.is_some()
                         {
                             self.product.oled.select(ui, pid, n);
-                        } else {
+                        } else if !wheel_card || !wheel_editor(ui, *c, draft) {
                             value_editor(ui, pid, *c, draft, &mut options, editor_options);
                         }
-                        if matches!(c, Control::Threshold(_)) {
+                        if !power_card && matches!(c, Control::Threshold(_)) {
                             caption(ui, threshold_status(None, stored));
                         }
                         if let Some(hz) = unavailable {
@@ -1213,7 +1243,7 @@ impl App {
                         if finished_edit(ui, ui.id().with("local"), Some(before), Some(*draft)) || metadata || choice == Choice::Save {
                             save = Some((key, *draft, options));
                         }
-                        ui.add_space(6.);
+                        ui.add_space(if wheel_card || power_card { 2. } else { 6. });
                     } else {
                         if show_name {
                             ui.label(tr(control_title(pid, *c)));
@@ -1271,6 +1301,23 @@ impl App {
             && self.hardware.selected == Some(pid)
             && self.pending.is_none()
             && self.confirmation.is_none();
+        let active_polling = self.active_rate(pid);
+        let owns_rule = active_polling.is_none_or(|s| self.editing_rate_owner(s));
+        let shown_rule = active_polling.map(|s| self.shown_rule(s));
+        let shown_rates = self
+            .hardware
+            .readings
+            .iter()
+            .filter_map(|(c, old, _)| {
+                if let Ok(Value::Polling(hz)) = old {
+                    Some((*c, self.shown_manual_rate(pid, *c, *hz)))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut revise_polling = None;
+        let mut manual_polling = None;
         let threshold_warning = if online && !preview {
             power::threshold_polling(
                 pid,
@@ -1306,7 +1353,14 @@ impl App {
                     return;
                 }
                 let show_name = filter.is_none_or(|(_, group)| !group.eq_ignore_ascii_case(control_title(pid, *c)));
-                if show_name && !matches!(c, Control::Processor(_)) {
+                if wheel_card {
+                    if matches!(c, Control::SmartReel) {
+                        ui.separator();
+                    }
+                } else if show_name
+                    && !matches!(c, Control::Processor(_))
+                    && !(performance_card || power_card && power_description(pid, *c).is_some())
+                {
                     ui.separator();
                 }
                 let menu = filter.is_some()
@@ -1358,6 +1412,86 @@ impl App {
                 if c.read_only() {
                     return;
                 }
+                if !polling_preview && c.polling_control() && let Value::Polling(old_hz) = *old {
+                    let available = owns_rule && ready && !polling_pending && c.rates_for(pid).iter().any(|&hz| hz <= rate_limit)
+                        && active_polling.is_none_or(|s| s.rate.is_some() && c.switchable_polling(pid));
+                    let key = setting_key(*c);
+                    let saved = settings.get(&key).copied();
+                    let unavailable = unavailable_rate(pid, *c, saved, rate_limit);
+                    let stored = saved.filter(|v| unavailable.is_none() && compatible(pid, *v, *old, *c));
+                    // A full-screen override is never a profile's desktop
+                    // value. Load remains a local preview until the user
+                    // explicitly writes it or selects a rate.
+                    let desktop = active_polling.map_or(old_hz, |s| s.rule.desktop);
+                    let selected = shown_rule.map(|r| r.desktop).unwrap_or_else(|| {
+                        shown_rates.iter().find(|(control, _)| *control == *c).map_or(old_hz, |(_, hz)| *hz)
+                    });
+                    let preview_id = ui.id().with(("preview-rate", desktop, active_polling.map(|s| s.slot)));
+                    let mut loaded = ui.data(|d| d.get_temp::<u16>(preview_id))
+                        .filter(|&hz| stored == Some(Value::Polling(hz)) && hz != desktop);
+                    let mut clicked = None;
+                    ui.add_enabled_ui(available, |ui| {
+                        if menu {
+                            let value = Value::Polling(loaded.unwrap_or(selected));
+                            match profile_menu(ui, pid, *c, value, stored, Some(Value::Polling(desktop)), show_name) {
+                                Choice::Load => if let Some(Value::Polling(hz)) = stored { loaded = Some(hz); },
+                                Choice::Device => loaded = None,
+                                Choice::Save if available => save = Some((key, value, StageOptions::default())),
+                                _ => {}
+                            }
+                        }
+                        clicked = rate_choices(ui, c.rates_for(pid), rate_limit, Some(loaded.unwrap_or(selected)));
+                        if let Some(hz) = loaded {
+                            caption(ui, trf!("Desktop rate · {0} Hz", desktop));
+                            ui.horizontal_wrapped(|ui| {
+                                if command(ui, tr("Write preview to device")).clicked() {
+                                    clicked = Some(hz);
+                                }
+                                if small(ui, tr("Revert")).clicked() { loaded = None; }
+                            });
+                        } else if desktop > rate_limit || !c.rates_for(pid).contains(&desktop) {
+                            caption(ui, trf!("On device · {0}", reading(pid, *c, Value::Polling(desktop))));
+                        }
+                    });
+                    if let Some(hz) = unavailable {
+                        caption(ui, trf!("Saved in this profile · {0} Hz. Unavailable on this connection.", hz));
+                    } else if let Some(Value::Polling(hz)) = stored
+                        && hz != desktop && loaded.is_none() && selected == desktop
+                    {
+                        let label = if active_polling.is_some() {
+                            trf!("Desktop rate · {0} Hz", desktop)
+                        } else {
+                            trf!("On device · {0}", reading(pid, *c, Value::Polling(desktop)))
+                        };
+                        caption(ui, label);
+                        caption(ui, trf!("Saved in this profile · {0} Hz", hz));
+                        if ui.add_enabled(available, Button::new(trf!("Apply saved {0}", reading(pid, *c, Value::Polling(hz))))).clicked() {
+                            clicked = Some(hz);
+                        }
+                    }
+                    if let Some(hz) = clicked.filter(|_| available) {
+                        loaded = None;
+                        if let (Some(status), Some(rule)) = (active_polling, shown_rule) {
+                            revise_polling = Some((*c, status, crate::catalog::polling::Rule { desktop: hz, ..rule }));
+                        } else {
+                            manual_polling = Some((*c, old_hz, hz));
+                        }
+                    }
+                    ui.data_mut(|d| {
+                        if let Some(hz) = loaded {
+                            d.insert_temp(preview_id, hz);
+                        } else {
+                            d.remove::<u16>(preview_id);
+                        }
+                    });
+                    if c.rates_for(pid).iter().any(|hz| *hz > rate_limit) {
+                        caption(ui, trf!("Up to {0} Hz on this connection.", rate_limit));
+                    }
+                    if let Some(note) = crate::catalog::polling::mouse_hint(pid, polling_receiver, shared_dock, *c) {
+                        caption(ui, notice(note));
+                    }
+                    return;
+                }
                 let ready = if matches!(c, Control::Threshold(_)) && let Some(warning) = threshold_warning {
                     caption(ui, notice(warning));
                     false
@@ -1399,7 +1533,7 @@ impl App {
                 let unlisted_rate = matches!(*old, Value::Polling(hz)
                     if hz > rate_limit || !c.rates_for(pid).contains(&hz));
                 let rate_differs = matches!(old, Value::Polling(_)) && stored.is_some_and(|v| v != *old);
-                if menu && (*old != *edit || unlisted_rate || rate_differs) && !matches!(c, Control::Threshold(_)) {
+                if !wheel_card && menu && (*old != *edit || unlisted_rate || rate_differs) && !matches!(c, Control::Threshold(_)) {
                     caption(ui, trf!("On device · {0}", reading(pid, *c, *old)));
                 }
                 let mut options = if stored == Some(*edit) || crate::catalog::local_stages(pid) && matches!(edit, Value::Dpi(..)) {
@@ -1428,10 +1562,15 @@ impl App {
                     && filter.is_some()
                 {
                     self.product.oled.select(ui, pid, n);
-                } else {
+                } else if !wheel_card || !menu || !wheel_editor(ui, *c, edit) {
                     value_editor(ui, pid, *c, edit, &mut options, editor_options);
                 }
-                if let Value::Threshold(level) = *old {
+                if wheel_card && menu && *old != *edit {
+                    // Keep the wheel rail stationary throughout a live drag.
+                    caption(ui, trf!("On device · {0}", reading(pid, *c, *old)));
+                }
+                if let Value::Threshold(level) = *old
+                    && (!power_card || !menu) {
                     // Keep this below the slider so starting a drag cannot move the rail.
                     caption(ui, threshold_status(Some(level), stored));
                 }
@@ -1524,6 +1663,16 @@ impl App {
                     });
                 }
             });
+        }
+        if let Some((c, status, rule)) = revise_polling {
+            self.queue_active_rate(c, status, rule, true);
+            ui.ctx().request_repaint_after(Duration::from_millis(300));
+            return;
+        }
+        if let Some((c, old, next)) = manual_polling {
+            self.queue_manual_rate(pid, c, old, next);
+            ui.ctx().request_repaint_after(Duration::from_millis(300));
+            return;
         }
         let mut revision = None;
         if let Some((key, v, options)) = save {
@@ -1709,14 +1858,15 @@ impl Browser {
 }
 
 fn power_or_polling(c: Control) -> bool {
-    matches!(
-        c,
-        Control::Threshold(_)
-            | Control::Sleep(_)
-            | Control::Polling(_)
-            | Control::ProfilePolling(_)
-            | Control::FastPolling { .. }
-    )
+    c.polling_control()
+        || matches!(
+            c,
+            Control::Threshold(_)
+                | Control::Sleep(_)
+                | Control::Polling(_)
+                | Control::ProfilePolling(_)
+                | Control::FastPolling { .. }
+        )
 }
 
 fn save_setting(
@@ -1930,7 +2080,7 @@ fn migrate_editor_values(pid: u16, settings: &mut std::collections::BTreeMap<Str
 // Ordinary edits already save on click or release. Keep explicit copy
 // actions and diagnostics available without repeating a save button below
 // every field, and handle loads before the gesture snapshot.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Keep,
     Save,
@@ -1978,6 +2128,139 @@ fn savable(pid: u16, c: Control, v: Value) -> bool {
         && !matches!(v, Value::Threshold(raw) if profile_threshold(pid, raw).is_none())
         && !matches!((c,v),(Control::Camera(Property::Isp(f)),Value::Optics(d)) if f.coarse(d))
 }
+fn power_description(pid: u16, c: Control) -> Option<&'static str> {
+    if c.tab_for(pid) != "Power" {
+        return None;
+    }
+    match c {
+        Control::Sleep(_) if !power::short_timeouts(pid) => {
+            Some(tr("Enter sleep mode if idle for (minutes)"))
+        }
+        Control::Threshold(_) if power::threshold_grid(pid).is_some() => Some(tr(
+            "When wireless, enter Low Power Mode if the battery level is below (%)",
+        )),
+        _ => None,
+    }
+}
+
+// Collect profile actions while rendering a card; dispatch through the same
+// editor on the next frame so existing save/load/device handling stays intact.
+#[derive(Clone)]
+struct CardProfileEntry {
+    id: Id,
+    title: String,
+    details: Vec<String>,
+    actions: Vec<(&'static str, Choice)>,
+    snapshot: (Value, Option<Value>, Option<Value>),
+}
+#[derive(Clone, Default)]
+struct CardProfiles {
+    entries: Vec<CardProfileEntry>,
+    model_values: Vec<String>,
+}
+fn card_scope() -> Id {
+    Id::new("device-card-profile-scope")
+}
+pub(in crate::ui) fn begin_card_profiles(ui: &Ui, id: Id) {
+    ui.data_mut(|d| {
+        d.insert_temp(card_scope(), id);
+        d.insert_temp(id, CardProfiles::default());
+    });
+}
+pub(in crate::ui) fn card_model_values(ui: &Ui, values: Vec<String>) -> bool {
+    ui.data_mut(|d| {
+        let Some(id) = d.get_temp::<Id>(card_scope()) else {
+            return false;
+        };
+        d.get_temp_mut_or_default::<CardProfiles>(id).model_values = values;
+        true
+    })
+}
+fn card_options(ui: &mut Ui, card: &CardProfiles) {
+    for entry in &card.entries {
+        ui.separator();
+        overline(ui, &entry.title);
+        for detail in &entry.details {
+            caption(ui, detail.as_str());
+        }
+        for &(label, choice) in &entry.actions {
+            if ui.button(label).clicked() {
+                let frame = ui.ctx().cumulative_frame_nr();
+                ui.data_mut(|d| d.insert_temp(entry.id, (choice, entry.snapshot, frame)));
+                ui.ctx().request_repaint();
+                ui.close();
+            }
+        }
+    }
+    if !card.model_values.is_empty() {
+        ui.separator();
+        overline(ui, tr("Saved model preferences"));
+        caption(
+            ui,
+            tr("Shared across connections. Connection-specific settings take precedence."),
+        );
+        for value in &card.model_values {
+            ui.label(value);
+        }
+    }
+}
+
+pub(in crate::ui) fn end_card_profiles(ui: &mut Ui, id: Id, at: Pos2, tip: &str) {
+    let card = ui.data_mut(|d| {
+        d.remove::<Id>(card_scope());
+        d.remove_temp::<CardProfiles>(id).unwrap_or_default()
+    });
+    if card.entries.is_empty() && card.model_values.is_empty() {
+        help(ui, at, tip);
+        return;
+    }
+    let r = Rect::from_center_size(at, Vec2::splat(20.));
+    let mut sub = child(ui, r, id.with("help"));
+    sub.spacing_mut().button_padding = Vec2::ZERO;
+    sub.spacing_mut().interact_size = Vec2::splat(20.);
+    sub.visuals_mut().button_frame = false;
+    let response = sub
+        .menu_button(
+            RichText::new("?").color(Color32::TRANSPARENT).size(12.),
+            |ui| {
+                ui.set_min_width(186.);
+                ui.set_max_width(312.);
+                ui.label(tip);
+                // A combined card can include many controls. Keep actions at
+                // the bottom reachable, even on a short display.
+                ScrollArea::vertical()
+                    .id_salt(id.with("profile-actions"))
+                    .max_height(ui.ctx().content_rect().height() * 0.65)
+                    .show(ui, |ui| {
+                        card_options(ui, &card);
+                    });
+            },
+        )
+        .response;
+    // Paint the same circular treatment as the standard card help icon.
+    ui.painter().circle_filled(
+        response.rect.center(),
+        7.,
+        if response.hovered() {
+            EDGE
+        } else {
+            Color32::from_gray(71)
+        },
+    );
+    text(
+        ui,
+        response.rect.center(),
+        Align2::CENTER_CENTER,
+        "?",
+        12.,
+        Color32::WHITE,
+    );
+    response.on_hover_text(format!(
+        "{tip}\n{}",
+        tr("Open profile options and device values.")
+    ));
+}
+
 fn profile_menu(
     ui: &mut Ui,
     pid: u16,
@@ -1995,11 +2278,112 @@ fn profile_menu(
         d.auto.is_some() || p==Property::LowLight || matches!(p,Property::Isp(f) if f.toggle()||f==Feature::Compression));
     let dsp = matches!(c, Control::Processor(_));
     let gaming = matches!(c, Control::GameMode { .. } | Control::BladeGame);
-    let inline =
-        (gaming || switch && ui.available_width() >= 310. || dsp && ui.available_width() >= 398.)
+    let wheel = control_group(c) == "Scroll Wheel" && c.tab_for(pid) == "Customize";
+    let performance = PRODUCTS.get(&pid).is_some_and(|p| p.family == "Mouse")
+        && c.tab_for(pid) == "Performance"
+        && matches!(control_group(c), "Sensitivity" | "Polling Rate");
+    let power_detail = power_description(pid, c);
+    let tracking = c == Control::Tracking;
+    let inline = wheel && ui.available_width() >= 310.
+        || (gaming
+            || switch && ui.available_width() >= 310.
+            || dsp && ui.available_width() >= 398.)
             && live.is_none_or(|v| v == value);
+    if let Some(card_id) = ui.data(|d| d.get_temp::<Id>(card_scope())) {
+        let id = ui.id().with((card_id, pid, setting_key(c), "card-action"));
+        let mut details = Vec::new();
+        if let Some(v) = live {
+            details.push(trf!("On device · {0}", reading(pid, c, v)));
+        }
+        if let Some(v) = stored {
+            details.push(trf!("Saved · {0}", reading(pid, c, v)));
+        }
+        if power_detail.is_some() && matches!(c, Control::Threshold(_)) {
+            details.push(threshold_status(
+                live.and_then(|v| match v {
+                    Value::Threshold(n) => Some(n),
+                    _ => None,
+                }),
+                stored,
+            ));
+        }
+        if matches!(c, Control::Threshold(_)) && !savable(pid, c, value) {
+            details.push(tr("Choose a percentage on the slider to save it to the profile.").into());
+        }
+        let mut actions = Vec::new();
+        if ui.is_enabled() {
+            if savable(pid, c, value) {
+                actions.push((tr("Save to profile"), Choice::Save));
+            }
+            if stored.is_some_and(|v| v != value) {
+                actions.push((tr("Load saved value"), Choice::Load));
+            }
+            if live.is_some_and(|v| v != value) {
+                actions.push((tr("Use device value"), Choice::Device));
+            }
+        }
+        let snapshot = (value, stored, live);
+        let frame = ui.ctx().cumulative_frame_nr();
+        let choice = ui.data_mut(|d| {
+            let pending = d.get_temp::<(Choice, (Value, Option<Value>, Option<Value>), u64)>(id);
+            d.remove::<(Choice, (Value, Option<Value>, Option<Value>), u64)>(id);
+            let pending = pending
+                .filter(|(_, previous, queued)| {
+                    *previous == snapshot && frame.saturating_sub(*queued) <= 1
+                })
+                .map_or(Choice::Keep, |(choice, _, _)| choice);
+            let allowed = actions.iter().any(|(_, c)| *c == pending);
+            let card = d.get_temp_mut_or_default::<CardProfiles>(card_id);
+            card.entries.push(CardProfileEntry {
+                id,
+                title: tr(control_title(pid, c)).into(),
+                details,
+                actions,
+                snapshot,
+            });
+            if allowed { pending } else { Choice::Keep }
+        });
+        if tracking {
+            ui.label(tr("Choose the same lift-off distance for all surfaces."));
+        } else if let Some(detail) = power_detail {
+            ui.label(RichText::new(detail).color(INK));
+        } else if performance {
+            ui.label(match c {
+                Control::Dpi { .. } | Control::Stages { .. } => {
+                    tr("The number of dots-per-inch (DPI) of mouse movement.")
+                }
+                _ => tr("The frequency (Hz) of data updates in a second."),
+            });
+        } else if show_name
+            && !switch
+            && !dsp
+            && !gaming
+            && !wheel
+            && !matches!(c, Control::Oled(_))
+        {
+            if live.is_some() {
+                overline(ui, tr(control_title(pid, c)));
+            } else {
+                ui.label(tr(control_title(pid, c)));
+            }
+        }
+        return choice;
+    }
     let mut options = |ui: &mut Ui| {
-        if show_name && !switch && !dsp && !gaming {
+        if tracking {
+            ui.label(tr("Choose the same lift-off distance for all surfaces."));
+        } else if let Some(detail) = power_detail {
+            ui.label(RichText::new(detail).color(INK));
+        } else if performance {
+            let detail = match c {
+                Control::Dpi { .. } => tr("The number of dots-per-inch (DPI) of mouse movement."),
+                Control::Stages { .. } => {
+                    tr("The number of dots-per-inch (DPI) of mouse movement.")
+                }
+                _ => tr("The frequency (Hz) of data updates in a second."),
+            };
+            ui.label(RichText::new(detail).color(INK));
+        } else if show_name && !switch && !dsp && !gaming && !wheel {
             if live.is_some() {
                 overline(ui, tr(control_title(pid, c)));
             } else {
@@ -2008,41 +2392,63 @@ fn profile_menu(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.visuals_mut().button_frame = false;
-            ui.menu_button(RichText::new("•••").size(13.), |ui| {
-                ui.visuals_mut().button_frame = true;
-                ui.set_min_width(186.);
-                ui.set_max_width(312.);
-                overline(ui, tr(control_title(pid, c)));
-                if let Some(v) = live {
-                    caption(ui, trf!("On device · {0}", reading(pid, c, v)));
-                }
-                if let Some(v) = stored {
-                    caption(ui, trf!("Saved · {0}", reading(pid, c, v)));
-                }
-                ui.separator();
-                let can_save = savable(pid, c, value);
-                if !can_save && matches!(c, Control::Threshold(_)) {
-                    caption(
-                        ui,
-                        tr("Choose a percentage on the slider to save it to the profile."),
-                    );
-                }
-                let mut item = |title: &str, choice: Choice| {
-                    if ui.button(title).clicked() {
-                        action = choice;
-                        ui.close();
+            ui.menu_button(
+                RichText::new(
+                    if tracking || wheel || performance || power_detail.is_some() {
+                        "❔"
+                    } else {
+                        "•••"
+                    },
+                )
+                .size(13.),
+                |ui| {
+                    ui.visuals_mut().button_frame = true;
+                    ui.set_min_width(186.);
+                    ui.set_max_width(312.);
+                    overline(ui, tr(control_title(pid, c)));
+                    if power_detail.is_some() && matches!(c, Control::Threshold(_)) {
+                        caption(
+                            ui,
+                            threshold_status(
+                                live.and_then(|v| match v {
+                                    Value::Threshold(n) => Some(n),
+                                    _ => None,
+                                }),
+                                stored,
+                            ),
+                        );
                     }
-                };
-                if can_save {
-                    item(tr("Save to profile"), Choice::Save);
-                }
-                if stored.is_some_and(|v| v != value) {
-                    item(tr("Load saved value"), Choice::Load);
-                }
-                if live.is_some_and(|v| v != value) {
-                    item(tr("Use device value"), Choice::Device);
-                }
-            })
+                    if let Some(v) = live {
+                        caption(ui, trf!("On device · {0}", reading(pid, c, v)));
+                    }
+                    if let Some(v) = stored {
+                        caption(ui, trf!("Saved · {0}", reading(pid, c, v)));
+                    }
+                    ui.separator();
+                    let can_save = savable(pid, c, value);
+                    if !can_save && matches!(c, Control::Threshold(_)) {
+                        caption(
+                            ui,
+                            tr("Choose a percentage on the slider to save it to the profile."),
+                        );
+                    }
+                    let mut item = |title: &str, choice: Choice| {
+                        if ui.button(title).clicked() {
+                            action = choice;
+                            ui.close();
+                        }
+                    };
+                    if can_save {
+                        item(tr("Save to profile"), Choice::Save);
+                    }
+                    if stored.is_some_and(|v| v != value) {
+                        item(tr("Load saved value"), Choice::Load);
+                    }
+                    if live.is_some_and(|v| v != value) {
+                        item(tr("Use device value"), Choice::Device);
+                    }
+                },
+            )
             .response
             .on_hover_text(trf!("{0} · Profile options", tr(c.label())));
         });
@@ -2221,28 +2627,51 @@ pub(crate) fn control_group(c: Control) -> &'static str {
         _ => c.label(),
     }
 }
-pub(super) fn rate_button(ui: &mut Ui, rate: u16, active: bool) -> bool {
-    let title = RichText::new(rate.to_string()).color(INK);
-    ui.add(
-        Button::new(title)
-            .min_size(vec2(62., 28.))
-            .fill(BG)
-            .stroke(Stroke::new(1., if active { GREEN } else { EDGE }))
-            .corner_radius(3.),
-    )
-    .on_hover_text(format!("{rate} Hz"))
-    .clicked()
+// Share the same responsive rate row between the desktop and full-screen
+// selectors. The caller supplies the connection-specific rates and limit.
+fn rate_width(available: f32, gap: f32, count: usize) -> f32 {
+    ((available - gap * count.saturating_sub(1) as f32) / count.max(1) as f32)
+        .floor()
+        .clamp(62., 90.)
 }
-fn polling_editor(ui: &mut Ui, pid: u16, c: Control, hz: &mut u16, limit: u16) -> bool {
-    let mut clicked = false;
+pub(super) fn rate_choices(
+    ui: &mut Ui,
+    rates: &[u16],
+    limit: u16,
+    selected: Option<u16>,
+) -> Option<u16> {
+    let count = rates.iter().filter(|&&hz| hz <= limit).count();
+    let width = rate_width(ui.available_width(), ui.spacing().item_spacing.x, count);
+    let mut choice = None;
     ui.horizontal_wrapped(|ui| {
-        for &rate in c.rates_for(pid).iter().filter(|&&rate| rate <= limit) {
-            if rate_button(ui, rate, *hz == rate) {
-                *hz = rate;
-                clicked = true;
+        for &rate in rates.iter().filter(|&&hz| hz <= limit) {
+            let title = RichText::new(rate.to_string()).color(INK);
+            if ui
+                .add(
+                    Button::new(title)
+                        .min_size(vec2(width, 28.))
+                        .fill(BG)
+                        .stroke(Stroke::new(
+                            1.,
+                            if selected == Some(rate) { GREEN } else { EDGE },
+                        ))
+                        .corner_radius(3.),
+                )
+                .on_hover_text(format!("{rate} Hz"))
+                .clicked()
+            {
+                choice = Some(rate);
             }
         }
     });
+    choice
+}
+fn polling_editor(ui: &mut Ui, pid: u16, c: Control, hz: &mut u16, limit: u16) -> bool {
+    let choice = rate_choices(ui, c.rates_for(pid), limit, Some(*hz));
+    if let Some(rate) = choice {
+        *hz = rate;
+    }
+    let clicked = choice.is_some();
     if c.rates_for(pid).iter().any(|hz| *hz > limit) {
         caption(
             ui,
@@ -2422,6 +2851,146 @@ impl DependentControls {
         }
     }
 }
+fn wheel_mode(ui: &mut Ui, free: &mut bool) {
+    if let Some(i) = option_strip(ui, &[tr("Tactile"), tr("Free-Spin")], usize::from(*free)) {
+        *free = i != 0;
+    }
+}
+
+fn wheel_cycle(ui: &mut Ui, cycle: &mut crate::catalog::scroll::Cycle) {
+    use crate::catalog::scroll::{DISABLE, MODES};
+    if let Some(i) = option_strip(ui, &MODES.map(tr), cycle.active as usize) {
+        cycle.pick(i as u8);
+    }
+    caption(ui, tr("Disable up to two modes when cycling."));
+    for (n, name) in DISABLE.into_iter().enumerate() {
+        let mut disabled = cycle.enabled & (1 << n) == 0;
+        if ui
+            .add_enabled_ui(disabled || cycle.enabled.count_ones() > 1, |ui| {
+                check_option(ui, &mut disabled, tr(name))
+            })
+            .inner
+            .changed()
+        {
+            cycle.disable(n as u8, disabled);
+        }
+    }
+}
+
+/// Compact presentation for the shared Customize wheel card. The caller
+/// still owns profile actions, live readiness and release-to-commit handling.
+fn wheel_editor(ui: &mut Ui, c: Control, edit: &mut Value) -> bool {
+    use crate::catalog::scroll::Field;
+    // Match the height of the adjacent profile menu, including when its
+    // device value differs during a drag.
+    let title_row = |ui: &mut Ui, label: &str, color| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(24.);
+            ui.label(RichText::new(label).color(color));
+        });
+    };
+    match (c, edit) {
+        (Control::FreeSpin, Value::Toggle(free)) => {
+            title_row(ui, tr("SCROLLING MODE"), INK);
+            caption(
+                ui,
+                tr("Use tactile steps for precision or free-spin for speed."),
+            );
+            wheel_mode(ui, free);
+        }
+        (Control::Scroll(Field::Mode), Value::WheelModes(cycle)) => {
+            title_row(ui, tr("SCROLLING MODE"), INK);
+            caption(
+                ui,
+                tr("Select a wheel mode and customize the modes available when cycling."),
+            );
+            wheel_cycle(ui, cycle);
+        }
+        (Control::SmartReel | Control::Acceleration, Value::Toggle(on)) => {
+            let (title, detail) = if c == Control::SmartReel {
+                (
+                    "SMART-REEL",
+                    tr(
+                        "Flick the wheel for free-spin. Tactile scrolling returns when the wheel stops.",
+                    ),
+                )
+            } else {
+                (
+                    tr("SCROLL ACCELERATION"),
+                    tr("Amplifies your scrolling speed when in Free-Spinning mode."),
+                )
+            };
+            field_switch(ui, on, title);
+            caption(ui, detail);
+        }
+        (Control::Scroll(Field::Reel | Field::Acceleration), Value::WheelLevel(raw)) => {
+            // Keep protocol/profile values zero-based; the rail exposes five steps.
+            title_row(
+                ui,
+                if c == Control::Scroll(Field::Reel) {
+                    tr("Choose how fast to spin the wheel to trigger Smart-Reel.")
+                } else {
+                    tr("Acceleration Level")
+                },
+                SOFT,
+            );
+            let mut level = raw.saturating_add(1);
+            if wheel_amount(ui, &mut level) {
+                *raw = level - 1;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Map the rail to the supported level indices, not raw protocol values.
+fn tracking_distance_rail(ui: &mut Ui, levels: &[(u8, &str)], distance: &mut u8) {
+    let Some(index) = levels.iter().position(|&(n, _)| n == *distance) else {
+        ui.label(tr("Unknown tracking distance"));
+        return;
+    };
+    let steps = levels.len().saturating_sub(1);
+    if steps == 0 {
+        return;
+    }
+    let mut fraction = index as f32 / steps as f32;
+    let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+    let track = Rect::from_min_size(bounds.min, vec2(bounds.width(), 20.));
+    let enabled = ui.is_enabled();
+    if rail(
+        ui,
+        track,
+        "tracking-distance",
+        &mut fraction,
+        steps as f32,
+        enabled,
+    ) {
+        let selected = (fraction * steps as f32).round() as usize;
+        if let Some(&(n, _)) = levels.get(selected) {
+            *distance = n;
+        }
+    }
+    for (i, &(_, name)) in levels.iter().enumerate() {
+        let x = bounds.left() + bounds.width() * i as f32 / steps as f32;
+        let align = if i == 0 {
+            Align2::LEFT_CENTER
+        } else if i == steps {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::CENTER_CENTER
+        };
+        text(
+            ui,
+            pos2(x, bounds.top() + 31.),
+            align,
+            crate::i18n::uppercase(tr(name)),
+            14.,
+            INK,
+        );
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct EditorOptions {
     tracking_modes: [Option<Distances>; 2],
@@ -2975,7 +3544,41 @@ fn value_editor(
             if s == Setting::Saver {
                 savers::picker(ui, n);
             } else if s == Setting::Brightness {
+                ui.label(tr("This function applies to the entire OLED display."));
                 amount(ui, "oled", n, Setting::minimum(pid)..=100, 1, "%", true);
+            } else if matches!(s, Setting::Home | Setting::Dim) {
+                ui.label(if s == Setting::Home {
+                    tr("Show the home screen after (seconds)")
+                } else {
+                    tr("Dim the display after (minutes)")
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for &choice in s.choices(pid) {
+                        let label = if choice == 0 {
+                            notice(s.describe(choice))
+                        } else if s == Setting::Home {
+                            (u16::from(choice) * 5).to_string()
+                        } else {
+                            choice.to_string()
+                        };
+                        if ui
+                            .add(
+                                Button::new(label)
+                                    .min_size(vec2(46., 26.))
+                                    .fill(BG)
+                                    .stroke(Stroke::new(
+                                        1.,
+                                        if *n == choice { GREEN } else { EDGE },
+                                    ))
+                                    .corner_radius(3.),
+                            )
+                            .on_hover_text(notice(s.describe(choice)))
+                            .clicked()
+                        {
+                            *n = choice;
+                        }
+                    }
+                });
             } else {
                 ui.horizontal_wrapped(|ui| {
                     for &choice in s.choices(pid) {
@@ -3085,7 +3688,20 @@ fn value_editor(
             let mut asymmetric = matches!(sensor, Asymmetric { .. });
             let id = ui.id().with(("calibration", pid));
             if family.maximum().is_some()
-                && check_option(ui, &mut asymmetric, tr("Enable Asymmetric Cut-off")).changed()
+                && ui
+                    .horizontal_wrapped(|ui| {
+                        let changed =
+                            check_option(ui, &mut asymmetric, tr("Enable Asymmetric Cut-off"))
+                                .changed();
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                        help(
+                            ui,
+                            r.center(),
+                            tr("Set independent lift-off and landing distances."),
+                        );
+                        changed
+                    })
+                    .inner
             {
                 let was = *sensor;
                 *sensor = ui.data_mut(|d| {
@@ -3098,12 +3714,9 @@ fn value_editor(
             }
             match sensor {
                 Standard(distance) => {
-                    ui.label(tr("Tracking distance"));
-                    ui.horizontal(|ui| {
-                        for &(n, name) in family.levels() {
-                            ui.selectable_value(distance, n, tr(name));
-                        }
-                    });
+                    ui.add_space(22.);
+                    ui.label(tr("TRACKING DISTANCE"));
+                    tracking_distance_rail(ui, family.levels(), distance);
                 }
                 Asymmetric { lift, land } => {
                     let Some(limit) = family.maximum() else {
@@ -3119,29 +3732,10 @@ fn value_editor(
             }
         }
         (Control::FreeSpin, Value::Toggle(free)) => {
-            if let Some(i) = option_strip(ui, &[tr("Tactile"), tr("Free-Spin")], usize::from(*free))
-            {
-                *free = i != 0;
-            }
+            wheel_mode(ui, free);
         }
         (Control::Scroll(_), Value::WheelModes(cycle)) => {
-            use crate::catalog::scroll::{DISABLE, MODES};
-            if let Some(i) = option_strip(ui, &MODES.map(tr), cycle.active as usize) {
-                cycle.pick(i as u8);
-            }
-            caption(ui, tr("Disable up to two modes when cycling."));
-            for (n, name) in DISABLE.into_iter().enumerate() {
-                let mut disabled = cycle.enabled & (1 << n) == 0;
-                if ui
-                    .add_enabled_ui(disabled || cycle.enabled.count_ones() > 1, |ui| {
-                        check_option(ui, &mut disabled, tr(name))
-                    })
-                    .inner
-                    .changed()
-                {
-                    cycle.disable(n as u8, disabled);
-                }
-            }
+            wheel_cycle(ui, cycle);
         }
         (Control::Scroll(_), Value::WheelLevel(raw)) => {
             let mut level = raw.saturating_add(1);
@@ -3444,6 +4038,144 @@ mod tests {
     use super::*;
 
     #[test]
+    fn switching_pages_cannot_seed_a_different_devices_edit_buffer() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.hardware.selected = Some(0xab);
+        app.hardware.readings = vec![(
+            Control::Threshold(0xff),
+            Ok(Value::Threshold(77)),
+            Some(Value::Threshold(64)),
+        )];
+        let before = app.hardware.readings.clone();
+        crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            app.product_controls(ui, 0xaa, Some(("Power", "Low Power Mode")));
+        });
+        assert_eq!(app.hardware.readings, before);
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+    }
+
+    #[test]
+    fn tracking_rail_preserves_supported_values_without_input() {
+        use crate::catalog::calibration::Family;
+        Language::French.activate();
+        let ctx = Context::default();
+        configure_fonts(&ctx);
+        for family in [
+            Family::LowHigh,
+            Family::Orca,
+            Family::Pixart,
+            Family::PixartHeight,
+            Family::Standard,
+        ] {
+            for &(level, _) in family.levels() {
+                let mut distance = level;
+                let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                    ui.set_width(520.);
+                    tracking_distance_rail(ui, family.levels(), &mut distance);
+                });
+                assert_eq!(distance, level);
+                for (_, title) in family.levels() {
+                    let expected = crate::i18n::uppercase(tr(title));
+                    assert!(
+                        frame.shapes.iter().any(|shape| {
+                            matches!(&shape.shape, Shape::Text(t) if t.galley.text() == expected)
+                        }),
+                        "{expected}"
+                    );
+                }
+            }
+        }
+        Language::English.activate();
+    }
+
+    #[test]
+    fn polling_rate_rows_fit_wide_cards_and_keep_minimum_button_width() {
+        for count in [1, 3, 5, 6] {
+            let width = rate_width(520., 8., count);
+            assert!(width * count as f32 + 8. * (count - 1) as f32 <= 520.);
+            assert!((62.0..=90.0).contains(&width));
+        }
+        assert_eq!(rate_width(250., 8., 6), 62.);
+    }
+
+    #[test]
+    fn three_mode_wheel_translates_the_options_and_exclusions() {
+        use crate::catalog::scroll::{Cycle, DISABLE, MODES};
+        Language::Japanese.activate();
+        let ctx = Context::default();
+        configure_fonts(&ctx);
+        let mut cycle = Cycle {
+            active: 2,
+            enabled: 5,
+        };
+        let original = cycle;
+        let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(520.);
+            wheel_cycle(ui, &mut cycle);
+        });
+        assert_eq!(cycle, original);
+        for source in MODES.into_iter().chain(DISABLE) {
+            let label = tr(source);
+            assert_ne!(label, source);
+            assert!(
+                frame.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, Shape::Text(t) if t.galley.text() == label)
+                }),
+                "{label}"
+            );
+        }
+        Language::English.activate();
+    }
+
+    #[test]
+    fn compact_wheel_labels_preserve_values_at_each_width() {
+        use crate::catalog::scroll::Field;
+        for width in [240., 400., 520.] {
+            let ctx = Context::default();
+            let mut values = [
+                (Control::FreeSpin, Value::Toggle(false)),
+                (Control::SmartReel, Value::Toggle(true)),
+                (Control::Scroll(Field::Reel), Value::WheelLevel(2)),
+                (Control::Acceleration, Value::Toggle(false)),
+                (Control::Scroll(Field::Acceleration), Value::WheelLevel(4)),
+            ];
+            let original = values;
+            let frame = crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width + 20., 800.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    for (c, value) in &mut values {
+                        ui.push_id(c.label(), |ui| {
+                            assert!(wheel_editor(ui, *c, value));
+                        });
+                    }
+                },
+            );
+            assert_eq!(values, original);
+            for label in [
+                "SCROLLING MODE",
+                "SMART-REEL",
+                "SCROLL ACCELERATION",
+                "LOW",
+                "MEDIUM",
+                "HIGH",
+            ] {
+                assert!(
+                    frame.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, Shape::Text(t) if t.galley.text().contains(label))
+                    }),
+                    "Missing {label} at {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn threshold_editor_requires_a_live_rate_only_for_high_speed_device_edits() {
         use crate::{catalog::polling, pairing::HYPERPOLLING};
         let ctx = Context::default();
@@ -3467,6 +4199,7 @@ mod tests {
             .unwrap();
         let unknown = "refresh before changing Low Power Mode";
         let high = "1,000 Hz or less";
+        let original_library = app.library.clone();
         for (rate, preview, warning) in [
             (None, false, Some(unknown)),
             (Some((fast, Err("No reply".into()))), false, Some(unknown)),
@@ -3487,17 +4220,54 @@ mod tests {
             app.hardware.received(pid, Ok(rows));
             for filter in [Some(("Power", "Low Power Mode")), None] {
                 let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
-                    app.product_controls(ui, pid, filter);
+                    if filter.is_some() {
+                        // The device page collects diagnostics in the card's help
+                        // menu, including when the live slider is disabled.
+                        let card_id = ui.id().with("low-power-test-card");
+                        begin_card_profiles(ui, card_id);
+                        app.product_controls(ui, pid, filter);
+                        let card = ui
+                            .data(|d| d.get_temp::<CardProfiles>(card_id))
+                            .expect("Low Power Mode card profile details");
+                        assert_eq!(card.entries.len(), 1);
+                        let entry = &card.entries[0];
+                        assert!(
+                            entry
+                                .details
+                                .iter()
+                                .any(|detail| detail == "On device 30% · No saved value")
+                        );
+                        assert_eq!(
+                            entry.snapshot,
+                            (Value::Threshold(77), None, Some(Value::Threshold(77)))
+                        );
+                        if warning.is_some() {
+                            assert!(entry.actions.is_empty());
+                        } else {
+                            assert!(
+                                entry
+                                    .actions
+                                    .iter()
+                                    .any(|(_, choice)| *choice == Choice::Save)
+                            );
+                        }
+                        let at = ui.max_rect().right_top() + vec2(-17., 17.);
+                        end_card_profiles(ui, card_id, at, "Set the battery threshold.");
+                    } else {
+                        app.product_controls(ui, pid, filter);
+                    }
                 });
                 let has = |text: &str| {
                     frame.shapes.iter().any(
                         |s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(text)),
                     )
                 };
-                assert!(has("On device 30%"));
+                // The unfiltered catalog still shows the diagnostic inline.
+                assert_eq!(has("On device 30%"), filter.is_none());
                 assert_eq!(has(unknown), warning == Some(unknown));
                 assert_eq!(has(high), warning == Some(high));
                 assert!(!app.writes.in_progress() && app.pending.is_none());
+                assert!(app.library == original_library);
             }
         }
     }
@@ -4119,6 +4889,48 @@ mod tests {
     }
 
     #[test]
+    fn controller_polling_uses_the_shared_rate_row_without_inventing_steps() {
+        let ctx = Context::default();
+        style::configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        for (pid, expected) in [
+            (0xa45, &[250, 1000][..]),
+            (0x1025, &[250, 500, 1000, 2000][..]),
+            (0x1027, &[250, 500][..]),
+        ] {
+            let p = &PRODUCTS[&pid];
+            let c = p
+                .controls
+                .iter()
+                .copied()
+                .find(|c| c.polling_control())
+                .unwrap();
+            app.hardware.select(pid);
+            app.hardware.connected = vec![pid];
+            app.hardware
+                .received(pid, Ok(vec![(c, Ok(Value::Polling(expected[0])))]));
+            let frame = crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 300.))),
+                    ..Default::default()
+                },
+                |ui| app.product_controls(ui, pid, Some((c.tab_for(pid), "Polling Rate"))),
+            );
+            let rates = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => t.galley.text().parse::<u16>().ok(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rates.as_slice(), expected, "{pid:04x}");
+            assert!(app.pending.is_none());
+        }
+    }
+
+    #[test]
     fn mouse_rates_follow_the_current_receiver_even_when_the_mouse_id_is_unchanged() {
         use crate::{
             model::{DOCK, DONGLE, WIRED},
@@ -4141,6 +4953,57 @@ mod tests {
         assert_eq!(browser.mouse_rates(DOCK).last(), Some(&8000));
         browser.shared_dock = true;
         assert_eq!(browser.mouse_rates(DOCK).last(), Some(&1000));
+    }
+
+    #[test]
+    fn changing_dock_sharing_reopens_the_awake_mouse_once() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut b = Browser::default();
+        let mut scan = Inventory {
+            usb: vec![DOCK, 0xa7],
+            arrivals: [(DOCK, Unit::new(DOCK, b"dock", 1))].into(),
+            paired_routes: [DOCK].into(),
+            battery: [(DOCK, (80, false))].into(),
+            ..Default::default()
+        };
+        b.refresh(Ok(scan.clone()), true);
+        assert_eq!(b.arriving.take(), Some(DOCK));
+        b.select(0xa7);
+        b.received(0xa7, Ok(vec![(Control::Sleep(31), Ok(Value::Sleep(240)))]));
+        b.readings[0].2 = Some(Value::Sleep(600));
+        for (shared, limit) in [(true, 1000), (false, 8000)] {
+            scan.shared_dock = shared;
+            assert_eq!(b.lost_connections(&scan), [DOCK]);
+            b.refresh(Ok(scan.clone()), false);
+            assert_eq!(b.arriving.take(), Some(DOCK));
+            assert_eq!(b.mouse_rates(DOCK).last(), Some(&limit));
+            assert_eq!(b.route_charge(DOCK), Some((80, false)));
+            assert_eq!(b.readings[0].2, Some(Value::Sleep(600)));
+            assert!(b.lost_connections(&scan).is_empty());
+            b.refresh(Ok(scan.clone()), false);
+            assert_eq!(b.arriving, None);
+        }
+    }
+
+    #[test]
+    fn changing_dock_sharing_clears_child_reads_without_reopening_a_wired_mouse() {
+        use crate::worker::Inventory;
+        let mut b = Browser::default();
+        let mut scan = Inventory {
+            usb: vec![DOCK, WIRED],
+            radios: [(0xa8, DOCK)].into(),
+            ..Default::default()
+        };
+        b.refresh(Ok(scan.clone()), true);
+        assert_eq!(b.arriving.take(), Some(WIRED));
+        b.select(0xa8);
+        b.received(0xa8, Ok(vec![(Control::Sleep(31), Ok(Value::Sleep(240)))]));
+        assert!(!b.readings.is_empty());
+        scan.shared_dock = true;
+        assert_eq!(b.lost_connections(&scan), [DOCK, 0xa8]);
+        b.refresh(Ok(scan), false);
+        assert!(b.readings.is_empty());
+        assert_eq!(b.arriving, None);
     }
 
     #[test]

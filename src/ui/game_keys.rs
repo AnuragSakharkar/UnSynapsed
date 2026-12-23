@@ -223,7 +223,7 @@ impl App {
             return;
         };
         let profile = set.selected.clone();
-        card(ui, |ui| {
+        let content = |ui: &mut Ui| {
             heading(
                 ui,
                 if mouse {
@@ -443,7 +443,12 @@ impl App {
                     }
                 }
             }
-        });
+        };
+        if super::product_page::oled_keyboard(p) {
+            content(ui);
+        } else {
+            card(ui, content);
+        }
         ui.add_space(12.);
     }
 }

@@ -66,7 +66,9 @@ pub enum Job {
     StopBrowser,
     ReadTracking,
     Tracking(u16, Tracking, Tracking),
-    Polling(Rule),
+    ManualRate(crate::catalog::Change, Option<Slot>),
+    Polling(Rule, Option<Slot>),
+    ReviseRate(Status, Rule),
     StopRate(u16, u8),
     Discover,
     Firmware(crate::catalog::firmware::Target),
@@ -226,7 +228,14 @@ pub enum Reply {
     #[cfg(target_os = "linux")]
     Raptor(Result<crate::catalog::display::Target, String>),
     HeadsetPresence(crate::catalog::units::Unit, Result<bool, String>),
-    SettingsRestored(crate::catalog::units::Unit, Result<usize, String>),
+    // A later lighting or game restore can fail after polling succeeded.
+    // Return only the rule activated by this request, even when two
+    // profiles on the same slot use identical rates.
+    SettingsRestored(
+        crate::catalog::units::Unit,
+        Result<usize, String>,
+        Option<Status>,
+    ),
     GamePresets(Vec<crate::catalog::game_audio::Report>),
     Sensitivity(Result<sensitivity::Change, String>),
     LiveButtons(Result<side_buttons::Plan, String>),
@@ -278,6 +287,7 @@ pub enum Reply {
     ),
     ButtonStored(crate::catalog::buttons::Target, Result<u8, String>),
     Controls(u16, Result<crate::catalog::Readings, String>),
+    UnconfirmedRate(u16, String),
     FanRefresh(u16, crate::catalog::Readings, String),
     Mic(Result<String, String>),
     Pod(Result<&'static str, String>),
@@ -363,11 +373,11 @@ impl Job {
             Self::Edit(pid, ..) | Self::Tracking(pid, ..) => Some(*pid),
             Self::Assign(s, _) => Some(s.pid),
             Self::RestoreKeys(pid, ..) => Some(*pid),
-            Self::Change(c) => Some(c.pid),
+            Self::Change(c) | Self::ManualRate(c, _) => Some(c.pid),
             Self::Fans(r) => Some(r.pid),
             Self::QuickLighting(p) => Some(p.pid),
             Self::LightingRule(r) => Some(r.pid),
-            Self::Polling(r) => Some(r.pid),
+            Self::Polling(r, _) | Self::ReviseRate(_, r) => Some(r.pid),
             Self::StopRate(pid, _) => Some(*pid),
             Self::RestoreSettings(r) => Some(r.unit.pid),
             Self::Open(id) => ROUTES.iter().find(|r| r.id == *id).map(|r| r.pid),
@@ -968,35 +978,26 @@ impl Worker {
                                 | Job::Upload(..)
                                 | Job::Delete(..)
                         );
-                        let inspecting = if let Job::Inspect(pid) = &job {
-                            Some(*pid)
-                        } else {
-                            None
-                        };
+                        let inspecting = matches!(job, Job::Inspect(_));
                         match on_unit(arrival, || state.dispatch(job)) {
-                            Ok(reply) if inspecting.is_some() => {
+                            Ok(reply @ Reply::Controls(pid, _)) => {
                                 // The OS enumerates panel modes independently of access
                                 // to the keyboard's or monitor stand's USB controls.
-                                if let Reply::Controls(pid, _) = &reply
-                                    && crate::catalog::system::screen::supported(*pid)
-                                    && state.usb.contains(pid)
+                                if inspecting
+                                    && crate::catalog::system::screen::supported(pid)
+                                    && state.usb.contains(&pid)
                                 {
                                     let status =
-                                        state.extra.screens.entry(*pid).or_default().inspect(*pid);
-                                    send(Reply::ScreenStatus(*pid, status.map(Box::new)));
+                                        state.extra.screens.entry(pid).or_default().inspect(pid);
+                                    send(Reply::ScreenStatus(pid, status.map(Box::new)));
                                 }
-                                if let Some((pid, slot)) =
-                                    inspecting.and_then(|pid| state.extra.get(pid).observed())
-                                {
-                                    send(Reply::CatalogSlot(
-                                        pid,
-                                        slot,
-                                        state.extra.get(pid).observed_key(),
-                                    ));
+                                if matches!(&reply, Reply::Controls(_, Ok(_))) {
+                                    // A verified change can also return a complete, fresh panel.
+                                    state.extra.inspected(pid, inspecting, &send);
                                 }
                                 finish(id, reply)
                             }
-                            Ok(reply @ Reply::SettingsRestored(unit, _)) => {
+                            Ok(reply @ Reply::SettingsRestored(unit, ..)) => {
                                 send(state.extra.reply(unit.pid, String::new()));
                                 finish(id, reply)
                             }
@@ -1163,7 +1164,7 @@ fn reject_for_pairing(job: Job) -> Reply {
 fn aborted(job: Job, reason: String) -> Reply {
     match job {
         Job::HeadsetPresence(unit) => Reply::HeadsetPresence(unit, Err(reason)),
-        Job::RestoreSettings(r) => Reply::SettingsRestored(r.unit, Err(reason)),
+        Job::RestoreSettings(r) => Reply::SettingsRestored(r.unit, Err(reason), None),
         Job::GamePresets(_) => Reply::Error(reason),
         Job::Pod(..) => Reply::Pod(Err(reason)),
         #[cfg(target_os = "linux")]
@@ -1208,7 +1209,9 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::Freyja(_) => Reply::Freyja(Err(reason)),
         Job::Controller(pid, _) => Reply::Controller(pid, Err(reason)),
         Job::SampleSurface(r) => Reply::Surface(r.pid, Err(reason)),
-        Job::Change(change) => Reply::Controls(change.pid, Err(reason)),
+        Job::Change(change) | Job::ManualRate(change, _) => {
+            Reply::Controls(change.pid, Err(reason))
+        }
         Job::PowerLight(r) => Reply::Controls(r.pid, Err(reason)),
         Job::Fans(r) => Reply::Controls(r.pid, Err(reason)),
         Job::Cooling(r) => Reply::Controls(r.pid, Err(reason)),
@@ -1242,6 +1245,7 @@ struct Session {
     #[cfg(target_os = "linux")]
     raptors: crate::catalog::display::Ports,
     radios: crate::pairing::radio::Routes,
+    shared_dock: bool,
     shows: crate::catalog::oled::Shows,
     emote: crate::catalog::emote::Display,
     freyja: crate::catalog::freyja::Player,
@@ -1388,7 +1392,8 @@ impl Session {
                 &self.radios,
                 &self.arrivals,
                 &radios,
-            )
+            ) || self.shared_dock != shared_dock
+                && (*pid == crate::model::DOCK || radios.get(pid) == Some(&crate::model::DOCK))
         };
         let mut devices = usb.clone();
         devices.extend(radios.keys().copied());
@@ -1429,6 +1434,7 @@ impl Session {
             self.browser = None;
         }
         self.radios.clone_from(&radios);
+        self.shared_dock = shared_dock;
         let mut battery = std::collections::BTreeMap::new();
         for &pid in &devices {
             if let Ok(power) = self.extra.battery(pid, &radios) {
@@ -1631,14 +1637,26 @@ impl Session {
                     self.browser.as_ref().map(crate::wheel::Browser::pid),
                 ));
             }
-            Job::Polling(rule) => {
-                let result = foreground::active()
+            Job::ReviseRate(expected, rule) => {
+                let result = foreground::polling_active()
                     .context("Full-screen detection unavailable")
-                    .and_then(|_| self.extra.start(rule));
+                    .and_then(|(full, _)| self.extra.revise_rate(expected, rule, full));
                 return Ok(self.extra.reply(
                     rule.pid,
                     match result {
-                        Ok(()) => "Smart Polling is active for this profile.".into(),
+                        Ok(()) => String::new(),
+                        Err(e) => format!("Could not update Smart Polling. {e:#}"),
+                    },
+                ));
+            }
+            Job::Polling(rule, slot) => {
+                let result = foreground::polling_active()
+                    .context("Full-screen detection unavailable")
+                    .and_then(|_| self.extra.start(rule, slot.as_ref()));
+                return Ok(self.extra.reply(
+                    rule.pid,
+                    match result {
+                        Ok(()) => String::new(),
                         Err(e) => format!("Could not start Smart Polling. {e:#}"),
                     },
                 ));
@@ -1648,7 +1666,7 @@ impl Session {
                 return Ok(self.extra.reply(
                     pid,
                     match result {
-                        Ok(()) => "Smart Polling stopped.".into(),
+                        Ok(()) => String::new(),
                         Err(e) => format!("Smart Polling stopped. Check the desktop rate. {e:#}"),
                     },
                 ));
@@ -1897,6 +1915,7 @@ impl Session {
             }
             Job::RestoreSettings(request) => {
                 let unit = request.unit;
+                let mut activated = None;
                 let pid = unit.pid;
                 let receiver = self.radios.get(&pid).copied().unwrap_or(pid);
                 let result = if let Some(&master) = self.arrivals.get(&receiver) {
@@ -1911,7 +1930,7 @@ impl Session {
                     let lighting = lighting && self.require_app_lighting(pid).is_ok();
                     let dim = request.rules.lighting.clone().filter(|_| lighting);
                     self.extra
-                        .restore_settings(*request, master, &self.radios, lighting)
+                        .restore_settings(*request, master, &self.radios, lighting, &mut activated)
                         .and_then(|count| {
                             if let Some(settings) = dim {
                                 self.adaptive.change(
@@ -1929,7 +1948,7 @@ impl Session {
                 } else {
                     Err("Device connection changed".into())
                 };
-                return Ok(Reply::SettingsRestored(unit, result));
+                return Ok(Reply::SettingsRestored(unit, result, activated));
             }
             Job::GamePresets(request) => {
                 return Ok(Reply::GamePresets(
@@ -2010,6 +2029,30 @@ impl Session {
                     Reply::KeyboardLighting(pid, result)
                 } else {
                     Reply::QuickLighting(pid, stored, result)
+                });
+            }
+            Job::ManualRate(change, reviewed) => {
+                use crate::catalog::polling::UnconfirmedRate;
+                let pid = change.pid;
+                let result = self
+                    .extra
+                    .get(pid)
+                    .apply_manual_rate(change, reviewed.as_ref())
+                    .and_then(|()| {
+                        // A fresh panel can already belong to a replacement
+                        // profile. Never save its rate as our confirmation.
+                        let rows = self.read_base_controls(pid).context(UnconfirmedRate)?;
+                        self.extra
+                            .get(pid)
+                            .confirm_manual_rate(change, reviewed.as_ref())
+                            .context(UnconfirmedRate)?;
+                        Ok(rows)
+                    });
+                return Ok(match result {
+                    Err(e) if e.is::<UnconfirmedRate>() => {
+                        Reply::UnconfirmedRate(pid, format!("{e:#}"))
+                    }
+                    other => Reply::Controls(pid, other.map_err(|e| format!("{e:#}"))),
                 });
             }
             Job::Change(change) => {
@@ -2483,7 +2526,7 @@ impl Session {
         let mut status = String::new();
         if let (Some(p), Some(before)) = (&self.policy, self.rate) {
             let (full, app) = if p.smart {
-                foreground::active().unwrap_or_else(|| {
+                foreground::polling_active().unwrap_or_else(|| {
                     status = "Fullscreen detection unavailable".into();
                     (false, String::new())
                 })
@@ -2531,7 +2574,25 @@ mod delivery_tests {
         state.radios.insert(DONGLE, DOCK);
         state.arrivals.insert(DOCK, old);
         assert!(state.on_arrival(&job, old));
+        let rule = Rule {
+            pid: DONGLE,
+            desktop: 1000,
+            fullscreen: 4000,
+        };
+        let revise = Job::ReviseRate(
+            Status {
+                rule,
+                slot: 1,
+                rate: Some(1000),
+            },
+            Rule {
+                desktop: 500,
+                ..rule
+            },
+        );
+        assert!(state.on_arrival(&revise, old));
         state.arrivals.insert(DOCK, Unit::new(DOCK, b"receiver", 2));
+        assert!(!state.on_arrival(&revise, old));
         assert!(!state.on_arrival(&job, old));
         state.arrivals.insert(DOCK, old);
         state.radios.clear();

@@ -35,9 +35,13 @@ pub(in crate::ui) fn rate_status(status: &crate::catalog::polling::Status) -> St
         String::new()
     };
     let rule = status.rule;
-    let state = status
-        .rate
-        .map_or_else(|| tr("Paused").to_owned(), |hz| trf!("{0} Hz now", hz));
+    let state = if status.idle() {
+        tr("Idle · select two different rates to resume switching").to_owned()
+    } else if let Some(hz) = status.rate {
+        trf!("{0} Hz now", hz)
+    } else {
+        tr("Paused").to_owned()
+    };
     format!(
         "{prefix}{} / {} Hz · {state}",
         rule.desktop, rule.fullscreen
@@ -187,8 +191,19 @@ mod tests {
                 trf!("{0} Hz now", 8000)
             )
         );
+        let mut idle = rate;
+        idle.rule.desktop = idle.rule.fullscreen;
+        let mut paused = idle;
+        paused.rate = None;
+        assert!(
+            rate_status(&idle)
+                .ends_with(tr("Idle · select two different rates to resume switching"))
+        );
+        assert!(rate_status(&paused).ends_with(tr("Paused")));
         Language::English.activate();
-        assert_eq!(rate_status(&rate), rate.label());
+        for status in [rate, idle, paused] {
+            assert_eq!(rate_status(&status), status.label());
+        }
     }
 
     #[test]

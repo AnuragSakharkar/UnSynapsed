@@ -36,6 +36,7 @@ mod notifications;
 mod onboard;
 mod photos;
 mod plates;
+mod polling_edit;
 mod ports;
 mod preset;
 pub(crate) mod product_page;
@@ -168,6 +169,7 @@ pub struct App {
     wake: crate::wake::Wake,
     worker: Worker,
     writes: automatic::Writes,
+    polling_edits: polling_edit::Queue,
     switching: switching::State,
     resume: resume::State,
     studio: studio::State,
@@ -281,6 +283,7 @@ impl App {
             worker: Worker::start(wake.clone()),
             wake,
             writes: Default::default(),
+            polling_edits: Default::default(),
             switching: Default::default(),
             resume: Default::default(),
             studio: Default::default(),
@@ -360,6 +363,10 @@ impl App {
         let Some(mut job) = self.confirmation.take() else {
             return;
         };
+        if matches!(&job, Job::Polling(..)) && !self.take_rate_review(&job) && yes {
+            self.info("The device, profile or connection changed. Review Smart Polling again.");
+            return;
+        }
         if !yes {
             if matches!(&job, Job::Button(..)) {
                 self.resume.revision = None;
@@ -487,6 +494,7 @@ impl App {
                 | Job::Screen(_)
                 | Job::LightingRule(_)
                 | Job::Change(_)
+                | Job::ManualRate(..)
                 | Job::Controller(..)
                 | Job::Oled(_)
                 | Job::Emote(_)
@@ -499,7 +507,8 @@ impl App {
                 | Job::Button(..)
                 | Job::StoreButton(_)
                 | Job::LiveButtons(_)
-                | Job::Polling(_)
+                | Job::Polling(..)
+                | Job::ReviseRate(..)
                 | Job::StopRate(..)
                 | Job::Wheel(..)
         );
@@ -549,7 +558,9 @@ impl App {
                     Job::Cooling(r) => temporary && r.pid == pid,
                     Job::Fans(r) => temporary && r.pid == pid,
                     Job::SampleSurface(r) => r.pid == pid,
-                    Job::Change(change) => temporary && change.pid == pid,
+                    Job::Change(change) | Job::ManualRate(change, _) => {
+                        temporary && change.pid == pid
+                    }
                     Job::Boss(_) => temporary && pid == crate::product::boss::MODEL,
                     Job::Button(target, _) => temporary && target.pid == pid,
                     Job::StoreButton(plan) => plan.target().pid == pid,
@@ -593,6 +604,7 @@ impl App {
         let restore_button = self.restore_button(&job);
         let mouse_edit = self.mouse_edit(&job);
         let rule_edit = self.rule_edit(&job);
+        self.pin_session_rate(&job, rule_edit.is_some());
         let dock_write = match &job {
             Job::Apply(Section::Lights, p, _)
                 if p.target == Target::Dock
@@ -777,6 +789,8 @@ impl App {
             self.wheel_monitor = None;
             self.product.wheel_stopped();
         }
+        self.cancel_rate_edit(pid);
+        self.reconnect.disconnected(pid);
         self.hardware.polling.remove(&pid);
         let confirmed = match self.confirmation.as_ref() {
             Some(Job::Change(c)) => Some(c.pid),
@@ -789,7 +803,7 @@ impl App {
             Some(Job::Button(t, ..)) => Some(t.pid),
             Some(Job::StoreButton(plan)) => Some(plan.target().pid),
             Some(Job::LiveButtons(r)) => Some(r.plan.pid),
-            Some(Job::Polling(r)) => Some(r.pid),
+            Some(Job::Polling(r, _)) => Some(r.pid),
             Some(Job::Memory(r)) => Some(r.pid()),
             Some(Job::Wheel(id, ..)) => Some(*id),
             Some(Job::QuickLighting(v)) => Some(v.pid),
@@ -831,6 +845,7 @@ impl App {
                 None
             };
             event.finish(&mut self.scan);
+            self.finish_rate_edit(completed, &event.reply);
             match event.reply {
                 #[cfg(windows)]
                 Reply::InputSupport(pid, report) => {
@@ -1058,26 +1073,28 @@ impl App {
                     self.msg = msg;
                 }
                 Reply::Polling(pid, rules, status) => {
+                    self.reconnect.rate_status(pid, &rules);
+                    self.update_polling_rows(pid, &rules, &status);
                     if rules.is_empty() {
                         self.hardware.polling.remove(&pid);
                     } else {
                         self.hardware.polling.insert(pid, rules);
                     }
-                    if self.hardware.selected == Some(pid) && !status.is_empty() {
+                    if self.hardware.selected == Some(pid) && (completed || !status.is_empty()) {
                         self.hardware.message = status;
                     }
                 }
                 Reply::HeadsetPresence(unit, result) => self.reconnect.presence(unit, result),
-                Reply::SettingsRestored(unit, result) => self.settings_restored(unit, result),
+                Reply::SettingsRestored(unit, result, _) => self.settings_restored(unit, result),
                 Reply::Products(result, explicit) => {
                     if let Ok(scan) = &result {
-                        self.reconnect.inventory(scan);
                         for pid in self.hardware.lost_connections(scan) {
                             self.disconnect_catalog(pid);
                             if self.online && route(self.pid).pid == pid {
                                 self.disconnect_mouse();
                             }
                         }
+                        self.reconnect.inventory(scan);
                         if self.online
                             && !scan.usb.contains(&route(self.pid).pid)
                             && !scan.radios.contains_key(&self.pid)
@@ -1092,9 +1109,9 @@ impl App {
                     let reconnect = self.hardware.selected.filter(|pid| {
                         self.page == Screen::Product
                             && (!self.hardware.connected.contains(pid)
-                                || result.as_ref().is_ok_and(|r| {
-                                    r.radios.get(pid) != self.hardware.radios.get(pid)
-                                }))
+                                || result
+                                    .as_ref()
+                                    .is_ok_and(|r| !self.hardware.same_connection(*pid, r)))
                     });
                     self.hardware.refresh(result, detect);
                     if self.online {
@@ -1252,6 +1269,10 @@ impl App {
                         self.info(message);
                     }
                 },
+                Reply::UnconfirmedRate(pid, message) => {
+                    self.verify_keyboard_blocks(pid, None);
+                    self.hardware.received(pid, Err(message));
+                }
                 Reply::FanRefresh(pid, rows, message) => {
                     self.hardware.received(pid, Ok(rows));
                     if self.hardware.selected == Some(pid) {
@@ -1294,7 +1315,7 @@ impl App {
                     self.catalog_slot(pid, slot, key);
                     if changed {
                         self.remember_physical(pid);
-                        self.reconnect.selected(pid);
+                        self.polling_profile_selected(pid);
                     }
                 }
                 Reply::UsbMode(pid, mode) => {
@@ -2333,12 +2354,13 @@ impl eframe::App for App {
                             |v| action_text(&v, |_| tr("Macro").into())
                         ))
                 ),
-                Job::Polling(rule) => trf!(
-                    "Switch {0} from {1} Hz to {2} Hz in full-screen apps? This PC remembers the rule for this profile and checks the device on reconnect. Stop switching to restore the desktop rate. Disconnecting during a switch may leave the last rate active.",
-                    crate::catalog::PRODUCTS[&rule.pid].name,
-                    rule.desktop,
-                    rule.fullscreen
-                ),
+                Job::Polling(..) if self.rule_edit(job).is_some() =>
+                    tr("UnSynapsed checks the device and profile before resuming this rule at startup or reconnect.").to_owned(),
+                Job::Polling(rule, _) if self.library.products.get(&crate::catalog::PRODUCTS[&rule.pid].model)
+                    .is_some_and(|p| !rule.matches_desktop(p)) =>
+                    tr("The saved desktop rate differs. This rule lasts one session. To remember it, set the same desktop rate on the device and in this profile.").to_owned(),
+                Job::Polling(..) =>
+                    tr("This rule lasts until you quit UnSynapsed or disconnect the device.").to_owned(),
                 Job::QuickLighting(plan) => hardware::review(plan.confirmation()),
                 Job::Cooling(r) => notice(r.confirmation()),
                 Job::Fans(r) => hardware::review(r.confirmation()),
@@ -2542,36 +2564,71 @@ impl eframe::App for App {
                 }
                 _ => None,
             };
-            Modal::new(Id::new("confirm")).show(root.ctx(), |ui| {
-                ui.set_max_width(370.);
-                heading(ui, tr("Confirm hardware change"));
-                ScrollArea::vertical().max_height(310.).show(ui, |ui| {
-                    ui.label(message);
-                    if let Some(enabled)=&mut use_one_line {
-                        ui.separator();
-                        ui.checkbox(enabled,tr("Enable high-resolution scrolling for this session"));
-                        caption(ui,tr("Temporarily sets Windows wheel scrolling to one line for ALL mice while a listed application is active. UnSynapsed restores the previous value on switching away or exiting, or on the next launch after a crash, unless changed elsewhere."));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if command(ui, tr("Cancel")).clicked() {
-                        result = Some(false)
-                    }
-                    if primary(
-                        ui,
-                        tr("Confirm"),
-                        if let Job::StoreButton(plan) = job {
+            let id = Id::new("confirm");
+            Modal::new(id)
+                .area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, Vec2::ZERO))
+                .backdrop_color(Color32::from_black_alpha(126))
+                .show(root.ctx(), |ui| {
+                    ui.set_width(390.);
+                    ui.set_max_width(390.);
+                    heading(ui, if matches!(job, Job::Polling(..)) {
+                        tr("Confirm Smart Polling")
+                    } else {
+                        tr("Confirm hardware change")
+                    });
+                    ScrollArea::vertical().max_height(310.).show(ui, |ui| {
+                        if let Job::Polling(rule, _) = job {
+                            caption(ui, crate::catalog::PRODUCTS[&rule.pid].name);
+                            ui.add_space(10.);
+                            ui.columns(3, |cols| {
+                                cols[0].vertical_centered(|ui| {
+                                    caption(ui, tr("Desktop"));
+                                    ui.label(RichText::new(format!("{} Hz", rule.desktop)).size(22.));
+                                });
+                                cols[1].vertical_centered(|ui| {
+                                    ui.add_space(18.);
+                                    ui.label(RichText::new("→").size(22.).color(GREEN));
+                                });
+                                cols[2].vertical_centered(|ui| {
+                                    caption(ui, tr("Full screen"));
+                                    ui.label(RichText::new(format!("{} Hz", rule.fullscreen)).size(22.).color(GREEN));
+                                });
+                            });
+                            ui.add_space(8.);
+                            ui.label(tr("Switch polling rates while UnSynapsed is running."));
+                            if crate::catalog::PRODUCTS[&rule.pid].software_switching() {
+                                caption(ui, tr("UnSynapsed handles switching in software. Support varies by device and connection."));
+                            }
+                            caption(ui, message);
+                            caption(ui, tr("Stop switching on the original profile to restore the desktop rate before disconnecting or changing slots."));
+                            caption(ui, tr("An error, disconnect or slot change can leave the last rate active."));
+                        } else {
+                            ui.label(message);
+                        }
+                        if let Some(enabled) = &mut use_one_line {
+                            ui.separator();
+                            ui.checkbox(enabled, tr("Enable high-resolution scrolling for this session"));
+                            caption(ui, tr("Temporarily sets Windows wheel scrolling to one line for ALL mice while a listed application is active. UnSynapsed restores the previous value on switching away or exiting, or on the next launch after a crash, unless changed elsewhere."));
+                        }
+                    });
+                    ui.add_space(10.);
+                    ui.separator();
+                    ui.add_space(6.);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary(ui, tr("Confirm"), if let Job::StoreButton(plan) = job {
                             self.current_button_store(plan)
-                        } else if matches!(job, Job::SampleRate(..) | Job::Screen(_) | Job::Cooling(_) | Job::Fans(_) | Job::PowerLight(_) | Job::Change(_) | Job::QuickLighting(_) | Job::Button(..) | Job::LiveButtons(_) | Job::Polling(_) | Job::StopRate(..) | Job::Wheel(..)) {
+                        } else if matches!(job, Job::SampleRate(..) | Job::Screen(_) | Job::Cooling(_) | Job::Fans(_) | Job::PowerLight(_) | Job::Change(_) | Job::QuickLighting(_) | Job::Button(..) | Job::LiveButtons(_) | Job::Polling(..) | Job::StopRate(..) | Job::Wheel(..)) {
                             self.pending.is_none()
                         } else {
                             self.ready()
-                        },
-                    ) {
-                        result = Some(true)
-                    }
+                        }) {
+                            result = Some(true);
+                        }
+                        if ui.add(Button::new(tr("Cancel")).min_size(vec2(100., 32.))).clicked() {
+                            result = Some(false);
+                        }
+                    });
                 });
-            });
             if let (Some(value), Some(Job::Wheel(_, Some(change)))) =
                 (use_one_line, &mut self.confirmation)
             {

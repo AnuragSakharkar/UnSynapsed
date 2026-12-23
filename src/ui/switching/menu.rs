@@ -129,7 +129,7 @@ impl App {
             return;
         }
         if self.pending.is_some()
-            || self.writes.in_progress()
+            || self.edits_pending()
             || self.switching_busy()
             || self.assignment_pending()
             || self.confirmation.is_some()

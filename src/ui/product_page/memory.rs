@@ -80,9 +80,12 @@ impl App {
             Job::CalibrateKeys(r) if !r.reads_only() => r.pid,
             Job::Actuation(r) if r.edit.is_some() => r.pid,
             Job::Change(change) => change.pid,
+            Job::ManualRate(change, _) => return self.polling_preview(change.pid),
             Job::SystemAudio(r) if r.edit.is_some() => r.pid,
             Job::SampleRate(r, _) if r.edit.is_some() => r.pid,
-            Job::Polling(rule) => rule.pid,
+            Job::Polling(rule, _) | Job::ReviseRate(_, rule) => {
+                return self.polling_preview(rule.pid);
+            }
             Job::LightingRule(rule) if rule.target.is_some() => rule.pid,
             Job::PowerLight(r) if r.action != crate::catalog::system::follow::Action::Stop => r.pid,
             _ => return false,

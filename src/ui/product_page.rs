@@ -452,6 +452,25 @@ pub(super) fn input_views(p: &Product) -> Vec<&'static str> {
     views
 }
 
+pub(super) fn oled_keyboard(p: &Product) -> bool {
+    p.family == "Keyboard" && crate::catalog::oled::supported(p.pid)
+}
+
+// Keep every row of extra keyboard controls centered, including partial rows.
+fn keyboard_extra_rect(b: Rect, board_height: f32, extras: usize, index: usize) -> Rect {
+    let w = (b.width() - 112.) / 8.;
+    let row = index / 8;
+    let count = (extras - row * 8).min(8);
+    let row_width = w * count as f32 - 5.;
+    rect(
+        b.min,
+        (b.width() - row_width) / 2. + w * (index % 8) as f32,
+        board_height + row as f32 * 44.,
+        w - 5.,
+        38.,
+    )
+}
+
 // Older catalogs included controls from shared templates. A saved binding
 // must remain removable even when there is no longer a clickable callout.
 fn unavailable_inputs<'a>(
@@ -551,7 +570,13 @@ fn keycap_line(
         let compact = raw
             .strip_prefix("Dynamic key ")
             .unwrap_or_else(|| short_label(raw));
-        return input_line(ui, compact, 10., width, ink);
+        let legend = input_line(ui, compact, 10., width, ink);
+        // Small thumb switches only have room for an initial on the illustration.
+        return match (raw, legend.elided) {
+            ("Cycle keymap", true) => input_line(ui, "M", 10., width, ink),
+            ("Cycle profile", true) => input_line(ui, "P", 10., width, ink),
+            _ => legend,
+        };
     }
     small
 }
@@ -638,8 +663,15 @@ impl App {
 
     pub(super) fn open_performance(&mut self, p: &Product) {
         self.open_product(p.pid);
+        // Keyboards may expose their polling control under Customize rather
+        // than Performance. Open the actual card, without adding a new tab.
+        let tab = if p.native_switching() {
+            "Performance"
+        } else {
+            p.polling_tab().unwrap_or("Performance")
+        };
         if self.page == Screen::Product
-            && let Some(index) = p.tabs().iter().position(|t| *t == "Performance")
+            && let Some(index) = p.tabs().iter().position(|t| *t == tab)
         {
             self.product.switch(index);
         }
@@ -1601,14 +1633,7 @@ impl App {
             let direction = if side == 1 { 1. } else { -1. };
             let anchor = callout.map(|c| top_origin + c.end());
             let (r, point) = if keyboard && !positioned(key) {
-                let w = (width - 112.) / 8.;
-                let r = rect(
-                    b.min,
-                    56. + w * (missing % 8) as f32,
-                    board_height + (missing / 8) as f32 * 44.,
-                    w - 5.,
-                    38.,
-                );
+                let r = keyboard_extra_rect(b, board_height, extras, missing);
                 missing += 1;
                 (r, r.center())
             } else if let Some(keys) = &board {
@@ -1958,7 +1983,7 @@ impl App {
         self.map_bar(ui, p);
         self.local_activation(ui, p);
         self.controller_cards(ui, p);
-        if self.playback.contains_key(&p.pid) {
+        if !oled_keyboard(p) && self.playback.contains_key(&p.pid) {
             self.special_inputs(ui, p);
         }
     }
@@ -3102,6 +3127,24 @@ fn assignment_draft(
 mod tests {
     use super::*;
     #[test]
+    fn keyboard_extra_rows_are_centered() {
+        for width in [650., 1220., 1800.] {
+            let b = Rect::from_min_size(pos2(20., 30.), vec2(width, 600.));
+            for extras in 1_usize..=20 {
+                for first in (0..extras).step_by(8) {
+                    let last = (first + 7).min(extras - 1);
+                    let left = keyboard_extra_rect(b, 406., extras, first);
+                    let right = keyboard_extra_rect(b, 406., extras, last);
+                    assert!(((left.left() + right.right()) / 2. - b.center().x).abs() < 0.001);
+                    assert_eq!(left.height(), 38.);
+                    assert_eq!(left.top(), b.top() + 406. + (first / 8) as f32 * 44.);
+                    assert!(left.left() >= b.left() && right.right() <= b.right());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn translated_assignments_distinguish_physical_keys_from_actions_and_macro_names() {
         Language::Japanese.activate();
         let p = &PRODUCTS[&0xd3];
@@ -3568,6 +3611,24 @@ mod tests {
         assert!(page.next_read(target, false, true).is_none());
         assert!(page.next_read(target, true, false).is_none());
     }
+    #[test]
+    fn tiny_thumb_switches_keep_distinct_legends_and_leave_assignment_names_alone() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let _ = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            for (name, initial) in [("Cycle keymap", "M"), ("Cycle profile", "P")] {
+                let tiny = keycap_line(ui, name, 16., Some(name), INK);
+                assert!(!tiny.elided);
+                assert_eq!(tiny.text(), initial);
+                assert_eq!(
+                    keycap_line(ui, name, 32., Some(name), INK).text(),
+                    short_label(name)
+                );
+                assert_eq!(keycap_line(ui, name, 16., None, INK).text(), name);
+            }
+        });
+    }
+
     #[test]
     fn catalog_tabs_and_keycaps_fit_at_the_workspace_width() {
         let ctx = Context::default();

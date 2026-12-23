@@ -63,17 +63,28 @@ impl Editor {
             _ => None,
         };
         let mut rgb = known.unwrap_or(default);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr(label));
-            if ui.color_edit_button_srgb(&mut rgb).changed()
-                || known.is_none() && (choose || command(ui, tr("Use color")).clicked())
-            {
-                self.0.insert(label, Preference::Color(rgb));
-            }
-            let [r, g, b] = rgb;
-            caption(ui, format!("#{r:02X}{g:02X}{b:02X}"));
+        let title =
+            if label == "Color" && matches!(self.name(), "Breathing" | "Starlight" | "Tidal") {
+                "Color 1"
+            } else if label == "Second Color" {
+                "Color 2"
+            } else {
+                label
+            };
+        ui.push_id(label, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if title != "Color 2" {
+                    ui.label(tr(title));
+                }
+                let changed = palette_button(ui, title, &mut rgb);
+                if changed || known.is_none() && (choose || command(ui, tr("Use color")).clicked())
+                {
+                    self.0.insert(label, Preference::Color(rgb));
+                }
+            });
         });
     }
+
     fn number(&mut self, ui: &mut Ui, label: &'static str, default: i32, choices: &[(i32, &str)]) {
         let current = match self.0.get(label) {
             Some(Preference::Number(v)) => *v,
@@ -100,6 +111,43 @@ impl Editor {
             }
         });
     }
+    fn direction(&mut self, ui: &mut Ui, key: &'static str, current: i32, choices: &[(i32, &str)]) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr("Direction"));
+            for &(code, name) in choices {
+                let icon = match name {
+                    "Left" => "←",
+                    "Right" => "→",
+                    "Up" => "↑",
+                    "Down" => "↓",
+                    "Outward" => "←→",
+                    "Inward" => "→←",
+                    "Clockwise" => "↻",
+                    "Counterclockwise" => "↺",
+                    _ => name,
+                };
+                let button = ui
+                    .selectable_label(current == code, icon)
+                    .on_hover_text(tr(name));
+                button.widget_info(|| {
+                    WidgetInfo::selected(
+                        WidgetType::SelectableLabel,
+                        ui.is_enabled(),
+                        current == code,
+                        tr(name),
+                    )
+                });
+                if button.clicked() {
+                    self.0.insert(key, Preference::Number(code));
+                }
+            }
+            if let Some((_, title)) = choices.iter().find(|(v, _)| *v == current) {
+                caption(ui, tr(title));
+            } else {
+                caption(ui, trf!("Device · {0}", current));
+            }
+        });
+    }
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -107,7 +155,10 @@ impl Editor {
         mask: Option<u16>,
         zone: bool,
     ) -> bool {
-        self.edit(ui, field, mask, zone, false)
+        self.edit(ui, field, mask, zone, false, false)
+    }
+    pub(super) fn show_port(&mut self, ui: &mut Ui, field: Option<&Field>) -> bool {
+        self.edit(ui, field, None, false, false, true)
     }
     fn edit(
         &mut self,
@@ -116,6 +167,7 @@ impl Editor {
         mask: Option<u16>,
         zone: bool,
         fast: bool,
+        port: bool,
     ) -> bool {
         let choices = field
             .filter(|_| !zone)
@@ -133,6 +185,7 @@ impl Editor {
             }
         }
         if options.is_empty() {
+            caption(ui, tr("No supported quick effects available."));
             return false;
         }
         let can_select_static = mask.map_or_else(|| options.contains(&"Static"), |m| m & 2 != 0);
@@ -182,6 +235,7 @@ impl Editor {
                 ("Static", Some(Preference::Color(c))) => Some(*c),
                 _ => None,
             };
+            // Keep the one-click solid color and hex shortcut from every effect.
             if let Some(rgb) = static_color(ui, current) {
                 self.0
                     .insert("Quick Effect", Preference::Choice("Static".into()));
@@ -193,22 +247,41 @@ impl Editor {
         let mut fill = picked.is_some();
         if palette {
             ui.horizontal_wrapped(|ui| {
-                for mode in ["One color", "Two colors", "Random"] {
-                    if ui.selectable_label(self.mode() == mode, tr(mode)).clicked() {
-                        self.0.insert("Color Mode", Preference::Choice(mode.into()));
-                        fill = true;
+                if self.mode() != "Random" {
+                    ui.vertical(|ui| self.color(ui, "Color", [0, 255, 0], fill));
+                    ui.vertical(|ui| {
+                        let mut two = self.mode() == "Two colors";
+                        if ui.checkbox(&mut two, tr("Color 2")).changed() {
+                            self.0.insert(
+                                "Color Mode",
+                                Preference::Choice(
+                                    if two { "Two colors" } else { "One color" }.into(),
+                                ),
+                            );
+                            fill = true;
+                        }
+                        if two {
+                            self.color(ui, "Second Color", [0, 0, 255], fill);
+                        }
+                    });
+                }
+                let mut random = self.mode() == "Random";
+                if ui.checkbox(&mut random, tr("Random color")).changed() {
+                    self.0.insert(
+                        "Color Mode",
+                        Preference::Choice(if random { "Random" } else { "One color" }.into()),
+                    );
+                    if !random {
+                        self.0
+                            .entry("Color")
+                            .or_insert(Preference::Color([0, 255, 0]));
                     }
                 }
             });
-        }
-        if palette && self.mode() != "Random"
-            || matches!(name.as_str(), "Reactive" | "Ripple")
-            || name == "Static" && !can_select_static
+        } else if matches!(name.as_str(), "Reactive" | "Ripple")
+            || name == "Static" && (!can_select_static || !self.0.contains_key("Color"))
         {
             self.color(ui, "Color", [0, 255, 0], fill);
-            if palette && self.mode() == "Two colors" {
-                self.color(ui, "Second Color", [0, 0, 255], fill);
-            }
         }
         if matches!(name.as_str(), "Breathing" | "Spectrum Cycling") {
             let speed = if name == "Breathing" {
@@ -219,21 +292,34 @@ impl Editor {
             if field.is_some_and(|f| f.effect_speed)
                 || matches!(self.0.get(speed), Some(Preference::Number(1..=3)))
             {
-                self.number(
-                    ui,
-                    speed,
-                    0,
-                    &[(0, "Default"), (3, "Slow"), (2, "Medium"), (1, "Fast")],
-                );
+                ui.collapsing(tr("Additional effect settings"), |ui| {
+                    self.number(
+                        ui,
+                        speed,
+                        0,
+                        &[(0, "Default"), (3, "Slow"), (2, "Medium"), (1, "Fast")],
+                    )
+                });
             }
         }
         match name.as_str() {
-            "Reactive" | "Starlight" => self.number(
-                ui,
-                "Duration",
-                2,
-                &[(1, "Short"), (2, "Medium"), (3, "Long")],
-            ),
+            "Reactive" | "Starlight" => {
+                ui.label(tr("Duration"));
+                let mut duration = match self.0.get("Duration") {
+                    Some(Preference::Number(v @ 1..=3)) => *v as u8,
+                    _ => 2,
+                };
+                if labeled_level(
+                    ui,
+                    "effect-duration",
+                    &mut duration,
+                    3,
+                    [tr("Short"), tr("Medium"), tr("Long")],
+                ) {
+                    self.0
+                        .insert("Duration", Preference::Number(i32::from(duration)));
+                }
+            }
             "Wave" => {
                 let choices = dirs
                     .iter()
@@ -255,35 +341,50 @@ impl Editor {
                     })
                     .collect::<Vec<_>>();
                 let default = if dirs.contains(&2) { 2 } else { choices[0].0 };
-                if picked.is_some() && !self.0.contains_key("Wave Direction") {
-                    self.0.insert("Wave Direction", Preference::Number(default));
-                }
-                // A legacy two-way preference changes only when the user edits it.
+                // Display two-way firmware values using the equivalent panel
+                // direction. Keep an unedited legacy preference intact.
                 let current = match self.0.get("Wave Direction") {
                     Some(Preference::Number(code)) => presets::wave_option(*code, dirs),
                     _ => default,
                 };
-                self.number_choices(ui, "Wave Direction", current, &choices);
+                let current = if picked.is_some() {
+                    let selected = if choices.iter().any(|(code, _)| *code == current) {
+                        current
+                    } else {
+                        default
+                    };
+                    self.0
+                        .insert("Wave Direction", Preference::Number(selected));
+                    selected
+                } else {
+                    current
+                };
+                self.direction(ui, "Wave Direction", current, &choices);
                 if !fast || self.0.get("Wave Rate") != Some(&Preference::Number(16)) {
-                    self.number(
-                        ui,
-                        "Wave Rate",
-                        33,
-                        &[
-                            (33, "Default"),
-                            (75, "1"),
-                            (55, "2"),
-                            (40, "3"),
-                            (25, "4"),
-                            (15, "5"),
-                        ],
-                    );
+                    ui.collapsing(tr("Additional effect settings"), |ui| {
+                        self.number(
+                            ui,
+                            "Wave Rate",
+                            33,
+                            &[
+                                (33, "Default"),
+                                (75, "1"),
+                                (55, "2"),
+                                (40, "3"),
+                                (25, "4"),
+                                (15, "5"),
+                            ],
+                        )
+                    });
                 }
             }
-            "Wheel" => self.number(
+            "Wheel" => self.direction(
                 ui,
                 "Wheel Direction",
-                1,
+                match self.0.get("Wheel Direction") {
+                    Some(Preference::Number(v)) => *v,
+                    _ => 1,
+                },
                 &[(1, "Clockwise"), (2, "Counterclockwise")],
             ),
             _ => {}
@@ -295,7 +396,7 @@ impl Editor {
                 self.0
                     .insert("Color Mode", Preference::Choice(self.mode().into()));
             }
-            if let Ok(Some(value)) = presets::from_preferences(|k| self.0.get(k)) {
+            if !port && let Ok(Some(value)) = presets::from_preferences(|k| self.0.get(k)) {
                 presets::show_effect(value, dirs, |k, v| {
                     self.0.insert(k, v);
                 });
@@ -314,7 +415,7 @@ pub(super) fn effect_editor(ui: &mut Ui, pid: u16, mask: u16, value: &mut Value,
     presets::show_effect(*value, &[], |k, v| {
         edit.0.insert(k, v);
     });
-    if edit.edit(ui, field, Some(mask), true, fast)
+    if edit.edit(ui, field, Some(mask), true, fast, false)
         && let Ok(Some(new)) = presets::from_preferences(|key| edit.0.get(key))
         && presets::supported_on(pid, mask, new, Some(*value))
     {
@@ -375,5 +476,28 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
             ui.color_edit_button_srgb(b);
         }
         _ => (),
+    });
+}
+
+fn palette_button(ui: &mut Ui, label: &str, rgb: &mut [u8; 3]) -> bool {
+    let before = *rgb;
+    ui.color_edit_button_srgb(rgb);
+    editable_menu(ui, "▾", |ui| {
+        if let Some(next) = colors::swatches(ui, Some(*rgb), label) {
+            *rgb = next;
+            ui.close();
+        }
+    });
+    let [r, g, b] = *rgb;
+    caption(ui, format!("#{r:02X}{g:02X}{b:02X}"));
+    *rgb != before
+}
+
+pub(super) fn dock_color(ui: &mut Ui, label: &str, rgb: &mut [u8; 3]) {
+    ui.push_id(label, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr(label));
+            palette_button(ui, label, rgb);
+        });
     });
 }

@@ -395,6 +395,12 @@ pub(super) fn active_key(l: &mut Link, id: u8) -> Result<(crate::model::Slot, bo
     active_key_with(l, id, mode)
 }
 
+/// Polling uses the normal control route and does not read or write device
+/// mode. Still verify the active slot and peer around the profile identity.
+pub(super) fn polling_key(l: &mut Link, id: u8) -> Result<crate::model::Slot> {
+    active_key_with(l, id, |_, _| Ok(())).map(|(key, ())| key)
+}
+
 pub(super) fn lighting_key(l: &mut Link, id: u8) -> Result<(crate::model::Slot, LightingMode)> {
     active_key_with(l, id, LightingMode::read)
 }

@@ -113,7 +113,7 @@ impl App {
     pub(super) fn close_window(&mut self, ctx: &Context) {
         // Queued edits are committed by the visible editor. Wait for it to
         // drain the queue before giving up the native surface.
-        if self.writes.in_progress() {
+        if self.edits_pending() {
             self.close_after_edits = true;
             ctx.request_repaint();
             return;
@@ -134,7 +134,7 @@ impl App {
         if crate::tray::releasing_window(ctx) {
             return;
         }
-        if self.writes.in_progress() {
+        if self.edits_pending() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.close_window(ctx);
         } else if self.hide_to_tray() {
@@ -193,7 +193,7 @@ impl App {
         if self.close_after_edits {
             if self.exit_after_io || self.desk.message.is_some() || self.confirmation.is_some() {
                 self.close_after_edits = false;
-            } else if !self.writes.in_progress() && self.pending.is_none() {
+            } else if !self.edits_pending() && self.pending.is_none() {
                 self.close_after_edits = false;
                 self.close_window(ctx);
             } else {
@@ -203,10 +203,13 @@ impl App {
         if !self.exit_after_io || self.closing {
             return;
         }
+        // tick skips run_devices while exiting. Settle the last explicit click
+        // here, then let replies finish any accepted write before teardown.
+        self.flush_polling_edits(ctx);
         if self.writing_import()
             || self.wifi.busy()
             || self.studio_writing()
-            || self.writes.in_progress()
+            || self.edits_pending()
             || self.pending.is_some()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -233,7 +236,7 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        if self.studio_writing() || self.writes.in_progress() || self.pending.is_some() {
+        if self.studio_writing() || self.edits_pending() || self.pending.is_some() {
             self.exit_after_io = true;
             ctx.request_repaint_after(Duration::from_millis(100));
             return;

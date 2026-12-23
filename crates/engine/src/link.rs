@@ -19,6 +19,14 @@ pub trait Transport {
         None
     }
     fn send(&mut self, data: &[u8; 90]) -> Result<()>;
+    /// Forward an observed transfer. A receiver must first validate the
+    /// child and its limits before reporting a possible hardware write.
+    fn send_observed(&mut self, data: &[u8; 90], written: &std::cell::Cell<bool>) -> Result<()> {
+        if data[7] < 128 {
+            written.set(true);
+        }
+        self.send(data)
+    }
     fn recv(&mut self) -> Result<[u8; 90]>;
 }
 pub struct ReadOnly(pub Box<dyn Transport>);
@@ -37,6 +45,9 @@ impl Transport for ReadOnly {
     fn send(&mut self, data: &[u8; 90]) -> Result<()> {
         ensure!(data[7] & 0x80 != 0, "Diagnostic refused a write");
         self.0.send(data)
+    }
+    fn send_observed(&mut self, data: &[u8; 90], _: &std::cell::Cell<bool>) -> Result<()> {
+        self.send(data)
     }
     fn recv(&mut self) -> Result<[u8; 90]> {
         self.0.recv()

@@ -1,5 +1,6 @@
 //! Explicit wireless setup. Opening the dashboard never starts discovery.
 use super::*;
+mod dock;
 mod hue;
 pub(super) use hue::HueSettings;
 mod lighting;
