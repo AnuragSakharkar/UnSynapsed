@@ -150,6 +150,8 @@ A failed read after submission can still mean a change took effect. Check the de
 
 ## First launch
 
+UnSynapsed checks your system language preferences once and chooses the first [supported language](../README.md#supported-languages), falling back to English. Use the flag in setup or beside the nine-dot menu to change it. The app saves your choice locally. Product names and the names of your profiles and macros stay as they are.
+
 Choose **Device profiles**, **Macros**, both, or **Skip for now**. You can reopen setup under **Settings → UnSynapsed → Open setup**. Device profiles include the macros their button assignments need. Selecting **Macros** also imports supported standalone macros with their original names where possible. When importing from a Synapse database, new macros keep their original folders and creation dates when available. Importing again preserves your local organization.
 
 On Windows, setup looks for a local Synapse 4 database. It reads unsynced edits and skips deleted profiles. If a local edit is incomplete, it uses the last complete synced record. On any platform, browse to a copied database folder, drop it into setup or paste its path. For [other macro libraries](#importing-macros), pick the installed source or select **Macros** only and choose a file or folder.

@@ -1,4 +1,5 @@
 //! A notification icon attached to the existing eframe window and event loop.
+use crate::i18n::tr;
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -206,9 +207,14 @@ impl Menu {
                 return None;
             }
             let menu = Self(handle);
-            if AppendMenuW(handle, MF_STRING, SHOW as usize, w!("Show Window")) == 0
+            if AppendMenuW(
+                handle,
+                MF_STRING,
+                SHOW as usize,
+                wide(tr("Show Window")).as_ptr(),
+            ) == 0
                 || AppendMenuW(handle, MF_SEPARATOR, 0, std::ptr::null()) == 0
-                || AppendMenuW(handle, MF_STRING, EXIT as usize, w!("Exit")) == 0
+                || AppendMenuW(handle, MF_STRING, EXIT as usize, wide(tr("Exit")).as_ptr()) == 0
             {
                 return None;
             }

@@ -49,14 +49,14 @@ fn straight(port: &mut Port, n: u8) {
 }
 fn edit_port(ui: &mut Ui, entry: &mut Port, n: u8, limit: u8) {
     ui.horizontal_wrapped(|ui| {
-        ui.label("Port name");
+        ui.label(tr("Port name"));
         ui.add(
             TextEdit::singleline(&mut entry.name)
                 .char_limit(64)
                 .desired_width(180.),
         );
     });
-    if let Some(i) = option_strip(ui, &["LED Strip", "Fan"], usize::from(entry.fan))
+    if let Some(i) = option_strip(ui, &[tr("LED Strip"), tr("Fan")], usize::from(entry.fan))
         && (i == 1) != entry.fan
     {
         if i == 1 {
@@ -78,19 +78,27 @@ fn edit_port(ui: &mut Ui, entry: &mut Port, n: u8, limit: u8) {
     for (i, value) in entry.lengths.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{} {}", if fan { "Fan" } else { "Section" }, i + 1));
+                ui.label(if fan {
+                    trf!("Fan {0}", i + 1)
+                } else {
+                    trf!("Section {0}", i + 1)
+                });
                 if fan {
                     ComboBox::from_id_salt("fan-size")
-                        .selected_text(format!("{value} LEDs"))
+                        .selected_text(trf!("{0} LEDs", value))
                         .show_ui(ui, |ui| {
                             for n in FANS {
-                                ui.selectable_value(value, n, format!("{n} LEDs"));
+                                ui.selectable_value(value, n, trf!("{0} LEDs", n));
                             }
                         });
                 } else {
-                    ui.add(DragValue::new(value).range(1..=limit).suffix(" LEDs"));
+                    ui.add(
+                        DragValue::new(value)
+                            .range(1..=limit)
+                            .suffix(format!(" {}", tr("LEDs"))),
+                    );
                 }
-                if count > 1 && small(ui, "Remove").clicked() {
+                if count > 1 && small(ui, tr("Remove")).clicked() {
                     remove = Some(i)
                 }
             })
@@ -107,7 +115,7 @@ fn edit_port(ui: &mut Ui, entry: &mut Port, n: u8, limit: u8) {
         if fan {
             let size = *entry.lengths.last().unwrap_or(&12);
             let room = u32::from(limit).saturating_sub(entry.count());
-            if room >= u32::from(FANS[0]) && small(ui, "Add fan").clicked() {
+            if room >= u32::from(FANS[0]) && small(ui, tr("Add fan")).clicked() {
                 entry.lengths.push(if room >= u32::from(size) {
                     size
                 } else {
@@ -116,11 +124,11 @@ fn edit_port(ui: &mut Ui, entry: &mut Port, n: u8, limit: u8) {
             }
         } else if entry.lengths.len() < 4
             && entry.lengths.last().is_some_and(|v| *v > 1)
-            && small(ui, "Add 90° bend").clicked()
+            && small(ui, tr("Add 90° bend")).clicked()
         {
             divide(entry)
         }
-        if small(ui, "Straight strip").clicked() {
+        if small(ui, tr("Straight strip")).clicked() {
             straight(entry, n);
         }
     });
@@ -154,7 +162,7 @@ impl App {
             for index in 0..usize::from(rows) {
                 let name = &layout.0[index].name;
                 let label = if name.is_empty() {
-                    format!("Port {}", index + 1)
+                    trf!("Port {0}", index + 1)
                 } else {
                     format!("{} · {name}", index + 1)
                 };
@@ -181,11 +189,11 @@ impl App {
                     layout.0[i] = change.clone();
                     if let Err(err) = layout.validate(p.pid) {
                         if !change.fan && change.crosses() {
-                            caption(ui, "Shorten the final section so the strip doesn’t cross itself.")
+                            caption(ui, tr("Shorten the final section so the strip doesn’t cross itself."))
                         } else if leds > u32::from(limit) {
-                            caption(ui, format!("Choose at most {limit} LEDs for this port."))
+                            caption(ui, trf!("Choose at most {0} LEDs for this port.", limit))
                         } else {
-                            caption(ui, err.to_string())
+                            caption(ui, notice(err.to_string()))
                         }
                         ui.data_mut(|d| d.insert_temp(id.with(i), change));
                         return;
@@ -197,13 +205,13 @@ impl App {
                     if ports.is_some() && leds != u32::from(n) {
                         caption(
                             ui,
-                            format!("Layout uses {leds} LEDs. Studio will use a straight strip until the count matches the {n} on this port."),
+                            trf!("Layout uses {0} LEDs. Studio will use a straight strip until the count matches the {1} on this port.", leds, n),
                         );
-                        if small(ui, "Use layout count").clicked() {
+                        if small(ui, tr("Use layout count")).clicked() {
                             staged = Some(leds as u8);
                         }
                     } else {
-                        caption(ui, format!("{leds} LEDs · Saved with this profile for Studio. White marks the first LED."));
+                        caption(ui, trf!("{0} LEDs · Saved with this profile for Studio. White marks the first LED.", leds));
                     }
                 });
             });
@@ -218,7 +226,7 @@ impl App {
             }
         }
         ui.separator();
-        ui.label("Controller LED counts");
+        ui.label(tr("Controller LED counts"));
         self.product_controls(ui, p.pid, Some(("Customize", "ARGB Port")));
     }
 }

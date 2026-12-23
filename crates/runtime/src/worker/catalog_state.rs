@@ -560,7 +560,7 @@ impl Devices {
                     let more = rule
                         .restore(session)
                         .err()
-                        .map_or(String::new(), |e| format!(" {e:#}"));
+                        .map_or(String::new(), |e| format!("\n{e:#}"));
                     send(Reply::Error(format!("Power lighting stopped. {e:#}{more}")));
                     false
                 }
@@ -600,9 +600,9 @@ impl Devices {
                     let extra = rule
                         .stop()
                         .err()
-                        .map_or(String::new(), |error| format!(" {error:#}"));
+                        .map_or(String::new(), |error| format!("\n{error:#}"));
                     send(Reply::Error(format!(
-                        "Automatic fan control stopped. {e:#}.{extra} Read the current fan settings."
+                        "Automatic fan control stopped.\n{e:#}{extra}\nRead the current fan settings."
                     )));
                 }
             }
@@ -634,7 +634,7 @@ impl Devices {
             && let Err(e) = c.cooler_tick(false)
         {
             send(Reply::Error(format!(
-                "Radiator control stopped. {e:#}. Check the cooling settings."
+                "Radiator control stopped.\n{e:#}\nCheck the cooling settings."
             )));
         }
         for (pid, mut rule) in std::mem::take(&mut self.fans) {
@@ -647,9 +647,9 @@ impl Devices {
                     let result = rule
                         .stop()
                         .err()
-                        .map_or(String::new(), |e| format!(" {e:#}"));
+                        .map_or(String::new(), |e| format!("\n{e:#}"));
                     send(Reply::Error(format!(
-                        "Fan session stopped. {e:#}.{result} Check the fan settings."
+                        "Fan session stopped.\n{e:#}{result}\nCheck the fan settings."
                     )));
                 }
             }

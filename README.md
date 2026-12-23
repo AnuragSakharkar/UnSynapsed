@@ -48,6 +48,28 @@ Choose **Review import** to see what will be added or skipped. You can select in
 
 Prefer to start fresh? Choose **Skip for now**. You can [reopen setup](docs/guide.md#first-launch) anytime under **Settings → UnSynapsed → Open setup**.
 
+## Supported languages
+
+On first launch, UnSynapsed uses your system’s first supported language or falls back to English. Use the flag next to **Devices & Modules** to switch languages. UnSynapsed remembers your choice.
+
+| English name | Native name |
+| --- | --- |
+| English | English |
+| French | Français |
+| Italian | Italiano |
+| German | Deutsch |
+| Spanish (Spain) | Español (España) |
+| Portuguese (Brazil) | Português (Brasil) |
+| Russian | Русский |
+| Polish | Polski |
+| Ukrainian | Українська |
+| Turkish | Türkçe |
+| Japanese | 日本語 |
+| Simplified Chinese | 简体中文 |
+| Traditional Chinese | 繁體中文 |
+| Korean | 한국어 |
+| Thai | ภาษาไทย |
+
 ---
 
 [User guide](docs/guide.md) · [Device compatibility](docs/catalog-audit.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

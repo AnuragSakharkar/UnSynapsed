@@ -128,7 +128,7 @@ impl App {
                         pane.label()
                     };
                     if ui
-                        .link(RichText::new(label).size(14.).color(INK).underline())
+                        .link(RichText::new(tr(label)).size(14.).color(INK).underline())
                         .clicked()
                         && let Err(e) = pane.open()
                     {
@@ -160,7 +160,7 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if only_link {
-                    heading(ui, title(g.name));
+                    heading(ui, tr(title(g.name)));
                 } else {
                     self.render_group(ui, p, section, g, form, live);
                 }
@@ -170,9 +170,9 @@ impl App {
                     ui.add_space(6.);
                     if ui
                         .link(if p.model == 1442 {
-                            "System Volume Mixer"
+                            tr("System Volume Mixer")
                         } else {
-                            "Volume Mixer"
+                            tr("Volume Mixer")
                         })
                         .clicked()
                         && let Err(e) = Pane::Mixer.open()
@@ -277,8 +277,12 @@ pub(super) fn switch_title(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
     let r = ui
         .horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
-            ui.label(RichText::new(name.to_uppercase()).size(15.).color(GREEN));
-            field_switch(ui, on, "").on_hover_text(name)
+            ui.label(
+                RichText::new(crate::i18n::uppercase(tr(name)))
+                    .size(15.)
+                    .color(GREEN),
+            );
+            field_switch(ui, on, "").on_hover_text(tr(name))
         })
         .inner;
     ui.add_space(8.);

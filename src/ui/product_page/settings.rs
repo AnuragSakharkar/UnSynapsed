@@ -61,7 +61,7 @@ fn valid(f: &Field, v: &Preference) -> bool {
 fn unit(f: &Field) -> String {
     match f.unit.as_str() {
         "" | "%" | "°" => f.unit.clone(),
-        other => format!(" {other}"),
+        other => format!(" {}", tr(other)),
     }
 }
 fn edit(
@@ -75,23 +75,24 @@ fn edit(
     match f.kind.as_str() {
         "toggle" => {
             let mut on = matches!(current, Some(Preference::Toggle(true)));
-            if field_switch(ui, &mut on, &f.label).changed() {
+            if field_switch(ui, &mut on, tr(&f.label)).changed() {
                 change = Some(Preference::Toggle(on));
             }
         }
         "choice" => {
             if !repeated_title {
-                ui.label(&f.label);
+                ui.label(tr(&f.label));
             }
             let selected = match current {
                 Some(Preference::Choice(s)) => s.as_str(),
                 _ => "",
             };
-            if f.options.len() <= 6 && f.options.iter().all(|s| s.chars().count() <= 18) {
-                let names = f.options.iter().map(String::as_str).collect::<Vec<_>>();
-                let index = names
+            if f.options.len() <= 6 && f.options.iter().all(|s| tr(s).chars().count() <= 18) {
+                let names = f.options.iter().map(|s| tr(s)).collect::<Vec<_>>();
+                let index = f
+                    .options
                     .iter()
-                    .position(|s| *s == selected)
+                    .position(|s| s == selected)
                     .unwrap_or(names.len());
                 if let Some(i) = option_strip(ui, &names, index) {
                     change = Some(Preference::Choice(f.options[i].clone()));
@@ -99,15 +100,15 @@ fn edit(
             } else {
                 ComboBox::from_id_salt("setting")
                     .selected_text(if selected.is_empty() {
-                        "Select…"
+                        tr("Select…")
                     } else {
-                        selected
+                        tr(selected)
                     })
                     .truncate()
                     .width(ui.available_width().min(350.))
                     .show_ui(ui, |ui| {
                         for s in &f.options {
-                            if ui.selectable_label(selected == s, s).clicked() {
+                            if ui.selectable_label(selected == s, tr(s)).clicked() {
                                 change = Some(Preference::Choice(s.clone()));
                             }
                         }
@@ -116,7 +117,7 @@ fn edit(
         }
         "range" if f.unit == "DPI" => {
             if !repeated_title {
-                ui.label(&f.label);
+                ui.label(tr(&f.label));
             }
             let before = match current {
                 Some(Preference::Number(n)) => *n,
@@ -134,7 +135,7 @@ fn edit(
                 _ => f.min,
             };
             if !repeated_title {
-                ui.label(&f.label);
+                ui.label(tr(&f.label));
             }
             if amount(
                 ui,
@@ -566,11 +567,11 @@ impl Form {
                     .or_else(|| self.get(&key(section, group.name, &field.label)))?;
                 let text = match value {
                     Preference::Number(n) => format!("{n}{}", unit(field)),
-                    Preference::Choice(choice) => format!("{choice}{}", unit(field)),
-                    Preference::Toggle(on) => if *on { "On" } else { "Off" }.into(),
+                    Preference::Choice(choice) => format!("{}{}", tr(choice), unit(field)),
+                    Preference::Toggle(on) => if *on { tr("On") } else { tr("Off") }.into(),
                     _ => return None,
                 };
-                Some(format!("{} · {text}", field.label))
+                Some(format!("{} · {text}", tr(&field.label)))
             })
             .collect()
     }
@@ -719,12 +720,14 @@ impl App {
             _ => None,
         };
         ui.add_space(12.);
-        ui.label("SMART POLLING RATE SWITCHER");
-        caption(ui, "Full-screen rate while UnSynapsed is running");
+        ui.label(tr("SMART POLLING RATE SWITCHER"));
+        caption(ui, tr("Full-screen rate while UnSynapsed is running"));
         if !matches!(c, Control::FastPolling { .. }) {
             caption(
                 ui,
-                "Switching writes the device setting. Stop switching before disconnecting to restore the desktop rate.",
+                tr(
+                    "Switching writes the device setting. Stop switching before disconnecting to restore the desktop rate.",
+                ),
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -737,14 +740,14 @@ impl App {
             }
         });
         if let Some(status) = active {
-            caption(ui, status.label());
-            if primary(ui, "Stop switching", self.pending.is_none()) {
+            caption(ui, hardware::rate_status(&status));
+            if primary(ui, tr("Stop switching"), self.pending.is_none()) {
                 self.send(Job::StopRate(p.pid, status.slot));
             }
         } else if let (Some(desktop), Some(fullscreen)) = (initial, rate) {
             if primary(
                 ui,
-                "Start switching",
+                tr("Start switching"),
                 self.pending.is_none() && fullscreen != desktop && !self.catalog_preview(p.pid),
             ) {
                 self.confirmation = Some(Job::Polling(Rule {
@@ -756,7 +759,7 @@ impl App {
         } else {
             caption(
                 ui,
-                "Read the desktop rate and select a different full-screen rate to start.",
+                tr("Read the desktop rate and select a different full-screen rate to start."),
             );
         }
     }
@@ -771,7 +774,9 @@ impl App {
         });
         caption(
             ui,
-            "Hold two paired keys to give the most recent press priority. Release it to restore the first key.",
+            tr(
+                "Hold two paired keys to give the most recent press priority. Release it to restore the first key.",
+            ),
         );
         self.product
             .pairs
@@ -784,7 +789,7 @@ impl App {
         if rule.enabled {
             caption(
                 ui,
-                "Choose a game in Local key playback to use these pairs.",
+                tr("Choose a game in Local key playback to use these pairs."),
             );
         }
     }
@@ -930,7 +935,7 @@ impl App {
             return;
         }
         if g.name == "Mic Input Source" {
-            heading(ui, g.name);
+            heading(ui, tr(g.name));
             ui.add_space(12.);
             self.speaker_microphone(ui, p.pid);
             return;
@@ -943,7 +948,7 @@ impl App {
             return;
         }
         if section == "Performance" && g.name == "Sensitivity Matcher" {
-            heading(ui, g.name);
+            heading(ui, tr(g.name));
             ui.add_space(12.);
             self.matcher_controls(ui, Some(p.pid));
             return;
@@ -959,7 +964,7 @@ impl App {
             self.gaming_card(ui, p, g, form);
             return;
         }
-        heading(ui, title);
+        heading(ui, tr(title));
         if section == "OLED" && g.name == "OLED Language" && crate::catalog::oled::supported(p.pid)
         {
             self.oled_controls(ui, p.pid, true);
@@ -1001,7 +1006,7 @@ impl App {
             let mut on = old;
             ui.horizontal_wrapped(|ui| {
                 for value in [false, true] {
-                    ui.radio_value(&mut on, value, typing::mode(value));
+                    ui.radio_value(&mut on, value, tr(typing::mode(value)));
                 }
             });
             if old != on {
@@ -1010,11 +1015,15 @@ impl App {
             }
             caption(
                 ui,
-                "Typing Mode pauses local assignments and keeps your custom profile. Onboard assignments stay in place.",
+                tr(
+                    "Typing Mode pauses local assignments and keeps your custom profile. Onboard assignments stay in place.",
+                ),
             );
             caption(
                 ui,
-                "During live switch playback, press Fn + Ctrl + Esc in the linked game to switch modes.",
+                tr(
+                    "During live switch playback, press Fn + Ctrl + Esc in the linked game to switch modes.",
+                ),
             );
             return;
         }
@@ -1057,7 +1066,7 @@ impl App {
             if g.name == "Effects" {
                 self.edit_port_effects(ui, p, form);
                 if let Some(group) = g.hardware {
-                    ui.collapsing("Individual hardware effects", |ui| {
+                    ui.collapsing(tr("Individual hardware effects"), |ui| {
                         self.product_controls(ui, p.pid, Some((section, group)))
                     });
                 }
@@ -1084,7 +1093,7 @@ impl App {
             self.edit_quick_lighting(ui, p, g, form);
             if let Some(group) = g.hardware {
                 ui.separator();
-                ui.collapsing("Individual zone controls", |ui| {
+                ui.collapsing(tr("Individual zone controls"), |ui| {
                     self.product_controls(ui, p.pid, Some((section, group)));
                 });
             }
@@ -1099,13 +1108,15 @@ impl App {
                     Some(Preference::Choice(name)) => usize::from(name == labels[1]),
                     _ => usize::from(current.multimedia),
                 };
-                if let Some(choice) = option_strip(ui, &labels, idx) {
+                if let Some(choice) = option_strip(ui, &labels.map(tr), idx) {
                     form.set(k, Preference::Choice(labels[choice].into()))
                 }
             });
             caption(
                 ui,
-                "The opposite layer keeps its assignments. Enable Local key playback for software media actions.",
+                tr(
+                    "The opposite layer keeps its assignments. Enable Local key playback for software media actions.",
+                ),
             );
             return;
         }
@@ -1119,10 +1130,10 @@ impl App {
             }
             let values = form.model_values(section, g);
             if !values.is_empty() {
-                ui.collapsing("Saved model preferences", |ui| {
+                ui.collapsing(tr("Saved model preferences"), |ui| {
                     caption(
                         ui,
-                        "Shared across connections. Connection-specific settings take precedence.",
+                        tr("Shared across connections. Connection-specific settings take precedence."),
                     );
                     for value in values {
                         ui.label(value);
@@ -1154,7 +1165,9 @@ impl App {
             {
                 caption(
                     ui,
-                    "Edits save to this profile. Choose Onboard profiles to review and store them in a slot.",
+                    tr(
+                        "Edits save to this profile. Choose Onboard profiles to review and store them in a slot.",
+                    ),
                 );
             } else if section == "Customize"
                 && g.name == "Thumbstick Input Mode"
@@ -1162,15 +1175,19 @@ impl App {
             {
                 caption(
                     ui,
-                    "This profile preference selects the initial digital layout. Use Local playback to read and change the device mode.",
+                    tr(
+                        "This profile preference selects the initial digital layout. Use Local playback to read and change the device mode.",
+                    ),
                 );
             } else if g.name == crate::ui::mixer::console::MAPPING {
                 caption(
                     ui,
-                    "Select Follow physical faders and buttons on the Mixer tab, then start mixing to use these controls.",
+                    tr(
+                        "Select Follow physical faders and buttons on the Mixer tab, then start mixing to use these controls.",
+                    ),
                 );
             } else if live {
-                caption(ui, "Edits save to this local profile only.");
+                caption(ui, tr("Edits save to this local profile only."));
             }
             self.local_gesture(ui, p, form, |ui, form| form.fields(ui, section, g));
         }
@@ -1208,12 +1225,14 @@ impl App {
         {
             ui.add_space(18.);
             card(ui, |ui| {
-                heading(ui, "Windows Dynamic Lighting");
+                heading(ui, tr("Windows Dynamic Lighting"));
                 caption(
                     ui,
-                    "Windows is selected for this device. Choose UnSynapsed under Device lighting to edit its effects here.",
+                    tr(
+                        "Windows is selected for this device. Choose UnSynapsed under Device lighting to edit its effects here.",
+                    ),
                 );
-                if command(ui, "Open device lighting settings").clicked() {
+                if command(ui, tr("Open device lighting settings")).clicked() {
                     self.go(Screen::Settings);
                 }
             });
@@ -1226,7 +1245,7 @@ impl App {
         }
         if section == "Lighting"
             && crate::catalog::scenes::candidate(p.pid)
-            && command(ui, "Open Studio").clicked()
+            && command(ui, tr("Open Studio")).clicked()
         {
             self.open_studio(crate::studio::Output::Product(p.model));
             return;
@@ -1286,17 +1305,17 @@ impl App {
                             if needs_read
                                 && online
                                 && self.hardware.reading != Some(p.pid)
-                                && primary(ui, "Read controls", self.pending.is_none())
+                                && primary(ui, tr("Read controls"), self.pending.is_none())
                             {
                                 self.send(Job::Inspect(p.pid));
                             }
-                            if tutorial && command(ui, "Dynamic sensitivity tutorial").clicked() {
+                            if tutorial && command(ui, tr("Dynamic sensitivity tutorial")).clicked() {
                                 self.open_tutorial(guides::Topic::Dynamic);
                             }
                             if preview {
                                 caption(
                                     ui,
-                                    "Preview · Changes stay in the local profile. Select its onboard slot to edit the device.",
+                                    tr("Preview · Changes stay in the local profile. Select its onboard slot to edit the device."),
                                 );
                             } else if self.hardware.reading == Some(p.pid) {
                                 ui.spinner();
@@ -1304,19 +1323,19 @@ impl App {
                                 caption(
                                     ui,
                                     if online {
-                                        "Read the device to check its current settings."
+                                        tr("Read the device to check its current settings.")
                                     } else {
-                                        "Offline · Changes stay in this profile until you reconnect and review them."
+                                        tr("Offline · Changes stay in this profile until you reconnect and review them.")
                                     },
                                 );
                             } else {
                                 if section == "Customize" && crate::catalog::strips::spec(p.pid).is_some() {
                                     caption(
                                         ui,
-                                        "Layouts save locally. Review LED counts before writing them to the controller.",
+                                        tr("Layouts save locally. Review LED counts before writing them to the controller."),
                                     );
                                 } else if section == "Mic" && !crate::catalog::levels::rates::rates(p.pid).is_empty() {
-                                    caption(ui, "Changing the sampling rate requires confirmation.");
+                                    caption(ui, tr("Changing the sampling rate requires confirmation."));
                                 }
                             }
                         }
@@ -1324,8 +1343,8 @@ impl App {
                             if !form.draft.is_empty() && !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released())
                             {
                                 let fields = form.draft.keys().cloned().collect::<Vec<_>>();
-                                caption(ui, format!("{} unsaved in this profile", fields.len()));
-                                if command(ui, "Save local edits").clicked() {
+                                caption(ui, trf!("{0} unsaved in this profile", fields.len()));
+                                if command(ui, tr("Save local edits")).clicked() {
                                     let keep = form.draft.clone();
                                     if self.save_completed_preferences(p, &mut form, &fields)
                                         && crate::catalog::scenes::candidate(p.pid)
@@ -1333,21 +1352,21 @@ impl App {
                                         self.product.saved_lighting.include(&keep);
                                     }
                                 }
-                                if command(ui, "Discard edits").clicked() {
+                                if command(ui, tr("Discard edits")).clicked() {
                                     form.draft.clear();
                                 }
                             }
                             if !live
                                 && (section != "Customize" || crate::catalog::onboard::analog::fields(p.pid).next().is_none())
                             {
-                                caption(ui, "Edits save to this local profile only.");
+                                caption(ui, tr("Edits save to this local profile only."));
                             }
                         }
                     });
                     ui.add_space(6.);
                 }
                 if !self.hardware.message.is_empty() {
-                    ui.label(&self.hardware.message);
+                    ui.label(notice(&self.hardware.message));
                     ui.add_space(6.);
                 }
                 #[cfg(target_os = "linux")]

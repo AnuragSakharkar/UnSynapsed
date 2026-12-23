@@ -1,6 +1,7 @@
 use crate::{
     bindings::*,
     device::{Area as Section, Snapshot},
+    i18n::{Language, input_caption, notice, tr, trf},
     model::*,
     recorder::Recorder,
     worker::{Job, Reply, RequestId, Worker},
@@ -87,13 +88,41 @@ const FX: [&str; 11] = [
 ];
 fn choice(ui: &mut Ui, id: &str, options: &[(u16, &str)], v: &mut u16) {
     ComboBox::from_id_salt(id)
-        .selected_text(options.iter().find(|o| o.0 == *v).map_or("Select", |o| o.1))
+        .selected_text(tr(options
+            .iter()
+            .find(|o| o.0 == *v)
+            .map_or("Select", |o| o.1)))
         .show_ui(ui, |ui| {
             for &(x, t) in options {
-                ui.selectable_value(v, x, t);
+                ui.selectable_value(v, x, tr(t));
             }
         });
 }
+fn onboard_macro_name(snap: &Snapshot, id: u16) -> String {
+    match snap.display_name(id) {
+        None => tr("Macro • name unavailable").into(),
+        Some(name) if snap.needs_macro_slot(name) => trf!("{0} (slot {1})", name, id),
+        Some(name) => name.clone(),
+    }
+}
+
+/// Keep macro names and physical key legends opaque, even when they happen to
+/// match a translated UI label such as Save, Home or Delete.
+fn action_text(report: &[u8; 7], name: impl Fn(u16) -> String) -> String {
+    use ActionKind::*;
+    let id = u16::from_be_bytes([report[2], report[3]]);
+    match ActionKind::from_report(report) {
+        Some(MacroHeld) => trf!("{0} · held", name(id)),
+        Some(MacroToggle) => trf!("{0} · toggle", name(id)),
+        Some(MacroRepeat | Shortcut | TurboKey) => describe(report, name),
+        _ => notice(describe(report, name)),
+    }
+}
+
+fn input_location(b: &crate::product::Input) -> String {
+    format!("{} · {}", tr(&b.view), input_caption(&b.label))
+}
+
 fn key_menu(ui: &mut Ui, v: &mut u16) {
     ComboBox::from_id_salt("key")
         .selected_text(key_name(*v as u8))
@@ -206,18 +235,20 @@ impl App {
         restart: bool,
     ) -> Self {
         let ctx = &cc.egui_ctx;
-        configure(ctx);
         let mut a = Self::workspace(ctx);
         if restart {
             a.startup = window::Startup::AwaitFrame;
         }
-        a.tray = crate::tray::Tray::new(cc);
         a.detect_devices();
         a.set_library(Library::load(route(a.pid).model));
         a.desk.dock = a.live_profile(Target::Dock);
         a.restore_profiles();
+        if a.start_desktop() {
+            a.initial_language(Language::detect).activate();
+        }
         a.first_macro();
-        a.start_desktop();
+        configure(ctx);
+        a.tray = crate::tray::Tray::new(cc);
         if !restart && !rollback && a.tray.is_some() && a.start_in_tray() {
             a.startup = window::Startup::ToTray(None);
         }
@@ -1477,7 +1508,7 @@ impl App {
                 .buttons
                 .iter()
                 .find(|(k, _)| *k == self.selected)
-                .map_or("Button", |v| v.1)
+                .map_or(tr("Button"), |v| tr(v.1))
                 .into()
         };
         let types = assignment::MOUSE
@@ -1533,10 +1564,10 @@ impl App {
         if let Some(original) = crate::product::defaults::mouse(key) {
             let text = original
                 .encode()
-                .map(|r| describe(&r, |_| String::new()))
+                .map(|r| action_text(&r, |_| String::new()))
                 .unwrap_or_default();
-            if small(ui, format!("Default · {text}"))
-                .on_hover_text("Restore this switch’s onboard action on Save")
+            if small(ui, trf!("Default · {0}", text))
+                .on_hover_text(tr("Restore this switch’s onboard action on Save"))
                 .clicked()
             {
                 self.reset_assignment_link();
@@ -1551,7 +1582,7 @@ impl App {
             Mouse | TurboMouse => "Mouse function",
             _ => kind.label(),
         };
-        heading(ui, name);
+        heading(ui, tr(name));
         ui.spacing_mut().combo_width = 204.;
         if let Some(next) = self.assignment_actions(ui, false, WIRED, &self.action.clone()) {
             self.action = next;
@@ -1559,7 +1590,7 @@ impl App {
         }
         if !kind.is_macro() && !matches!(kind, Shortcut | TurboKey) {
             ComboBox::from_id_salt("action")
-                .selected_text(kind.label())
+                .selected_text(tr(kind.label()))
                 .show_ui(ui, |ui| {
                     for option in ActionKind::ALL {
                         if matches!(
@@ -1575,7 +1606,7 @@ impl App {
                             continue;
                         }
                         if ui
-                            .selectable_label(kind == option, option.label())
+                            .selectable_label(kind == option, tr(option.label()))
                             .clicked()
                         {
                             self.choose_action(option);
@@ -1606,14 +1637,14 @@ impl App {
                         &mut self.local_macro,
                     );
                     if self.local_macro.is_some() {
-                        caption(ui, "Local macro · checked on Save");
+                        caption(ui, tr("Local macro · checked on Save"));
                     }
                     if !self.snap.ids.contains(&a.value)
                         && self.snap.display_name(a.value).is_some()
                     {
                         caption(
                             ui,
-                            "Previous slot. Choose the current onboard copy to reassign.",
+                            tr("Previous slot. Choose the current onboard copy to reassign."),
                         );
                     }
                     let old = a.clone();
@@ -1650,7 +1681,7 @@ impl App {
                     DragValue::new(&mut a.count)
                         .range(1..=50)
                         .clamp_existing_to_range(false)
-                        .suffix(" / sec"),
+                        .suffix(format!(" {}", tr("/ sec"))),
                 );
             }
         });
@@ -1672,7 +1703,7 @@ impl App {
         }
         if self.action.kind.is_macro()
             && ui
-                .link(RichText::new("Configure Macros").underline().color(INK))
+                .link(RichText::new(tr("Configure Macros")).underline().color(INK))
                 .clicked()
         {
             self.configure_macro(
@@ -1685,7 +1716,7 @@ impl App {
 
     fn assignment_buttons(&mut self, ui: &mut Ui, footer: &mut Ui, key: u16) {
         footer.horizontal(|ui| {
-            if ui.add_sized([99., 26.], Button::new("CANCEL")).clicked() {
+            if ui.add_sized([99., 26.], Button::new(tr("CANCEL"))).clicked() {
                 self.desk.assignment = false;
             }
             let is_macro = self.action.kind.is_macro();
@@ -1697,24 +1728,24 @@ impl App {
                 && key != 1
                 && (local || (self.action.encode().is_ok() && (!is_macro || self.snap.names.contains_key(&self.action.value))));
             let (label, hint) = match target {
-                assignment::MouseTarget::Local(name) => ("SAVE", format!("Save to “{name}” on this computer only.")),
-                assignment::MouseTarget::Stale => ("SAVE", "Reopen this assignment or return to the original slot.".into()),
+                assignment::MouseTarget::Local(name) => ("SAVE", trf!("Save to “{0}” on this computer only.", name)),
+                assignment::MouseTarget::Stale => ("SAVE", tr("Reopen this assignment or return to the original slot.").into()),
                 assignment::MouseTarget::Current => match self.assignment_profile() {
                     Some(name) if self.mouse_preview() && !self.live_mouse() || !self.online => {
-                        ("SAVE", format!("Save this button locally to “{name}”."))
+                        ("SAVE", trf!("Save this button locally to “{0}”.", name))
                     }
                     Some(name) => (
                         "SAVE",
-                        format!("Save this button to “{name}” and update the connected mouse."),
+                        trf!("Save this button to “{0}” and update the connected mouse.", name),
                     ),
                     None if self.online => (
                         "SAVE",
-                        "Update this button on the mouse. Save a named profile to keep a local copy.".to_owned(),
+                        tr("Update this button on the mouse. Save a named profile to keep a local copy.").to_owned(),
                     ),
-                    None => ("STAGE", "Save a named profile to keep this assignment locally.".to_owned()),
+                    None => ("STAGE", tr("Save a named profile to keep this assignment locally.").to_owned()),
                 },
             };
-            let save = Button::new(RichText::new(label).color(if valid { BLACK } else { SOFT }))
+            let save = Button::new(RichText::new(tr(label)).color(if valid { BLACK } else { SOFT }))
                 .min_size(vec2(99., 26.))
                 .fill(if valid { GREEN } else { TILE });
             self.desk
@@ -1731,11 +1762,16 @@ impl App {
         match self.button_target(key) {
             assignment::MouseTarget::Local(name) => caption(
                 ui,
-                format!("The active slot changed. Save updates only the local “{name}” profile."),
+                trf!(
+                    "The active slot changed. Save updates only the local “{0}” profile.",
+                    name
+                ),
             ),
             assignment::MouseTarget::Stale => caption(
                 ui,
-                "The original slot or assignment changed. Return to that slot or cancel and reopen the button.",
+                tr(
+                    "The original slot or assignment changed. Return to that slot or cancel and reopen the button.",
+                ),
             ),
             assignment::MouseTarget::Current => {}
         }
@@ -1743,11 +1779,11 @@ impl App {
             && self.p.maps.contains_key(&key)
             && ui
                 .link(
-                    RichText::new("Use current mouse setting")
+                    RichText::new(tr("Use current mouse setting"))
                         .color(SOFT)
                         .underline(),
                 )
-                .on_hover_text("Remove the profile override for this button.")
+                .on_hover_text(tr("Remove the profile override for this button."))
                 .clicked()
         {
             self.save_assignment(key, None);
@@ -1755,7 +1791,7 @@ impl App {
         if self.selected == naga_v3_pro::RING_FINGER {
             caption(
                 ui,
-                "Unlock the switch beside right-click to use the ring finger button.",
+                tr("Unlock the switch beside right-click to use the ring finger button."),
             );
         }
         if matches!(
@@ -1764,15 +1800,17 @@ impl App {
         ) {
             caption(
                 ui,
-                "Switches onboard slots. Save profiles to at least two slots using the memory chip above.",
+                tr(
+                    "Switches onboard slots. Save profiles to at least two slots using the memory chip above.",
+                ),
             );
         }
         if self.online
             && self.button_target(key) == assignment::MouseTarget::Current
             && let Some(report) = self.snap.bindings.get(&key)
         {
-            let actual = describe(report, |id| self.snap.macro_label(id));
-            caption(ui, format!("Last read from mouse · {actual}"));
+            let actual = action_text(report, |id| onboard_macro_name(&self.snap, id));
+            caption(ui, trf!("Last read from mouse · {0}", actual));
         }
     }
 }
@@ -1785,19 +1823,19 @@ fn playback_editor(
     queue: bool,
 ) {
     use crate::bindings::playback::Playback::*;
-    ui.label("Playback Option");
+    ui.label(tr("Playback Option"));
     let choice = match *method {
         Multiple(_) => Multiple(2),
         x => x,
     };
     let selected = if ui.available_width() < 236. {
         match choice {
-            Held => "Play while pressed",
-            Toggle => "Toggle continuous",
-            _ => choice.label(),
+            Held => tr("Play while pressed"),
+            Toggle => tr("Toggle continuous"),
+            _ => tr(choice.label()),
         }
     } else {
-        choice.label()
+        tr(choice.label())
     };
     ComboBox::from_id_salt("playback")
         .width(ui.available_width().clamp(116., 318.))
@@ -1812,7 +1850,7 @@ fn playback_editor(
                     continue;
                 }
                 if ui
-                    .selectable_label(option == choice, option.label())
+                    .selectable_label(option == choice, tr(option.label()))
                     .clicked()
                     && option != choice
                 {
@@ -1821,9 +1859,13 @@ fn playback_editor(
             }
         })
         .response
-        .on_hover_text(method.label());
+        .on_hover_text(tr(method.label()));
     if let Multiple(n) = method {
-        ui.add(DragValue::new(n).range(2..=255).suffix(" times"));
+        ui.add(
+            DragValue::new(n)
+                .range(2..=255)
+                .suffix(format!(" {}", tr("times"))),
+        );
     }
 }
 
@@ -1846,9 +1888,9 @@ fn macro_menu(
 ) {
     let name = local.clone().unwrap_or_else(|| {
         if *id == 0 {
-            "Choose a macro".into()
+            tr("Choose a macro").into()
         } else {
-            snap.macro_label(*id)
+            onboard_macro_name(snap, *id)
         }
     });
     ComboBox::from_id_salt("macro")
@@ -1856,11 +1898,11 @@ fn macro_menu(
         .truncate()
         .selected_text(name)
         .show_ui(ui, |ui| {
-            overline(ui, "LOCAL MACROS");
+            overline(ui, tr("LOCAL MACROS"));
             let mut names: Vec<_> = library.iter().collect();
             names.sort_by_key(|s| s.name.to_lowercase());
             if names.is_empty() {
-                caption(ui, "Use Macro to create or import a macro.");
+                caption(ui, tr("Use Macro to create or import a macro."));
             }
             for seq in names {
                 let valid = seq.encode_in(library);
@@ -1874,14 +1916,17 @@ fn macro_menu(
                     ui.close();
                 }
                 if let Err(e) = valid {
-                    res.on_disabled_hover_text(e.to_string());
+                    res.on_disabled_hover_text(notice(e.to_string()));
                 }
             }
             if !snap.ids.is_empty() {
                 ui.separator();
-                overline(ui, "ON MOUSE");
+                overline(ui, tr("ON MOUSE"));
                 for &n in &snap.ids {
-                    if ui.selectable_value(id, n, snap.macro_label(n)).clicked() {
+                    if ui
+                        .selectable_value(id, n, onboard_macro_name(snap, n))
+                        .clicked()
+                    {
                         *local = None;
                     }
                 }
@@ -1993,15 +2038,17 @@ impl eframe::App for App {
                     ui.add_space(168.);
                     ui.label(
                         RichText::new(if remaining > 0. {
-                            format!("Recording in {}…", remaining.ceil())
+                            trf!("Recording in {0}…", remaining.ceil())
                         } else {
-                            "Recording".to_owned()
+                            tr("Recording").to_owned()
                         })
                         .size(32.)
                         .color(GREEN),
                     );
-                    ui.heading(format!("{} steps", self.seq.steps.len()));
-                    ui.label("Press Esc to stop. Switching windows also stops recording.");
+                    ui.heading(trf!("{0} steps", self.seq.steps.len()));
+                    ui.label(tr(
+                        "Press Esc to stop. Switching windows also stops recording.",
+                    ));
                     if let Some(s) = self.seq.steps.last() {
                         ui.monospace(s.label());
                     }
@@ -2114,8 +2161,8 @@ impl eframe::App for App {
             let m = Modal::new(Id::new("info")).show(&ctx, |ui| {
                 ui.set_width(420.);
                 heading(ui, crate::APP_NAME);
-                ui.label(message);
-                command(ui, "Close").clicked()
+                ui.label(notice(&message));
+                command(ui, tr("Close")).clicked()
             });
             if m.inner || m.should_close() {
                 self.desk.message = None;
@@ -2148,14 +2195,14 @@ impl eframe::App for App {
         if let Some(upload) = &self.hardware.oled_progress {
             Modal::new(Id::new("oled-progress")).show(root.ctx(), |ui| {
                 ui.set_width(300.);
-                heading(ui, "Updating the display");
+                heading(ui, tr("Updating the display"));
                 ui.add_space(12.);
                 let part = upload.fraction();
                 ui.add(ProgressBar::new(part).show_percentage());
                 ui.label(if part >= 1. {
-                    "Verifying the display…"
+                    tr("Verifying the display…")
                 } else {
-                    "Keep the device connected until verification finishes."
+                    tr("Keep the device connected until verification finishes.")
                 });
             });
             root.ctx().request_repaint_after(Duration::from_millis(100));
@@ -2166,8 +2213,8 @@ impl eframe::App for App {
         self.wireless_dialogs(root.ctx());
         if let Some(job) = &self.confirmation {
             let message = match job {
-                Job::Activate(ticket, true) => format!(
-                    "“{}” needs macros that aren't on the mouse. Upload missing macros to onboard memory and activate the live buttons and DPI?\n\nCheck for exact matches and keep existing copies. New uploads use onboard storage.\n\n{}",
+                Job::Activate(ticket, true) => trf!(
+                    "“{0}” needs macros that aren't on the mouse. Upload missing macros to onboard memory and activate the live buttons and DPI?\n\nCheck for exact matches and keep existing copies. New uploads use onboard storage.\n\n{1}",
                     ticket.profile.name,
                     ticket
                         .macros
@@ -2176,30 +2223,39 @@ impl eframe::App for App {
                         .collect::<Vec<_>>()
                         .join("\n")
                 ),
-                Job::Wheel(pid, Some(edit)) => format!(
-                    "Apply the {} wheel settings to 1532:{pid:04X}?\n\n{} → {} · {} enabled stages\nAcceleration {} · Browser detection {}\n\n{}These experimental settings may persist. If a transfer fails, earlier writes may remain.{}",
+                Job::Wheel(pid, Some(edit)) => trf!(
+                    "Apply the {0} wheel settings to 1532:{1}?\n\n{2} → {3} · {4} enabled stages\nAcceleration {5} · Browser detection {6}\n\n{7}These experimental settings may persist. If a transfer fails, earlier writes may remain.{8}",
                     crate::catalog::PRODUCTS[pid].name,
-                    edit.before.wheel.name(),
-                    edit.wanted.name(),
+                    format_args!("{pid:04X}"),
+                    tr(edit.before.wheel.name()),
+                    tr(edit.wanted.name()),
                     edit.wanted.enabled.iter().filter(|&&on| on).count(),
-                    if edit.accel { "on" } else { "off" },
-                    if edit.browser { "on" } else { "off" },
+                    if edit.accel { tr("on") } else { tr("off") },
+                    if edit.browser { tr("on") } else { tr("off") },
                     if edit.replaces_custom() {
-                        "This will replace the current Custom curves on the mouse. "
+                        format!(
+                            "{} ",
+                            tr("This will replace the current Custom curves on the mouse.")
+                        )
                     } else {
-                        ""
+                        String::new()
                     },
                     if edit.browser {
-                        " Browser detection checks foreground application names locally while UnSynapsed is running."
+                        format!(
+                            " {}",
+                            tr(
+                                "Browser detection checks foreground application names locally while UnSynapsed is running."
+                            )
+                        )
                     } else {
-                        ""
+                        String::new()
                     }
                 ),
-                Job::Tracking(_, old, next) => format!(
-                    "Change {} tracking from {} to {}? This experimental sensor setting may persist. The mouse will be read again to verify it.",
+                Job::Tracking(_, old, next) => trf!(
+                    "Change {0} tracking from {1} to {2}? This experimental sensor setting may persist. The mouse will be read again to verify it.",
                     route(self.pid).model.name,
-                    old.label(),
-                    next.label()
+                    notice(old.label()),
+                    notice(next.label())
                 ),
                 Job::StoreButton(plan) => self.stored_button_message(plan),
                 Job::Button(t, Some(edit)) if edit.upload.is_some() => {
@@ -2207,12 +2263,12 @@ impl eframe::App for App {
                     let name = edit
                         .sequence
                         .as_ref()
-                        .map_or("this macro", |s| s.name.as_str());
+                        .map_or(tr("this macro"), |s| s.name.as_str());
                     let previous = if retained.is_empty() {
-                        "Existing macros will be kept.".into()
+                        tr("Existing macros will be kept.").into()
                     } else {
-                        format!(
-                            "Keep earlier macro IDs {} for other assignments.",
+                        trf!(
+                            "Keep earlier macro IDs {0} for other assignments.",
                             retained
                                 .iter()
                                 .map(u16::to_string)
@@ -2220,64 +2276,74 @@ impl eframe::App for App {
                                 .join(", ")
                         )
                     };
-                    format!(
-                        "Upload “{name}” to a free slot and assign it to {} button {} on {}?\n\nProfile · {}\n{previous}\n\nCancel keeps this edit local.",
-                        if t.shift { "Hypershift" } else { "Standard" },
+                    trf!(
+                        "Upload “{0}” to a free slot and assign it to {1} button {2} on {3}?\n\nProfile · {4}\n{5}\n\nCancel keeps this edit local.",
+                        name,
+                        if t.shift {
+                            "Hypershift"
+                        } else {
+                            tr("Standard")
+                        },
                         t.id,
                         crate::catalog::PRODUCTS[&t.pid].name,
-                        edit.profile
+                        edit.profile,
+                        previous
                     )
                 }
-                Job::Button(t, Some(edit)) => format!(
-                    "Change {} button {} on {} (1532:{:04X}) from “{}” to “{}”? This replaces the current assignment and may persist.",
-                    if t.shift { "Hypershift" } else { "Standard" },
+                Job::Button(t, Some(edit)) => trf!(
+                    "Change {0} button {1} on {2} (1532:{3}) from “{4}” to “{5}”? This replaces the current assignment and may persist.",
+                    if t.shift {
+                        "Hypershift"
+                    } else {
+                        tr("Standard")
+                    },
                     t.id,
                     crate::catalog::PRODUCTS[&t.pid].name,
-                    t.pid,
-                    describe(&edit.old, |n| format!("Onboard slot {n}")),
+                    format_args!("{:04X}", t.pid),
+                    action_text(&edit.old, |n| trf!("Onboard slot {0}", n)),
                     edit.sequence
                         .as_ref()
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| edit.binding.encode().map_or_else(
-                            |_| "Invalid".into(),
-                            |v| describe(&v, |_| "Macro".into())
+                            |_| tr("Invalid").into(),
+                            |v| action_text(&v, |_| tr("Macro").into())
                         ))
                 ),
-                Job::Polling(rule) => format!(
-                    "Switch {} from {} Hz to {} Hz in full-screen apps? This PC remembers the rule for this profile and checks the device on reconnect. Stop switching to restore the desktop rate. Disconnecting during a switch may leave the last rate active.",
+                Job::Polling(rule) => trf!(
+                    "Switch {0} from {1} Hz to {2} Hz in full-screen apps? This PC remembers the rule for this profile and checks the device on reconnect. Stop switching to restore the desktop rate. Disconnecting during a switch may leave the last rate active.",
                     crate::catalog::PRODUCTS[&rule.pid].name,
                     rule.desktop,
                     rule.fullscreen
                 ),
-                Job::QuickLighting(plan) => plan.confirmation(),
-                Job::Cooling(r) => r.confirmation(),
-                Job::Fans(r) => r.confirmation(),
-                Job::Screen(r) => r.confirmation(),
-                Job::Oled(r) => r.confirmation(),
+                Job::QuickLighting(plan) => hardware::review(plan.confirmation()),
+                Job::Cooling(r) => notice(r.confirmation()),
+                Job::Fans(r) => hardware::review(r.confirmation()),
+                Job::Screen(r) => notice(r.confirmation()),
+                Job::Oled(r) => notice(r.confirmation()),
                 Job::SampleRate(r, _) => {
                     use crate::catalog::levels::rates::label;
-                    r.edit.as_deref().map_or_else(String::new,|e|format!("Set {} from {} to {}? Active audio apps may briefly lose sound while this device restarts. The new rate is also saved in this profile.",e.before.name,label(e.before.hz),label(e.next)))
+                    r.edit.as_deref().map_or_else(String::new,|e|trf!("Set {0} from {1} to {2}? Active audio apps may briefly lose sound while this device restarts. The new rate is also saved in this profile.", e.before.name, label(e.before.hz), label(e.next)))
                 }
-                Job::PowerLight(r) => format!(
-                    "Use the saved lighting for “{}” on {}? The current power source will apply now. Changes to power and idle state will adjust lighting while UnSynapsed runs. Keyboard and lid settings can persist after exit.",
+                Job::PowerLight(r) => trf!(
+                    "Use the saved lighting for “{0}” on {1}? The current power source will apply now. Changes to power and idle state will adjust lighting while UnSynapsed runs. Keyboard and lid settings can persist after exit.",
                     r.profile,
                     crate::catalog::PRODUCTS[&r.pid].name
                 ),
                 Job::Change(crate::catalog::Change {
                     next: crate::catalog::Value::UsbMode(m),
                     ..
-                }) => m.confirmation(),
+                }) => notice(m.confirmation()),
                 Job::Change(c) if matches!(c.control, crate::catalog::Control::Laptop(_)) => {
                     let crate::catalog::Control::Laptop(field) = c.control else {
                         unreachable!()
                     };
-                    format!(
-                        "Change {} on {} from {} to {}? {}",
-                        field.label(),
+                    trf!(
+                        "Change {0} on {1} from {2} to {3}? {4}",
+                        tr(field.label()),
                         crate::catalog::PRODUCTS[&c.pid].name,
-                        c.previous.display(),
-                        c.next.display(),
-                        field.warning()
+                        hardware::control_value(c.previous),
+                        hardware::control_value(c.next),
+                        tr(field.warning())
                     )
                 }
                 Job::Change(crate::catalog::Change {
@@ -2289,37 +2355,43 @@ impl eframe::App for App {
                     let detail = if *part == crate::catalog::hanbo::Part::Fan
                         && n.mode == crate::catalog::hanbo::Mode::Advanced
                     {
-                        "The radiator uses your CPU temperature while UnSynapsed runs. Closing the app restores the prior preset if the setting still matches."
+                        tr(
+                            "The radiator uses your CPU temperature while UnSynapsed runs. Closing the app restores the prior preset if the setting still matches.",
+                        )
                     } else {
-                        "Check the cooler and temperature readings after changing the setting."
+                        tr("Check the cooler and temperature readings after changing the setting.")
                     };
-                    format!(
-                        "Change {} mode from {} to {}?\n\n{detail}",
-                        part.label(),
-                        v.title(*part),
-                        n.title(*part)
+                    trf!(
+                        "Change {0} mode from {1} to {2}?\n\n{3}",
+                        tr(part.label()),
+                        notice(v.title(*part)),
+                        notice(n.title(*part)),
+                        detail
                     )
                 }
-                Job::Change(c) if c.control == crate::catalog::Control::PerformanceMode => format!(
-                    "Change {} from {} to {}? This affects cooling across all profiles. A fixed fan speed can increase temperatures under load. Use Auto for automatic cooling.",
+                Job::Change(c) if c.control == crate::catalog::Control::PerformanceMode => trf!(
+                    "Change {0} from {1} to {2}? This affects cooling across all profiles. A fixed fan speed can increase temperatures under load. Use Auto for automatic cooling.",
                     crate::catalog::PRODUCTS[&c.pid].name,
-                    c.previous.display(),
-                    c.next.display()
+                    hardware::control_value(c.previous),
+                    hardware::control_value(c.next)
                 ),
                 Job::Change(c) if matches!(c.control, crate::catalog::Control::Display(_)) => {
                     let warning = if matches!(
                         c.control,
                         crate::catalog::Control::Display(crate::catalog::display::Field::Input)
                     ) {
-                        "Switching inputs can disconnect this screen. Use the monitor buttons to switch back."
+                        tr(
+                            "Switching inputs can disconnect this screen. Use the monitor buttons to switch back.",
+                        )
                     } else {
-                        "The picture may go blank briefly while the signal changes."
+                        tr("The picture may go blank briefly while the signal changes.")
                     };
-                    format!(
-                        "Change {} on {} to {}? {warning}",
-                        c.control.label(),
+                    trf!(
+                        "Change {0} on {1} to {2}? {3}",
+                        notice(c.control.label()),
                         crate::catalog::PRODUCTS[&c.pid].name,
-                        c.next.display()
+                        hardware::control_value(c.next),
+                        warning
                     )
                 }
                 Job::Change(crate::catalog::Change {
@@ -2331,8 +2403,8 @@ impl eframe::App for App {
                     let changes = (0..6)
                         .filter(|&i| was.configured[i] != now.configured[i])
                         .map(|i| {
-                            format!(
-                                "Port {}   {} → {} LEDs",
+                            trf!(
+                                "Port {0}   {1} → {2} LEDs",
                                 i + 1,
                                 was.length(i),
                                 now.length(i)
@@ -2340,86 +2412,101 @@ impl eframe::App for App {
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
-                    format!(
-                        "Store the new counts on {}?\n\n{changes}\n\nOnly set counts for LEDs actually connected. Any live effect on this device will stop.",
-                        crate::catalog::PRODUCTS[pid].name
+                    trf!(
+                        "Store the new counts on {0}?\n\n{1}\n\nOnly set counts for LEDs actually connected. Any live effect on this device will stop.",
+                        crate::catalog::PRODUCTS[pid].name,
+                        changes
                     )
                 }
                 Job::Change(c) if c.control == crate::catalog::Control::StreamBrightness => {
-                    format!(
-                        "Set the screen brightness on {} to {}? You’ll need to check the display. The current level cannot be read or restored automatically.",
+                    trf!(
+                        "Set the screen brightness on {0} to {1}? You’ll need to check the display. The current level cannot be read or restored automatically.",
                         crate::catalog::PRODUCTS[&c.pid].name,
-                        c.next.display()
+                        hardware::control_value(c.next)
                     )
                 }
                 Job::Change(c) if matches!(c.next,crate::catalog::Value::Dynamic(v) if v.enabled&&v.mode==3) =>
                 {
-                    format!(
-                        "Write the custom sensitivity curve to {}? UnSynapsed will back up all 250 values and check them after writing.",
+                    trf!(
+                        "Write the custom sensitivity curve to {0}? UnSynapsed will back up all 250 values and check them after writing.",
                         crate::catalog::PRODUCTS[&c.pid].name
                     )
                 }
-                Job::Change(c) => format!(
-                    "Change {} on {} ({}) from {} to {}? This experimental control can persist after you disconnect the device.",
-                    c.control.label(),
+                Job::Change(c) => trf!(
+                    "Change {0} on {1} ({2}) from {3} to {4}? This experimental control can persist after you disconnect the device.",
+                    notice(c.control.label()),
                     crate::catalog::PRODUCTS[&c.pid].name,
-                    crate::catalog::PRODUCTS[&c.pid].connection_id(),
-                    c.previous.display(),
-                    c.next.display()
+                    notice(crate::catalog::PRODUCTS[&c.pid].connection_id()),
+                    hardware::control_value(c.previous),
+                    hardware::control_value(c.next)
                 ),
-                Job::Upload(m, _) => format!(
-                    "Save “{}” into a new macro slot on the mouse? Existing macros are retained.",
+                Job::Upload(m, _) => trf!(
+                    "Save “{0}” into a new macro slot on the mouse? Existing macros are retained.",
                     m.name
                 ),
                 Job::Delete(ticket) => {
                     let warning = match ticket.references {
-                        Some(0) => "No button assignments found.".to_owned(),
-                        Some(n) => format!("Found {n} references across active and saved mappings. Any buttons using this macro will stop working."),
-                        None => "The mouse could not confirm every assignment. Buttons using this macro will stop working.".to_owned(),
+                        Some(0) => tr("No button assignments found.").to_owned(),
+                        Some(n) => trf!("Found {0} references across active and saved mappings. Any buttons using this macro will stop working.", n),
+                        None => tr("The mouse could not confirm every assignment. Buttons using this macro will stop working.").to_owned(),
                     };
-                    format!(
-                        "Delete “{}” from onboard slot {}?\n\n{warning}\n\nThis cannot be undone. Your local library will stay intact.",
-                        ticket.name, ticket.id,
+                    trf!(
+                        "Delete “{0}” from onboard slot {1}?\n\n{2}\n\nThis cannot be undone. Your local library will stay intact.",
+                        ticket.name,
+                        ticket.id,
+                        warning
                     )
                 }
-                Job::Assign(request, true) => format!(
-                    "“{}” needs a new onboard macro slot. Upload it and assign it to {} · {}? Existing macros will be retained. Cancel leaves the mouse unchanged.",
-                    request.name.as_deref().unwrap_or("This macro"),
+                Job::Assign(request, true) => trf!(
+                    "“{0}” needs a new onboard macro slot. Upload it and assign it to {1} · {2}? Existing macros will be retained. Cancel leaves the mouse unchanged.",
+                    request.name.as_deref().unwrap_or(tr("This macro")),
                     if request.key >= 256 {
                         "Hypershift"
                     } else {
-                        "Standard"
+                        tr("Standard")
                     },
                     macros::button_label(route(self.pid).model, request.key)
                 ),
                 Job::Apply(section, p, local) => {
                     let name = self.profile_label(Target::Mouse);
                     let mut message = if p.target == Target::Dock {
-                        format!("Write all lighting settings from “{}” to the dock?", p.name)
+                        trf!(
+                            "Write all lighting settings from “{0}” to the dock?",
+                            p.name
+                        )
                     } else if *section == Section::Lights {
-                        "Replace the lighting for all listed mouse zones? This can overwrite effects created by another application.".to_owned()
+                        tr("Replace the lighting for all listed mouse zones? This can overwrite effects created by another application.").to_owned()
                     } else if *section == Section::Keys {
-                        format!("Apply the button assignments shown for “{name}” to the mouse?")
+                        trf!(
+                            "Apply the button assignments shown for “{0}” to the mouse?",
+                            name
+                        )
                     } else if p.name == "On mouse" && name != p.name {
-                        format!(
-                            "Apply the current editor settings and the button assignments shown for “{name}” to the mouse?"
+                        trf!(
+                            "Apply the current editor settings and the button assignments shown for “{0}” to the mouse?",
+                            name
                         )
                     } else {
-                        format!("Apply all settings from “{}” to the mouse?", p.name)
+                        trf!("Apply all settings from “{0}” to the mouse?", p.name)
                     };
                     if *section == Section::All && p.has_tracking {
-                        message.push_str(&format!(
-                            "\nIncludes persistent sensor calibration ({})",
-                            p.tracking.label()
+                        message.push('\n');
+                        message.push_str(&trf!(
+                            "Includes persistent sensor calibration ({0})",
+                            notice(p.tracking.label())
                         ));
                     }
                     if !local.is_empty() {
-                        message.push_str("\n\nUse exact onboard matches and write missing macros into new slots. Existing macros will be retained.");
+                        message.push_str("\n\n");
+                        message.push_str(tr("Use exact onboard matches and write missing macros into new slots. Existing macros will be retained."));
                         for m in local {
                             message.push_str(&format!("\n• {}", m.name));
                         }
                     }
-                    message.push_str("\n\nSome settings persist. If a later step fails, previous writes may remain.");
+                    message.push_str("\n\n");
+                    message.push_str(tr(
+                        "Some settings persist. If a later step fails, previous writes may remain.",
+                    ));
                     message
                 }
                 _ => String::new(),
@@ -2433,22 +2520,22 @@ impl eframe::App for App {
             };
             Modal::new(Id::new("confirm")).show(root.ctx(), |ui| {
                 ui.set_max_width(370.);
-                heading(ui, "Confirm hardware change");
+                heading(ui, tr("Confirm hardware change"));
                 ScrollArea::vertical().max_height(310.).show(ui, |ui| {
                     ui.label(message);
                     if let Some(enabled)=&mut use_one_line {
                         ui.separator();
-                        ui.checkbox(enabled,"Enable high-resolution scrolling for this session");
-                        caption(ui,"Temporarily sets Windows wheel scrolling to one line for ALL mice while a listed application is active. UnSynapsed restores the previous value on switching away or exiting, or on the next launch after a crash, unless changed elsewhere.");
+                        ui.checkbox(enabled,tr("Enable high-resolution scrolling for this session"));
+                        caption(ui,tr("Temporarily sets Windows wheel scrolling to one line for ALL mice while a listed application is active. UnSynapsed restores the previous value on switching away or exiting, or on the next launch after a crash, unless changed elsewhere."));
                     }
                 });
                 ui.horizontal(|ui| {
-                    if command(ui, "Cancel").clicked() {
+                    if command(ui, tr("Cancel")).clicked() {
                         result = Some(false)
                     }
                     if primary(
                         ui,
-                        "Confirm",
+                        tr("Confirm"),
                         if let Job::StoreButton(plan) = job {
                             self.current_button_store(plan)
                         } else if matches!(job, Job::SampleRate(..) | Job::Screen(_) | Job::Cooling(_) | Job::Fans(_) | Job::PowerLight(_) | Job::Change(_) | Job::QuickLighting(_) | Job::Button(..) | Job::LiveButtons(_) | Job::Polling(_) | Job::StopRate(..) | Job::Wheel(..)) {
@@ -2489,7 +2576,7 @@ fn egui_toast(ctx: &Context, msg: &str) {
                 .inner_margin(10)
                 .show(ui, |ui| {
                     ui.set_max_width(500.);
-                    ui.label(msg);
+                    ui.label(notice(msg));
                 });
         });
 }

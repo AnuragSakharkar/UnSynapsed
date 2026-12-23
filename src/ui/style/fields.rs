@@ -1,6 +1,7 @@
 //! Shared device-card controls. Keep keyboard access, click-to-type, and
 //! pointer dragging on the same scale, including stepped and negative ranges.
 use super::*;
+use crate::i18n::trf;
 
 fn option(ui: &mut Ui, value: &mut bool, label: &str, switch: bool) -> Response {
     let w = if switch { 32. } else { 20. };
@@ -150,7 +151,11 @@ pub(super) fn placed<T: Copy + Into<i32> + TryFrom<i32>>(
             ui,
             pos2(x, r.top() + 57.),
             a,
-            format!("{n}{unit}"),
+            if unit == " min" {
+                trf!("{0} min", n)
+            } else {
+                format!("{n}{unit}")
+            },
             14.,
             if active { INK } else { EDGE },
         );

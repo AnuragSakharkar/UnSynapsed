@@ -12,6 +12,8 @@ mod display;
 mod dsp;
 mod matching;
 mod nommo;
+mod readout;
+pub(super) use readout::{control_value, rate_status, review};
 mod savers;
 mod sensor;
 mod vibration;
@@ -160,7 +162,7 @@ impl Browser {
             return "Bluetooth".into();
         }
         self.dock_route(p.pid)
-            .map_or_else(|| p.variant.into(), |r| format!("via {}", r.name).into())
+            .map_or_else(|| tr(p.variant).into(), |r| trf!("via {0}", r.name).into())
     }
     fn via_dock(&self, pid: u16) -> bool {
         self.dock_route(pid).is_some()
@@ -434,41 +436,41 @@ impl Browser {
     fn summary(&self, p: &crate::catalog::Product) -> String {
         format!(
             "{}  ·  {}  ·  {}",
-            p.family,
+            tr(p.family),
             self.connection_label(p),
-            p.support()
+            support_text(p)
         )
     }
 
     fn list(&mut self, ui: &mut Ui, height: f32, photos: &mut photos::Photos) {
-        heading(ui, "Device catalog");
+        heading(ui, tr("Device catalog"));
         ui.horizontal(|ui| {
             ui.add(
                 TextEdit::singleline(&mut self.query)
-                    .hint_text("Search product, device ID or control")
+                    .hint_text(tr("Search product, device ID or control"))
                     .desired_width(ui.available_width() - 174.),
             );
             ComboBox::from_id_salt("category")
                 .width(158.)
                 .selected_text(if self.family.is_empty() {
-                    "All categories"
+                    tr("All categories")
                 } else {
-                    &self.family
+                    tr(&self.family)
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.family, String::new(), "All categories");
+                    ui.selectable_value(&mut self.family, String::new(), tr("All categories"));
                     for family in PRODUCTS
                         .values()
                         .map(|p| p.family)
                         .collect::<std::collections::BTreeSet<_>>()
                     {
-                        ui.selectable_value(&mut self.family, family.into(), family);
+                        ui.selectable_value(&mut self.family, family.into(), tr(family));
                     }
                 });
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.connected_only, "Connected");
-            ui.checkbox(&mut self.configurable, "With controls");
+            ui.checkbox(&mut self.connected_only, tr("Connected"));
+            ui.checkbox(&mut self.configurable, tr("With controls"));
         });
         let term = self.query.trim().to_lowercase();
         let term = term.strip_prefix("0x").unwrap_or(&term);
@@ -499,6 +501,8 @@ impl Browser {
                 )
                 .to_lowercase()
                 .contains(term)
+                && (Language::current() == Language::English
+                    || !self.summary(p).to_lowercase().contains(term))
                 && !p.matches_setting(term)
                 && !product_page::settings::matches_extra(p, term)
             {
@@ -510,21 +514,21 @@ impl Browser {
             for &pid in &self.connected {
                 if !PRODUCTS.contains_key(&pid) && format!("unknown 1532:{pid:04x}").contains(term)
                 {
-                    rows.push((false, "Unknown device", pid));
+                    rows.push((false, tr("Unknown device"), pid));
                 }
             }
         }
         rows.sort_unstable();
         caption(
             ui,
-            format!(
-                "{} connection IDs  •  {} products in the UnSynapsed catalog",
+            trf!(
+                "{0} connection IDs  •  {1} products in the UnSynapsed catalog",
                 rows.len(),
                 PRODUCTS.values().filter(|p| p.variant == "Main").count()
             ),
         );
         if rows.is_empty() {
-            ui.label("No devices match these filters.");
+            ui.label(tr("No devices match these filters."));
             return;
         }
         ScrollArea::vertical()
@@ -576,7 +580,7 @@ impl Browser {
                     }
                     let sub = PRODUCTS
                         .get(&pid)
-                        .map_or_else(|| "Unregistered".into(), |p| self.summary(p));
+                        .map_or_else(|| tr("Unregistered").into(), |p| self.summary(p));
                     let mut elided = false;
                     let label = ui.painter().with_clip_rect(
                         ui.clip_rect()
@@ -601,7 +605,7 @@ impl Browser {
                         r.right_center() - vec2(12., 0.),
                         Align2::RIGHT_CENTER,
                         if self.via_dock(pid) {
-                            "Dock".into()
+                            tr("Dock").into()
                         } else {
                             format!("{pid:04X}")
                         },
@@ -619,14 +623,14 @@ impl Browser {
 impl App {
     pub(super) fn bluetooth_scan_button(&mut self, ui: &mut Ui) {
         if self.devices.current.is_some() {
-            if command(ui, "All devices").clicked() {
+            if command(ui, tr("All devices")).clicked() {
                 self.change_device(units::Destination::Primary(None));
             }
             return;
         }
         if primary(
             ui,
-            "Scan paired Bluetooth",
+            tr("Scan paired Bluetooth"),
             self.scan.is_none() && self.pending.is_none(),
         ) {
             self.send(Job::ScanBluetooth);
@@ -743,8 +747,8 @@ impl App {
                     if let Some(pid) = self.hardware.selected {
                         self.device_detail(ui, pid);
                     } else {
-                        heading(ui, "Select a device");
-                        caption(ui, "Choose a model on the left to check its connections and available controls.");
+                        heading(ui, tr("Select a device"));
+                        caption(ui, tr("Choose a model on the left to check its connections and available controls."));
                     }
                 });
             });
@@ -752,14 +756,12 @@ impl App {
     }
 
     fn connected_devices(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            heading(ui, "Connected hardware");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.bluetooth_scan_button(ui);
-                if command(ui, "Rescan USB").clicked() {
-                    self.discover()
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            heading(ui, tr("Connected hardware"));
+            if command(ui, tr("Rescan USB")).clicked() {
+                self.discover()
+            }
+            self.bluetooth_scan_button(ui);
         });
         let mut stop = None;
         for status in self.hardware.polling.values().flatten() {
@@ -767,9 +769,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 caption(
                     ui,
-                    format!("{} · {}", PRODUCTS[&rule.pid].name, status.label()),
+                    format!("{} · {}", PRODUCTS[&rule.pid].name, rate_status(status)),
                 );
-                if primary(ui, "Stop switching", self.pending.is_none()) {
+                if primary(ui, tr("Stop switching"), self.pending.is_none()) {
                     stop = Some(Job::StopRate(rule.pid, status.slot));
                 }
             });
@@ -780,7 +782,7 @@ impl App {
         if self.hardware.connected.is_empty() && self.devices.cards.is_empty() {
             caption(
                 ui,
-                "No devices detected. Browse offline or reconnect a device.",
+                tr("No devices detected. Browse offline or reconnect a device."),
             );
         }
         let mut target = None;
@@ -795,7 +797,7 @@ impl App {
                 if self.devices.current.is_some() {
                     continue;
                 }
-                let name = PRODUCTS.get(&pid).map_or("Unknown", |p| p.name);
+                let name = PRODUCTS.get(&pid).map_or(tr("Unknown"), |p| p.name);
                 let dock = self.hardware.dock_route(pid);
                 let id = dock.map_or(pid, |r| r.id);
                 let power = if self.hardware.paired_routes.contains(&pid) {
@@ -806,16 +808,23 @@ impl App {
                     self.hardware.batteries.get(&id).copied()
                 };
                 let mut title = if let Some(r) = dock {
-                    format!("{name}  ·  via {}", r.name)
+                    trf!("{0}  ·  via {1}", name, r.name)
                 } else if let Some(receiver) = self.hardware.radios.get(&pid) {
-                    format!("{name}  ·  via {}", PRODUCTS[receiver].name)
+                    trf!("{0}  ·  via {1}", name, PRODUCTS[receiver].name)
                 } else if power.is_some() {
                     name.to_owned()
                 } else {
                     format!("{name}  ·  {pid:04X}")
                 };
                 if let Some((n, c)) = power {
-                    title.push_str(&format!("  ·  {n}%{}", if c { " charging" } else { "" }));
+                    title.push_str(&format!(
+                        "  ·  {n}%{}",
+                        if c {
+                            format!(" {}", tr("charging"))
+                        } else {
+                            String::new()
+                        }
+                    ));
                 }
                 if ui
                     .selectable_label(self.hardware.selected == Some(pid), title)
@@ -829,15 +838,15 @@ impl App {
             self.change_device(dest);
         }
         if !self.hardware.message.is_empty() {
-            ui.label(&self.hardware.message);
+            ui.label(notice(&self.hardware.message));
         }
     }
     fn device_detail(&mut self, ui: &mut Ui, pid: u16) {
         let Some(p) = PRODUCTS.get(&pid) else {
-            heading(ui, &format!("USB 1532:{pid:04X}"));
+            heading(ui, &trf!("USB 1532:{0}", format_args!("{pid:04X}")));
             caption(
                 ui,
-                "Unknown device. No configuration commands are available.",
+                tr("Unknown device. No configuration commands are available."),
             );
             return;
         };
@@ -846,7 +855,7 @@ impl App {
             self.artwork
                 .device_symbol(ui, p.family, photo.center(), 54.);
         }
-        heading(ui, p.name);
+        product_heading(ui, p.name);
         if self.devices.current.is_none() && self.devices.cards.iter().any(|c| c.pid == pid) {
             let mut target = None;
             for card in self.devices.cards.iter().filter(|c| c.pid == pid) {
@@ -864,14 +873,14 @@ impl App {
             return;
         }
         if crate::catalog::room_lights::supported(pid) {
-            caption(ui, "Gamer Room   ·   Local Wi-Fi");
-            if primary(ui, "Add WiFi Device", true) {
+            caption(ui, tr("Gamer Room   ·   Local Wi-Fi"));
+            if primary(ui, tr("Add WiFi Device"), true) {
                 self.wifi.open = true;
             }
             for i in 0..self.wifi.lights.len() {
                 let light = self.wifi.lights[i];
                 if light.pid == pid
-                    && command(ui, format!("Open {} · {}", light.name(), light.suffix())).clicked()
+                    && command(ui, trf!("Open {0} · {1}", light.name(), light.suffix())).clicked()
                 {
                     self.open_light(ui.ctx(), light);
                 }
@@ -879,7 +888,7 @@ impl App {
             return;
         }
         if crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid)
-            && command(ui, "Open Pairing Utility").clicked()
+            && command(ui, tr("Open Pairing Utility")).clicked()
         {
             self.pair.receiver_for(pid);
         }
@@ -888,27 +897,32 @@ impl App {
         caption(
             ui,
             if let Some(r) = paired {
-                format!(
-                    "Mouse   ·   Connected via {}   ·   1532:{:04X}",
-                    r.name, r.pid
+                trf!(
+                    "Mouse   ·   Connected via {0}   ·   1532:{1}",
+                    r.name,
+                    format_args!("{:04X}", r.pid)
                 )
             } else {
-                let id = p.connection_id();
+                let id = notice(p.connection_id());
                 format!(
                     "{}   ·   {id}   ·   {}",
-                    p.family,
-                    if online { "Connected" } else { "Offline" }
+                    tr(p.family),
+                    if online {
+                        tr("Connected")
+                    } else {
+                        tr("Offline")
+                    }
                 )
             },
         );
         ui.horizontal_wrapped(|ui| {
             for alt in PRODUCTS.values().filter(|q| q.model == p.model) {
                 let tag = if self.hardware.via_dock(alt.pid) {
-                    "Via dock"
+                    tr("Via dock")
                 } else if alt.bluetooth {
                     "Bluetooth"
                 } else if alt.variant == "Main" {
-                    "Primary"
+                    tr("Primary")
                 } else {
                     alt.variant
                 };
@@ -916,7 +930,8 @@ impl App {
                     .selectable_label(
                         alt.pid == pid,
                         format!(
-                            "{tag} {:04X}",
+                            "{} {:04X}",
+                            tr(tag),
                             self.hardware.dock_route(alt.pid).map_or(alt.pid, |r| r.pid)
                         ),
                     )
@@ -929,7 +944,9 @@ impl App {
         if p.variant == "Shared" {
             caption(
                 ui,
-                "Several products share this receiver. Individual device routing is unavailable.",
+                tr(
+                    "Several products share this receiver. Individual device routing is unavailable.",
+                ),
             );
             return;
         }
@@ -938,7 +955,7 @@ impl App {
         }
         ui.separator();
         if let Some(screen) = Screen::dedicated(pid) {
-            if command(ui, "Open device editor").clicked() {
+            if command(ui, tr("Open device editor")).clicked() {
                 if let Some(r) = paired
                     && (!self.online || self.pid != r.id)
                 {
@@ -948,7 +965,7 @@ impl App {
             }
             return;
         }
-        if primary(ui, "Open device page", true) {
+        if primary(ui, tr("Open device page"), true) {
             self.open_product(pid);
         }
         if p.controls.is_empty() {
@@ -957,18 +974,22 @@ impl App {
                 if crate::catalog::onboard::bluetooth(pid)
                     || crate::catalog::onboard::spec(pid).is_some()
                 {
-                    "Open the memory chip next to the profile menu to read onboard profiles."
+                    tr("Open the memory chip next to the profile menu to read onboard profiles.")
                 } else if crate::catalog::switchblade::supported(pid) {
-                    "Open Customize for the ten dynamic keys or Display for the key icons and trackpad LCD."
+                    tr(
+                        "Open Customize for the ten dynamic keys or Display for the key icons and trackpad LCD.",
+                    )
                 } else if p.has_hardware() {
-                    "Pairing is available on this connection. Other options are stored locally."
+                    tr("Pairing is available on this connection. Other options are stored locally.")
                 } else {
-                    "Hardware changes are unavailable on this connection. Open the device page for local options."
+                    tr(
+                        "Hardware changes are unavailable on this connection. Open the device page for local options.",
+                    )
                 },
             );
             return;
         }
-        ui.label(p.support());
+        ui.label(support_text(p));
         self.product_controls(ui, pid, None);
     }
     pub(super) fn save_display_mode(&mut self, pid: u16, name: String, n: u8) {
@@ -1067,9 +1088,11 @@ impl App {
         if filter.is_none() {
             caption(
                 ui,
-                "Exit other controllers before reading. Live controls update on selection or when you release a slider.",
+                tr(
+                    "Exit other controllers before reading. Live controls update on selection or when you release a slider.",
+                ),
             );
-            if primary(ui, "Read controls", online && self.pending.is_none()) {
+            if primary(ui, tr("Read controls"), online && self.pending.is_none()) {
                 self.send(Job::Inspect(pid));
             }
         }
@@ -1092,7 +1115,7 @@ impl App {
         {
             ui.horizontal(|ui| {
                 ui.spinner();
-                caption(ui, "Reading device settings…");
+                caption(ui, tr("Reading device settings…"));
             });
             return;
         }
@@ -1107,11 +1130,11 @@ impl App {
             }) {
                 ui.push_id((pid, &name, "draft", i), |ui| {
                     if self.hardware.lighting_disabled && c.device_lighting() {
-                        caption(ui, format!("{} · Manage device lighting is off in Settings.", c.label()));
+                        caption(ui, trf!("{0} · Manage device lighting is off in Settings.", tr(c.label())));
                         return;
                     }
                     if c.label() == "Polling" {
-                        ui.label("The frequency (Hz) of data updates in a second.");
+                        ui.label(tr("The frequency (Hz) of data updates in a second."));
                     }
                     let show_name = c.label() != "Polling" && !group.eq_ignore_ascii_case(c.label());
                     let initial = match *c {
@@ -1172,7 +1195,7 @@ impl App {
                             caption(ui, threshold_status(None, stored));
                         }
                         if let Some(hz) = unavailable {
-                            caption(ui, format!("Saved in this profile · {hz} Hz. Connect a compatible receiver to use this rate."));
+                            caption(ui, trf!("Saved in this profile · {0} Hz. Connect a compatible receiver to use this rate.", hz));
                         }
                         if has_stage_options(pid, *draft) {
                             self.hardware.stage_draft = Some((*draft, options.clone()));
@@ -1184,51 +1207,51 @@ impl App {
                         ui.add_space(6.);
                     } else {
                         if show_name {
-                            ui.label(control_title(pid, *c));
+                            ui.label(tr(control_title(pid, *c)));
                         }
                         if let Some(saved) = settings.get(&setting_key(*c)) {
-                            caption(ui, format!("Saved · {}", reading(pid, *c, *saved)));
+                            caption(ui, trf!("Saved · {0}", reading(pid, *c, *saved)));
                         }
                         caption(
                             ui,
                             match c {
                                 Control::Gamepad(s) if s.switches_usb() => {
-                                    "Connect the controller to change modes. To leave Xbox mode, press Function + Menu + A for XInput or Function + Menu + Y for HID."
+                                    tr("Connect the controller to change modes. To leave Xbox mode, press Function + Menu + A for XInput or Function + Menu + Y for HID.")
                                 }
-                                Control::Ports => "Read the controller to see connected strips and their LED counts.",
-                                Control::Pump | Control::Radiator => "Read the cooler to check temperatures and fan speed.",
-                                Control::Fan(_) | Control::SystemFans => "Read the controller to see measured RPM.",
-                                Control::PerformanceMode => "Connect power and read the system to change its performance mode and fan controls.",
-                                Control::Battery(_) => "Connect the device to read the charge level.",
-                                Control::Laptop(f) => f.hint(),
-                                Control::Timer(crate::catalog::timers::Field::GlobalDim, _) => "Connect the device to change idle dimming across all profiles.",
+                                Control::Ports => tr("Read the controller to see connected strips and their LED counts."),
+                                Control::Pump | Control::Radiator => tr("Read the cooler to check temperatures and fan speed."),
+                                Control::Fan(_) | Control::SystemFans => tr("Read the controller to see measured RPM."),
+                                Control::PerformanceMode => tr("Connect power and read the system to change its performance mode and fan controls."),
+                                Control::Battery(_) => tr("Connect the device to read the charge level."),
+                                Control::Laptop(f) => tr(f.hint()),
+                                Control::Timer(crate::catalog::timers::Field::GlobalDim, _) => tr("Connect the device to change idle dimming across all profiles."),
                                 Control::System(crate::catalog::system::Field::AutoPair) => {
-                                    "Connect the receiver to change automatic pairing. This setting applies across profiles."
+                                    tr("Connect the receiver to change automatic pairing. This setting applies across profiles.")
                                 }
                                 Control::System(crate::catalog::system::Field::Charge) => {
-                                    "Connect the device to change the charging limit. It applies across profiles."
+                                    tr("Connect the device to change the charging limit. It applies across profiles.")
                                 }
                                 Control::Listening(crate::catalog::listening::Field::BluetoothSwitch | crate::catalog::listening::Field::NommoSource) => {
-                                    "Connect the device to switch its active input."
+                                    tr("Connect the device to switch its active input.")
                                 }
                                 Control::Listening(crate::catalog::listening::Field::Source) => {
-                                    "Connect the speakers to select USB, AUX or Bluetooth. This choice stays out of profiles."
+                                    tr("Connect the speakers to select USB, AUX or Bluetooth. This choice stays out of profiles.")
                                 }
-                                Control::Stages { .. } => "Read the device to edit its current DPI stages.",
+                                Control::Stages { .. } => tr("Read the device to edit its current DPI stages."),
                                 #[cfg(not(target_os = "macos"))]
-                                Control::BoardLeds => "Read the mainboard to check configured LED counts.",
+                                Control::BoardLeds => tr("Read the mainboard to check configured LED counts."),
                                 #[cfg(not(target_os = "macos"))]
-                                Control::BoardColor(_) => "Read the mainboard. Only independent ARGB headers already set to Static can change color.",
+                                Control::BoardColor(_) => tr("Read the mainboard. Only independent ARGB headers already set to Static can change color."),
                                 Control::StreamFirmware | Control::StreamBrightness => {
-                                    "Close Loupedeck and read the controller to check the firmware and set brightness."
+                                    tr("Close Loupedeck and read the controller to check the firmware and set brightness.")
                                 }
                                 Control::PodBattery | Control::BluetoothLight | Control::BluetoothSleep => {
-                                    "Scan paired Bluetooth devices and read the current settings."
+                                    tr("Scan paired Bluetooth devices and read the current settings.")
                                 }
                                 Control::Sound(_) | Control::MicMute | Control::MicrophoneMute | Control::MicrophoneVolume | Control::Camera(_) => {
-                                    "Read the device to check which settings are available."
+                                    tr("Read the device to check which settings are available.")
                                 }
-                                _ => "Read the device to discover its active zones and supported effects.",
+                                _ => tr("Read the device to discover its active zones and supported effects."),
                             },
                         );
                     }
@@ -1270,7 +1293,7 @@ impl App {
             }
             ui.push_id((pid, &name, prefer_saved, i), |ui| {
                 if self.hardware.lighting_disabled && c.device_lighting() {
-                    caption(ui, format!("{} · Manage device lighting is off in Settings.", c.label()));
+                    caption(ui, trf!("{0} · Manage device lighting is off in Settings.", tr(c.label())));
                     return;
                 }
                 let show_name = filter.is_none_or(|(_, group)| !group.eq_ignore_ascii_case(control_title(pid, *c)));
@@ -1285,28 +1308,28 @@ impl App {
                     && next.is_some()
                     && !matches!(next, Some(Value::StreamLevel(_)));
                 if !menu && show_name {
-                    overline(ui, control_title(pid, *c));
+                    overline(ui, tr(control_title(pid, *c)));
                 }
                 let (Ok(old), Some(edit)) = (result.as_ref(), next.as_mut()) else {
                     if let Some(saved) = settings.get(&setting_key(*c)) {
-                        caption(ui, format!("Saved · {}", reading(pid, *c, *saved)));
+                        caption(ui, trf!("Saved · {0}", reading(pid, *c, *saved)));
                     }
                     if let Err(e) = result {
-                        caption(ui, e.as_str());
+                        caption(ui, notice(e));
                     }
                     return;
                 };
                 if let Value::StreamLevel(level) = edit {
                     caption(
                         ui,
-                        "Choose a screen brightness. The controller can acknowledge the command, but cannot report its current brightness.",
+                        tr("Choose a screen brightness. The controller can acknowledge the command, but cannot report its current brightness."),
                     );
                     ui.horizontal_wrapped(|ui| {
                         for n in 1..=10 {
                             ui.selectable_value(level, Some(n), n.to_string());
                         }
                     });
-                    if primary(ui, "Set screen brightness", ready && level.is_some()) {
+                    if primary(ui, tr("Set screen brightness"), ready && level.is_some()) {
                         self.confirmation = Some(Job::Change(Change {
                             pid,
                             control: *c,
@@ -1317,17 +1340,17 @@ impl App {
                     return;
                 }
                 if !menu && !matches!(c, Control::Threshold(_)) {
-                    caption(ui, format!("On device · {}", reading(pid, *c, *old)));
+                    caption(ui, trf!("On device · {0}", reading(pid, *c, *old)));
                 }
                 if matches!(*c, Control::MicEq | Control::PlaybackEq) {
-                    caption(ui, format!("Edit the equalizer from {}.", c.tab_for(pid)));
+                    caption(ui, trf!("Edit the equalizer from {0}.", tr(c.tab_for(pid))));
                     return;
                 }
                 if c.read_only() {
                     return;
                 }
                 let ready = if matches!(c, Control::Threshold(_)) && let Some(warning) = threshold_warning {
-                    caption(ui, warning);
+                    caption(ui, notice(warning));
                     false
                 } else {
                     ready
@@ -1368,7 +1391,7 @@ impl App {
                     if hz > rate_limit || !c.rates_for(pid).contains(&hz));
                 let rate_differs = matches!(old, Value::Polling(_)) && stored.is_some_and(|v| v != *old);
                 if menu && (*old != *edit || unlisted_rate || rate_differs) && !matches!(c, Control::Threshold(_)) {
-                    caption(ui, format!("On device · {}", reading(pid, *c, *old)));
+                    caption(ui, trf!("On device · {0}", reading(pid, *c, *old)));
                 }
                 let mut options = if stored == Some(*edit) || crate::catalog::local_stages(pid) && matches!(edit, Value::Dpi(..)) {
                     saved_options.clone().unwrap_or_default()
@@ -1404,18 +1427,18 @@ impl App {
                     caption(ui, threshold_status(Some(level), stored));
                 }
                 if let Some(hz) = unavailable {
-                    caption(ui, format!("Saved in this profile · {hz} Hz. Unavailable on this connection."));
+                    caption(ui, trf!("Saved in this profile · {0} Hz. Unavailable on this connection.", hz));
                 } else if let Some(Value::Polling(hz)) = stored
                     && Some(*old) != stored
                 {
-                    caption(ui, format!("Saved in this profile · {hz} Hz"));
+                    caption(ui, trf!("Saved in this profile · {0} Hz", hz));
                 }
                 if matches!(edit, Value::Polling(_))
                     && let Some(note) = crate::catalog::polling::mouse_hint(
                         pid, polling_receiver, shared_dock, *c,
                     )
                 {
-                    caption(ui, note);
+                    caption(ui, notice(note));
                 }
                 if has_stage_options(pid, *edit) {
                     self.hardware.stage_draft = Some((*edit, options.clone()));
@@ -1456,7 +1479,7 @@ impl App {
                 }
                 if !preview && ready && !commit && *old == *edit && power_or_polling(*c)
                     && let Some(value) = stored.filter(|v| differs(*v))
-                    && command(ui, format!("Apply saved {}", reading(pid, *c, value))).clicked()
+                    && command(ui, trf!("Apply saved {0}", reading(pid, *c, value))).clicked()
                 {
                     write = Some(Change { next: value, ..change });
                 }
@@ -1475,18 +1498,18 @@ impl App {
                         if command(
                             ui,
                             if matches!(c, Control::Cooler(_)) {
-                                "Review cooling change"
+                                tr("Review cooling change")
                             } else if matches!(c, Control::Ports) {
-                                "Review LED counts"
+                                tr("Review LED counts")
                             } else {
-                                "Write preview to device"
+                                tr("Write preview to device")
                             },
                         )
                         .clicked()
                         {
                             write = Some(change);
                         }
-                        if small(ui, "Revert").clicked() {
+                        if small(ui, tr("Revert")).clicked() {
                             *edit = *old;
                         }
                     });
@@ -1560,9 +1583,11 @@ impl App {
         if self.freyja.active() {
             caption(
                 ui,
-                "Listening to the default audio output for bass hits. Hiding the window stops playback.",
+                tr(
+                    "Listening to the default audio output for bass hits. Hiding the window stops playback.",
+                ),
             );
-            if command(ui, "Stop audio pulses").clicked() {
+            if command(ui, tr("Stop audio pulses")).clicked() {
                 self.freyja.stop();
                 self.hardware.message = "Audio pulses stopped.".into();
             }
@@ -1576,20 +1601,20 @@ impl App {
         if !enabled {
             caption(
                 ui,
-                "Connect via USB and enable haptic intensity to test the zones.",
+                tr("Connect via USB and enable haptic intensity to test the zones."),
             );
         }
         ui.add_enabled_ui(ready && enabled, |ui| {
-            ui.label("Test one zone at the current intensity");
+            ui.label(tr("Test one zone at the current intensity"));
             ui.add_enabled_ui(self.freyja.ready(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for zone in Zone::ALL {
                         let muted = self.hardware.readings.iter().any(|(c, value, _)| {
                             *c == Control::HapticZone(zone) && matches!(value, Ok(Value::Monitor(0)))
                         });
-                        let button = ui.add_enabled(!muted, Button::new(zone.name()));
+                        let button = ui.add_enabled(!muted, Button::new(tr(zone.name())));
                         if muted {
-                            button.on_disabled_hover_text("Raise this region’s intensity to test it.");
+                            button.on_disabled_hover_text(tr("Raise this region’s intensity to test it."));
                         } else if button.clicked() {
                             let request = self.freyja.request(pid, Some(zone));
                             self.send(Job::Freyja(request));
@@ -1598,8 +1623,8 @@ impl App {
                 });
             });
             ui.add_space(12.);
-            caption(ui, "Bass hits on your default audio output trigger short pulses across the four zones, one at a time. Audio stays local. Hiding the window stops playback.");
-            if primary(ui, "Start audio pulses", true) {
+            caption(ui, tr("Bass hits on your default audio output trigger short pulses across the four zones, one at a time. Audio stays local. Hiding the window stops playback."));
+            if primary(ui, tr("Start audio pulses"), true) {
                 let request = self.freyja.request(pid, None);
                 self.send(Job::Freyja(request));
             }
@@ -1967,9 +1992,9 @@ fn profile_menu(
     let mut options = |ui: &mut Ui| {
         if show_name && !switch && !dsp && !gaming {
             if live.is_some() {
-                overline(ui, control_title(pid, c));
+                overline(ui, tr(control_title(pid, c)));
             } else {
-                ui.label(control_title(pid, c));
+                ui.label(tr(control_title(pid, c)));
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1978,19 +2003,19 @@ fn profile_menu(
                 ui.visuals_mut().button_frame = true;
                 ui.set_min_width(186.);
                 ui.set_max_width(312.);
-                overline(ui, control_title(pid, c));
+                overline(ui, tr(control_title(pid, c)));
                 if let Some(v) = live {
-                    caption(ui, format!("On device · {}", reading(pid, c, v)));
+                    caption(ui, trf!("On device · {0}", reading(pid, c, v)));
                 }
                 if let Some(v) = stored {
-                    caption(ui, format!("Saved · {}", reading(pid, c, v)));
+                    caption(ui, trf!("Saved · {0}", reading(pid, c, v)));
                 }
                 ui.separator();
                 let can_save = savable(pid, c, value);
                 if !can_save && matches!(c, Control::Threshold(_)) {
                     caption(
                         ui,
-                        "Choose a percentage on the slider to save it to the profile.",
+                        tr("Choose a percentage on the slider to save it to the profile."),
                     );
                 }
                 let mut item = |title: &str, choice: Choice| {
@@ -2000,17 +2025,17 @@ fn profile_menu(
                     }
                 };
                 if can_save {
-                    item("Save to profile", Choice::Save);
+                    item(tr("Save to profile"), Choice::Save);
                 }
                 if stored.is_some_and(|v| v != value) {
-                    item("Load saved value", Choice::Load);
+                    item(tr("Load saved value"), Choice::Load);
                 }
                 if live.is_some_and(|v| v != value) {
-                    item("Use device value", Choice::Device);
+                    item(tr("Use device value"), Choice::Device);
                 }
             })
             .response
-            .on_hover_text(format!("{} · Profile options", c.label()));
+            .on_hover_text(trf!("{0} · Profile options", tr(c.label())));
         });
     };
     if inline {
@@ -2027,6 +2052,24 @@ fn profile_menu(
         });
     }
     action
+}
+
+fn support_text(p: &crate::catalog::Product) -> String {
+    let support = p.support();
+    if Language::current() == Language::English {
+        return support;
+    }
+    if tr(&support) != support {
+        return tr(&support).to_owned();
+    }
+    support
+        .split(" · ")
+        .map(|entry| match entry.strip_suffix(" (read only)") {
+            Some(label) => trf!("{0} (read only)", tr(label)),
+            None => tr(entry).to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn control_title(pid: u16, c: Control) -> &'static str {
@@ -2049,26 +2092,27 @@ fn control_title(pid: u16, c: Control) -> &'static str {
 
 fn threshold_status(live: Option<u8>, stored: Option<Value>) -> String {
     let device = live.map_or_else(
-        || "Device value unknown".to_owned(),
-        |v| format!("On device {}%", power::threshold_percent(v)),
+        || tr("Device value unknown").to_owned(),
+        |v| trf!("On device {0}%", power::threshold_percent(v)),
     );
     match stored {
         Some(Value::Threshold(v))
             if live.map(power::threshold_percent) == Some(power::threshold_percent(v)) =>
         {
-            format!(
-                "On device and in this profile · {}%",
+            trf!(
+                "On device and in this profile · {0}%",
                 power::threshold_percent(v)
             )
         }
         Some(Value::Threshold(v)) => {
-            format!(
-                "{device} · Saved in this profile {}%",
+            trf!(
+                "{0} · Saved in this profile {1}%",
+                device,
                 power::threshold_percent(v)
             )
         }
-        _ if live.is_none() => format!("{device} · Local draft only"),
-        _ => format!("{device} · No saved value"),
+        _ if live.is_none() => trf!("{0} · Local draft only", device),
+        _ => trf!("{0} · No saved value", device),
     }
 }
 
@@ -2091,12 +2135,17 @@ fn reading(pid: u16, c: Control, value: Value) -> String {
         return format!("{}%", crate::catalog::sidetone::display(pid, level));
     }
     if let (Control::Handedness(_), Value::Toggle(left)) = (c, value) {
-        return if left { "Left-Handed" } else { "Right-Handed" }.into();
+        return if left {
+            tr("Left-Handed")
+        } else {
+            tr("Right-Handed")
+        }
+        .into();
     }
     if let (Control::FreeSpin, Value::Toggle(free)) = (c, value) {
-        crate::catalog::scroll::MODES[usize::from(free)].to_owned()
+        tr(crate::catalog::scroll::MODES[usize::from(free)]).to_owned()
     } else {
-        value.display()
+        control_value(value)
     }
 }
 
@@ -2188,8 +2237,9 @@ fn polling_editor(ui: &mut Ui, pid: u16, c: Control, hz: &mut u16, limit: u16) -
     if c.rates_for(pid).iter().any(|hz| *hz > limit) {
         caption(
             ui,
-            format!(
-                "Up to {limit} Hz on this connection. Higher rates require a compatible receiver with one device paired."
+            trf!(
+                "Up to {0} Hz on this connection. Higher rates require a compatible receiver with one device paired.",
+                limit
             ),
         );
     }
@@ -2250,14 +2300,14 @@ fn save_tracking(prefs: &mut Preferences, active: Distances) {
 // the entire drag, even when the two values are just one point apart.
 fn trigger_range(ui: &mut Ui, start: &mut u8, end: &mut u8) {
     ui.horizontal_wrapped(|ui| {
-        ui.label("Start");
+        ui.label(tr("Start"));
         ui.add(
             DragValue::new(start)
                 .update_while_editing(false)
                 .range(0..=end.saturating_sub(1))
                 .suffix("%"),
         );
-        ui.label("End");
+        ui.label(tr("End"));
         ui.add(
             DragValue::new(end)
                 .update_while_editing(false)
@@ -2411,7 +2461,7 @@ fn value_editor(
         (Control::BluetoothSleep, Value::PowerMinutes(minutes)) => {
             ui.horizontal_wrapped(|ui| {
                 for n in [0, 5, 15, 30, 45, 60] {
-                    ui.selectable_value(minutes, n, Value::PowerMinutes(n).display());
+                    ui.selectable_value(minutes, n, notice(Value::PowerMinutes(n).display()));
                 }
             });
         }
@@ -2419,7 +2469,7 @@ fn value_editor(
             Control::Sound(crate::catalog::sound::Setting::Haptic),
             Value::Haptics { enabled, level },
         ) => {
-            field_switch(ui, enabled, "Enabled");
+            field_switch(ui, enabled, tr("Enabled"));
             ui.add_enabled_ui(*enabled, |ui| {
                 if pid == 0x51a {
                     let (b, _) =
@@ -2435,7 +2485,7 @@ fn value_editor(
                     );
                 } else {
                     ui.horizontal_wrapped(|ui| {
-                        for (n, label) in [(1, "Low"), (2, "Medium"), (3, "High")] {
+                        for (n, label) in [(1, tr("Low")), (2, tr("Medium")), (3, tr("High"))] {
                             ui.selectable_value(level, n, label);
                         }
                     });
@@ -2447,10 +2497,12 @@ fn value_editor(
         (Control::HapticGain, Value::Monitor(pct)) => {
             caption(
                 ui,
-                "Set how strongly playback drives the headset’s haptics. Off mutes audio-driven feedback without changing the selected profile.",
+                tr(
+                    "Set how strongly playback drives the headset’s haptics. Off mutes audio-driven feedback without changing the selected profile.",
+                ),
             );
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(pct, 0, "Off");
+                ui.selectable_value(pct, 0, tr("Off"));
                 for &gain in &crate::catalog::vibration::GAIN[1..] {
                     ui.selectable_value(pct, gain, format!("{gain}%"));
                 }
@@ -2460,7 +2512,7 @@ fn value_editor(
             amount(ui, "perception", value, 0..=100, 1, "%", true);
         }
         (Control::Haptics, Value::Haptics { enabled, level }) => {
-            if field_switch(ui, enabled, "Enabled").changed()
+            if field_switch(ui, enabled, tr("Enabled")).changed()
                 && matches!(pid, 0xf45 | 0x567 | 0x568 | 0x59f)
             {
                 *level = if *enabled { 4 } else { 0 };
@@ -2481,7 +2533,7 @@ fn value_editor(
                 if on {
                     ui.data_mut(|d| d.insert_temp(key, *seconds));
                 }
-                if field_switch(ui, &mut on, "Enabled").changed() {
+                if field_switch(ui, &mut on, tr("Enabled")).changed() {
                     *seconds = if on {
                         ui.data(|d| d.get_temp::<u16>(key))
                             .filter(|&s| s != 0 && power::valid_silence_timeout(pid, s))
@@ -2497,11 +2549,11 @@ fn value_editor(
             if let Some(presets) = power::silence_presets(pid) {
                 ui.horizontal_wrapped(|ui| {
                     for &timeout in presets {
-                        ui.selectable_value(seconds, timeout, format!("{} min", timeout / 60));
+                        ui.selectable_value(seconds, timeout, trf!("{0} min", timeout / 60));
                     }
                 });
             } else {
-                ui.label("Enter power saving mode after (minutes)");
+                ui.label(tr("Enter power saving mode after (minutes)"));
                 let mut n = (*seconds / 60).clamp(15, 60) as u8;
                 let initial = n;
                 let (b, _) =
@@ -2537,8 +2589,8 @@ fn value_editor(
             use crate::catalog::gamepad::Trigger;
             let mut digital = t.digital();
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut digital, false, "Analog");
-                ui.selectable_value(&mut digital, true, "Digital");
+                ui.selectable_value(&mut digital, false, tr("Analog"));
+                ui.selectable_value(&mut digital, true, tr("Digital"));
             });
             if digital != t.digital() {
                 let local = ui.id().with("previous-trigger");
@@ -2565,11 +2617,11 @@ fn value_editor(
             match t {
                 Trigger::Analog { start, end } => trigger_range(ui, start, end),
                 Trigger::Digital { point, rapid } => {
-                    ui.label("Actuation point (%)");
+                    ui.label(tr("Actuation point (%)"));
                     let (b, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
                     slider(ui, b.min, b.width(), "actuation", point, 1..=100, true);
-                    field_switch(ui, rapid, "Rapid Trigger");
+                    field_switch(ui, rapid, tr("Rapid Trigger"));
                 }
             }
         }
@@ -2578,9 +2630,9 @@ fn value_editor(
                 ui.radio_value(
                     current,
                     mode,
-                    format!("{}   ·   {}", mode.label(), mode.shortcut()),
+                    format!("{}   ·   {}", tr(mode.label()), mode.shortcut()),
                 );
-                ui.indent(mode as u8, |ui| caption(ui, mode.description()));
+                ui.indent(mode as u8, |ui| caption(ui, tr(mode.description())));
                 ui.add_space(6.);
             }
         }
@@ -2590,7 +2642,7 @@ fn value_editor(
             if enabled {
                 ui.data_mut(|d| d.insert_temp(key, *steps));
             }
-            if field_switch(ui, &mut enabled, "Enabled").changed() {
+            if field_switch(ui, &mut enabled, tr("Enabled")).changed() {
                 *steps = if enabled {
                     ui.data(|d| d.get_temp(key)).unwrap_or([4; 4])
                 } else {
@@ -2602,21 +2654,21 @@ fn value_editor(
                 if mixed {
                     caption(
                         ui,
-                        "Motors are set individually. Moving the slider sets all four.",
+                        tr("Motors are set individually. Moving the slider sets all four."),
                     );
                 }
                 let mut level = steps[0].max(1);
                 if amount(ui, "motor-strength", &mut level, 1..=6, 1, "", true)
-                    || (mixed && command(ui, format!("Set all four to {level}")).clicked())
+                    || (mixed && command(ui, trf!("Set all four to {0}", level)).clicked())
                 {
                     *steps = [level; 4];
                 }
-                ui.collapsing("Individual motors", |ui| {
+                ui.collapsing(tr("Individual motors"), |ui| {
                     caption(
                         ui,
-                        "Set a motor to 0 to mute it. The main slider adjusts all four together.",
+                        tr("Set a motor to 0 to mute it. The main slider adjusts all four together."),
                     );
-                    for (index, label) in ["Right high", "Left high", "Right low", "Left low"]
+                    for (index, label) in [tr("Right high"), tr("Left high"), tr("Right low"), tr("Left low")]
                         .into_iter()
                         .enumerate()
                     {
@@ -2635,7 +2687,7 @@ fn value_editor(
             if *n < 7 {
                 caption(
                     ui,
-                    "A low deadzone can register movement while the stick is centered.",
+                    tr("A low deadzone can register movement while the stick is centered."),
                 );
             }
         }
@@ -2647,16 +2699,16 @@ fn value_editor(
             });
             caption(
                 ui,
-                "Applies while the controller’s sensitivity clutch is held.",
+                tr("Applies while the controller’s sensitivity clutch is held."),
             );
         }
         (Control::Gamepad(_), Value::Socd(mode)) => {
             caption(
                 ui,
-                "Choose how the D-pad handles opposite directions pressed together.",
+                tr("Choose how the D-pad handles opposite directions pressed together."),
             );
             for &option in crate::catalog::gamepad::socd_options(pid) {
-                ui.radio_value(mode, option, option.label());
+                ui.radio_value(mode, option, tr(option.label()));
             }
         }
         (Control::PerformanceMode, Value::PerformanceMode(mode)) => cooling::editor(ui, pid, mode),
@@ -2665,11 +2717,11 @@ fn value_editor(
             if let Some(values) = setting.choices() {
                 ui.horizontal_wrapped(|ui| {
                     for v in values {
-                        ui.selectable_value(setting, v, v.label());
+                        ui.selectable_value(setting, v, tr(v.label()));
                     }
                 });
                 if field != Field::Trackpad {
-                    caption(ui, "Switches across all profiles after a restart.");
+                    caption(ui, tr("Switches across all profiles after a restart."));
                 }
             } else if matches!(
                 *setting,
@@ -2680,12 +2732,14 @@ fn value_editor(
             ) {
                 caption(
                     ui,
-                    "The graphics driver manages this display. Use Manage Display Mode in NVIDIA Control Panel when available.",
+                    tr(
+                        "The graphics driver manages this display. Use Manage Display Mode in NVIDIA Control Panel when available.",
+                    ),
                 );
             } else {
                 caption(
                     ui,
-                    "This configuration does not report a switchable pair of graphics modes.",
+                    tr("This configuration does not report a switchable pair of graphics modes."),
                 );
             }
         }
@@ -2693,39 +2747,39 @@ fn value_editor(
             use crate::catalog::system::Logo;
             ui.horizontal_wrapped(|ui| {
                 for option in [Logo::Static, Logo::Breathing, Logo::Off] {
-                    ui.selectable_value(mode, option, option.name());
+                    ui.selectable_value(mode, option, tr(option.name()));
                 }
             });
         }
         (Control::System(_), Value::Optimizer(rule)) => {
-            if field_switch(ui, &mut rule.enabled, "Enabled").changed()
+            if field_switch(ui, &mut rule.enabled, tr("Enabled")).changed()
                 && !rule.enabled
                 && let Some(full) = rule.full.as_mut()
             {
                 *full = false;
             }
             ui.add_enabled_ui(rule.enabled, |ui| {
-                ui.label("Charge Limit");
+                ui.label(tr("Charge Limit"));
                 amount(ui, "limit", &mut rule.limit, 50..=80, 5, "%", true);
                 if let Some(once) = rule.full.as_mut() {
-                    check_option(ui, once, "Allow One Full Charge");
+                    check_option(ui, once, tr("Allow One Full Charge"));
                     caption(
                         ui,
-                        "After one full charge, the charge limit takes effect again.",
+                        tr("After one full charge, the charge limit takes effect again."),
                     );
                 }
             });
-            caption(ui, "Applies across profiles.");
+            caption(ui, tr("Applies across profiles."));
         }
         (Control::System(_), Value::VaporSleep { mode, minutes }) => {
             let mut on = *mode != 0;
-            if check_option(ui, &mut on, "Keep lighting on during sleep").changed() {
+            if check_option(ui, &mut on, tr("Keep lighting on during sleep")).changed() {
                 *mode = u8::from(on);
                 *minutes = 0;
             }
             if on {
                 let mut timed = *mode == 2;
-                if check_option(ui, &mut timed, "Switch off after").changed() {
+                if check_option(ui, &mut timed, tr("Switch off after")).changed() {
                     *mode = if timed { 2 } else { 1 };
                     *minutes = if timed { 10 } else { 0 };
                 }
@@ -2737,7 +2791,7 @@ fn value_editor(
         (Control::GameChat, Value::MonitorLevel(n)) => {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
             slider(ui, r.min, r.width(), "game-chat", n, 0..=20, true);
-            if command(ui, "Center").clicked() {
+            if command(ui, tr("Center")).clicked() {
                 *n = 10;
             }
         }
@@ -2749,32 +2803,34 @@ fn value_editor(
             if *mode == Mode::Bluetooth {
                 caption(
                     ui,
-                    "Bluetooth is active. Use the source control on your device to switch back.",
+                    tr(
+                        "Bluetooth is active. Use the source control on your device to switch back.",
+                    ),
                 );
             } else {
-                let button = command(ui, "SWITCH TO BLUETOOTH MODE");
+                let button = command(ui, tr("SWITCH TO BLUETOOTH MODE"));
                 let width = ui.available_width().clamp(200., 366.);
                 Popup::from_toggle_button_response(&button)
                     .width(width)
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
                         ui.set_width(width - 18.);
-                        heading(ui, "Switch to Bluetooth mode?");
-                        ui.label("The device will leave your current audio connection. Customization may be unavailable until you switch back.");
+                        heading(ui, tr("Switch to Bluetooth mode?"));
+                        ui.label(tr("The device will leave your current audio connection. Customization may be unavailable until you switch back."));
                         ui.add_space(10.);
                         ui.horizontal_wrapped(|ui| {
-                            if primary(ui, "SWITCH", true) {
+                            if primary(ui, tr("SWITCH"), true) {
                                 *mode = Mode::Bluetooth;
                                 ui.close();
                             }
-                            if command(ui, "Cancel").clicked() {
+                            if command(ui, tr("Cancel")).clicked() {
                                 ui.close();
                             }
                         });
                     });
                 caption(
                     ui,
-                    "Use the source control on your device to return to USB or 2.4 GHz.",
+                    tr("Use the source control on your device to return to USB or 2.4 GHz."),
                 );
             }
         }
@@ -2784,24 +2840,26 @@ fn value_editor(
         ) => {
             ui.horizontal_wrapped(|ui| {
                 for &choice in crate::catalog::listening::Field::NommoSource.choices() {
-                    ui.selectable_value(mode, choice, choice.label());
+                    ui.selectable_value(mode, choice, tr(choice.label()));
                 }
             });
         }
         (Control::Listening(f), Value::AudioMode(mode)) => {
             for &m in f.choices() {
-                ui.radio_value(mode, m, m.label());
+                ui.radio_value(mode, m, tr(m.label()));
             }
             if f == crate::catalog::listening::Field::Source {
                 caption(
                     ui,
-                    "Changes the active input immediately. Profiles leave the input unchanged.",
+                    tr("Changes the active input immediately. Profiles leave the input unchanged."),
                 );
             }
             if *mode == crate::catalog::listening::Mode::Smart {
                 caption(
                     ui,
-                    "While UnSynapsed is running, switch to low latency when a linked game opens and back to extended range when it closes.",
+                    tr(
+                        "While UnSynapsed is running, switch to low latency when a linked game opens and back to extended range when it closes.",
+                    ),
                 );
             }
         }
@@ -2819,10 +2877,10 @@ fn value_editor(
             }
             let mut on = *state != 0;
             ui.horizontal_wrapped(|ui| {
-                field_switch(ui, &mut on, "Enabled");
+                field_switch(ui, &mut on, tr("Enabled"));
                 ui.add_enabled_ui(on, |ui| {
                     ui.selectable_value(&mut mode, ANC, "ANC");
-                    ui.selectable_value(&mut mode, AMBIENT, "Ambient");
+                    ui.selectable_value(&mut mode, AMBIENT, tr("Ambient"));
                 });
             });
             *state = if on { mode } else { 0 };
@@ -2866,7 +2924,7 @@ fn value_editor(
                     ui.data_mut(|d| d.insert_temp(memory, *n));
                 }
                 let mut on = *n > 0;
-                if field_switch(ui, &mut on, "Enabled").changed() {
+                if field_switch(ui, &mut on, tr("Enabled")).changed() {
                     *n = if on {
                         ui.data(|d| d.get_temp::<u8>(memory)).unwrap_or(8)
                     } else {
@@ -2912,13 +2970,15 @@ fn value_editor(
             } else {
                 ui.horizontal_wrapped(|ui| {
                     for &choice in s.choices(pid) {
-                        ui.selectable_value(n, choice, s.describe(choice));
+                        ui.selectable_value(n, choice, notice(s.describe(choice)));
                     }
                 });
                 if s == Setting::Active {
                     caption(
                         ui,
-                        "Select a stored display mode. Live media and system readings require a data source.",
+                        tr(
+                            "Select a stored display mode. Live media and system readings require a data source.",
+                        ),
                     );
                 }
             }
@@ -2930,13 +2990,15 @@ fn value_editor(
             if s == crate::catalog::headset::Setting::Cycle {
                 caption(
                     ui,
-                    "Keep the active mode enabled while choosing the functions to cycle through.",
+                    tr(
+                        "Keep the active mode enabled while choosing the functions to cycle through.",
+                    ),
                 );
                 for (i, &(_, label)) in s.options().iter().enumerate() {
                     let mut enabled = *raw & (1 << i) != 0;
                     let last = enabled && raw.count_ones() == 1;
                     if ui
-                        .add_enabled(!last, Checkbox::new(&mut enabled, label))
+                        .add_enabled(!last, Checkbox::new(&mut enabled, tr(label)))
                         .changed()
                     {
                         *raw ^= 1 << i;
@@ -2944,14 +3006,14 @@ fn value_editor(
                 }
             } else {
                 for &(option, label) in s.options() {
-                    ui.radio_value(raw, option, label);
+                    ui.radio_value(raw, option, tr(label));
                 }
             }
         }
         (Control::Gamepad(_), Value::Sleep(seconds)) => {
             ui.horizontal_wrapped(|ui| {
                 for sec in crate::catalog::gamepad::TIMEOUTS {
-                    ui.selectable_value(seconds, sec, format!("{} min", sec / 60));
+                    ui.selectable_value(seconds, sec, trf!("{0} min", sec / 60));
                 }
             });
         }
@@ -2988,8 +3050,8 @@ fn value_editor(
             let mut manual = level.is_some();
             let id = ui.id().with(("lift-off", pid));
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut manual, false, "Smart Tracking");
-                ui.selectable_value(&mut manual, true, "Manual Calibration");
+                ui.selectable_value(&mut manual, false, tr("Smart Tracking"));
+                ui.selectable_value(&mut manual, true, tr("Manual Calibration"));
             });
             match (manual, *level) {
                 (true, None) => *level = Some(ui.data(|d| d.get_temp::<u8>(id)).unwrap_or(3)),
@@ -3000,7 +3062,7 @@ fn value_editor(
                 _ => {}
             }
             if let Some(n) = level {
-                ui.label("Lift-off range");
+                ui.label(tr("Lift-off range"));
                 let (b, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
                 slider(ui, b.min, b.width(), "lift-off-range", n, 1..=10, true);
@@ -3014,7 +3076,7 @@ fn value_editor(
             let mut asymmetric = matches!(sensor, Asymmetric { .. });
             let id = ui.id().with(("calibration", pid));
             if family.maximum().is_some()
-                && check_option(ui, &mut asymmetric, "Enable Asymmetric Cut-off").changed()
+                && check_option(ui, &mut asymmetric, tr("Enable Asymmetric Cut-off")).changed()
             {
                 let was = *sensor;
                 *sensor = ui.data_mut(|d| {
@@ -3027,10 +3089,10 @@ fn value_editor(
             }
             match sensor {
                 Standard(distance) => {
-                    ui.label("Tracking distance");
+                    ui.label(tr("Tracking distance"));
                     ui.horizontal(|ui| {
                         for &(n, name) in family.levels() {
-                            ui.selectable_value(distance, n, name);
+                            ui.selectable_value(distance, n, tr(name));
                         }
                     });
                 }
@@ -3038,31 +3100,32 @@ fn value_editor(
                     let Some(limit) = family.maximum() else {
                         return;
                     };
-                    ui.label("Lift-off distance");
+                    ui.label(tr("Lift-off distance"));
                     amount(ui, "lift", lift, 2..=limit, 1, "", true);
                     *land = (*land).min(*lift - 1);
-                    ui.label("Landing distance");
+                    ui.label(tr("Landing distance"));
                     amount(ui, "land", land, 1..=limit - 1, 1, "", true);
                     *lift = (*lift).max(*land + 1);
                 }
             }
         }
         (Control::FreeSpin, Value::Toggle(free)) => {
-            if let Some(i) = option_strip(ui, &["Tactile", "Free-Spin"], usize::from(*free)) {
+            if let Some(i) = option_strip(ui, &[tr("Tactile"), tr("Free-Spin")], usize::from(*free))
+            {
                 *free = i != 0;
             }
         }
         (Control::Scroll(_), Value::WheelModes(cycle)) => {
             use crate::catalog::scroll::{DISABLE, MODES};
-            if let Some(i) = option_strip(ui, &MODES, cycle.active as usize) {
+            if let Some(i) = option_strip(ui, &MODES.map(tr), cycle.active as usize) {
                 cycle.pick(i as u8);
             }
-            caption(ui, "Disable up to two modes when cycling.");
+            caption(ui, tr("Disable up to two modes when cycling."));
             for (n, name) in DISABLE.into_iter().enumerate() {
                 let mut disabled = cycle.enabled & (1 << n) == 0;
                 if ui
                     .add_enabled_ui(disabled || cycle.enabled.count_ones() > 1, |ui| {
-                        check_option(ui, &mut disabled, name)
+                        check_option(ui, &mut disabled, tr(name))
                     })
                     .inner
                     .changed()
@@ -3078,30 +3141,41 @@ fn value_editor(
             }
         }
         (Control::Seiren(s), Value::Seiren(field, index)) if s == *field => {
-            if let Some(i) = option_strip(ui, s.options(), usize::from(*index)) {
+            if let Some(i) = option_strip(
+                ui,
+                &s.options().iter().map(|v| tr(v)).collect::<Vec<_>>(),
+                usize::from(*index),
+            ) {
                 *index = i as u8;
             }
             if s == crate::catalog::seiren::Field::Tap && *index == 1 {
                 caption(
                     ui,
-                    "Double-tap to cycle the lighting effect. Hold to switch the dial function.",
+                    tr(
+                        "Double-tap to cycle the lighting effect. Hold to switch the dial function.",
+                    ),
                 );
             }
         }
         (Control::Handedness(_), Value::Toggle(left)) => {
-            if let Some(i) = option_strip(ui, &["Left-Handed", "Right-Handed"], usize::from(!*left))
-            {
+            if let Some(i) = option_strip(
+                ui,
+                &[tr("Left-Handed"), tr("Right-Handed")],
+                usize::from(!*left),
+            ) {
                 *left = i == 0;
             }
             caption(
                 ui,
-                "This changes the mouse’s primary button. Saved button assignments stay in place.",
+                tr(
+                    "This changes the mouse’s primary button. Saved button assignments stay in place.",
+                ),
             );
         }
         (Control::FunctionRow { selector, .. }, Value::Toggle(function)) => {
             if let Some(i) = option_strip(
                 ui,
-                &["Function Keys", "Multimedia Keys"],
+                &[tr("Function Keys"), tr("Multimedia Keys")],
                 usize::from(!*function),
             ) {
                 *function = i == 0;
@@ -3109,12 +3183,14 @@ fn value_editor(
             if selector.is_some() {
                 caption(
                     ui,
-                    "This sets the keyboard’s function-row state. Some firmware only updates the indicator.",
+                    tr(
+                        "This sets the keyboard’s function-row state. Some firmware only updates the indicator.",
+                    ),
                 );
             }
         }
         (Control::SwitchOptimization, Value::SwitchOptimization(gaming)) => {
-            if let Some(i) = option_strip(ui, &["Typing", "Gaming"], usize::from(*gaming)) {
+            if let Some(i) = option_strip(ui, &[tr("Typing"), tr("Gaming")], usize::from(*gaming)) {
                 *gaming = i != 0;
             }
         }
@@ -3124,7 +3200,7 @@ fn value_editor(
                 toggle(ui, b.min, "enabled", on);
                 if ui
                     .add(
-                        eframe::egui::Label::new(if *on { "On" } else { "Off" })
+                        eframe::egui::Label::new(if *on { tr("On") } else { tr("Off") })
                             .sense(Sense::click()),
                     )
                     .clicked()
@@ -3145,7 +3221,7 @@ fn value_editor(
                             ui.selectable_value(
                                 seconds,
                                 u16::from(choice) * 60,
-                                format!("{choice} min"),
+                                trf!("{0} min", choice),
                             );
                         }
                     });
@@ -3178,9 +3254,9 @@ fn value_editor(
             ui.horizontal_wrapped(|ui| {
                 for time in power::SHORT_TIMEOUTS {
                     let label = if time < 60 {
-                        format!("{time} sec")
+                        trf!("{0} sec", time)
                     } else {
-                        format!("{} min", time / 60)
+                        trf!("{0} min", time / 60)
                     };
                     ui.selectable_value(seconds, time, label);
                 }
@@ -3220,17 +3296,20 @@ fn value_editor(
                             .show_value(false)
                             .clamping(SliderClamping::Edits),
                     );
-                    ui.label(Value::Threshold(*level).display());
+                    ui.label(notice(Value::Threshold(*level).display()));
                 });
             }
         }
         (_, Value::ReceiverLeds(modes)) => {
-            for (side, mode) in ["Left", "Middle", "Right"].into_iter().zip(modes) {
+            for (side, mode) in [tr("Left"), tr("Middle"), tr("Right")]
+                .into_iter()
+                .zip(modes)
+            {
                 ui.push_id(side, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(side);
                         for m in 0..=4 {
-                            ui.selectable_value(mode, m, Value::receiver_label(m));
+                            ui.selectable_value(mode, m, tr(Value::receiver_label(m)));
                         }
                     });
                 });
@@ -3244,14 +3323,14 @@ fn value_editor(
         (Control::DischargeCurve, Value::Chemistry(kind)) => {
             ui.horizontal_wrapped(|ui| {
                 for option in crate::catalog::power::Chemistry::OPTIONS {
-                    ui.radio_value(kind, option, option.name());
+                    ui.radio_value(kind, option, tr(option.name()));
                 }
             });
         }
         (_, Value::Indicator(mode)) => {
             ui.horizontal_wrapped(|ui| {
                 for m in 1..=3 {
-                    ui.selectable_value(mode, m, Value::Indicator(m).display());
+                    ui.selectable_value(mode, m, notice(Value::Indicator(m).display()));
                 }
             });
         }
@@ -3272,7 +3351,7 @@ fn value_editor(
             };
             let key = ui.id().with(("pad-level", c.label()));
             let mut on = raw != 0 || mixed;
-            if ui.checkbox(&mut on, "Enabled").changed() {
+            if ui.checkbox(&mut on, tr("Enabled")).changed() {
                 raw = if on {
                     ui.data(|d| d.get_temp::<u8>(key)).unwrap_or(255)
                 } else {
@@ -3280,7 +3359,10 @@ fn value_editor(
                 };
             }
             if mixed {
-                caption(ui, "The two levels differ. Adjust the slider to set both.");
+                caption(
+                    ui,
+                    tr("The two levels differ. Adjust the slider to set both."),
+                );
             }
             let (b, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.), Sense::hover());
             let mut pc = (u16::from(raw) * 100).div_ceil(255) as u8;
@@ -3303,7 +3385,10 @@ fn value_editor(
             Control::Sound(crate::catalog::sound::Setting::Cosplay),
             v @ (Value::Effect(..) | Value::Preset(_)),
         ) => {
-            caption(ui, "Choose the headset lighting for use away from a PC.");
+            caption(
+                ui,
+                tr("Choose the headset lighting for use away from a PC."),
+            );
             super::preset::zone(ui, pid, crate::catalog::sound::cosplay::MASK, v);
         }
         (Control::Effect { mask, .. }, v @ (Value::Effect(..) | Value::Preset(_))) => {
@@ -3311,7 +3396,7 @@ fn value_editor(
         }
         (Control::Kraken { rgb: true }, Value::Effect(id, rgb)) => {
             ui.horizontal_wrapped(|ui| {
-                for (i, label) in ["Off", "Static", "Breathing", "Spectrum"]
+                for (i, label) in [tr("Off"), tr("Static"), tr("Breathing"), tr("Spectrum")]
                     .iter()
                     .enumerate()
                 {

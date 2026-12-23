@@ -425,12 +425,12 @@ impl App {
         };
         let unit = w.unit;
         if let Some(e) = &w.error {
-            ui.colored_label(Color32::LIGHT_RED, e);
+            ui.colored_label(Color32::LIGHT_RED, notice(e));
         }
         let mut shown = false;
         for (shared, label) in [
-            (true, "Restore device settings on reconnect"),
-            (false, "Restore profile settings on reconnect"),
+            (true, tr("Restore device settings on reconnect")),
+            (false, tr("Restore profile settings on reconnect")),
         ] {
             let Some(saved) = (if shared {
                 self.shared_settings(unit)
@@ -441,25 +441,25 @@ impl App {
             };
             let mut fields = saved
                 .controls(pid, shared)
-                .map(|(c, _)| c.label().to_owned())
+                .map(|(c, _)| tr(c.label()).to_owned())
                 .collect::<Vec<_>>();
             if !shared {
                 for key in saved.values.keys() {
                     if let Some(n) = key.strip_prefix("zone-") {
-                        fields.push(format!("Zone {n} brightness"));
+                        fields.push(trf!("Zone {0} brightness", n));
                     } else if let Some(n) = key.strip_prefix("effect-") {
-                        fields.push(format!("Zone {n} effect"));
+                        fields.push(trf!("Zone {0} effect", n));
                     }
                 }
             }
             if saved.polling.is_some() {
-                fields.push("Smart Polling".into());
+                fields.push(tr("Smart Polling").into());
             }
             if !saved.buttons.is_empty() {
-                fields.push("Button assignments".into());
+                fields.push(tr("Button assignments").into());
             }
             if saved.lighting.is_some() {
-                fields.push("Lighting rules".into());
+                fields.push(tr("Lighting rules").into());
             }
             if fields.is_empty() {
                 continue;
@@ -487,7 +487,7 @@ impl App {
         if !shown {
             caption(
                 ui,
-                "Confirmed settings can be restored when this device reconnects.",
+                tr("Confirmed settings can be restored when this device reconnects."),
             );
         }
     }

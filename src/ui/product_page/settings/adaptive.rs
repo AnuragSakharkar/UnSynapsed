@@ -120,9 +120,9 @@ impl App {
             caption(
                 ui,
                 if motion {
-                    "Normal brightness returns after three seconds without cursor movement."
+                    tr("Normal brightness returns after three seconds without cursor movement.")
                 } else {
-                    "Smart Dimming is saved for the wireless connection."
+                    tr("Smart Dimming is saved for the wireless connection.")
                 },
             );
         }
@@ -134,10 +134,12 @@ impl App {
         if wanted.is_none() {
             caption(
                 ui,
-                "Saved locally. Connect the device and read its active profile to run lighting rules.",
+                tr(
+                    "Saved locally. Connect the device and read its active profile to run lighting rules.",
+                ),
             );
         } else if current.is_none() {
-            caption(ui, "Lighting rules run while UnSynapsed is open.");
+            caption(ui, tr("Lighting rules run while UnSynapsed is open."));
         }
         if dim {
             return;
@@ -146,8 +148,11 @@ impl App {
             let free = self.pending.is_none() && !self.stopped;
             let mut change = None;
             if let Some(running) = &current {
-                ui.colored_label(GREEN, format!("Running · {}", running.profile));
-                if ui.add_enabled(free, Button::new("Stop rules")).clicked() {
+                ui.colored_label(GREEN, trf!("Running · {0}", running.profile));
+                if ui
+                    .add_enabled(free, Button::new(tr("Stop rules")))
+                    .clicked()
+                {
                     change = Some(None);
                 }
             }
@@ -155,9 +160,9 @@ impl App {
                 && primary(
                     ui,
                     if current.is_some() {
-                        "Use saved rules"
+                        tr("Use saved rules")
                     } else {
-                        "Start saved rules"
+                        tr("Start saved rules")
                     },
                     free,
                 )

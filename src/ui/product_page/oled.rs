@@ -71,9 +71,9 @@ impl Preview {
                 if command(
                     ui,
                     if self.paused.is_some() {
-                        "Play"
+                        tr("Play")
                     } else {
-                        "Pause"
+                        tr("Pause")
                     },
                 )
                 .clicked()
@@ -92,7 +92,7 @@ impl Preview {
                 if let Some(at) = &mut self.paused {
                     ui.add(Slider::new(at, 0..=n - 1).show_value(false));
                 }
-                ui.label(format!("Frame {} of {n}", index + 1));
+                ui.label(trf!("Frame {0} of {1}", index + 1, n));
                 ui.add(
                     DragValue::new(&mut self.art.interval)
                         .range(33..=1000)
@@ -182,11 +182,11 @@ impl Editor {
             if command(
                 ui,
                 if open {
-                    "Cancel"
+                    tr("Cancel")
                 } else if self.kind.animated() {
-                    "Open GIF or PNG…"
+                    tr("Open GIF or PNG…")
                 } else {
-                    "Open image…"
+                    tr("Open image…")
                 },
             )
             .clicked()
@@ -200,11 +200,11 @@ impl Editor {
                     None,
                 );
             }
-            if self.preview.is_some() && command(ui, "Clear preview").clicked() {
+            if self.preview.is_some() && command(ui, tr("Clear preview")).clicked() {
                 self.preset = None;
                 self.preview = None;
             }
-            caption(ui, format!("{WIDTH} × {HEIGHT} · 16 shades"));
+            caption(ui, trf!("{0} × {1} · 16 shades", WIDTH, HEIGHT));
         });
         if self.files.kind().is_some()
             && let Some(path) = self.files.show(ui)
@@ -226,15 +226,15 @@ impl Editor {
     }
     fn language(&self, ui: &mut Ui, ready: bool) -> Option<Request> {
         let Some(v) = &self.view else {
-            caption(ui, "Read the display to check the menu language.");
-            return primary(ui, "Read language", ready).then(|| Request::read(self.pid, None));
+            caption(ui, tr("Read the display to check the menu language."));
+            return primary(ui, tr("Read language"), ready).then(|| Request::read(self.pid, None));
         };
         let mut job = None;
         ui.horizontal_wrapped(|ui| {
             for (i, name) in LANGUAGES.iter().enumerate() {
                 let n = i as u8;
                 if ui
-                    .add_enabled(ready, Button::selectable(v.language == n, *name))
+                    .add_enabled(ready, Button::selectable(v.language == n, tr(name)))
                     .clicked()
                     && n != v.language
                 {
@@ -245,10 +245,10 @@ impl Editor {
         if v.language > 1 {
             caption(
                 ui,
-                "A menu transfer is incomplete. Choose a language to restore it.",
+                tr("A menu transfer is incomplete. Choose a language to restore it."),
             );
         }
-        caption(ui, "The menu is shared across profiles.");
+        caption(ui, tr("The menu is shared across profiles."));
         job
     }
     fn media(&mut self, ui: &mut Ui, ready: bool) -> Option<Request> {
@@ -256,8 +256,8 @@ impl Editor {
         ui.separator();
         let mut close = false;
         let top = ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Edit {}", self.kind.label())).color(GREEN));
-            close = command(ui, "Close editor").clicked();
+            ui.label(RichText::new(trf!("Edit {0}", tr(self.kind.label()))).color(GREEN));
+            close = command(ui, tr("Close editor")).clicked();
         });
         if self.jump {
             self.jump = false;
@@ -270,7 +270,7 @@ impl Editor {
         }
         if self.kind.count() > 1 {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Slot");
+                ui.label(tr("Slot"));
                 for i in 0..self.kind.count() {
                     ui.selectable_value(&mut self.index, i, (i + 1).to_string());
                 }
@@ -284,7 +284,9 @@ impl Editor {
             .and_then(|v| v.item.as_ref())
             .is_some_and(|i| i.slot == slot);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(ready, Button::new("Read slot")).clicked()
+            if ui
+                .add_enabled(ready, Button::new(tr("Read slot")))
+                .clicked()
                 || (ready && !matched && self.attempted != Some(slot))
             {
                 self.attempted = Some(slot);
@@ -294,15 +296,22 @@ impl Editor {
                 && let Some(v) = &self.view
                 && let Some(item) = &v.item
             {
-                caption(ui, if item.custom() { "Custom" } else { "Built-in" });
+                caption(
+                    ui,
+                    if item.custom() {
+                        tr("Custom")
+                    } else {
+                        tr("Built-in")
+                    },
+                );
                 if self.kind.count() > 1 {
                     let mut enabled = item.enabled();
                     if ui
                         .add_enabled(
                             ready && !item.last_enabled(),
-                            Checkbox::new(&mut enabled, "Include in rotation"),
+                            Checkbox::new(&mut enabled, tr("Include in rotation")),
                         )
-                        .on_disabled_hover_text("Keep at least one item enabled")
+                        .on_disabled_hover_text(tr("Keep at least one item enabled"))
                         .changed()
                     {
                         job = Some(Request::change(v.clone(), Edit::Enable(enabled)));
@@ -317,9 +326,9 @@ impl Editor {
         {
             let changed = self.preview.as_ref().is_some_and(|p| !item.matches(&p.art));
             let title = if changed {
-                format!("Replace {} and show", slot.label())
+                trf!("Replace {0} and show", notice(slot.label()))
             } else {
-                format!("Show {} on display", slot.label())
+                trf!("Show {0} on display", notice(slot.label()))
             };
             if primary(
                 ui,
@@ -343,7 +352,7 @@ impl Editor {
             }
         }
         if !self.message.is_empty() {
-            caption(ui, &self.message);
+            caption(ui, notice(&self.message));
         }
         job
     }
@@ -359,9 +368,9 @@ impl App {
         if !language && self.hardware.displays.contains(&pid) {
             let mut stop = false;
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Live display").color(GREEN));
+                ui.label(RichText::new(tr("Live display")).color(GREEN));
                 stop = ui
-                    .add_enabled(self.pending.is_none(), Button::new("Stop live updates"))
+                    .add_enabled(self.pending.is_none(), Button::new(tr("Stop live updates")))
                     .clicked();
             });
             if stop {

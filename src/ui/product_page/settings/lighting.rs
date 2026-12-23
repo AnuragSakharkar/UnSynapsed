@@ -188,11 +188,13 @@ impl Form {
         if !self.mixed_levels.is_empty() {
             caption(
                 ui,
-                "Brightness differs by zone. Choose a level for all zones or edit them individually.",
+                tr(
+                    "Brightness differs by zone. Choose a level for all zones or edit them individually.",
+                ),
             );
             ui.horizontal_wrapped(|ui| {
                 for &(label, n) in &self.mixed_levels {
-                    if command(ui, format!("Use {label} · {n}%")).clicked() {
+                    if command(ui, trf!("Use {0} · {1}%", tr(label), n)).clicked() {
                         self.draft
                             .insert(brightness("Brightness"), Preference::Number(n.into()));
                         self.draft
@@ -208,13 +210,13 @@ impl Form {
             _ => None,
         };
         let mut value = stored.unwrap_or(33);
-        let toggled = field_switch(ui, &mut enabled, "Enabled").changed();
+        let toggled = field_switch(ui, &mut enabled, tr("Enabled")).changed();
         if toggled && enabled && value == 0 {
             value = 33;
         }
         if amount(ui, "quick-brightness", &mut value, 0..=100, 1, "%", enabled)
             || toggled
-            || (stored.is_none() && enabled && command(ui, "Use 33% default").clicked())
+            || (stored.is_none() && enabled && command(ui, tr("Use 33% default")).clicked())
         {
             self.draft
                 .insert(brightness("Brightness"), Preference::Number(value));
@@ -222,7 +224,10 @@ impl Form {
                 .insert(brightness("Enabled"), Preference::Toggle(enabled));
         }
         if stored.is_none() && enabled {
-            caption(ui, "Brightness stays unchanged until you choose a level.");
+            caption(
+                ui,
+                tr("Brightness stays unchanged until you choose a level."),
+            );
         }
     }
     pub(super) fn effect_fields(
@@ -361,7 +366,9 @@ impl App {
         if !together && can_write {
             caption(
                 ui,
-                "Use the individual controls below, or link them to make one change across all zones.",
+                tr(
+                    "Use the individual controls below, or link them to make one change across all zones.",
+                ),
             );
             return;
         }
@@ -370,7 +377,9 @@ impl App {
             mask = Some(mask.unwrap_or_default() | 2);
             caption(
                 ui,
-                "Static sets the entire keyboard until sleep or reconnect. The keyboard cannot report this color back.",
+                tr(
+                    "Static sets the entire keyboard until sleep or reconnect. The keyboard cannot report this color back.",
+                ),
             );
         }
         if !level && can_write {
@@ -381,15 +390,21 @@ impl App {
                 caption(
                     ui,
                     if any {
-                        "Some effects could not be read. Shared colors stay local. Use Individual zone controls for the available zones."
+                        tr(
+                            "Some effects could not be read. Shared colors stay local. Use Individual zone controls for the available zones.",
+                        )
                     } else {
-                        "Only brightness is available. Colors stay local. Close other RGB apps and read the controls again."
+                        tr(
+                            "Only brightness is available. Colors stay local. Close other RGB apps and read the controls again.",
+                        )
                     },
                 );
             } else if mask.is_some_and(|m| m & 2 == 0) {
                 caption(
                     ui,
-                    "Static color is unavailable on at least one zone. Check Individual zone controls.",
+                    tr(
+                        "Static color is unavailable on at least one zone. Check Individual zone controls.",
+                    ),
                 );
             }
             if live
@@ -398,7 +413,7 @@ impl App {
             {
                 caption(
                     ui,
-                    "A zone has zero brightness. Changing its color will leave it off.",
+                    tr("A zone has zero brightness. Changing its color will leave it off."),
                 );
             }
         }
@@ -421,10 +436,12 @@ impl App {
                     {
                         caption(
                             ui,
-                            "Saved locally. This effect is unavailable on one or more live zones.",
+                            tr(
+                                "Saved locally. This effect is unavailable on one or more live zones.",
+                            ),
                         )
                     }
-                    Err(e) => caption(ui, e.to_string()),
+                    Err(e) => caption(ui, notice(e.to_string())),
                     _ => {}
                 }
             }
@@ -505,7 +522,7 @@ impl App {
                 } else {
                     "Load saved lighting"
                 };
-                if command(ui, label).clicked() {
+                if command(ui, tr(label)).clicked() {
                     *source = if source.any() {
                         SavedLighting::default()
                     } else {
@@ -551,8 +568,9 @@ impl App {
             ) {
                 caption(
                     ui,
-                    format!(
-                        "On device · Spectrum Cycling. Saved in this profile · Static #{r:02X}{g:02X}{b:02X}"
+                    trf!(
+                        "On device · Spectrum Cycling. Saved in this profile · Static #{0}",
+                        format_args!("{r:02X}{g:02X}{b:02X}")
                     ),
                 );
                 // A read, wake, or profile selection never overwrites another
@@ -563,7 +581,7 @@ impl App {
                 {
                     // Keep a brightness preview separate from this action.
                     effect = effect.map(|value| value.filter(|v| *v != saved));
-                    if primary(ui, "Restore saved static color", ready) {
+                    if primary(ui, tr("Restore saved static color"), ready) {
                         self.send(Job::QuickLighting(plan));
                         return;
                     }
@@ -573,8 +591,8 @@ impl App {
                 && ui
                     .add_enabled(
                         ready,
-                        Button::new(format!(
-                            "Review static color for onboard slot {}…",
+                        Button::new(trf!(
+                            "Review static color for onboard slot {0}…",
                             request.slot.id
                         )),
                     )
@@ -600,17 +618,17 @@ impl App {
                         } else {
                             "Write lighting preview"
                         };
-                        if primary(ui, label, ready) {
+                        if primary(ui, tr(label), ready) {
                             self.confirmation = Some(Job::QuickLighting(plan));
                         }
                     }
-                    Err(e) => caption(ui, e.to_string()),
+                    Err(e) => caption(ui, notice(e.to_string())),
                 }
                 if level.is_some()
                     && edit_effect
                     && let Ok(plan) = Plan::build(pid, &actual, level, None)
                     && ui
-                        .add_enabled(ready, Button::new("Brightness only"))
+                        .add_enabled(ready, Button::new(tr("Brightness only")))
                         .clicked()
                 {
                     self.confirmation = Some(Job::QuickLighting(plan));
@@ -620,16 +638,18 @@ impl App {
         let status = actual
             .iter()
             .filter_map(|(c, v)| match c {
-                Control::Zone { .. } | Control::Effect { .. } => {
-                    Some(format!("{} · {}", c.label(), v.display()))
-                }
+                Control::Zone { .. } | Control::Effect { .. } => Some(format!(
+                    "{} · {}",
+                    tr(c.label()),
+                    hardware::control_value(*v)
+                )),
                 _ => None,
             })
             .collect::<Vec<_>>();
         if live.is_none() {
             caption(
                 ui,
-                "Read lighting controls to check which zones can follow this profile.",
+                tr("Read lighting controls to check which zones can follow this profile."),
             );
         } else {
             caption(ui, status.join("     "));

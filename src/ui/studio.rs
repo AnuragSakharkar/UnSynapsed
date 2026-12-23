@@ -12,6 +12,16 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
 };
+pub(super) fn output_name(output: Output) -> &'static str {
+    match output {
+        Output::Mouse | Output::Dock => tr(output.name()),
+        Output::Product(model) => PRODUCTS
+            .get(&model)
+            .filter(|p| p.model == model)
+            .map_or(tr("Disconnected device"), |p| p.name),
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Link {
     game: String,
@@ -285,8 +295,8 @@ impl App {
                 && let Some(p) = PRODUCTS.get(&pid)
             {
                 ui.horizontal_wrapped(|ui| {
-                    caption(ui, format!("{} · {reason}", p.name));
-                    retry |= command(ui, "Check lighting again").clicked();
+                    caption(ui, format!("{} · {}", p.name, notice(reason)));
+                    retry |= command(ui, tr("Check lighting again")).clicked();
                 });
             }
         }
@@ -616,7 +626,7 @@ impl App {
                     .join(" + ");
                 ui.colored_label(GREEN, format!("{destination} · {}", run.title));
                 if ui
-                    .add_enabled(self.pending.is_none(), Button::new("Stop"))
+                    .add_enabled(self.pending.is_none(), Button::new(tr("Stop")))
                     .clicked()
                 {
                     stop = Some(id);
@@ -638,14 +648,14 @@ impl App {
         }
         caption(
             ui,
-            "Play live until stopped or the active slot changes. Stored lighting stays intact.",
+            tr("Play live until stopped or the active slot changes. Stored lighting stays intact."),
         );
         ui.horizontal_wrapped(|ui| {
             for &target in &targets {
                 let label = match target {
-                    Output::Mouse => "Play on mouse".to_owned(),
-                    Output::Dock => "Play on dock".to_owned(),
-                    Output::Product(_) => format!("Play on {}", target.name()),
+                    Output::Mouse => tr("Play on mouse").to_owned(),
+                    Output::Dock => tr("Play on dock").to_owned(),
+                    Output::Product(_) => trf!("Play on {0}", output_name(target)),
                 };
                 if ui
                     .add_enabled(self.scene_ready(), Button::new(label))
@@ -658,7 +668,7 @@ impl App {
                     );
                 }
             }
-            if targets.len() > 1 && primary(ui, "Play in sync", self.scene_ready()) {
+            if targets.len() > 1 && primary(ui, tr("Play in sync"), self.scene_ready()) {
                 self.start_scene(
                     name.into(),
                     targets.iter().map(|t| (*t, program.clone())).collect(),

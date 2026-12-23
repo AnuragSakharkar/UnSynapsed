@@ -64,9 +64,9 @@ impl Editor {
         };
         let mut rgb = known.unwrap_or(default);
         ui.horizontal_wrapped(|ui| {
-            ui.label(label);
+            ui.label(tr(label));
             if ui.color_edit_button_srgb(&mut rgb).changed()
-                || known.is_none() && (choose || command(ui, "Use color").clicked())
+                || known.is_none() && (choose || command(ui, tr("Use color")).clicked())
             {
                 self.0.insert(label, Preference::Color(rgb));
             }
@@ -80,14 +80,14 @@ impl Editor {
             _ => default,
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(label);
+            ui.label(tr(label));
             for &(value, title) in choices {
-                if ui.selectable_label(current == value, title).clicked() {
+                if ui.selectable_label(current == value, tr(title)).clicked() {
                     self.0.insert(label, Preference::Number(value));
                 }
             }
             if !choices.iter().any(|&(v, _)| v == current) {
-                caption(ui, format!("Device · {current}"));
+                caption(ui, trf!("Device · {0}", current));
             }
         });
     }
@@ -139,12 +139,12 @@ impl Editor {
         };
         let mut picked = None;
         ComboBox::from_id_salt("preset")
-            .selected_text(text)
+            .selected_text(tr(text))
             .width(ui.available_width().min(260.))
             .truncate()
             .show_ui(ui, |ui| {
                 for option in options {
-                    if ui.selectable_label(text == option, option).clicked() {
+                    if ui.selectable_label(text == option, tr(option)).clicked() {
                         picked = Some(option);
                     }
                 }
@@ -182,7 +182,7 @@ impl Editor {
         if palette {
             ui.horizontal_wrapped(|ui| {
                 for mode in ["One color", "Two colors", "Random"] {
-                    if ui.selectable_label(self.mode() == mode, mode).clicked() {
+                    if ui.selectable_label(self.mode() == mode, tr(mode)).clicked() {
                         self.0.insert("Color Mode", Preference::Choice(mode.into()));
                         fill = true;
                     }
@@ -319,7 +319,7 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
     let first = a.unwrap_or([0, 255, 0]);
     let second = b.unwrap_or([0, 138, 255]);
     eframe::egui::ComboBox::from_id_salt("headset-effect")
-        .selected_text(v.label())
+        .selected_text(tr(v.label()))
         .show_ui(ui, |ui| {
             for fx in [
                 Off,
@@ -330,7 +330,7 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
                 Frame(first, second),
             ] {
                 let selected = v.label() == fx.label();
-                if ui.selectable_label(selected, fx.label()).clicked() && !selected {
+                if ui.selectable_label(selected, tr(fx.label())).clicked() && !selected {
                     *v = fx;
                 }
             }
@@ -340,9 +340,9 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
     }
     if let Breathing(p) = v {
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(p, Palette::Random, "Random");
-            ui.selectable_value(p, Palette::Single(first), "One color");
-            ui.selectable_value(p, Palette::Pair(first, second), "Two colors");
+            ui.selectable_value(p, Palette::Random, tr("Random"));
+            ui.selectable_value(p, Palette::Single(first), tr("One color"));
+            ui.selectable_value(p, Palette::Pair(first, second), tr("Two colors"));
         });
     }
     let split = matches!(*v, Frame(..));
@@ -352,11 +352,11 @@ pub(super) fn headset(ui: &mut Ui, v: &mut crate::catalog::nxp::Effect) {
         }
         Frame(a, b) | Breathing(Palette::Pair(a, b)) => {
             if split {
-                ui.label("Left");
+                ui.label(tr("Left"));
             }
             ui.color_edit_button_srgb(a);
             if split {
-                ui.label("Right");
+                ui.label(tr("Right"));
             }
             ui.color_edit_button_srgb(b);
         }

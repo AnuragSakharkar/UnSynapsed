@@ -28,7 +28,7 @@ pub(in crate::ui) fn static_color(ui: &mut Ui, current: Option<[u8; 3]>) -> Opti
     let mut choice = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.;
-        ui.label("Static");
+        ui.label(tr("Static"));
         for (name, rgb @ [r, g, b]) in SWATCHES {
             let (rect, response) = ui.allocate_exact_size(vec2(22., 22.), Sense::click());
             let selected = current == Some(rgb);
@@ -42,7 +42,11 @@ pub(in crate::ui) fn static_color(ui: &mut Ui, current: Option<[u8; 3]>) -> Opti
             }
             if response
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!("Static {name} · #{r:02X}{g:02X}{b:02X}"))
+                .on_hover_text(trf!(
+                    "Static {0} · #{1}",
+                    tr(name),
+                    format_args!("{r:02X}{g:02X}{b:02X}")
+                ))
                 .clicked()
             {
                 choice = Some(rgb);
@@ -76,7 +80,10 @@ pub(in crate::ui) fn static_color(ui: &mut Ui, current: Option<[u8; 3]>) -> Opti
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let parsed = parse_hex(&text);
         let set = ui
-            .add_enabled(parsed.is_some() && parsed != current, Button::new("Set"))
+            .add_enabled(
+                parsed.is_some() && parsed != current,
+                Button::new(tr("Set")),
+            )
             .clicked();
         if !escaped && (set || enter) && parsed.is_some() {
             choice = parsed;

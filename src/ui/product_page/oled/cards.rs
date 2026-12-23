@@ -62,17 +62,18 @@ fn preview(ui: &Ui, pid: u16, rect: Rect, n: u8, kind: Option<Kind>) {
         }
     } else {
         let text = match n {
-            2 => "For Gamers. By Gamers.",
-            3 if pid == oled::RECEIVER => "OLED Control Hub",
-            3 => "Keyboard",
-            6 => "CPU   ·   Memory",
+            2 => tr("For Gamers. By Gamers."),
+            3 if pid == oled::RECEIVER => tr("OLED Control Hub"),
+            3 => tr("Keyboard"),
+            6 => tr("CPU   ·   Memory"),
             _ => "—",
         };
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
+        fit_label(
+            ui,
+            rect,
+            Align::Center,
             text,
-            FontId::proportional((rect.width() / 12.0).clamp(9., 16.)),
+            (rect.width() / 12.0).clamp(9., 16.),
             Color32::LIGHT_GRAY,
         );
     }
@@ -84,9 +85,9 @@ fn artwork(n: u8) -> Option<Kind> {
 }
 fn label(pid: u16, n: u8) -> String {
     match n {
-        3 if pid != oled::RECEIVER => "Keyboard Info".into(),
-        5 => "Audio Meter".into(),
-        _ => oled::Setting::Active.describe(n),
+        3 if pid != oled::RECEIVER => tr("Keyboard Info").into(),
+        5 => tr("Audio Meter").into(),
+        _ => notice(oled::Setting::Active.describe(n)),
     }
 }
 fn cell_width(ui: &Ui, ideal: f32, max: usize) -> f32 {
@@ -99,7 +100,7 @@ impl Editor {
         self.device(pid);
         caption(
             ui,
-            "Choose the home screen shown after a period of inactivity.",
+            tr("Choose the home screen shown after a period of inactivity."),
         );
         let w = cell_width(ui, 161., 4);
         ui.horizontal_wrapped(|ui| {
@@ -128,21 +129,21 @@ impl Editor {
                 );
                 let art = Rect::from_min_size(rect.min + vec2(7., 32.), vec2(w - 14., height));
                 preview(ui, pid, art, n, kind);
-                let label_at = rect.center_top() + vec2(0., 16.);
-                ui.painter().text(
-                    label_at,
-                    Align2::CENTER_CENTER,
+                fit_label(
+                    ui,
+                    Rect::from_min_size(rect.min + vec2(4., 0.), vec2(w - 8., 32.)),
+                    Align::Center,
                     &title,
-                    FontId::proportional(14.),
+                    14.,
                     if selected { GREEN } else { INK },
                 );
                 let pick = Rect::from_min_max(rect.min, art.right_bottom() + vec2(7., 0.));
                 let main = ui
                     .interact(pick, ui.id().with(("home-screen", pid, n)), Sense::click())
                     .on_hover_text(if edit {
-                        format!("Edit {title}")
+                        trf!("Edit {0}", title)
                     } else {
-                        format!("Select {title}")
+                        trf!("Select {0}", title)
                     });
                 let footer = Rect::from_min_max(
                     pos2(rect.left() + 3., art.bottom() + 1.),
@@ -156,7 +157,10 @@ impl Editor {
                 let mut show = main.clicked() && !edit;
                 if edit {
                     let left = Rect::from_min_max(footer.min, pos2(split, footer.bottom()));
-                    if ui.place(left, Button::new("Edit").frame(false)).clicked() || main.clicked()
+                    if ui
+                        .place(left, Button::new(tr("Edit")).frame(false))
+                        .clicked()
+                        || main.clicked()
                     {
                         self.editing = Some(n);
                         self.index = 0;
@@ -169,11 +173,11 @@ impl Editor {
                 }
                 let right = Rect::from_min_max(pos2(split, footer.top()), footer.max);
                 let text = if selected {
-                    "Active"
+                    tr("Active")
                 } else if n == 7 {
-                    "Turn off"
+                    tr("Turn off")
                 } else {
-                    "Apply"
+                    tr("Apply")
                 };
                 show |= ui
                     .place(
@@ -210,10 +214,10 @@ impl Editor {
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.search)
-                        .hint_text("Search emotes")
+                        .hint_text(tr("Search emotes"))
                         .desired_width(210.),
                 );
-                if !self.search.is_empty() && small(ui, "Clear").clicked() {
+                if !self.search.is_empty() && small(ui, tr("Clear")).clicked() {
                     self.search.clear();
                 }
             });
@@ -275,7 +279,7 @@ impl Editor {
                     }
                 });
                 if !any {
-                    caption(ui, "No matching emotes.");
+                    caption(ui, tr("No matching emotes."));
                 }
             });
         if let Some(preset) = chosen {

@@ -39,6 +39,7 @@ raw-window-handle = "0.6"
 nusb = { version = "=0.2.9", default-features = false }
 tempfile = "3"
 snap = "1.1.1"
+sys-locale = "0.3.2"
 crc32c = "0.6"
 crossbeam-queue = "0.3"
 roxmltree = "0.21"
@@ -196,6 +197,8 @@ name = "UnSynapsed"
 path = "src/main.rs"
 
 [build-dependencies]
+flate2.workspace = true
+serde_json.workspace = true
 snap.workspace = true
 
 [dependencies]
@@ -208,6 +211,7 @@ anyhow.workspace = true
 arboard.workspace = true
 directories.workspace = true
 eframe.workspace = true
+flate2.workspace = true
 image.workspace = true
 ring.workspace = true
 semver.workspace = true
@@ -215,6 +219,7 @@ serde.workspace = true
 serde_json.workspace = true
 skrifa.workspace = true
 snap.workspace = true
+sys-locale.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
 zeroize.workspace = true

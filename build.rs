@@ -1,5 +1,8 @@
 use std::{env, fs, path::PathBuf};
 
+#[path = "build/locales.rs"]
+mod locales;
+
 // An MSVC .res file starts with an empty record. Each subsequent record has
 // a 32-byte header with numeric type/name, neutral language and padded data.
 fn resource(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
@@ -47,6 +50,7 @@ fn pack_artwork(out: &std::path::Path) {
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    locales::pack(&out);
     pack_artwork(&out);
     // Keep the portable executable small enough for older updaters. The
     // original JSON remains available to catalog tools and contributors.

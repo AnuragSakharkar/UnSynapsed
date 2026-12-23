@@ -36,9 +36,9 @@ pub(super) fn default_action(p: &Product, key: &Input, shift: bool) -> String {
         && let Some(binding) = crate::product::defaults::binding(p.model, &key.id, shift)
         && let Ok(data) = binding.encode()
     {
-        return crate::bindings::describe(&data, |_| "Macro".into());
+        return super::action_text(&data, |_| super::tr("Macro").into());
     }
-    key.label.clone()
+    super::input_caption(&key.label)
 }
 impl App {
     pub(super) fn mouse_left_handed(&self, p: &Product) -> bool {

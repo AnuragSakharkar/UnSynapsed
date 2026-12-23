@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audit;
+mod i18n;
 mod instance;
 mod recorder;
 mod tray;
