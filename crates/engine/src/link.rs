@@ -152,6 +152,17 @@ pub struct Link {
     pub pid: u16,
     pub io: Box<dyn Transport>,
 }
+
+/// A matching negative reply to the first page of the factory slot's
+/// name. Callers must distinguish it from a timeout or a truncated read.
+#[derive(Debug)]
+pub(crate) struct DefaultNameRejected;
+impl std::fmt::Display for DefaultNameRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("05/88 device status 3")
+    }
+}
+impl std::error::Error for DefaultNameRejected {}
 impl Link {
     pub fn connect(pid: u16) -> Result<Self> {
         let r = ROUTES
@@ -369,6 +380,13 @@ impl Link {
                             break;
                         }
                         return Ok(reply.to_vec());
+                    }
+                    3 if (class, op) == (5, 0x88) && args == [1, 0, 0] => {
+                        let data = &b[8..8 + usize::from(b[5])];
+                        if data.starts_with(args) || data.iter().all(|v| *v == 0) {
+                            return Err(DefaultNameRejected.into());
+                        }
+                        bail!("05/88 device status 3")
                     }
                     5 => bail!("{class:02X}/{op:02X} unsupported"),
                     s => bail!("{class:02X}/{op:02X} device status {s}"),
