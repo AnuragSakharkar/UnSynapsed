@@ -981,8 +981,8 @@ impl App {
             .values()
             .chain(&self.hardware.units)
             .filter(|u| !u.bluetooth && access::interface(u.pid).is_some())
-            .map(|u| u.pid)
-            .collect::<std::collections::BTreeSet<_>>();
+            .map(|u| (u.pid, *u))
+            .collect::<std::collections::BTreeMap<_, _>>();
         if devices.is_empty() {
             return;
         }
@@ -1000,17 +1000,54 @@ impl App {
                     "This grants apps in the active desktop session access to this model’s control interface. It may also carry input events. Only use it on a trusted computer.",
                 ),
             );
-            for pid in devices {
+            for (pid, unit) in devices {
+                // Cache the USB descriptor check by physical arrival. A
+                // reconnect gets its own result, even at the same port.
+                let mut direct = None;
+                if let Some(check) = access::direct_check(unit) {
+                    use std::sync::{Arc, OnceLock};
+                    let key = ui.make_persistent_id(("usb-permission", unit));
+                    let result = ui
+                        .data(|d| d.get_temp::<Arc<OnceLock<Option<String>>>>(key))
+                        .unwrap_or_else(|| {
+                            let result = Arc::new(OnceLock::new());
+                            let output = result.clone();
+                            let ctx = ui.ctx().clone();
+                            if std::thread::Builder::new()
+                                .name("usb-permissions".into())
+                                .spawn(move || {
+                                    let _ = output.set(check());
+                                    ctx.request_repaint();
+                                })
+                                .is_err()
+                            {
+                                let _ = result.set(None);
+                            }
+                            ui.data_mut(|d| d.insert_temp(key, result.clone()));
+                            result
+                        });
+                    let Some(command) = result.get() else {
+                        ui.label(tr("Checking USB devices…"));
+                        continue;
+                    };
+                    direct.clone_from(command);
+                }
                 let Some(setup) = access::commands(pid) else {
                     continue;
                 };
                 ui.push_id(pid, |ui| {
                     let label = format!("{} · 1532:{pid:04X}", PRODUCTS[&pid].name);
-                    show_command(ui,Some(label),setup);
+                    if let Some(rule) = direct {
+                        ui.label(label);
+                        caption(ui, tr("Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input."));
+                        show_command(ui, None, rule);
+                    } else {
+                        show_command(ui, Some(label), setup);
+                    }
                     if let Some(pairing) = access::pairing_commands(pid) {
-                        ui.collapsing(tr("Pairing permissions"),|ui| {
+                        ui.collapsing(tr("Pairing permissions"), |ui| {
                             caption(ui, tr("Only needed to pair a device. This also lets apps in your desktop session read keystrokes and mouse input from this receiver."));
-                            ui.push_id("pairing", |ui| show_command(ui,None,pairing));
+                            ui.push_id("pairing", |ui| show_command(ui, None, pairing));
                         });
                     }
                 });

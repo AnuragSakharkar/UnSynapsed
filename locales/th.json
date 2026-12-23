@@ -4243,6 +4243,7 @@
   "Linux dropped a keypad report. Start a fresh test.": "Linux ทิ้งรายงานของคีย์แพด เริ่มการทดสอบใหม่",
   "Linux dropped a wheel event. Test the wheel again.": "Linux ทิ้งเหตุการณ์ของล้อเลื่อน ทดสอบล้อเลื่อนอีกครั้ง",
   "Linux output requires access to /dev/uinput.": "การส่งข้อมูลออกบน Linux ต้องมีสิทธิ์เข้าถึง /dev/uinput",
+  "Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input.": "Linux ไม่มีอินเทอร์เฟซควบคุมสำหรับคีย์บอร์ดนี้ กฎนี้จะอนุญาตให้แอปในเซสชันเดสก์ท็อปของคุณเข้าถึงอุปกรณ์ USB ทั้งหมด รวมถึงการกดปุ่มด้วย",
   "Linux virtual controller unavailable": "ใช้คอนโทรลเลอร์เสมือนของ Linux ไม่ได้",
   "Liquid controller": "ตัวควบคุมระบบระบายความร้อนด้วยของเหลว",
   "Listen in Mic Preview or choose UnSynapsed Mic in your voice app when processing is active.": "ฟังใน “ทดสอบเสียงไมโครโฟน” หรือเลือก UnSynapsed Mic ในแอปสนทนาด้วยเสียงขณะเปิดใช้การประมวลผล",

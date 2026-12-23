@@ -587,6 +587,8 @@ If the app reports `Permission denied`, open **Settings → General → Linux de
 
 The rule gives apps in the active desktop session access to that model’s control interface. It can also carry input events. Only grant access on a trusted computer. Leave the GUI running as your regular user.
 
+Some keyboards, including the Huntsman V3 Pro family, have no Linux `hidraw` node for interface 3. If the app shows the **entire USB device** warning, its command grants desktop apps USB access to that model, including keyboard input. Review the command before granting access. UnSynapsed checks the USB layout and the 90-byte feature report, and leaves the input drivers attached. To revoke this access, remove the matching `70-unsynapsed-xxxx-usb.rules` file, reload udev and reconnect the keyboard.
+
 If the per-device command is missing, check your USB ID in the [optional access rules](../devices/70-unsynapsed-local.rules) or the [audio rules](#usb-audio-permissions). Keep the rules you need and install them from the extracted archive or repository root. The Kraken Tournament Edition uses HID interface 5. For Switchblade, use the [separate Switchblade rules](switchblade.md#check-access).
 
 ```sh

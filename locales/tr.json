@@ -4243,6 +4243,7 @@
   "Linux dropped a keypad report. Start a fresh test.": "Linux bir tuş takımı raporunu atladı. Yeni bir test başlatın.",
   "Linux dropped a wheel event. Test the wheel again.": "Linux bir tekerlek olayını atladı. Tekerleği tekrar test edin.",
   "Linux output requires access to /dev/uinput.": "Linux’ta çıkış için /dev/uinput erişimi gerekir.",
+  "Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input.": "Linux bu klavye için denetim arabirimi sunmuyor. Bu kural, masaüstü oturumunuzdaki uygulamaların tuş girişleri de dahil olmak üzere USB cihazının tamamına erişmesine izin verir.",
   "Linux virtual controller unavailable": "Linux sanal oyun kumandası kullanılamıyor",
   "Liquid controller": "Sıvı soğutma denetleyicisi",
   "Listen in Mic Preview or choose UnSynapsed Mic in your voice app when processing is active.": "“Mikrofon önizlemesi” ile dinleyin veya işleme etkinken sesli sohbet uygulamanızda UnSynapsed Mic’i seçin.",

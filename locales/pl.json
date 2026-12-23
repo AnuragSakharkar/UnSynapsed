@@ -4243,6 +4243,7 @@
   "Linux dropped a keypad report. Start a fresh test.": "Linux pominął raport keypada. Rozpocznij nowy test.",
   "Linux dropped a wheel event. Test the wheel again.": "Linux pominął zdarzenie kółka. Ponownie przetestuj kółko.",
   "Linux output requires access to /dev/uinput.": "Wysyłanie danych w systemie Linux wymaga dostępu do /dev/uinput.",
+  "Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input.": "Linux nie udostępnia interfejsu sterowania tą klawiaturą. Ta reguła daje aplikacjom w bieżącej sesji dostęp do całego urządzenia USB, w tym do naciśnięć klawiszy.",
   "Linux virtual controller unavailable": "Wirtualny kontroler w systemie Linux jest niedostępny",
   "Liquid controller": "Kontroler chłodzenia cieczą",
   "Listen in Mic Preview or choose UnSynapsed Mic in your voice app when processing is active.": "Posłuchaj w sekcji „Podgląd mikrofonu” lub po włączeniu przetwarzania wybierz UnSynapsed Mic w aplikacji głosowej.",

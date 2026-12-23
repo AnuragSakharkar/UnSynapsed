@@ -4243,6 +4243,7 @@
   "Linux dropped a keypad report. Start a fresh test.": "Linux 丢弃了一份单手键盘报告。请重新开始测试。",
   "Linux dropped a wheel event. Test the wheel again.": "Linux 丢弃了一个滚轮事件。请重新测试滚轮。",
   "Linux output requires access to /dev/uinput.": "在 Linux 上输出需要 /dev/uinput 的访问权限。",
+  "Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input.": "Linux 未提供此键盘的控制接口。此规则允许当前桌面会话中的应用访问整个 USB 设备，包括按键输入。",
   "Linux virtual controller unavailable": "Linux 虚拟手柄不可用",
   "Liquid controller": "水冷控制器",
   "Listen in Mic Preview or choose UnSynapsed Mic in your voice app when processing is active.": "在“麦克风试听”中试听，或在处理功能启用时，在语音应用中选择 UnSynapsed Mic。",

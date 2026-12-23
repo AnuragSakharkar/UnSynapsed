@@ -4243,6 +4243,7 @@
   "Linux dropped a keypad report. Start a fresh test.": "Linux에서 키패드 보고서를 삭제했습니다. 새 테스트를 시작하세요.",
   "Linux dropped a wheel event. Test the wheel again.": "Linux에서 휠 이벤트를 삭제했습니다. 휠을 다시 테스트하세요.",
   "Linux output requires access to /dev/uinput.": "Linux 출력에는 /dev/uinput 접근 권한이 필요합니다.",
+  "Linux provides no control interface for this keyboard. This rule gives apps in your desktop session access to the entire USB device, including key input.": "Linux에서 이 키보드의 제어 인터페이스를 제공하지 않습니다. 이 규칙을 적용하면 데스크톱 세션의 앱에서 키 입력을 포함한 USB 장치 전체에 액세스할 수 있습니다.",
   "Linux virtual controller unavailable": "Linux 가상 컨트롤러를 사용할 수 없습니다",
   "Liquid controller": "수랭 컨트롤러",
   "Listen in Mic Preview or choose UnSynapsed Mic in your voice app when processing is active.": "‘마이크 미리 듣기’에서 들어 보거나 처리가 활성화된 상태에서 음성 앱의 입력으로 UnSynapsed Mic을 선택하세요.",

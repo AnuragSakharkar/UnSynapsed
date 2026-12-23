@@ -105,7 +105,15 @@ pub fn open_interface(
     });
     #[cfg(not(target_os = "linux"))]
     let mut found = found;
-    let d = found.next().with_context(|| {
+    let first = found.next();
+    #[cfg(target_os = "linux")]
+    if first.is_none()
+        && fallback.is_none()
+        && let Some(control) = crate::catalog::units::feature::open(pid, interface)?
+    {
+        return Ok(control);
+    }
+    let d = first.with_context(|| {
         format!("No matching USB control interface {interface} on 1532:{pid:04X}. Check --inventory after reconnecting the device.")
     })?;
     ensure!(

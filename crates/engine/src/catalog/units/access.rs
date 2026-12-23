@@ -34,6 +34,19 @@ pub fn commands(pid: u16) -> Option<String> {
     Some(setup(pid, interface(pid)?, false))
 }
 
+/// A hidraw rule cannot help when Linux declined to create a node.
+/// Require the actual USB layout before offering the wider permission.
+pub fn direct_check(unit: super::Unit) -> Option<impl FnOnce() -> Option<String>> {
+    let check = super::feature::check_usb(unit)?;
+    Some(move || check().then(|| direct_rule(unit.pid)))
+}
+
+fn direct_rule(pid: u16) -> String {
+    format!(
+        r#"printf '%s\n' 'ACTION=="add|change", SUBSYSTEM=="usb", ENV{{DEVTYPE}}=="usb_device", ATTR{{idVendor}}=="1532", ATTR{{idProduct}}=="{pid:04x}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-unsynapsed-{pid:04x}-usb.rules && sudo udevadm control --reload"#
+    )
+}
+
 fn pairing_receiver(pid: u16) -> bool {
     crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid)
 }
@@ -91,6 +104,15 @@ pub(super) fn explain(d: &DeviceInfo, e: HidError) -> anyhow::Error {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn direct_rule_only_grants_active_users_one_keyboard_model() {
+        let rule = direct_rule(0x02a7);
+        assert!(rule.contains(r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1532", ATTR{idProduct}=="02a7", TAG+="uaccess""#));
+        assert!(rule.contains("70-unsynapsed-02a7-usb.rules"));
+        assert!(!rule.contains("MODE=") && !rule.contains("hidraw"));
+        assert!(!commands(0x02a7).unwrap().contains("usb_device"));
+    }
 
     #[test]
     fn distinguish_access_denied_from_a_device_that_was_unplugged() {
