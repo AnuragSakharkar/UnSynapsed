@@ -42,6 +42,9 @@ snap = "1.1.1"
 crc32c = "0.6"
 crossbeam-queue = "0.3"
 roxmltree = "0.21"
+# Local peripheral software databases and deflated Synapse backups.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 dtls = "=0.17.4"
 tokio = { version = "1", default-features = false, features = ["rt", "time", "net", "io-util", "sync", "macros"] }
 mdns-sd = { version = "0.23", default-features = false }
@@ -58,6 +61,13 @@ ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
 mach2 = "0.6.0"
 objc2 = "0.6.5"
+block2 = "0.6"
+objc2-core-data = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "NSAttributeDescription", "NSEntityDescription", "NSFetchRequest",
+    "NSManagedObject", "NSManagedObjectContext", "NSManagedObjectID", "NSManagedObjectModel",
+    "NSPersistentStore", "NSPersistentStoreCoordinator", "NSPersistentStoreRequest",
+    "NSPersistentStoreResult", "NSPropertyDescription", "NSRelationshipDescription",
+] }
 objc2-core-bluetooth = { version = "0.3.2", default-features = false, features = [
     "std",
     "CBAttribute",
