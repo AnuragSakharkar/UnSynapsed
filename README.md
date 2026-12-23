@@ -37,7 +37,7 @@ On Linux, if a device appears but settings report `Permission denied`, follow [L
 Install [Rust and the tools for your platform](docs/guide.md#building), then build and launch the app from the repository root.
 
 ```sh
-cargo run --release --locked --target-dir ../UnSynapsed-work/target
+cargo run --release --locked
 ```
 
 ## Import profiles and macros

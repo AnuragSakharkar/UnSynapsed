@@ -546,15 +546,15 @@ To recover macro drafts, drop a saved library JSON file onto the macro editor. M
 
 Run these commands from the repository root.
 
-Use the Rust version pinned in [CI](../.github/workflows/ci.yml). These commands keep build files outside the source checkout. Give each worktree its own target directory to avoid reusing a test binary from another branch.
+Use the Rust version pinned in [CI](../.github/workflows/ci.yml). Cargo creates the ignored `target/` directory in the checkout by default.
 
 ```sh
-cargo build --locked --release --target-dir ../UnSynapsed-work/target
-cargo test --locked --target-dir ../UnSynapsed-work/target
-cargo clippy --locked --all-targets --target-dir ../UnSynapsed-work/target -- -D warnings
+cargo build --locked --release
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The `unsynapsed` package builds `UnSynapsed.exe` on Windows and `UnSynapsed` on Linux and macOS. Look under `../UnSynapsed-work/target/release/`. Once all dependencies for your platform are cached, add `--offline` to Cargo commands.
+The `unsynapsed` package builds `UnSynapsed.exe` on Windows and `UnSynapsed` on Linux and macOS. Look under `target/release/`. Once all dependencies for your platform are cached, add `--offline` to Cargo commands.
 
 The app uses five internal crates. The engine depends on the base crate. The importer, Wi-Fi and runtime crates share those two layers and can be tested independently.
 
@@ -567,7 +567,7 @@ The app uses five internal crates. The engine depends on the base crate. The imp
 | [`runtime`](../crates/runtime/src/lib.rs) | Device worker and live game key handling |
 | [`unsynapsed`](../src/main.rs) | Interface, tray, updates and command line |
 
-For example, run `cargo test --locked -p unsynapsed-wifi --target-dir ../UnSynapsed-work/target` while editing Wi-Fi support. Cargo may build dependencies on the first run. Changes to shared code can still rebuild all the crates that use it. Run the full checks before opening a pull request.
+For example, run `cargo test --locked -p unsynapsed-wifi` while editing Wi-Fi support. Cargo may build dependencies on the first run. Changes to shared code can still rebuild all the crates that use it. Run the full checks before opening a pull request.
 
 Use a normal `cargo build` or `cargo run` to launch the app. Building every target together can enable the test simulator. A build with simulated hardware refuses to start.
 
