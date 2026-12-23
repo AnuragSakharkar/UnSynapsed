@@ -138,7 +138,7 @@ impl State {
         self.requested.remove(&target);
         self.paused.remove(&target);
     }
-    pub(super) fn refresh_ports(&mut self, pid: u16) {
+    pub(super) fn refresh_panel(&mut self, pid: u16) {
         self.panels.remove(&pid);
     }
     pub(super) fn retry(&mut self) {

@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 struct State {
     mode: Vec<u8>,
+    edition: u8,
     slot: u8,
     identity: u8,
     reject_default_name: bool,
@@ -60,7 +61,7 @@ impl Transport for Device {
                 }
                 header
             }
-            (0, 0x86) => vec![1, 0, 0],
+            (0, 0x86) => vec![s.edition, 0, 0],
             (15, 0x80) => vec![zone, 1, 3, 22, 6],
             (15, 0x81) => vec![zone, 0, 1, 3, 5, 8],
             // BlackWidow V4 Pro startup reports, through the first edit of
@@ -87,6 +88,7 @@ impl Transport for Device {
 fn device(pid: u16, mode: &[u8]) -> (Link, Rc<RefCell<State>>) {
     let state = Rc::new(RefCell::new(State {
         mode: mode.to_vec(),
+        edition: 1,
         slot: 1,
         identity: 7,
         reject_default_name: false,
@@ -275,6 +277,65 @@ fn single_byte_keyboard_modes_allow_lighting_and_stay_bound_to_the_full_reply() 
     }
     let (mut link, _) = device(0xa7, &[0]);
     assert!(Profile::current(&mut link).is_err());
+    Ok(())
+}
+
+#[test]
+fn huntsman_studio_uses_the_connected_edition_only_for_identical_led_maps() -> Result<()> {
+    use crate::studio::{Layer, Timeline, layout};
+
+    let pid = 0x026c;
+    let (mut link, state) = device(pid, &[3]);
+    let mut layer = Layer::new(Kind::Static, 4000);
+    layer.target = Some(Output::Product(pid));
+    let map = layout::find(pid, 1).unwrap();
+    let key = map.visible().find(|c| c.key == Some(4)).unwrap();
+    layer.pixels = Some(layout::Selection {
+        layout: 1,
+        cells: [key.id].into(),
+    });
+    layer.stops.insert(0, [12, 34, 56]);
+    let timeline = Timeline {
+        layers: vec![layer],
+        ..Default::default()
+    };
+    let program = Program::Layers(timeline.clone());
+    for edition in [1, 5, 8, 9] {
+        state.borrow_mut().edition = edition;
+        let (mut panel, profile, original) = Panel::capture(&mut link, &Default::default())?;
+        assert_eq!(panel.lighting_map(), Some((edition, true)));
+        assert!(panel.supports(&program), "edition {edition}");
+        assert_eq!(panel.stream_layout(&timeline)?, Some(edition));
+        let mut stream = matrix::Stream::create(&panel, &program)?.unwrap();
+        let frame = stream.render(&timeline, 0, 0.)?;
+        for &led in &key.leds {
+            let offset = usize::from(led / 32 * u16::from(map.cols) + led % 32) * 3;
+            assert_eq!(frame[offset..offset + 3], [12, 34, 56]);
+        }
+        // Even a compatible replacement must not inherit a running stream.
+        state.borrow_mut().edition = if edition == 1 { 5 } else { 1 };
+        let zone = Zone {
+            region: panel.zones[&5],
+            saved: original[&5],
+            last: original[&5],
+        };
+        let mut zones = BTreeMap::from([(5, zone)]);
+        let error = stream
+            .update(&mut link, &profile, &mut zones, frame, None, true)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Lighting layout changed");
+        panel.map.as_mut().unwrap().frames = false;
+        assert!(!panel.supports(&program));
+        assert!(matrix::Stream::create(&panel, &program).is_err());
+    }
+    // The same 6 × 22 grid can have different keys. Unknown editions also stay offline.
+    for edition in [6, 12, 99] {
+        state.borrow_mut().edition = edition;
+        let (panel, _, _) = Panel::capture(&mut link, &Default::default())?;
+        assert!(!panel.supports(&program));
+        assert!(matrix::Stream::create(&panel, &program).is_err());
+    }
+    assert!(state.borrow().writes.is_empty());
     Ok(())
 }
 

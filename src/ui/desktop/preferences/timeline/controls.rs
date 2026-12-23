@@ -277,6 +277,11 @@ impl App {
                 }
             }
         });
+        if let Some(model) = state.canvas.retry_lighting.take()
+            && let Some(pid) = self.hardware.profile_connection(model)
+        {
+            self.studio.refresh_panel(pid);
+        }
         if save {
             self.store_timeline();
         }

@@ -1282,7 +1282,7 @@ impl App {
                 Reply::Controls(pid, result) => {
                     self.verify_keyboard_blocks(pid, result.as_ref().ok());
                     if crate::catalog::strips::spec(pid).is_some() {
-                        self.studio.refresh_ports(pid);
+                        self.studio.refresh_panel(pid);
                     }
                     self.hardware.received(pid, result);
                 }

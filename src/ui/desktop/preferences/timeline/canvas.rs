@@ -71,6 +71,7 @@ pub(super) struct Canvas {
     pub(super) rename: bool,
     clipboard: Vec<Layer>,
     pub(super) save: bool,
+    pub(super) retry_lighting: Option<u16>,
     notice: String,
 }
 fn model(t: Output) -> u16 {
@@ -102,6 +103,9 @@ fn locale(id: u8) -> &'static str {
         18 => "Portuguese",
         _ => "Layout",
     }
+}
+fn layout_name(id: u8) -> String {
+    format!("{} ({id})", tr(locale(id)))
 }
 fn zone(c: &Cell, z: &[(u8, &str)]) -> u8 {
     if z.iter().any(|p| p.0 == c.region) {
@@ -1019,17 +1023,10 @@ impl Editor {
                 if available.len() > 1 {
                     ui.add_enabled_ui(saved.is_none(), |ui| {
                         ComboBox::from_id_salt("layout")
-                            .selected_text(format!("{} ({id})", tr(locale(id))))
+                            .selected_text(layout_name(id))
                             .show_ui(ui, |ui| {
                                 for &n in &available {
-                                    if ui
-                                        .selectable_value(
-                                            &mut id,
-                                            n,
-                                            format!("{} ({n})", tr(locale(n))),
-                                        )
-                                        .clicked()
-                                    {
+                                    if ui.selectable_value(&mut id, n, layout_name(n)).clicked() {
                                         c.variants.insert(target, n);
                                         c.reset_view();
                                     }
@@ -1046,8 +1043,9 @@ impl Editor {
         else {
             return;
         };
-        let pixels =
-            map.frames && !dedicated && (live.is_none_or(|v| v == (id, true)) || saved == Some(id));
+        let playable =
+            live.is_none_or(|(edition, frames)| frames && layout::same_frame_map(pid, id, edition));
+        let pixels = map.frames && !dedicated && (playable || saved.is_some());
         let items = zones
             .get(&target)
             .map(|x| x.as_slice())
@@ -1059,8 +1057,23 @@ impl Editor {
         if !pixels && items.is_empty() {
             return;
         }
-        if saved.is_some() && live.is_some_and(|x| x != (id, true)) {
-            ui.colored_label(Color32::LIGHT_RED,tr("This layout is preview only. The connected device cannot play its saved LED selection."));
+        if saved.is_some()
+            && !playable
+            && let Some((edition, frames)) = live
+        {
+            let message = if frames {
+                trf!(
+                    "Preview only. This effect uses layout {0}. The device reports {1}.",
+                    layout_name(id),
+                    layout_name(edition)
+                )
+            } else {
+                tr("Preview only. Could not verify individual LED control.").to_owned()
+            };
+            ui.colored_label(Color32::LIGHT_RED, message);
+            if !frames && !dedicated && small(ui, tr("Check lighting again")).clicked() {
+                c.retry_lighting = Some(pid);
+            }
         }
         if !pixels
             && items.len() > 1

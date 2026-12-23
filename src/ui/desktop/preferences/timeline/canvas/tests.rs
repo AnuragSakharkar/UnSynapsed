@@ -61,6 +61,56 @@ fn selected(e: &Editor) -> Vec<u8> {
         .collect()
 }
 #[test]
+fn saved_led_selection_warns_only_for_a_different_map_or_unverified_frames() {
+    let target = Output::Product(0x026c);
+    let zones = [(target, vec![(5, "Backlight")])].into();
+    let mut e = Editor::default();
+    e.draft.layers[0].target = Some(target);
+    e.draft.layers[0].pixels = Some(Selection {
+        layout: 1,
+        cells: layout::find(0x026c, 1).unwrap().all(),
+    });
+    let original = e.draft.clone();
+    let ctx = Context::default();
+    for (edition, live, warning) in [
+        (1, true, None),
+        (5, true, None),
+        (6, true, Some("UK (6)")),
+        (1, false, Some("individual LED control")),
+        (5, false, Some("individual LED control")),
+    ] {
+        let maps = [(target, (edition, live, None))].into();
+        let mut draw = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480., 900.))),
+                events,
+                ..Default::default()
+            };
+            crate::ui::offscreen_frame(&ctx, input, |ui| e.canvas(ui, &zones, &maps, None))
+        };
+        let out = draw(vec![]);
+        let notice = out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text().contains("Preview only") => Some(t.galley.text()),
+            _ => None,
+        });
+        assert_eq!(notice.is_some(), warning.is_some(), "{edition} {live}");
+        if let Some(text) = warning {
+            assert!(notice.unwrap().contains(text));
+        }
+        if !live {
+            let p = label(&out, "Check lighting again");
+            draw(vec![
+                Event::PointerMoved(p),
+                pointer(p, true, Modifiers::NONE),
+            ]);
+            draw(vec![pointer(p, false, Modifiers::NONE)]);
+        }
+        assert_eq!(e.canvas.retry_lighting.take(), (!live).then_some(0x026c));
+        assert_eq!(e.draft, original);
+    }
+}
+
+#[test]
 fn select_toggle_paint_undo_and_bucket_follow_rendered_keys() {
     let ctx = Context::default();
     let mut e = keyboard();

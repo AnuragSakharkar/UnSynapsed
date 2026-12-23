@@ -174,6 +174,14 @@ pub fn shared(model: u16, id: u8) -> Option<Arc<Layout>> {
 pub fn find(model: u16, id: u8) -> Option<&'static Layout> {
     TABLE.get(&(model, id)).map(AsRef::as_ref)
 }
+/// Each row in leds.tsv shares one map across its regional editions.
+/// Equal matrix dimensions alone do not imply the same key or LED addresses.
+pub fn same_frame_map(model: u16, saved: u8, connected: u8) -> bool {
+    matches!(
+        (find(model, saved), find(model, connected)),
+        (Some(a), Some(b)) if a.frames && std::ptr::eq(a, b)
+    )
+}
 pub fn variants(model: u16) -> impl Iterator<Item = (u8, &'static Layout)> {
     TABLE
         .range((model, 0)..=(model, 255))
