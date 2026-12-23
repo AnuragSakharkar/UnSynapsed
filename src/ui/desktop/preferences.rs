@@ -1146,7 +1146,7 @@ impl App {
             heading(ui, "UnSynapsed profile migration");
             caption(
                 ui,
-                "Review your Synapse 4 profiles and macros together, or manage them separately.",
+                "Import Synapse 4 profiles or review macros from Synapse and other installed apps.",
             );
             ui.horizontal_wrapped(|ui| {
                 if command(ui, "Open setup").clicked() {

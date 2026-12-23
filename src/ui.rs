@@ -1951,6 +1951,11 @@ impl eframe::App for App {
             });
             if files.iter().any(|p| crate::studio::exchange::accepts(p)) {
                 self.drop_lighting(&files);
+            } else if self.editor.import_open
+                && !files.is_empty()
+                && files.iter().all(|p| crate::synapse::sources::accepts(p))
+            {
+                self.import_paths(&files);
             } else if files.iter().any(|p| crate::profile_file::accepts(p)) {
                 self.drop_profiles(&files);
             } else if !files.is_empty() && self.drop_launch_target(&files) {
