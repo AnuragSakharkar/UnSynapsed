@@ -254,6 +254,7 @@ impl Window {
     }
     fn focus_workspace(&mut self, next: Option<Unit>) {
         if next != self.active {
+            self.foreground(|app| app.shortcuts.suspend());
             if let Some(old) = self.active {
                 self.main.swap_window(self.peers.get_mut(&old).unwrap());
             }
@@ -402,6 +403,48 @@ mod tests {
         assert!(app.assignment_pending() && app.desk.changes.asking());
         assert!(app.devices.next.is_none());
     }
+    #[test]
+    fn only_switching_workspaces_releases_the_previous_hotkeys() {
+        let ctx = Context::default();
+        let mut window = Window::create(|| App::workspace(&ctx));
+        let unit = Unit::new(0xc4, b"right", 1);
+        window.peers.insert(
+            unit,
+            Box::new(App::with_art(&ctx, window.main.artwork.clone())),
+        );
+        // Marker for the current registry, without reserving any real keys.
+        let key = crate::hotkeys::Chord {
+            usage: 104,
+            mods: 0,
+        };
+        window
+            .main
+            .shortcuts
+            .registry
+            .errors
+            .insert(key, "primary".into());
+        window.focus_workspace(None);
+        assert!(window.main.shortcuts.registry.errors.contains_key(&key));
+        window.focus_workspace(Some(unit));
+        assert!(window.main.shortcuts.registry.errors.is_empty());
+        window.foreground(|app| {
+            app.shortcuts
+                .registry
+                .errors
+                .insert(key, "secondary".into());
+        });
+        window.focus_workspace(Some(unit));
+        assert!(
+            window.peers[&unit]
+                .shortcuts
+                .registry
+                .errors
+                .contains_key(&key)
+        );
+        window.focus_workspace(None);
+        assert!(window.peers[&unit].shortcuts.registry.errors.is_empty());
+    }
+
     #[test]
     fn tray_selection_is_scoped_to_the_exact_unit_and_arrival() {
         use crate::tray::Action;

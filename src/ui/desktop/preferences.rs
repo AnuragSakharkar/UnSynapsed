@@ -882,6 +882,13 @@ impl App {
             .and_then(|file| data.save(&file, &self.desk.prefs.data))
         {
             Ok(()) => {
+                let previous = &self.desk.prefs.data;
+                if previous.global != data.global
+                    || previous.stand != data.stand
+                    || previous.games != data.games
+                {
+                    self.shortcuts.revoke_launches();
+                }
                 self.desk.hide_notices = data.hide_notices;
                 self.desk.prefs.data = data;
                 self.msg = "Preferences saved locally.".into();

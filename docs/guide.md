@@ -485,6 +485,8 @@ Choose **Launch Program → Browse…**, select the application, then choose **U
 
 Keep UnSynapsed running. If you see **Save locally**, the physical button stays unchanged. Select the active profile and read the button to enable **Save**, or review the trigger assignment under **Onboard profiles**. If the application binary changes, approve it again. Imported launch actions never run automatically.
 
+Separate presses can start applications while an earlier target is still being verified. If too many requests arrive at once, UnSynapsed shows a warning and discards the excess. Press the shortcut again once the checks finish.
+
 Global launch shortcuts work on Windows, macOS and Linux with X11. On Wayland, approve profile, lighting and brightness combinations through the desktop’s Global Shortcuts portal. Macro playback also requires the Remote Desktop portal and a function key without modifiers.
 
 ## Privacy and files

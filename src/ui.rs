@@ -611,6 +611,7 @@ impl App {
         }
     }
     fn worker_stopped(&mut self) {
+        self.shortcuts.suspend();
         self.clear_onboard();
         self.stopped = true;
         self.pending_turn = None;
@@ -722,6 +723,7 @@ impl App {
         }
         self.notices.disconnected(pid);
         self.studio.disconnected(pid);
+        self.disconnect_stand(pid);
         if let Some(session) = &self.surround
             && session.route.pid == pid
         {
