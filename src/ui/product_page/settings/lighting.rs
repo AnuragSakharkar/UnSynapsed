@@ -3,7 +3,7 @@
 use super::*;
 use crate::catalog::{
     Control, Value, presets,
-    quick_lighting::{Plan, StaticColor, Zone},
+    quick_lighting::{Plan, StaticColor, Zone, matrix},
     scenes::dock,
     system::static_frame,
 };
@@ -321,14 +321,19 @@ impl App {
             self.hardware.readings.iter().any(|(c, v, _)| {
                 matches!(c, Control::Zone { .. } | Control::Chroma(_)) && v.is_err()
             });
+        let keyboard = pid == static_frame::PID
+            || (matrix::supported(pid)
+                && !self
+                    .hardware
+                    .readings
+                    .iter()
+                    .any(|(c, _, _)| matches!(c, Control::Effect { .. })));
         self.hardware
             .readings
             .iter()
             // A partial discovery must never enable a subset of a linked
             // zone edit. The separate keyboard endpoint needs no Chroma data.
-            .filter(|(c, _, _)| {
-                !incomplete || (pid == static_frame::PID && *c == Control::BladeBrightness)
-            })
+            .filter(|(c, _, _)| !incomplete || (keyboard && *c == Control::BladeBrightness))
             .filter_map(|(c, v, _)| v.as_ref().ok().map(|v| (*c, *v)))
             .collect()
     }
@@ -385,7 +390,12 @@ impl App {
         let live = Live::read(p.pid, &actual);
         let preview = self.catalog_preview(p.pid);
         let frame = !level && static_frame::available(p.pid, &actual);
-        let can_write = (live.is_some() || frame) && !preview;
+        let standard = if level {
+            None
+        } else {
+            matrix::mask(p.pid, &actual)
+        };
+        let can_write = (live.is_some() || frame || standard.is_some()) && !preview;
         let extras = g
             .fields
             .iter()
@@ -423,7 +433,7 @@ impl App {
             );
             return;
         }
-        let mut mask = live.as_ref().and_then(|state| state.common_mask);
+        let mut mask = standard.or_else(|| live.as_ref().and_then(|state| state.common_mask));
         if frame && can_write {
             mask = Some(mask.unwrap_or_default() | 2);
             caption(
@@ -667,8 +677,10 @@ impl App {
         } else {
             Ok(None)
         };
-        let frame = matches!(effect, Ok(Some(Value::Effect(1, _))))
-            && static_frame::available(pid, &actual);
+        let standard = matches!(effect, Ok(Some(_))) && matrix::mask(pid, &actual).is_some();
+        let frame = standard
+            || (matches!(effect, Ok(Some(Value::Effect(1, _))))
+                && static_frame::available(pid, &actual));
         let mut effect =
             effect.map(|e| e.filter(|&v| frame || live.as_ref().and_then(|l| l.effect) != Some(v)));
         let ready =
@@ -733,7 +745,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 match plan {
                     Ok(plan) => {
-                        let label = if frame {
+                        let label = if frame && !standard {
                             "Send keyboard color…"
                         } else {
                             "Write lighting preview"
@@ -800,6 +812,58 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn standard_keyboards_offer_one_reviewed_preset_without_changing_anything_on_open() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        for p in crate::catalog::PRODUCTS
+            .values()
+            .filter(|p| matrix::supported(p.pid))
+        {
+            let pid = p.pid;
+            app.hardware.connected = vec![];
+            app.open_product(pid);
+            app.hardware.connected = vec![pid];
+            let control = p
+                .controls
+                .iter()
+                .copied()
+                .find(|c| {
+                    matches!(
+                        c,
+                        Control::Brightness {
+                            zone: 5,
+                            extended: false,
+                            ..
+                        } | Control::BladeBrightness
+                    )
+                })
+                .unwrap();
+            app.hardware
+                .received(pid, Ok(vec![(control, Ok(Value::Brightness(90)))]));
+            let cards = groups(&app, p, "Lighting");
+            let mut matches = cards.iter().filter(|g| g.name == "Effects");
+            let group = matches.next().unwrap();
+            assert!(matches.next().is_none());
+            let before = app.library.clone();
+            let mut form = Form {
+                saved: Preferences::from([
+                    (effects("Quick Effect"), Preference::Choice("Static".into())),
+                    (effects("Color"), Preference::Color([10, 20, 30])),
+                ]),
+                ..Default::default()
+            };
+            let output = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(390.);
+                app.render_group(ui, p, "Lighting", group, &mut form, true);
+                app.quick_lighting_apply(ui, pid, &mut form);
+            });
+            assert!(output.shapes.iter().any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()==tr("Write lighting preview"))), "{pid:04X}");
+            assert!(app.pending.is_none() && app.confirmation.is_none());
+            assert!(form.draft.is_empty());
+            assert_eq!(before, app.library);
+        }
+    }
     #[test]
     fn fixed_leds_share_one_card_and_never_start_a_write_on_open() {
         let ctx = Context::default();

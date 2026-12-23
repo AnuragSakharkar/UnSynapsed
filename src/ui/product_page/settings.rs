@@ -423,6 +423,12 @@ pub(crate) fn superseded(p: &Product, name: &str, label: &str, fast: bool) -> bo
             )
 }
 
+fn matrix_editor(pid: u16, section: &str, name: &str) -> bool {
+    section == "Lighting"
+        && name == "Effects"
+        && crate::catalog::quick_lighting::matrix::supported(pid)
+}
+
 fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
     let mut groups = Vec::<Group>::new();
     let mut include = |c: crate::catalog::Control| {
@@ -530,6 +536,14 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
                 model_fields: vec![],
             });
         }
+    }
+    if matrix_editor(p.pid, section, "Effects") && !groups.iter().any(|g| g.name == "Effects") {
+        groups.push(Group {
+            name: "Effects",
+            hardware: None,
+            fields: vec![],
+            model_fields: vec![],
+        });
     }
     layout::supplement(p, section, &mut groups);
     // Keep the device's original panel order as live readings replace
@@ -1087,15 +1101,16 @@ impl App {
                 return;
             }
         }
-        if crate::catalog::scenes::candidate(p.pid)
-            && section == "Lighting"
-            && lighting::combined(
-                g,
-                self.hardware
-                    .readings
-                    .iter()
-                    .any(|(c, _, _)| matches!(c, crate::catalog::Control::Zone { .. })),
-            )
+        if matrix_editor(p.pid, section, g.name)
+            || (section == "Lighting"
+                && crate::catalog::scenes::candidate(p.pid)
+                && lighting::combined(
+                    g,
+                    self.hardware
+                        .readings
+                        .iter()
+                        .any(|(c, _, _)| matches!(c, crate::catalog::Control::Zone { .. })),
+                ))
         {
             self.edit_quick_lighting(ui, p, g, form);
             if let Some(group) = g.hardware {
@@ -1380,7 +1395,7 @@ impl App {
                 if !preview && self.hardware.selected == Some(p.pid) && self.hardware.connected.contains(&p.pid) {
                     self.app_audio_card(ui, p, section, &form);
                 }
-                if crate::catalog::scenes::candidate(p.pid) && section == "Lighting"
+                if (crate::catalog::scenes::candidate(p.pid) || crate::catalog::quick_lighting::matrix::supported(p.pid)) && section == "Lighting"
                     && p.pid != crate::catalog::hanbo::PID && !crate::catalog::speakers::v2::lighting(p.pid)
                 {
                     self.quick_lighting_apply(ui, p.pid, &mut form);
@@ -1556,6 +1571,7 @@ mod tests {
                     assert!(
                         card.hardware.is_some()
                             || !card.fields.is_empty()
+                            || matrix_editor(p.pid, section, card.name)
                             || layout::has_pane(p.model, section, card.name)
                             || (section == "Performance"
                                 && card.name == "Sensitivity Matcher"

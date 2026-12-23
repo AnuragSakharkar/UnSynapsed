@@ -314,6 +314,7 @@ pub enum Reply {
     ),
     StaticColorReview(u16, Result<crate::catalog::quick_lighting::Plan, String>),
     QuickLighting(u16, Option<u8>, Result<crate::catalog::Readings, String>),
+    KeyboardLighting(u16, Result<crate::catalog::Readings, String>),
     Wheel(
         u16,
         Result<Box<crate::wheel::Snapshot>, String>,
@@ -1977,6 +1978,7 @@ impl Session {
             Job::QuickLighting(plan) => {
                 let pid = plan.pid;
                 let stored = plan.storage().map(|p| p.slot.id);
+                let keyboard = plan.keyboard_command();
                 let result = self
                     .extra
                     .get(pid)
@@ -1984,7 +1986,11 @@ impl Session {
                     .context("Lighting could not be verified. Partial changes may remain. Read controls again")
                     .and_then(|()| self.extra.get(pid).read_via(pid, &self.radios))
                     .map_err(|e| format!("{e:#}"));
-                return Ok(Reply::QuickLighting(pid, stored, result));
+                return Ok(if keyboard {
+                    Reply::KeyboardLighting(pid, result)
+                } else {
+                    Reply::QuickLighting(pid, stored, result)
+                });
             }
             Job::Change(change) => {
                 if let crate::catalog::Value::UsbMode(mode) = change.next {

@@ -7,6 +7,13 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 
+pub mod matrix;
+
+enum Keyboard {
+    Static(static_frame::Frame),
+    Standard(matrix::Command),
+}
+
 // Synapse marks these mice isNonChromaDevice. They still implement
 // 0F/02 on the fixed logo (and on the wheel on the original editions).
 // Keep the catalog's explicit LED list and the edition's reported color.
@@ -132,7 +139,7 @@ struct Stored {
 
 pub struct Plan {
     edits: Vec<Change>,
-    frame: Option<static_frame::Frame>,
+    keyboard: Option<Keyboard>,
     stored: Option<Box<Stored>>,
     pub pid: u16,
     zones: Vec<Control>,
@@ -141,7 +148,7 @@ impl Plan {
     /// Only direct live-zone changes can be repeated after reconnect. A
     /// reviewed slot write and a streamed frame have different lifetimes.
     pub fn live_edits(&self) -> &[Change] {
-        if self.stored.is_none() && self.frame.is_none() {
+        if self.stored.is_none() && self.keyboard.is_none() {
             &self.edits
         } else {
             &[]
@@ -179,7 +186,7 @@ impl Plan {
             edits,
             zones: vec![],
             stored: None,
-            frame: None,
+            keyboard: None,
         })
     }
 
@@ -189,7 +196,16 @@ impl Plan {
         level: Option<u8>,
         effect: Option<Value>,
     ) -> Result<Self> {
-        if let (static_frame::PID, Some(Value::Effect(1, color))) = (pid, effect) {
+        let keyboard = match effect {
+            Some(Value::Effect(1, color)) if pid == static_frame::PID => Some(Keyboard::Static(
+                static_frame::Frame::prepare(pid, actual, color)?,
+            )),
+            Some(v) if matrix::mask(pid, actual).is_some() => Some(Keyboard::Standard(
+                matrix::Command::prepare(pid, actual, v)?,
+            )),
+            _ => None,
+        };
+        if keyboard.is_some() {
             ensure!(
                 level.is_none(),
                 "Apply keyboard color and brightness separately."
@@ -199,7 +215,7 @@ impl Plan {
                 edits: Vec::new(),
                 zones: Vec::new(),
                 stored: None,
-                frame: Some(static_frame::Frame::prepare(pid, actual, color)?),
+                keyboard,
             });
         }
         let zones = Zone::read(pid, actual)?;
@@ -246,7 +262,7 @@ impl Plan {
         Ok(Self {
             pid,
             edits,
-            frame: None,
+            keyboard: None,
             stored: None,
             zones: zones.into_iter().map(Zone::control).collect(),
         })
@@ -298,8 +314,11 @@ impl Plan {
             control.change(l, old, new)
         }
     }
+    pub fn keyboard_command(&self) -> bool {
+        self.keyboard.is_some()
+    }
     pub fn external(&self) -> bool {
-        self.frame.is_some()
+        self.keyboard_command()
             || self
                 .edits
                 .iter()
@@ -315,8 +334,11 @@ impl Plan {
         } else {
             format!("Apply lighting to {device}?\n")
         };
-        if let Some(frame) = &self.frame {
-            msg.push_str(&frame.confirmation());
+        if let Some(action) = &self.keyboard {
+            msg.push_str(&match action {
+                Keyboard::Static(frame) => frame.confirmation(),
+                Keyboard::Standard(command) => command.confirmation(),
+            });
             return msg;
         }
         for c in self.edits.iter().filter(|c| c.previous != c.next) {
@@ -380,7 +402,7 @@ impl Session {
             pid,
             zones: zones.iter().copied().map(Zone::control).collect(),
             edits: Vec::new(),
-            frame: None,
+            keyboard: None,
             stored: Some(Box::new(Stored {
                 request,
                 unit: units::selected(),
@@ -434,12 +456,19 @@ impl Session {
         let (mut l, allowed) = self.0.take().context("Read controls first")?;
         let slot = self.2.take();
         ensure!(
-            l.pid == plan.pid && (scenes::candidate(l.pid) || monochrome(l.pid)),
+            l.pid == plan.pid
+                && (scenes::candidate(l.pid)
+                    || monochrome(l.pid)
+                    || (matrix::supported(l.pid)
+                        && matches!(plan.keyboard, Some(Keyboard::Standard(_))))),
             "Wrong lighting connection"
         );
         plan.guard(&mut l, slot)?;
-        if let Some(frame) = &plan.frame {
-            return frame.apply(&mut l, &allowed);
+        if let Some(action) = &plan.keyboard {
+            return match action {
+                Keyboard::Static(frame) => frame.apply(&mut l, &allowed),
+                Keyboard::Standard(command) => command.apply(&mut l, &allowed),
+            };
         }
         plan.verify_zones(&mut l)?;
         for c in &plan.edits {

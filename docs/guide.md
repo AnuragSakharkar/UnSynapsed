@@ -459,6 +459,8 @@ Automatic polling requires UnSynapsed to keep running. On Windows it continues i
 
 ### Lighting and calibration
 
+On supported BlackWidow Chroma and Blade keyboards, choose **Lighting** and read controls first. If the keyboard can confirm a preset command but cannot report the previous effect, UnSynapsed asks before replacing it. Check the keyboard after sending. Use one RGB controller at a time. If you prefer OpenRGB, turn off **Settings → UnSynapsed → Device lighting → Manage device lighting**.
+
 If your mouse returns to Spectrum Cycling, refresh **Lighting**. Where available, **Restore saved static color** reapplies just the saved color. **Review static color for onboard slot** checks whether you can save it to the active slot. Confirm only after checking the slot and color. Refreshing alone never changes the lights.
 
 Under **Lighting → Open Studio**, add **Reactive** and hover over a key on the canvas to preview its fade. Fast, Medium and Slow last 0.5, 1.5 and 2 seconds. For the device’s own Reactive effect, use one visible layer at full opacity for the entire timeline, a fixed color and all the lights in a supported zone.

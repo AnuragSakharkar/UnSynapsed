@@ -1332,15 +1332,21 @@ impl App {
                         }
                     }
                 }
+                Reply::KeyboardLighting(pid, result) => {
+                    let ok = result.is_ok();
+                    self.hardware.received(pid, result);
+                    if ok && self.hardware.selected == Some(pid) {
+                        self.hardware.message =
+                            "Lighting command acknowledged. Check the keyboard for the result."
+                                .into();
+                    }
+                }
                 Reply::QuickLighting(pid, slot, result) => {
                     let ok = result.is_ok();
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
                         self.hardware.message = if let Some(slot) = slot {
                             format!("Static color verified in onboard slot {slot}.")
-                        } else if pid == crate::catalog::system::static_frame::PID {
-                            "Lighting command acknowledged. Check the keyboard for the result."
-                                .into()
                         } else {
                             "Live lighting verified. Onboard profile settings unchanged.".into()
                         };
