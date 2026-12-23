@@ -216,6 +216,35 @@ fn lighting_checks_the_whole_mode_without_authorizing_mode_changes() -> Result<(
 }
 
 #[test]
+fn blackwidow_short_mode_is_checked_for_every_lighting_session() -> Result<()> {
+    for mode in [0, 3] {
+        let (mut l, state) = device(0x028d, &[mode]);
+        let key = Profile::current(&mut l)?;
+        key.check(&mut l, true)?;
+        for invalid in [
+            vec![],
+            vec![1],
+            vec![2],
+            vec![5],
+            vec![255],
+            vec![mode, 0, 0],
+        ] {
+            state.borrow_mut().mode = invalid;
+            assert!(Profile::current(&mut l).is_err());
+            assert!(key.check(&mut l, false).is_err());
+        }
+        for changed in [vec![3 - mode], vec![mode, 0], vec![mode, 7]] {
+            state.borrow_mut().mode = changed;
+            assert!(key.check(&mut l, true).is_err());
+            assert!(key.check(&mut l, false).is_err());
+        }
+        assert!(onboard::driver_mode(&mut l, 0).is_err());
+        assert!(state.borrow().writes.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_mode_and_stale_slot_or_identity_block_live_writes() -> Result<()> {
     let (mut l, state) = device(0x295, &[0, 0]);
     let (panel, key, frames) = Panel::capture(&mut l, &Default::default())?;

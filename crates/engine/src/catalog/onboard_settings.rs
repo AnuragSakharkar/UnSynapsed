@@ -150,6 +150,16 @@ impl Plan {
 
 fn effect_report(l: &mut Link, tx: u8, slot: u8, zone: u8) -> Result<Vec<u8>> {
     let mut b = l.request(tx, 15, 0x82, 80, &[slot, zone])?;
+    // BlackWidow V4 Pro (#20) can return one unused RGB triplet on the
+    // live keyboard backlight. Synapse's Spectrum decoder ignores that
+    // color and its encoder sends none. The RGB bytes were not in the
+    // diagnostic. Only accept this exact shape on the reported route.
+    if (l.pid, tx, slot, zone) == (0x028d, 0x1f, 0, 5)
+        && matches!(b[..], [0, 5, 3, 0, 0, 1, _, _, _])
+    {
+        b.truncate(6);
+        b[5] = 0;
+    }
     // The Thunderbolt 5 Dock Chroma reports spectrum cycling at
     // startup with speed 4 and a single red palette entry.
     if (l.pid, tx, slot, zone) == (0xf52, 0x1f, 0, 5) && b == [0, 5, 3, 0, 4, 1, 255, 0, 0] {

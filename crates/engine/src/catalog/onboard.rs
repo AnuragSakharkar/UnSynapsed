@@ -242,25 +242,38 @@ pub fn mode(l: &mut Link, s: Spec) -> Result<bool> {
 // Synapse 2.5 getDeviceMode (e.g. product 661, rzDevice25) decodes
 // 00:84 as a mode and a separate parameter. Only normal and driver
 // modes are eligible. In particular, 02 is a factory test mode.
-fn mode_bytes(l: &mut Link, tx: u8) -> Result<[u8; 2]> {
+fn mode_bytes(l: &mut Link, tx: u8) -> Result<(u8, Option<u8>)> {
     let data = l.request(tx, 0, 0x84, 2, &[])?;
-    match data[..] {
-        [mode @ (0 | 3), param] => Ok([mode, param]),
-        [mode, _] => bail!("Unsupported device mode {mode:02X}. Reconnect the device and refresh."),
+    // BlackWidow V4 Pro (#20) and V4 Pro 75% (#26) can return the
+    // mode alone. Products 653 and 691 compare only jsonData.mode and
+    // still send two bytes for SET. The wired and receiver variants of
+    // 691 share the same decoder. Keep the reply shape for live checks.
+    let short = matches!((l.pid, tx), (0x028d | 0x02b3 | 0x02b4, 0));
+    let (mode, param) = match data[..] {
+        [mode, param] => (mode, Some(param)),
+        [mode] if short => (mode, None),
         _ => bail!(
-            "Device mode returned {} bytes, expected 2. Refresh the device.",
-            data.len()
+            "Device mode returned {} bytes, expected {}. Refresh the device.",
+            data.len(),
+            if short { "1 or 2" } else { "2" }
         ),
-    }
+    };
+    ensure!(
+        matches!(mode, 0 | 3),
+        "Unsupported device mode {mode:02X}. Reconnect the device and refresh."
+    );
+    Ok((mode, param))
 }
 
 pub(crate) fn driver_mode(l: &mut Link, tx: u8) -> Result<bool> {
-    let [mode, param] = mode_bytes(l, tx)?;
+    let (mode, param) = mode_bytes(l, tx)?;
     // Mode changes and restoration only know how to write parameter zero.
-    ensure!(
-        param == 0,
-        "Unsupported device mode parameter {param:02X}. Reconnect the device and refresh."
-    );
+    if let Some(param) = param {
+        ensure!(
+            param == 0,
+            "Unsupported device mode parameter {param:02X}. Reconnect the device and refresh."
+        );
+    }
     Ok(mode == 3)
 }
 
@@ -269,7 +282,7 @@ pub(crate) fn driver_mode(l: &mut Link, tx: u8) -> Result<bool> {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct LightingMode {
     pid: u16,
-    bytes: [u8; 2],
+    bytes: (u8, Option<u8>),
 }
 impl LightingMode {
     fn read(l: &mut Link, s: Spec) -> Result<Self> {
