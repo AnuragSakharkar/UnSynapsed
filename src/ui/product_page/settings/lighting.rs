@@ -4,9 +4,16 @@ use super::*;
 use crate::catalog::{
     Control, Value, presets,
     quick_lighting::{Plan, StaticColor, Zone},
+    scenes::dock,
     system::static_frame,
 };
+use crate::studio::Output;
 use crate::ui::preset::Editor;
+
+fn battery_effect(pid: u16, choice: Option<&Preference>) -> bool {
+    dock::supported(pid)
+        && matches!(choice, Some(Preference::Choice(name)) if name == "Battery Level")
+}
 fn brightness(label: &str) -> String {
     key("Lighting", "Brightness", label)
 }
@@ -116,7 +123,8 @@ pub(super) fn merge_edits(
         && presets::FIELDS
             .iter()
             .any(|k| edits.contains_key(&effects(k)))
-        && presets::from_preferences(|k| prefs.get(&effects(k))).is_ok_and(|e| e.is_some());
+        && (battery_effect(p.pid, prefs.get(&effects("Quick Effect")))
+            || presets::from_preferences(|k| prefs.get(&effects(k))).is_ok_and(|e| e.is_some()));
     if !level && !effect {
         return;
     }
@@ -424,6 +432,15 @@ impl App {
                 form.level_fields(ui);
             } else {
                 form.effect_fields(ui, "Lighting", g, mask);
+                if battery_effect(p.pid, form.get(&effects("Quick Effect"))) {
+                    caption(
+                        ui,
+                        tr(
+                            "Live effects run while UnSynapsed is open. Stop to restore the previous lighting.",
+                        ),
+                    );
+                    return;
+                }
                 match form.preset() {
                     Ok(Some(v))
                         if can_write
@@ -472,6 +489,17 @@ impl App {
             return;
         }
         self.product.saved_lighting.include(&changed);
+        if battery_effect(p.pid, form.get(&effects("Quick Effect")))
+            && (!level || self.playing_dock_battery(p.pid))
+        {
+            self.dock_effect(
+                ui,
+                p.pid,
+                if level { form.live_level() } else { None },
+                true,
+            );
+            return;
+        }
         let (raw, effect) = if level {
             (
                 live.as_ref()
@@ -488,12 +516,57 @@ impl App {
             )
         };
         if raw.is_none() && effect.is_none() {
+            if !level
+                && self.playing_dock_battery(p.pid)
+                && form.preset().is_ok_and(|v| v.is_some())
+            {
+                self.stop_playing_on(Output::Product(p.model));
+            }
             return;
         }
         match Plan::build(p.pid, &actual, raw, effect) {
             Ok(plan) if plan.external() => self.confirmation = Some(Job::QuickLighting(plan)),
             Ok(plan) => self.send(Job::QuickLighting(plan)),
             Err(e) => self.hardware.message = e.to_string(),
+        }
+    }
+    fn dock_effect(&mut self, ui: &mut Ui, pid: u16, level: Option<u8>, auto: bool) {
+        if self.hardware.lighting_disabled || self.catalog_preview(pid) {
+            return;
+        }
+        let target = Output::Product(pid);
+        let ready = self.scene_ready();
+        if !auto && self.playing_dock_battery(pid) {
+            if primary(ui, tr("Stop live effect"), ready) {
+                self.stop_playing_on(target);
+            }
+            return;
+        }
+        let Some(program) = self.dock_battery_program(pid, level) else {
+            if !auto {
+                caption(
+                    ui,
+                    tr("Connect the device and refresh its lighting controls to start playback."),
+                );
+            }
+            return;
+        };
+        if !self.hardware.dock_battery_available(pid) {
+            if !auto {
+                caption(
+                    ui,
+                    tr("Connect one compatible mouse with a battery reading."),
+                );
+            }
+            return;
+        }
+        let start = if auto {
+            ready
+        } else {
+            primary(ui, tr("Play effect"), ready)
+        };
+        if start {
+            self.run_port_lighting(target, program);
         }
     }
     pub(super) fn quick_lighting_apply(&mut self, ui: &mut Ui, pid: u16, form: &mut Form) {
@@ -544,7 +617,11 @@ impl App {
             .as_ref()
             .filter(|_| levels)
             .and_then(|v| v.changed_level(form.live_level()));
-        let effect = if linked_effects {
+        let battery = linked_effects && battery_effect(pid, form.get(&effects("Quick Effect")));
+        if battery {
+            self.dock_effect(ui, pid, None, false);
+        }
+        let effect = if linked_effects && !battery {
             form.preset()
         } else {
             Ok(None)

@@ -201,7 +201,7 @@ impl App {
             let output = Output::Product(PRODUCTS[&pid].model);
             let accessory = self.page == Screen::Product
                 && self.product.opened(pid)
-                && crate::studio::quick::handles(pid);
+                && (crate::studio::quick::handles(pid) || scenes::dock::supported(pid));
             if !editing
                 && !accessory
                 && !self.game_links().values().any(|r| {
@@ -573,6 +573,15 @@ impl App {
                     Output::Product(_) => false,
                 },
             }
+    }
+    pub(super) fn playing_dock_battery(&self, pid: u16) -> bool {
+        let target = Output::Product(pid);
+        self.studio.running(target).is_some_and(|(_, run)| {
+            matches!(&run.targets[&target], Program::Catalog(profile) if profile.follows_battery())
+        })
+    }
+    pub(super) fn dock_battery_program(&self, pid: u16, level: Option<u8>) -> Option<Program> {
+        self.panel(pid)?.battery_level(level)
     }
     pub(super) fn playing_on(&self, target: Output) -> bool {
         self.studio.running(target).is_some()

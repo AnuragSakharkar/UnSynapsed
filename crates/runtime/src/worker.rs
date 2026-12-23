@@ -1437,6 +1437,8 @@ impl Session {
                 battery.insert(r.id, power);
             }
         }
+        self.panels
+            .dock_levels(&self.arrivals, &self.units, &radios, &battery);
         let mut plates = std::collections::BTreeMap::new();
         for &pid in &devices {
             let current = match pid {

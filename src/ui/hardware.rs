@@ -110,6 +110,15 @@ impl Browser {
         }
     }
 
+    pub(super) fn dock_battery_available(&self, pid: u16) -> bool {
+        crate::catalog::scenes::dock::available(
+            pid,
+            &self.arrivals,
+            &self.units,
+            &self.radios,
+            &self.batteries,
+        )
+    }
     // A model can expose several connection IDs. Keep the current transport
     // when possible, then prefer a connected one over the offline editor.
     pub(super) fn profile_connection(&self, model: u16) -> Option<u16> {

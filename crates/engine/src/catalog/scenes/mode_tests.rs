@@ -279,6 +279,55 @@ fn single_byte_keyboard_modes_allow_lighting_and_stay_bound_to_the_full_reply() 
 }
 
 #[test]
+fn battery_effect_follows_one_live_mouse_then_restores_without_a_brightness_write() -> Result<()> {
+    let pid = 0x7e;
+    let (mut link, state) = device(pid, &[0, 0]);
+    let routes = radio::Routes::new();
+    let (panel, _, _) = Panel::capture(&mut link, &routes)?;
+    let mut program = panel.battery_level(None).unwrap();
+    let target = Output::Product(pid);
+    let group = Group {
+        pid: 0,
+        slot: 0,
+        token: 91,
+        targets: Default::default(),
+        panels: Default::default(),
+        replacing: Default::default(),
+        start: Instant::now(),
+    };
+    let mut bank = Bank::default();
+    assert!(bank.prepare_dock(pid, &mut program.clone()).is_err());
+    let mut devices = BTreeMap::from([
+        (pid, Unit::new(pid, b"dock", 0)),
+        (0x7b, Unit::new(0x7b, b"mouse", 0)),
+    ]);
+    let mut levels = BTreeMap::from([(0x7b, (4, false))]);
+    bank.dock_levels(&devices, &[], &routes, &levels);
+    bank.prepare_dock(pid, &mut program)?;
+    let player = Player::prepare(link, &routes, &panel, &group, program, None)?;
+    bank.0.insert(target, player);
+    bank.tick()?;
+    bank.tick()?;
+    levels.insert(0x7b, (45, true));
+    bank.dock_levels(&devices, &[], &routes, &levels);
+    bank.tick()?;
+    // A different arrival at the same port is not the selected device.
+    devices.insert(0x7b, Unit::new(0x7b, b"mouse", 1));
+    bank.dock_levels(&devices, &[], &routes, &levels);
+    assert!(bank.tick().is_err());
+    assert!(bank.0.is_empty());
+    assert_eq!(
+        state.borrow().writes,
+        [
+            vec![15, 2, 0, 5, 1, 0, 0, 1, 255, 0, 0],
+            vec![15, 2, 0, 5, 1, 0, 0, 1, 255, 180, 0],
+            vec![15, 2, 0, 5, 1, 0, 0, 1, 0, 255, 0],
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn linked_profiles_switch_live_effects_and_restore_omitted_fields_and_original_levels() -> Result<()>
 {
     use crate::product::{Preference, Profiles, preference_key};
