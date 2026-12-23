@@ -86,6 +86,10 @@ impl State {
     pub(super) fn game_open(&self) -> bool {
         !self.monitor.failed && !self.active.is_empty()
     }
+    pub(super) fn disconnected(&mut self, pid: u16) {
+        // A replacement on the same route might reuse every slot number.
+        self.held.retain(|_, h| h.pid != pid);
+    }
     pub(super) fn manual(&mut self, model: u16) {
         self.held.remove(&model);
         if !self.active.is_empty() {
@@ -140,7 +144,9 @@ impl State {
                     // Do not let them undo a physical or manual switch.
                     if let Some(h) = self.held.remove(&model)
                         && let Some(previous) = choices.iter().find(|s| {
-                            s.model == model && s.pid == h.pid && s.slot.matches(&h.original)
+                            s.model == model
+                                && s.pid == h.pid
+                                && s.device_slot().matches(&h.original)
                         })
                     {
                         actions.push(Selection {
@@ -172,7 +178,11 @@ impl State {
                     };
                     let name = choices
                         .iter()
-                        .find(|s| s.model == model && s.pid == h.pid && s.slot.matches(&h.original))
+                        .find(|s| {
+                            s.model == model
+                                && s.pid == h.pid
+                                && s.device_slot().matches(&h.original)
+                        })
                         .map(|s| s.name.clone())
                         .unwrap_or_default();
                     actions.push(Selection {
@@ -237,6 +247,26 @@ impl App {
         v.sort_by_key(|s| (s.model, s.slot.id));
         v
     }
+    // A paired Naga exposes the same onboard slots, but only USB reports
+    // their names and identities. Keep those identities in the saved rule.
+    fn game_choices(&self) -> Vec<Selection> {
+        let mut choices = self.stored_choices();
+        if !self.online && self.hardware.connected.contains(&switching::NAGA_BLE) {
+            for (&id, name) in &self.library.onboard {
+                if let Some(slot) = self.library.mouse_slot(id) {
+                    choices.push(Selection {
+                        model: WIRED,
+                        pid: switching::NAGA_BLE,
+                        name: name.clone(),
+                        slot,
+                        from: None,
+                        origin: Origin::Manual,
+                    });
+                }
+            }
+        }
+        choices
+    }
     pub(super) fn poll_games(&mut self, ctx: &Context) {
         if self.closing || self.stopped {
             return;
@@ -292,7 +322,7 @@ impl App {
         {
             Vec::new()
         } else {
-            self.stored_choices()
+            self.game_choices()
         };
         let mut wanted = BTreeMap::new();
         for game in &self.games.active {
@@ -408,7 +438,7 @@ impl App {
         }
     }
     pub(super) fn game_dialog(&mut self, ctx: &Context) {
-        let choices = self.stored_choices();
+        let choices = self.game_choices();
         let keyboard_profiles = self.linkable_keys(false);
         let mouse_profiles = self.linkable_keys(true);
         let sensitivities: Vec<_> = mouse_profiles
@@ -809,6 +839,71 @@ mod tests {
         state.active.clear();
         assert!(state.transitions(BTreeMap::new(), &choices).is_empty());
         assert_eq!(launch(&mut state, "one", 2, &choices).len(), 1);
+    }
+    #[test]
+    fn bluetooth_game_links_keep_usb_keys_and_restore_by_verified_slot_on_one_arrival() {
+        let mut app = App::workspace(&Context::default());
+        app.online = false;
+        let pid = switching::NAGA_BLE;
+        app.hardware.connected.push(pid);
+        for (id, name) in [(2, "Desk"), (3, "Game"), (4, "Second")] {
+            app.library.onboard.insert(id, name.into());
+            app.library.stored_slots.insert(
+                id,
+                Slot {
+                    id,
+                    label: format!("Stored {id}"),
+                    identity: Some([id; 16]),
+                },
+            );
+        }
+        let choices = app.game_choices();
+        let pick_ble = |id| {
+            choices
+                .iter()
+                .find(|s| s.pid == pid && s.slot.id == id)
+                .unwrap()
+        };
+        let play = |state: &mut State, id| {
+            state.transitions(
+                BTreeMap::from([(WIRED, (format!("game{id}"), pick_ble(id).clone()))]),
+                &choices,
+            )
+        };
+        for replaced in [false, true] {
+            let mut state = State::default();
+            for (from, to) in [(2, 3), (3, 4)] {
+                let actions = play(&mut state, to);
+                let action = &actions[0];
+                assert_eq!(action.slot.identity, Some([to; 16]));
+                assert!(play(&mut state, to).is_empty());
+                let previous = pick_ble(from).device_slot();
+                if from == 3 {
+                    assert_eq!(action.from.as_ref(), Some(&previous));
+                }
+                state.confirmed(
+                    action,
+                    &Switched {
+                        previous,
+                        selected: action.device_slot(),
+                        active: crate::worker::profiles::Active::Mouse(Box::default()),
+                        warning: None,
+                    },
+                );
+            }
+            if replaced {
+                state.disconnected(pid);
+            }
+            let actions = state.transitions(BTreeMap::new(), &choices);
+            if replaced {
+                assert!(actions.is_empty());
+            } else {
+                assert_eq!(actions.len(), 1);
+                assert_eq!(actions[0].slot, pick_ble(2).device_slot());
+                assert_eq!(actions[0].name, "Desk");
+                assert_eq!(actions[0].from, Some(pick_ble(4).device_slot()));
+            }
+        }
     }
     #[test]
     fn failed_link_and_disconnect_dont_create_a_blind_restore() {

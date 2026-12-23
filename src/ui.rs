@@ -730,6 +730,7 @@ impl App {
         self.notices.disconnected(self.pid);
         self.clear_onboard();
         self.switching.disconnect(self.pid);
+        self.games.disconnected(self.pid);
         self.online = false;
         self.snap.battery = None;
         self.snap.charging = false;
@@ -771,6 +772,7 @@ impl App {
         self.playback_errors.remove(&pid);
         self.product.disconnected(pid);
         self.switching.disconnect(pid);
+        self.games.disconnected(pid);
         if self.wheel_monitor == Some(pid) {
             self.wheel_monitor = None;
             self.product.wheel_stopped();

@@ -321,6 +321,8 @@ On Linux, if `hid-razer` already exposes the M keys, UnSynapsed needs read acces
 
 **Onboard profiles, audio and lighting** have a separate timing option. **While focused** follows the active window. **While running** activates on launch and restores on exit. Existing links retain their timing. An onboard link selects a previously stored slot and restores the previous one unless you switch manually. Physical slot cycling still works with UnSynapsed closed on supported devices. Automatic app detection requires UnSynapsed to be running.
 
+For a **Naga V3 Pro** over Bluetooth, save the onboard profiles over USB or the receiver first. Switch the mouse to Bluetooth and choose **Devices & Modules > Scan paired Bluetooth**. Linked Games uses your saved names and checks the slot numbers on the mouse. Bluetooth cannot verify the contents of a slot. If another computer changed them, check your links over USB before using them again.
+
 ## Moving device profiles from Synapse 4
 
 Choose **Settings → Profiles → Import Razer profiles** to import supported models and the macros their assignments use. If Synapse is unavailable, use a [copied database](#copy-a-synapse-4-database-from-windows). To include standalone macros, use **Open setup** or **Macro → … → Import**.
