@@ -1,4 +1,4 @@
-//! Idle and motion settings. Profiles keep the local choices. A change
+//! Lighting rules. Profiles keep the local choices. A change
 //! enables just that option on the verified current connection. Starting
 //! all saved rules requires the explicit Start action.
 use super::*;
@@ -19,6 +19,10 @@ fn pref(group: &str, label: &str) -> String {
     key("Lighting", group, label)
 }
 fn merge(mut active: Options, saved: Options, keys: &[String]) -> Options {
+    #[cfg(target_os = "linux")]
+    if keys.contains(&pref(OFF, "Sleep or Shutdown")) {
+        active.sleep = saved.sleep;
+    }
     if keys.contains(&pref(OFF, "Display Off")) {
         active.display = saved.display;
     }
@@ -115,6 +119,19 @@ impl App {
                     })
                 });
             }
+            #[cfg(target_os = "linux")]
+            if !dim {
+                let label = "Sleep or Shutdown";
+                let k = pref(OFF, label);
+                let mut on = matches!(form.get(&k), Some(Preference::Toggle(true)));
+                if field_switch(ui, &mut on, tr(label)).changed() {
+                    form.set(k, Preference::Toggle(on));
+                }
+                caption(
+                    ui,
+                    tr("Turn off lighting before sleep or shutdown. Brightness returns on wake."),
+                );
+            }
         });
         if dim {
             caption(
@@ -178,6 +195,60 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sleep_rule_is_visible_without_starting_or_saving_a_preview() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let p = &crate::catalog::PRODUCTS[&0xf52];
+        app.open_product(p.pid);
+        let before = app.library.clone();
+        let cards = groups(&app, p, "Lighting");
+        let g = cards.iter().find(|g| g.name == OFF).unwrap();
+        let original = crate::i18n::Language::current();
+        for &language in crate::i18n::Language::ALL {
+            language.activate();
+            let label = tr("Sleep or Shutdown");
+            if language != crate::i18n::Language::English {
+                assert_ne!(label, "Sleep or Shutdown");
+            }
+            for width in [280., 520.] {
+                let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                    ui.set_width(width);
+                    app.light_rule_card(ui, p, g, &mut Form::default());
+                });
+                assert!(
+                    frame
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t)
+                    if t.galley.text() == label && t.galley.size().x < width))
+                );
+            }
+        }
+        original.activate();
+        assert_eq!(app.library, before);
+        assert!(app.pending.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sleep_rule_is_independent_of_idle_and_display() {
+        let key = pref(OFF, "Sleep or Shutdown");
+        let prefs = Preferences::from([
+            (key.clone(), Preference::Toggle(true)),
+            (pref(OFF, "Display Off"), Preference::Toggle(true)),
+        ]);
+        let saved = options(0xf52, &prefs, false);
+        let active = merge(Options::default(), saved, &[key]);
+        assert!(active.enabled());
+        assert!(!active.display);
+        assert_eq!(
+            merge(active, Options::default(), &[pref(OFF, "Display Off")]),
+            active
+        );
+    }
+
     #[test]
     fn idle_edits_do_not_start_an_imported_display_or_movement_rule() {
         let mut saved = BTreeMap::from([
@@ -193,7 +264,9 @@ mod tests {
             Options {
                 minutes: Some(8),
                 display: true,
-                moving: Some(50)
+                moving: Some(50),
+                #[cfg(target_os = "linux")]
+                sleep: false,
             }
         );
         assert_eq!(options(175, &saved, false).moving, None);

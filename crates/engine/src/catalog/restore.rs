@@ -448,6 +448,7 @@ impl Request {
                 // lighting policy. Never arm the remaining draft switches.
                 let current = adaptive::options(p.model, prefs, true);
                 if (!options.display || current.display)
+                    && (!options.sleep() || current.sleep())
                     && (options.minutes.is_none() || options.minutes == current.minutes)
                     && (options.moving.is_none() || options.moving == current.moving)
                 {

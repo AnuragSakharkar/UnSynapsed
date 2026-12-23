@@ -392,7 +392,9 @@ impl Delivery {
 
 pub struct Worker {
     pub chroma: std::sync::Arc<std::sync::OnceLock<crate::chroma::Feed>>,
-    tx: Sender<Request>,
+    // A wake without a request lets a system power event interrupt
+    // recv_timeout without a fake device job or a UI completion.
+    tx: Sender<Option<Request>>,
     monitor_dpi: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lighting_disabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub rx: Receiver<Delivery>,
@@ -403,11 +405,11 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // Like input-mode commands, shutdown never owns a UI completion.
         // It must still reach the thread if the request counter is exhausted.
-        let _ = self.tx.send(Request {
+        let _ = self.tx.send(Some(Request {
             id: RequestId(0),
             job: Job::Quit,
             arrival: None,
-        });
+        }));
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -440,7 +442,7 @@ impl Worker {
         self.last_id = self.last_id.checked_add(1).context("No more request IDs")?;
         let id = RequestId(self.last_id);
         self.tx
-            .send(Request { id, job, arrival })
+            .send(Some(Request { id, job, arrival }))
             .map_err(|_| anyhow::anyhow!("Device worker stopped"))?;
         Ok(id)
     }
@@ -448,17 +450,19 @@ impl Worker {
     pub fn input_mode(&self) -> input_mode::Host {
         let tx = self.tx.clone();
         input_mode::Host::new(move |cmd| {
-            tx.send(Request {
+            tx.send(Some(Request {
                 id: RequestId(0),
                 job: Job::InputMode(cmd),
                 arrival: None,
-            })
+            }))
             .is_ok()
         })
     }
     /// `wake` runs on the worker thread after each delivery.
     pub fn start(wake: Wake) -> Self {
-        let (tx, request) = channel::<Request>();
+        let (tx, request) = channel::<Option<Request>>();
+        #[cfg(target_os = "linux")]
+        let power_tx = tx.clone();
         let (res, rx) = channel();
         let monitor_dpi = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let enabled = monitor_dpi.clone();
@@ -474,6 +478,10 @@ impl Worker {
             let send = |reply| deliver(None, reply);
             let finish = |id, reply| deliver(Some(id), reply);
             let mut state = Session::default();
+            #[cfg(target_os = "linux")]
+            state.adaptive.wake_on_power(Wake::new(move || {
+                let _ = power_tx.send(None);
+            }));
             let mut input_modes = input_mode::Modes::default();
             #[cfg(target_os = "windows")]
             if !unsynapsed_engine::TEST_SUPPORT
@@ -624,6 +632,18 @@ impl Worker {
                 // Recheck on both queued requests and timer wakes, before
                 // another frame, profile operation or shutdown restoration.
                 state.manage_lighting(!blocked.load(std::sync::atomic::Ordering::Acquire));
+                #[cfg(target_os = "linux")]
+                if let Err(e) = state
+                    .adaptive
+                    .power_event(&mut state.panels, pairing.is_some())
+                {
+                    send(Reply::Error(format!("{e:#}")));
+                }
+                let received = match received {
+                    Ok(None) => continue,
+                    Ok(Some(request)) => Ok(request),
+                    Err(e) => Err(e),
+                };
                 // A stale request must not release the current device's held
                 // buttons, DPI clutch or lighting before we reject it.
                 let received = match received {
@@ -2563,14 +2583,14 @@ mod delivery_tests {
         drop(host.legacy_keys(0x011a, &target)?);
         drop(worker);
         for _ in 0..2 {
-            let request = commands.try_recv()?;
+            let request = commands.try_recv()?.unwrap();
             assert_eq!(request.id, RequestId(0));
             assert!(matches!(
                 request.job,
                 Job::InputMode(input_mode::Command::Legacy(_))
             ));
         }
-        assert!(matches!(commands.try_recv()?.job, Job::Quit));
+        assert!(matches!(commands.try_recv()?.unwrap().job, Job::Quit));
         drop(commands);
         assert!(host.legacy_keys(0x011a, &target).is_err());
         Ok(())

@@ -490,6 +490,12 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 - The V3 Pro uses a segmented 100 to 50,000 DPI scale with single-DPI adjustment. The V2 Pro uses a linear 100 to 30,000 scale in steps of 50. In the V2 editor, **DPI** and **DPI stages** are separate device settings. After reading controls, finish a DPI stage edit to send the stage table.
 - **Performance → Sensitivity Matcher** accepts a known DPI or compares two drags over the same measured distance. Pointer acceleration and movement speed affect this estimate. Choosing a match updates the active DPI stage.
 
+### Linux sleep and shutdown
+
+Open a supported device’s **Lighting → Switch Off Lighting** card and enable **Sleep or Shutdown**. Leave UnSynapsed running. On Linux systems with logind, the app asks for a short delay to turn off live lighting before sleep or shutdown. It skips this step during receiver pairing. When you wake the computer or cancel shutdown, brightness returns unless another rule still dims the device or another controller changed the level. This setting is off by default and leaves onboard profiles unchanged.
+
+If you edited the profile offline, reconnect the device, read its controls and choose **Start saved rules**. Use **Stop rules** to stop all lighting rules for that device. Devices that disconnect during sleep use the usual [reconnect checks](#what-happens-on-reconnect).
+
 ### Game lighting
 
 1. In **Settings → UnSynapsed → Device lighting**, leave **Manage device lighting** on and enable **Allow Chroma game lighting**. The option starts off. Close other Chroma servers first.

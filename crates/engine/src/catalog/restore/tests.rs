@@ -920,3 +920,36 @@ fn switching_eq_presets_does_not_authorize_writing_a_curve() {
         None
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sleep_rule_needs_both_a_confirmed_edit_and_the_current_profile_preference() {
+    use crate::product::{Preference, Profiles, preference_key};
+    let unit = Unit::new(0xf52, b"dock", 1);
+    let mut profiles = Profiles::default();
+    let key = preference_key("Lighting", "Switch Off Lighting", "Sleep or Shutdown");
+    let mut saved = Saved::default();
+    let request = |saved: &Saved, profiles: &Profiles| {
+        Request::from_profile(unit, saved, Some(profiles), &[], None)
+    };
+    profiles
+        .preferences
+        .entry(profiles.selected.clone())
+        .or_default()
+        .insert(key.clone(), Preference::Toggle(true));
+    assert!(request(&saved, &profiles).is_none());
+    saved.lighting = Some(adaptive::Options {
+        sleep: true,
+        ..Default::default()
+    });
+    let mut restored = request(&saved, &profiles).unwrap();
+    assert!(restored.rules.lighting.as_ref().unwrap().options.sleep);
+    restored.skip_lighting();
+    assert!(restored.rules.lighting.is_none());
+    profiles
+        .preferences
+        .get_mut(&profiles.selected)
+        .unwrap()
+        .insert(key, Preference::Toggle(false));
+    assert!(request(&saved, &profiles).is_none());
+}
