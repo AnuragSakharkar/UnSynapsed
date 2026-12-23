@@ -26,6 +26,9 @@ pub(super) struct Table {
     routing: BTreeMap<u8, [Option<Output>; 2]>,
     labels: Vec<String>,
     skipped: Vec<String>,
+    // Presentation only. Keep the bytes of previously reviewed links intact.
+    #[serde(skip)]
+    skipped_devices: Vec<(u16, Option<String>)>,
 }
 impl Table {
     fn add(
@@ -96,6 +99,7 @@ impl Config {
             config.live_buttons = ButtonPlan::for_profile(p, layers, s.plate)?;
         }
         let mut table = Table::default();
+        let mut details = BTreeMap::new();
         // A mouse accessed through a receiver uses the wired layout but the
         // session still belongs to the actual connection, including in a pair.
         let pid = sources.and_then(|s| s.live).map_or(p.pid, |(pid, _)| pid);
@@ -137,6 +141,15 @@ impl Config {
                 });
             let Some(key) = sources.unwrap_or_default().source(p, b, assigned)? else {
                 if assigned {
+                    if p.family == "Keyboard"
+                        && defaults::binding(p.model, &b.id, false)
+                            .is_some_and(|base| base.kind == ActionKind::Shortcut && base.mods != 0)
+                    {
+                        details.insert(table.skipped.len(),format!(
+                            "{} · This key normally sends a shortcut and cannot be identified separately.",
+                            b.label
+                        ));
+                    }
                     table.skipped.push(format!(
                         "{} · No matching local input on this device or plate",
                         b.label
@@ -222,6 +235,9 @@ impl Config {
                 .fold(0u8, |bits, key| bits | (1 << (key - 104)));
             table.legacy_macros = (mask != 0).then_some((p.pid, mask));
         }
+        table.skipped_devices = (0..table.skipped.len())
+            .map(|index| (p.model, details.remove(&index)))
+            .collect();
         config.assignments = table;
         Ok(config)
     }
@@ -236,11 +252,19 @@ impl Config {
     pub fn includes(&self, pid: u16) -> bool {
         self.assignments.profiles.iter().any(|&(id, _)| id == pid)
     }
-    pub fn with_mouse(mut self, other: Config) -> Result<Self> {
+    pub fn with_mouse(mut self, mut other: Config) -> Result<Self> {
         ensure!(
             other.pairs.is_empty() && other.travel.is_none(),
             "Mouse profile cannot claim keyboard rules"
         );
+        // An empty profile can still have useful diagnostics. Do not give
+        // the link ownership of that device or suspend its desktop playback.
+        if self.empty() {
+            self.assignments.profiles.clear();
+        }
+        if other.empty() {
+            other.assignments.profiles.clear();
+        }
         self.live_dpi = other.live_dpi;
         self.live_buttons = other.live_buttons;
         let mut table = other.assignments;
@@ -262,6 +286,7 @@ impl Config {
         target.routing.append(&mut table.routing);
         target.labels.append(&mut table.labels);
         target.skipped.append(&mut table.skipped);
+        target.skipped_devices.append(&mut table.skipped_devices);
         Ok(self)
     }
     pub fn warning(&self, mouse: bool) -> &'static str {
@@ -280,6 +305,13 @@ impl Config {
     }
     pub fn skipped(&self) -> &[String] {
         &self.assignments.skipped
+    }
+    pub fn skipped_by_device(&self) -> impl Iterator<Item = (u16, &str)> {
+        self.assignments
+            .skipped_devices
+            .iter()
+            .zip(self.skipped())
+            .map(|((model, detail), msg)| (*model, detail.as_deref().unwrap_or(msg)))
     }
     pub fn uses(&self, u: u8) -> bool {
         self.sources().any(|&k| k == u)

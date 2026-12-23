@@ -1136,6 +1136,30 @@ mod tests {
         assert_eq!(layers[0]["side-2-KEY_2"].binding.value, 33);
         assert_eq!(layers[0]["side-2-KEY_3"].binding.kind, ActionKind::Disabled);
         assert_eq!(layers[1]["side-3-KEY_2"].binding.value, 34);
+        // The unedited import is enough for a single, explicit local
+        // activation. Neither transport may borrow the other plate's keys.
+        let set = &library.products[&0xa7];
+        assert!(set.onboard.is_empty());
+        for pid in [0xa7, 0xa8] {
+            let p = &crate::catalog::PRODUCTS[&pid];
+            let activate = |plate| {
+                crate::catalog::buttons::live::Plan::manual(
+                    p,
+                    set,
+                    "First",
+                    Some(plate),
+                    Some(1),
+                    &library.macros,
+                    false,
+                )
+            };
+            let six = activate(6)?.unwrap();
+            assert_eq!(six.key_count(), 2);
+            assert_eq!(six.selection(), Some("First"));
+            let twelve = activate(12)?.unwrap();
+            assert_eq!(twelve.key_count(), 1);
+            assert!(twelve.labels()[0].starts_with("Hypershift + "));
+        }
         let profile = parse(&data, Target::Mouse)?;
         assert_eq!(profile.maps[&81].value, 33);
         assert_eq!(profile.maps[&82].kind, ActionKind::Disabled);

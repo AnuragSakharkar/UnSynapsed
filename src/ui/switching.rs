@@ -358,18 +358,24 @@ impl App {
                 .as_ref()
                 == Some(plan)
     }
+    /// Manual activation is always a live bank request. In particular,
+    /// an imported name matching an onboard slot is not a slot selection.
+    pub(super) fn activate_catalog_inputs(&mut self, plan: crate::catalog::buttons::live::Plan) {
+        use crate::catalog::buttons::live::Request;
+        let model = PRODUCTS[&plan.pid].model;
+        self.games.manual(model);
+        self.switching.queue.retain(|s| s.model != model);
+        self.send(Job::LiveButtons(Request { plan, focus: None }));
+    }
     pub(super) fn select_catalog_profile(&mut self, p: &Product, name: &str) {
         if let Some(choice) = self.catalog_selection(p, name) {
             self.request_switch(choice);
             return;
         }
         if self.hardware.connected.contains(&p.pid) {
-            use crate::catalog::buttons::live::Request;
             match self.manual_plan(p, name) {
                 Ok(Some(plan)) => {
-                    self.games.manual(p.model);
-                    self.switching.queue.retain(|s| s.model != p.model);
-                    self.send(Job::LiveButtons(Request { plan, focus: None }));
+                    self.activate_catalog_inputs(plan);
                     return;
                 }
                 Err(e) => {
@@ -642,10 +648,13 @@ impl App {
             self.info("The active slot did not match the requested profile.");
             return;
         }
-        if result.selected != result.previous
-            && matches!(s.origin, Origin::Game(_) | Origin::Restore)
+        // Catalog switches release that panel before reading the slot,
+        // even if it already matches. A dedicated switch only does so
+        // when select_existing actually changes the active slot.
+        if matches!(s.origin, Origin::Game(_) | Origin::Restore)
+            && (s.model != WIRED || result.selected != result.previous)
         {
-            self.studio.switching();
+            self.studio.switching(s.model, s.pid);
         }
         self.games.confirmed(&s, &result);
         if matches!(s.origin, Origin::Manual | Origin::Shortcut(..)) {

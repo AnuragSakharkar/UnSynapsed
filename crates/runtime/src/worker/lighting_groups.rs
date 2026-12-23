@@ -1,12 +1,12 @@
 //! Route one synchronized play or stop across dedicated and discovered zones.
 use super::*;
-use crate::catalog::{Control, onboard::Request as Memory};
+use crate::catalog::{Control, onboard::Request as Memory, units::Unit};
 impl Job {
     pub fn writes_lighting(&self) -> bool {
         match self {
             Self::GlobalBrightness(_)
             | Self::Backlight(_)
-            | Self::Scene(_)
+            | Self::Scene(..)
             | Self::QuickLighting(_)
             | Self::Emote(Some(_))
             | Self::Switchblade(..)
@@ -58,7 +58,29 @@ impl Session {
             .chain(self.panels.tokens())
             .collect()
     }
-    pub(super) fn play_group(&mut self, mut group: Group) -> Result<()> {
+    pub(super) fn scene_arrivals_match(
+        &self,
+        group: &Group,
+        arrivals: &BTreeMap<u16, Unit>,
+    ) -> bool {
+        let current = |pid| {
+            self.arrival(pid)
+                .is_some_and(|unit| arrivals.get(&pid) == Some(&unit))
+        };
+        group.panels.values().all(|panel| current(panel.pid))
+            && group.targets.keys().all(|target| match target {
+                Output::Product(model) => group.panels.contains_key(model),
+                Output::Mouse | Output::Dock => ROUTES
+                    .iter()
+                    .find(|r| r.id == group.pid)
+                    .is_some_and(|r| current(r.pid)),
+            })
+    }
+    pub(super) fn play_group(
+        &mut self,
+        mut group: Group,
+        arrivals: &BTreeMap<u16, Unit>,
+    ) -> Result<()> {
         group.route()?;
         let request = group.dedicated();
         if let Some(r) = &request {
@@ -80,7 +102,7 @@ impl Session {
             self.extra.stop_power(panel.pid)?;
             self.adaptive.release(panel.pid, &mut self.panels)?;
         }
-        self.panels.start(&group, &self.radios)?;
+        self.panels.start(&group, &self.radios, arrivals)?;
         if let Some(r) = request {
             let result = self
                 .link
@@ -326,6 +348,30 @@ impl Session {
 mod tests {
     use super::*;
     use crate::brightness::{Request, Targets, Turns};
+    #[test]
+    fn a_replugged_receiver_invalidates_the_entire_queued_scene() {
+        let unit = Unit::new(DOCK, b"receiver", 1);
+        let group = Group {
+            pid: DOCK,
+            slot: 1,
+            token: 1,
+            targets: [Output::Mouse, Output::Dock]
+                .map(|t| (t, crate::studio::Program::Preset(Light::default())))
+                .into(),
+            replacing: Default::default(),
+            panels: Default::default(),
+            start: Instant::now(),
+        };
+        let mut session = Session::default();
+        session.arrivals.insert(DOCK, unit);
+        assert!(!session.scene_arrivals_match(&group, &BTreeMap::new()));
+        let checks = [(DOCK, unit)].into();
+        assert!(session.scene_arrivals_match(&group, &checks));
+        session
+            .arrivals
+            .insert(DOCK, Unit::new(DOCK, b"receiver", 2));
+        assert!(!session.scene_arrivals_match(&group, &checks));
+    }
     #[test]
     fn global_opt_out_covers_catalog_lights_and_preserves_unrelated_controls() {
         use crate::catalog::{Change, Value, system, timers};

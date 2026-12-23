@@ -296,7 +296,8 @@ On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including
 1. Save a local profile for each program. Choose **Preview without switching** in the device profile menu to edit assignments locally.
 2. In **Linked Games**, add or edit a program. Use **Browse** to open the system file picker, including other drives, or choose the executable under **Running programs**. Select the program that owns the game window.
 3. Under **Local profiles**, choose a saved or imported mouse, keyboard or keypad profile. Leave the onboard slot set to **None** for that device. On supported mice you can also use the profile’s active DPI while focused.
-4. Save the link. Under **Local input profiles**, review the mappings and skipped inputs. Choose **Enable automatically** for one link or enable all available links. For a temporary test, check **This session only** before enabling.
+4. Under **Lighting**, choose a saved profile or Studio scene for each device. You can link lighting on its own, including on supported docks. A new input selection suggests its matching profile lighting when available. Choose **None** to leave that device’s lighting alone. Existing links keep their lighting choices.
+5. Save the link. Under **Local input profiles**, review the mappings and skipped inputs by device. A keyboard shortcut that cannot be identified independently can be skipped while the mouse mappings remain available. Choose **Enable automatically** for one link or enable all available links. For a temporary test, check **This session only** before enabling.
 
 Alt+Tab or click another window to switch. An unlinked window gets your normal inputs. Automatic links resume when UnSynapsed starts, including in the tray. **Pause local profile switching** pauses all local mappings across restarts. **Disable** forgets an individual approval and keeps its program link.
 
@@ -315,6 +316,8 @@ On Linux, if `hid-razer` already exposes the M keys, UnSynapsed needs read acces
 ## Moving device profiles from Synapse 4
 
 Choose **Settings → Profiles → Import Razer profiles** to import supported models and the macros their assignments use. If Synapse is unavailable, use a [copied database](#copy-a-synapse-4-database-from-windows). To include standalone macros, use **Open setup** or **Macro → … → Import**.
+
+Importing keeps the assignments local. On supported mice, select the profile in **Customize**, open **Activate local assignments…**, review the listed buttons and any DPI change, then choose **Activate locally**. This uses the current side plate and leaves onboard slots unchanged. Macro bindings require matching copies already on the mouse.
 
 Repeat imports skip identical entries. Macros with different names stay separate even when they play the same events. Different profiles may refer to each name. Matching catalog profiles can gain settings missing from the earlier import. Conflicting saved values produce a numbered copy so existing edits are preserved.
 

@@ -214,6 +214,8 @@ impl App {
                                 self.follow_mouse_settings(t, &d.old, Some(&name));
                                 if t == Target::Mouse {
                                     self.follow_key_link(WIRED, &d.old, Some(&name));
+                                } else if t == Target::Dock {
+                                    self.follow_key_link(DOCK, &d.old, Some(&name));
                                 }
                                 let draft = if t == Target::Dock {
                                     &mut self.desk.dock

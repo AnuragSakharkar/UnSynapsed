@@ -840,6 +840,8 @@ impl App {
         }
         if group == Group::Dedicated(Target::Mouse) {
             self.follow_key_link(WIRED, name, None);
+        } else if group == Group::Dedicated(Target::Dock) {
+            self.follow_key_link(DOCK, name, None);
         }
         if let Group::Dedicated(target) = group
             && active

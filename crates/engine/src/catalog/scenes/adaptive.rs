@@ -453,8 +453,8 @@ impl Rules {
         if pid == hanbo::PID {
             ensure!(scope.slot.is_none(), "No lighting memory on the cooler");
             if let Some(l) = scenes.1.as_mut() {
-                return memory.program(scope, l.token, 255, l.program.brightness(), |n| {
-                    l.program.set_brightness(n);
+                return memory.program(scope, l.token, 255, l.program.brightness()?, |n| {
+                    l.program.set_brightness(n)?;
                     l.frame()
                 });
             }
@@ -466,10 +466,33 @@ impl Rules {
         if let Some(player) = scenes.0.values_mut().find(|p| p.link.pid == pid) {
             player.key.check(&mut player.link, true)?;
             check_slot(&mut scope, &player.key)?;
-            return memory.program(scope, player.token, 255, player.program.brightness(), |n| {
-                player.program.set_brightness(n);
-                player.frame()
-            });
+            if let Program::Catalog(profile) = &player.program {
+                let mut levels = Vec::new();
+                for (&id, zone) in &player.zones {
+                    let Value::Brightness(raw) = profile.frame(id, zone.saved)?.level else {
+                        bail!("Unknown profile brightness");
+                    };
+                    levels.push((id, raw));
+                }
+                let next = memory.adjust(scope, Some(player.token), &levels, |id, _, raw| {
+                    let Program::Catalog(profile) = &mut player.program else {
+                        bail!("Lighting program changed");
+                    };
+                    profile.set_level(id, raw)?;
+                    player.frame()
+                })?;
+                return Ok(crate::brightness::percent(next[0].1));
+            }
+            return memory.program(
+                scope,
+                player.token,
+                255,
+                player.program.brightness()?,
+                |n| {
+                    player.program.set_brightness(n)?;
+                    player.frame()
+                },
+            );
         }
         if let Some(rule) = self.active.get_mut(&pid) {
             rule.profile.check(&mut rule.link, true)?;

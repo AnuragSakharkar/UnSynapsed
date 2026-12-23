@@ -152,7 +152,7 @@ impl Scene {
                         ..Light::default()
                     }
                 }
-                None if !z.effect.live() => z.effect,
+                None | Some(Program::Zones(_)) if !z.effect.live() => z.effect,
                 _ => Light {
                     effect: 1,
                     random: false,
@@ -216,23 +216,27 @@ impl LiveEffects {
     ) -> Result<Option<u8>> {
         use crate::brightness::{level, percent};
         let active = scope.slot.context("Check the lighting profile")?;
-        if let Some((token, s)) = self.previews.get_mut(&target) {
+        let (token, s) = if let Some((token, s)) = self.previews.get_mut(&target) {
             ensure!(s.slot == active, "Scene profile changed");
-            let old = s.program.as_ref().context("No playing scene")?.brightness();
-            let channel = if target == Target::Dock { 254 } else { 255 };
-            return memory
-                .program(scope, *token, channel, old, |n| {
-                    ensure!(l.slot()? == active, "Scene profile changed");
-                    s.program
-                        .as_mut()
-                        .context("Missing scene")?
-                        .set_brightness(n);
-                    s.frame(l, battery, active)?;
-                    Ok(())
-                })
-                .map(Some);
-        }
-        let Some(s) = self.scenes.get_mut(&target) else {
+            let program = s.program.as_ref().context("No playing scene")?;
+            if !matches!(program, Program::Zones(_)) {
+                let channel = if target == Target::Dock { 254 } else { 255 };
+                return memory
+                    .program(scope, *token, channel, program.brightness()?, |n| {
+                        ensure!(l.slot()? == active, "Scene profile changed");
+                        s.program
+                            .as_mut()
+                            .context("Missing scene")?
+                            .set_brightness(n)?;
+                        s.frame(l, battery, active)?;
+                        Ok(())
+                    })
+                    .map(Some);
+            }
+            (*token, s)
+        } else if let Some(s) = self.scenes.get_mut(&target) {
+            (0, s)
+        } else {
             return Ok(None);
         };
         ensure!(s.slot == active, "Live effect profile changed");
@@ -241,7 +245,7 @@ impl LiveEffects {
             .iter()
             .map(|(&id, z)| (id, level(z.effect.brightness())))
             .collect::<Vec<_>>();
-        let result = memory.adjust(scope, Some(0), &levels, |id, _, raw| {
+        let result = memory.adjust(scope, Some(token), &levels, |id, _, raw| {
             ensure!(l.slot()? == active, "Live effect profile changed");
             let light = &mut s.zones.get_mut(&id).context("Missing live effect")?.effect;
             light.level = percent(raw);
@@ -276,6 +280,7 @@ impl LiveEffects {
         !self.games.is_empty()
             || self.previews.values().any(|(_, s)| match &s.program {
                 Some(Program::Preset(l)) => l.live() && l.effect != 7,
+                Some(Program::Zones(zones)) => zones.values().any(|l| l.live() && l.effect != 7),
                 Some(Program::Layers(t)) => !t.reactive(),
                 _ => true,
             })

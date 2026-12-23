@@ -1601,10 +1601,15 @@ impl App {
                 } else {
                     function_row.editable(p, key, shift)
                 };
+            // Synapse draws the underside profile switch on the top view.
+            // Its DKM name is neither a side-plate number nor a ring click.
+            let control = if p.family == "Mouse" && physical.input == "DKM_SB_01" {
+                "Profile switch (underside)".to_owned()
+            } else {
+                format!("{}   ·   {}", physical.label, key.input)
+            };
             let tooltip = format!(
-                "{}   ·   {}\n{}",
-                physical.label,
-                key.input,
+                "{control}\n{}",
                 if enabled {
                     value.as_str()
                 } else if is_shift {
@@ -1865,10 +1870,67 @@ impl App {
         // Keypads can have both analog controller settings and keymaps.
         // Keep the bank picker next to the diagram on both layers.
         self.map_bar(ui, p);
+        self.local_activation(ui, p);
         self.controller_cards(ui, p);
         if self.playback.contains_key(&p.pid) {
             self.special_inputs(ui, p);
         }
+    }
+
+    fn local_activation(&mut self, ui: &mut Ui, p: &Product) {
+        if !buttons::live::Plan::available(p)
+            || !self.hardware.connected.contains(&p.pid)
+            || self.stopped
+        {
+            return;
+        }
+        let Some(set) = self.library.products.get(&p.model) else {
+            return;
+        };
+        // The normal selector activates saved slots. Such profiles cannot
+        // resume as local overlays on the next launch.
+        if set.onboard.values().any(|name| name == &set.selected)
+            || !set
+                .entries
+                .get(&set.selected)
+                .is_some_and(|layers| layers.iter().any(|a| !a.is_empty()))
+        {
+            return;
+        }
+        let name = set.selected.clone();
+        // Build the exact review only while the menu is open. Ordinary
+        // rendering and importing a profile must never activate its inputs.
+        ui.vertical_centered(|ui| {
+            ui.menu_button("Activate local assignments…", |ui| {
+                ui.set_max_width(396.);
+                ui.label(RichText::new(&name).strong());
+                let plan = match self.manual_plan(p, &name) {
+                    Ok(Some(plan)) if plan.key_count() != 0 => plan,
+                    Ok(_) => {
+                        caption(ui, "No supported assignments for this connection and attached plate.");
+                        return;
+                    }
+                    Err(e) => {
+                        caption(ui, format!("{e:#}"));
+                        return;
+                    }
+                };
+                caption(ui, "Use the listed settings on this device and remember them on this computer. Onboard slots stay unchanged. Any macros must already match copies on the device.");
+                ScrollArea::vertical().max_height(210.).show(ui, |ui| {
+                    for label in plan.labels() {
+                        ui.label(label);
+                    }
+                    if let Some([x, y]) = plan.dpi {
+                        ui.label(format!("DPI   {x} × {y}"));
+                    }
+                });
+                let ready = self.pending.is_none() && !self.assignment_pending() && !self.switching_busy() && !self.foreground_inputs(p.pid);
+                if primary(ui, "Activate locally", ready) {
+                    ui.close();
+                    self.activate_catalog_inputs(plan);
+                }
+            });
+        });
     }
 
     fn product_profiles(&mut self, ctx: &Context, p: &Product) {
@@ -3051,6 +3113,39 @@ mod tests {
     }
 
     #[test]
+    fn imported_mouse_assignments_offer_review_without_activating_on_open() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        let p = &PRODUCTS[&0xa7];
+        app.hardware.connected.push(p.pid);
+        app.hardware.plates.insert(p.pid, 6);
+        let profiles = app.library.products.entry(p.model).or_default();
+        profiles.entries.get_mut(&profiles.selected).unwrap()[0].insert(
+            "side-2-KEY_2".into(),
+            Assignment {
+                binding: Binding::new(ActionKind::Disabled),
+                name: None,
+            },
+        );
+        let frame = crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                screen_rect: Some(rect(Pos2::ZERO, 0., 0., 420., 320.)),
+                ..Default::default()
+            },
+            |ui| app.local_activation(ui, p),
+        );
+        assert!(frame.shapes.iter().any(|shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text().starts_with("Activate local assignments"))));
+        assert!(app.pending.is_none() && !app.live_catalog_profile(p.pid));
+        let set = app.library.products.get_mut(&p.model).unwrap();
+        set.onboard.insert(1, set.selected.clone());
+        let frame =
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| app.local_activation(ui, p));
+        assert!(!frame.shapes.iter().any(|shape| matches!(&shape.shape,Shape::Text(t) if t.galley.text().starts_with("Activate local assignments"))));
+    }
+
+    #[test]
     fn local_profile_activation_rejects_a_late_plate_swap() {
         let mut app = App::workspace(&Context::default());
         let p = &PRODUCTS[&0xa7];
@@ -3088,7 +3183,7 @@ mod tests {
         assert_eq!(app.library.products[&p.model].selected, previous);
         let pending = request.plan.clone();
         app.hardware.plates.insert(p.pid, 12);
-        app.send(Job::LiveButtons(request));
+        app.activate_catalog_inputs(request.plan);
         assert!(app.pending.is_none());
         assert!(app.desk.message.is_some());
         assert_eq!(app.library.products[&p.model].selected, previous);

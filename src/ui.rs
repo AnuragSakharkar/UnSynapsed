@@ -349,6 +349,12 @@ impl App {
             self.send(job);
         }
     }
+    // Background links don't own a UI completion, but must pin the same
+    // physical arrival as an interactive edit.
+    fn submit(&mut self, job: Job) -> anyhow::Result<RequestId> {
+        let arrival = job.profile_pid().and_then(|pid| self.hardware.arrival(pid));
+        self.worker.submit_on(job, arrival)
+    }
     fn send(&mut self, job: Job) {
         // Auto-detect on an already open route is a read. Reopening it
         // tears down local settings and would also synthesize an arrival.
@@ -567,8 +573,7 @@ impl App {
             }
             _ => None,
         };
-        let arrival = job.profile_pid().and_then(|pid| self.hardware.arrival(pid));
-        let Ok(id) = self.worker.submit_on(job, arrival) else {
+        let Ok(id) = self.submit(job) else {
             self.worker_stopped();
             return;
         };
@@ -688,6 +693,8 @@ impl App {
 
     fn disconnect_mouse(&mut self) {
         self.remembered = Default::default();
+        self.disconnect_linked_inputs(self.pid);
+        self.studio.switching(WIRED, self.pid);
         self.resume.disconnect(self.pid);
         self.switching.local.remove(&WIRED);
         self.notices.disconnected(self.pid);
@@ -715,6 +722,7 @@ impl App {
         self.msg = "Disconnected. Reconnect and refresh to read the mouse.".into();
     }
     fn disconnect_catalog(&mut self, pid: u16) {
+        self.disconnect_linked_inputs(pid);
         self.resume.disconnect(pid);
         self.mixer.clear(pid);
         #[cfg(target_os = "linux")]

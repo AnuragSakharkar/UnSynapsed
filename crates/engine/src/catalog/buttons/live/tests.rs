@@ -9,6 +9,7 @@ struct State {
     switches: [(u8, u8); 2],
     writes: Vec<u8>,
     slot: u8,
+    identity: u8,
     plate: u8,
     lose_ack: bool,
     macro_key: u8,
@@ -26,7 +27,7 @@ impl Transport for Mouse {
                 let mut data = vec![0; b[5] as usize];
                 data[..3].copy_from_slice(&b[8..11]);
                 if b[9..11] == [0, 0] {
-                    data[5..21].fill(2);
+                    data[5..21].fill(state.identity);
                     data[21..25].copy_from_slice(b"Work");
                 }
                 data
@@ -84,6 +85,7 @@ fn mouse() -> (Link, Rc<RefCell<State>>) {
         switches: [(81, 0), (82, 0)],
         writes: vec![],
         slot: 1,
+        identity: 2,
         plate: 4,
         lose_ack: false,
         macro_key: 4,
@@ -402,6 +404,26 @@ fn matching_slot_and_name_do_not_authorize_a_replaced_profile() -> Result<()> {
         } else {
             result?;
             assert_eq!(device.borrow().values, [FOUR, FOUR]);
+        }
+    }
+    Ok(())
+}
+#[test]
+fn linked_buttons_restore_only_to_the_original_slot_even_if_the_name_is_reused() -> Result<()> {
+    for replacement in [false, true] {
+        let (link, device) = mouse();
+        device.borrow_mut().slot = 2;
+        let mut active = Active::overlay(link, Some(2), Some(6), None)?;
+        active.write(request()?.plan.keys, &[])?;
+        assert_eq!(device.borrow().values, [FOUR, FOUR]);
+        if replacement {
+            device.borrow_mut().identity = 3;
+            assert!(active.restore().is_err());
+            assert_eq!(device.borrow().writes.len(), 2);
+        } else {
+            active.restore()?;
+            assert_eq!(device.borrow().values, [TWO, [0; 7]]);
+            assert_eq!(device.borrow().writes.len(), 4);
         }
     }
     Ok(())
