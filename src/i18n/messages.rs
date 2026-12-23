@@ -518,6 +518,10 @@ fn render_pattern(pattern: &Pattern, fields: Vec<&str>, depth: u8) -> String {
     {
         values[0] = tr(values[0]);
     }
+    if pattern.key == "Firmware setting {0} · Software target {1} RPM" {
+        let preset = translate(values[0], depth + 1);
+        return render(tr(pattern.key), &[&preset, values[1]]);
+    }
     if pattern.key == "Fan {0} did not confirm {1}. Device reported {2}." {
         let want = translate(values[1], depth + 1);
         let got = translate(values[2], depth + 1);
@@ -905,6 +909,14 @@ mod tests {
                 2,
                 wanted,
                 got
+            )
+        );
+        assert_eq!(
+            notice("Firmware setting Off preset · Software target 2250 RPM"),
+            trf!(
+                "Firmware setting {0} · Software target {1} RPM",
+                tr("Off preset"),
+                2250
             )
         );
         let reading = "Power on · fan setting unavailable (0D/90 EA 06 B5)";

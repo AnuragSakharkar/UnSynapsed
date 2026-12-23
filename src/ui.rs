@@ -1250,6 +1250,12 @@ impl App {
                         self.info(message);
                     }
                 },
+                Reply::FanRefresh(pid, rows, message) => {
+                    self.hardware.received(pid, Ok(rows));
+                    if self.hardware.selected == Some(pid) {
+                        self.hardware.message = message;
+                    }
+                }
                 Reply::Controls(pid, result) => {
                     self.verify_keyboard_blocks(pid, result.as_ref().ok());
                     if crate::catalog::strips::spec(pid).is_some() {

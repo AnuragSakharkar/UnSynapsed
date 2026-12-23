@@ -373,6 +373,16 @@ impl Link {
                             {
                                 reply.len() >= 12
                             }
+                            // The pad can answer either selector with its shared
+                            // setting. Only a software-owned reply can attest a
+                            // separate manual target (checked by vent::pad_read).
+                            (13, 0x90)
+                                if self.pid == crate::catalog::vent::PAD
+                                    && len == 3
+                                    && args == [1] =>
+                            {
+                                matches!(reply, [0..=1, _, _] | [0..=1, 3..=6])
+                            }
                             (15, 0x82) => reply.get(1) == args.get(1),
                             _ => reply.starts_with(args),
                         };

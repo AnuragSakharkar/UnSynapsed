@@ -206,8 +206,11 @@ impl App {
                 }
             });
         }
+        let idle = self.pending.is_none() && self.confirmation.is_none();
         ui.push_id(channel_key, |ui| {
-            channel(ui, pid, &mut program, &mut plans.show_rpm)
+            ui.add_enabled_ui(pid != PAD || !connected || idle, |ui| {
+                channel(ui, pid, &mut program, &mut plans.show_rpm)
+            });
         });
         if let Some(v) = current {
             caption(ui, trf!("On device · {0}", notice(v.title())));
@@ -243,6 +246,13 @@ impl App {
             }
             form.set(k.clone(), Preference::Fans(Box::new(plans.clone())));
         }
+        let direct = pid == PAD
+            && session.is_none()
+            && program.mode != Mode::Curve
+            && matches!(
+                current,
+                Some(Reading::Pad { .. } | Reading::PadTargets { .. })
+            );
         let mut review = false;
         if let Some(old) =
             hardware::completed_edit(ui, channel_key.with("change"), before, plans.clone())
@@ -250,8 +260,8 @@ impl App {
             if !self.save_completed_preferences(p, form, std::slice::from_ref(&k)) {
                 return;
             }
-            // Changing units, names or curve points is a local edit. Enter
-            // review on a completed single-channel preset or speed edit.
+            // Changing units, names or curve points is local. Only a
+            // completed single-channel preset or speed edit can reach the fan.
             review = !plans.linked
                 && program.mode != Mode::Curve
                 && current.is_some_and(|v| {
@@ -259,7 +269,9 @@ impl App {
                         .get(&port)
                         .map_or_else(|| v.initial(pid) != program, |prior| prior != &program)
                         && v.allows(program.mode)
-                        && v.target(&program, None).is_ok_and(|next| !v.same(next))
+                        && v.target(&program, None).is_ok_and(|next| {
+                            (pid == PAD && program.mode == Mode::Off) || !v.same(next)
+                        })
                 });
         }
         if let Some(status) = session {
@@ -309,7 +321,7 @@ impl App {
             }
             return;
         }
-        if self.pending.is_some() {
+        if !idle {
             caption(
                 ui,
                 tr("Waiting for the device before reviewing fan settings."),
@@ -318,7 +330,16 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             if current.is_some_and(|v| v.allows(program.mode)) {
-                review |= command(ui, tr("Review fan settings")).clicked();
+                if direct {
+                    if let Some(v) = current
+                        && let Ok(target) = v.target(&program, None)
+                        && !v.same(target)
+                    {
+                        review |= command(ui, trf!("Apply saved {0}", notice(target.title()))).clicked();
+                    }
+                } else {
+                    review |= command(ui, tr("Review fan settings")).clicked();
+                }
             } else if matches!(current, Some(Reading::PadUnknown(_))) {
                 caption(ui, tr("Set a fixed speed or preset first. Curves need a verified fan setting to restore."));
             } else if current.is_some() {
@@ -348,14 +369,66 @@ impl App {
                     .iter()
                     .all(|(n, p)| live.get(n).is_some_and(|v| v.allows(p.mode)))
             {
-                self.confirmation = Some(Job::Fans(Box::new(Request {
+                let job = Job::Fans(Box::new(Request {
                     pid,
                     profile,
                     start: Some((plans, live)),
-                })));
+                }));
+                if direct && !saved_all {
+                    self.send(job);
+                } else {
+                    self.confirmation = Some(job);
+                }
             } else {
                 self.info("Check the selected fan channels and read the controller again.");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_pad_settings_never_sends_a_saved_speed_or_skips_curve_review() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let p = &crate::catalog::PRODUCTS[&PAD];
+        app.hardware.connected.push(PAD);
+        app.hardware.selected = Some(PAD);
+        let off = Reading::Pad {
+            software: false,
+            mode: 6,
+            step: 0,
+        };
+        for (actual, mode, quick) in [
+            (off, Mode::Fixed, true),
+            (off, Mode::Curve, false),
+            (Reading::PadUnknown([9, 9, 0]), Mode::Fixed, false),
+        ] {
+            app.hardware
+                .received(PAD, Ok(vec![(Control::Vent(1), Ok(Value::Vent(actual)))]));
+            let mut program = Program::default_for(PAD);
+            program.mode = mode;
+            let plans = Plans {
+                channels: BTreeMap::from([(1, program)]),
+                ..Default::default()
+            };
+            let mut form = Form {
+                saved: Preferences::from([(vent::key(PAD), Preference::Fans(Box::new(plans)))]),
+                ..Default::default()
+            };
+            let output = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(430.);
+                app.fan_card(ui, p, &mut form);
+            });
+            let review = output.shapes.iter().any(|s| {
+                matches!(&s.shape, Shape::Text(t) if t.galley.text()==tr("Review fan settings"))
+            });
+            assert_eq!(review, !quick, "{actual:?} {mode:?}");
+            assert!(app.pending.is_none() && app.confirmation.is_none());
+            assert!(form.draft.is_empty());
         }
     }
 }

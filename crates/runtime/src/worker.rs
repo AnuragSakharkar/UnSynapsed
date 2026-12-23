@@ -278,6 +278,7 @@ pub enum Reply {
     ),
     ButtonStored(crate::catalog::buttons::Target, Result<u8, String>),
     Controls(u16, Result<crate::catalog::Readings, String>),
+    FanRefresh(u16, crate::catalog::Readings, String),
     Mic(Result<String, String>),
     Pod(Result<&'static str, String>),
     SpeakerPreset(u16, Result<crate::catalog::Value, String>),
@@ -362,6 +363,7 @@ impl Job {
             Self::Assign(s, _) => Some(s.pid),
             Self::RestoreKeys(pid, ..) => Some(*pid),
             Self::Change(c) => Some(c.pid),
+            Self::Fans(r) => Some(r.pid),
             Self::QuickLighting(p) => Some(p.pid),
             Self::LightingRule(r) => Some(r.pid),
             Self::Polling(r) => Some(r.pid),
@@ -1258,6 +1260,7 @@ impl Session {
         // A foreground link must never fall back to selecting by PID.
         match &request.job {
             Job::LiveButtons(r) => r.focus.is_none(),
+            Job::Fans(r) if r.start.is_some() => self.arrival(r.pid).is_none(),
             Job::Sensitivity(r) => !matches!(r.trigger, sensitivity::Trigger::Focus(..)),
             Job::Scene(group, arrivals) => self.scene_arrivals_match(group, arrivals),
             Job::GamePresets(presets) => presets
@@ -1826,10 +1829,20 @@ impl Session {
             }
             Job::Fans(r) => {
                 let pid = r.pid;
+                let edit = self.extra.fan_edit(*r);
+                // A failed confirmation can consume the authorization. Take
+                // a fresh reading on the same arrival, never resend the edit.
+                if let Err(e) = edit {
+                    let message = format!("Check the fan controller. {e:#}");
+                    if pid == crate::catalog::vent::PAD
+                        && let Ok(rows) = self.read_base_controls(pid)
+                    {
+                        return Ok(Reply::FanRefresh(pid, rows, message));
+                    }
+                    return Ok(Reply::Controls(pid, Err(message)));
+                }
                 let result = self
-                    .extra
-                    .fan_edit(*r)
-                    .and_then(|()| self.read_base_controls(pid))
+                    .read_base_controls(pid)
                     .map_err(|e| format!("Check the fan controller. {e:#}"));
                 return Ok(Reply::Controls(pid, result));
             }
@@ -2497,6 +2510,30 @@ mod delivery_tests {
         state.arrivals.insert(DOCK, old);
         state.radios.clear();
         assert!(!state.on_arrival(&job, old));
+    }
+    #[test]
+    fn a_fan_change_cannot_follow_a_replacement_pad() {
+        use crate::catalog::{
+            units::Unit,
+            vent::{PAD, session},
+        };
+        let old = Unit::new(PAD, b"pad", 1);
+        let mut state = Session::default();
+        state.arrivals.insert(PAD, old);
+        let mut request = Request {
+            id: RequestId(1),
+            job: Job::Fans(Box::new(session::Request {
+                pid: PAD,
+                profile: "test".into(),
+                start: Some(Default::default()),
+            })),
+            arrival: None,
+        };
+        assert!(!state.current_request(&request));
+        request.arrival = Some(old);
+        assert!(state.current_request(&request));
+        state.arrivals.insert(PAD, Unit::new(PAD, b"pad", 2));
+        assert!(!state.current_request(&request));
     }
     #[test]
     fn listener_commands_and_shutdown_never_consume_a_ui_request_id() -> Result<()> {
