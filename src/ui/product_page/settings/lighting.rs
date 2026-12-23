@@ -42,6 +42,7 @@ fn percent(raw: u8) -> u8 {
 }
 
 struct Live {
+    directions: &'static [u8],
     levels: Vec<(&'static str, u8)>,
     effect: Option<Value>,
     common_mask: Option<u16>,
@@ -71,6 +72,7 @@ impl Live {
             _ => None,
         });
         Some(Self {
+            directions: presets::quick_field(pid).map_or(&[], |f| f.directions.as_slice()),
             levels,
             effect,
             common_mask,
@@ -166,7 +168,7 @@ impl Form {
                 self.saved.remove(&effects(name));
             }
             if let Some(value) = live.effect {
-                presets::show_effect(value, |name, pref| {
+                presets::show_effect(value, live.directions, |name, pref| {
                     self.saved.insert(effects(name), pref);
                 });
             }

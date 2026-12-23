@@ -79,6 +79,15 @@ impl Editor {
             Some(Preference::Number(v)) => *v,
             _ => default,
         };
+        self.number_choices(ui, label, current, choices);
+    }
+    fn number_choices(
+        &mut self,
+        ui: &mut Ui,
+        label: &'static str,
+        current: i32,
+        choices: &[(i32, &str)],
+    ) {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr(label));
             for &(value, title) in choices {
@@ -111,6 +120,9 @@ impl Editor {
         let choices = field
             .filter(|_| !zone)
             .map_or(&[][..], |f| f.options.as_slice());
+        let dirs = field
+            .filter(|f| !f.directions.is_empty() && (!zone || f.directions.len() == 2))
+            .map_or(&[1, 2][..], |f| f.directions.as_slice());
         let prior = self.clone();
         let mut options = choices.iter().map(String::as_str).collect::<Vec<_>>();
         if let Some(mask) = mask {
@@ -223,9 +235,6 @@ impl Editor {
                 &[(1, "Short"), (2, "Medium"), (3, "Long")],
             ),
             "Wave" => {
-                let dirs = field
-                    .filter(|f| !zone && !f.directions.is_empty())
-                    .map_or(&[1, 2][..], |f| f.directions.as_slice());
                 let choices = dirs
                     .iter()
                     .map(|&code| {
@@ -249,7 +258,12 @@ impl Editor {
                 if picked.is_some() && !self.0.contains_key("Wave Direction") {
                     self.0.insert("Wave Direction", Preference::Number(default));
                 }
-                self.number(ui, "Wave Direction", default, &choices);
+                // A legacy two-way preference changes only when the user edits it.
+                let current = match self.0.get("Wave Direction") {
+                    Some(Preference::Number(code)) => presets::wave_option(*code, dirs),
+                    _ => default,
+                };
+                self.number_choices(ui, "Wave Direction", current, &choices);
                 if !fast || self.0.get("Wave Rate") != Some(&Preference::Number(16)) {
                     self.number(
                         ui,
@@ -282,7 +296,7 @@ impl Editor {
                     .insert("Color Mode", Preference::Choice(self.mode().into()));
             }
             if let Ok(Some(value)) = presets::from_preferences(|k| self.0.get(k)) {
-                presets::show_effect(value, |k, v| {
+                presets::show_effect(value, dirs, |k, v| {
                     self.0.insert(k, v);
                 });
             }
@@ -297,7 +311,7 @@ pub(super) fn zone(ui: &mut Ui, pid: u16, mask: u16, value: &mut Value) {
 pub(super) fn effect_editor(ui: &mut Ui, pid: u16, mask: u16, value: &mut Value, fast: bool) {
     let field = presets::quick_field(pid);
     let mut edit = Editor::default();
-    presets::show_effect(*value, |k, v| {
+    presets::show_effect(*value, &[], |k, v| {
         edit.0.insert(k, v);
     });
     if edit.edit(ui, field, Some(mask), true, fast)
