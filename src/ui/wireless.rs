@@ -15,12 +15,20 @@ pub(super) struct PairDialog {
     removing: bool,
     pub found: Option<(crate::worker::RequestId, Vec<u16>)>,
     checking: bool,
-    waiting: bool,
+    pairing: Option<PairStage>,
     message: String,
 }
+enum PairStage {
+    Scanning,
+    Confirmed,
+}
+
 impl PairDialog {
+    pub(super) fn scanning(&self) -> bool {
+        matches!(self.pairing, Some(PairStage::Scanning))
+    }
     pub(super) fn busy(&self) -> bool {
-        self.open || self.waiting || self.checking || self.removing
+        self.open || self.pairing.is_some() || self.checking || self.removing
     }
     pub fn open_for_connected(&mut self, connected: &[u16]) {
         let mut receivers = RECEIVERS.iter().filter(|r| connected.contains(&r.0));
@@ -69,7 +77,7 @@ impl PairDialog {
         };
     }
     pub fn finished(&mut self, result: Result<u16, String>) {
-        self.waiting = false;
+        self.pairing = None;
         self.found = None;
         self.radios = None;
         self.message = match result {
@@ -595,7 +603,7 @@ impl App {
                 });
                 return;
             }
-            if !d.waiting && !d.checking {
+            if d.pairing.is_none() && !d.checking {
                 ui.label(tr("1   Connect the receiver by USB and close other Razer software."));
                 ui.label(tr("2   Unplug the new device's cable and original receiver."));
                 ui.label(tr("3   Select 2.4 GHz mode. Check the receiver, then scan."));
@@ -616,21 +624,22 @@ impl App {
                 }
                 if let Some(pid) = choice {
                     if self.worker.submit(Job::ConfirmPair(*id, d.receiver, pid)).is_ok() {
+                        d.pairing = Some(PairStage::Confirmed);
                         d.found = None;
                     } else {
                         d.finished(Err("Device worker stopped".into()));
                     }
                 }
-            } else if d.waiting || d.checking {
+            } else if d.pairing.is_some() || d.checking {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(if d.waiting {
+                    ui.label(if d.pairing.is_some() {
                         tr("Wake the device near the receiver. Press a button to make it discoverable…")
                     } else {
                         tr("Checking the receiver…")
                     });
                 });
-                if d.waiting {
+                if d.pairing.is_some() {
                     caption(ui, tr("Stopping the check cannot undo a pairing already sent."));
                 }
             } else if !d.message.is_empty() {
@@ -638,7 +647,7 @@ impl App {
             }
             ui.add_space(8.);
             ui.horizontal_wrapped(|ui| {
-                if d.waiting {
+                if d.pairing.is_some() {
                     if command(ui, tr("Stop waiting")).clicked() && self.worker.submit(Job::StopPairing).is_err() {
                         d.finished(Err("Device worker stopped".into()));
                     }
@@ -654,7 +663,7 @@ impl App {
                             if radios.available(kind)
                                 && primary(ui, scan, self.pending.is_none())
                             {
-                                d.waiting = true;
+                                d.pairing = Some(PairStage::Scanning);
                                 d.radios = None;
                                 job = Some(Job::Pair(d.receiver, kind));
                             }
@@ -666,7 +675,7 @@ impl App {
                 }
             });
         });
-        if m.should_close() && !d.waiting && !d.checking && !d.removing {
+        if m.should_close() && d.pairing.is_none() && !d.checking && !d.removing {
             d.open = false;
         }
         if let Some(job) = job {

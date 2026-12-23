@@ -318,15 +318,15 @@ impl Window {
     }
     // The Wayland tray can own this session without a native window or GL frame.
     pub(crate) fn tick(&mut self, ctx: &Context) -> bool {
-        if self.active.is_some() {
-            self.primary.run(|| self.main.background(ctx));
-        }
-        let closing = self.foreground(|a| {
+        let (closing, waiting) = self.foreground(|a| {
             a.tick(ctx);
-            a.closing
+            (a.closing, a.exit_after_io)
         });
-        self.synchronize(ctx);
-        if !closing {
+        if !closing && !waiting {
+            if self.active.is_some() {
+                self.primary.run(|| self.main.background(ctx));
+            }
+            self.synchronize(ctx);
             self.tray_choices();
         }
         closing

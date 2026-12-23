@@ -1029,9 +1029,11 @@ impl App {
                         .ok()
                         .and_then(|mouse| crate::routes::paired_route(self.pair.receiver, *mouse));
                     self.pair.finished(result);
-                    self.discover();
-                    if let Some(r) = matched {
-                        self.send(Job::Open(r.id));
+                    if !self.exit_after_io {
+                        self.discover();
+                        if let Some(r) = matched {
+                            self.send(Job::Open(r.id));
+                        }
                     }
                 }
                 Reply::Tracking(now) => {
@@ -1935,6 +1937,9 @@ fn macro_menu(
 }
 impl App {
     fn tick(&mut self, ctx: &Context) {
+        if self.closing {
+            return;
+        }
         self.replies();
         self.try_start_in_tray(ctx);
         self.wifi.poll(ctx);
@@ -1945,8 +1950,13 @@ impl App {
         #[cfg(target_os = "linux")]
         self.poll_app_audio(ctx);
         self.poll_broadcast(ctx);
-        self.guard_window_close(ctx);
         self.poll_tray(ctx);
+        if self.closing || self.exit_after_io {
+            // Keep draining accepted work above, without starting another
+            // refresh, profile activation or shortcut as we leave.
+            self.shortcuts.suspend();
+            return;
+        }
         if self.page == Screen::Product && ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.product.stop_video();
         }
@@ -1966,6 +1976,9 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, root: &mut Ui, _: &mut eframe::Frame) {
+        if self.closing {
+            return;
+        }
         if self.editor.store_record && !root.input(|i| i.pointer.any_down()) {
             self.editor.store_record = false;
             self.store_record_settings();
