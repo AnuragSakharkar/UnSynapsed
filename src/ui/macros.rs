@@ -132,7 +132,7 @@ pub(super) struct Editor {
     game_scroll: bool,
     pub(super) game_take: Option<crate::recorder::game::Take>,
     original: Sequence,
-    pub(super) playback_summary: Option<(Sequence, String)>,
+    pub(super) playback_summary: Option<(Sequence, String, bool)>,
     saved: Option<String>,
     pending: Option<Intent>,
     rename: Option<String>,

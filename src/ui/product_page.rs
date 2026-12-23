@@ -2336,9 +2336,15 @@ impl App {
                         );
                     }
                 } else {
+                    // Selecting a sequence or phased macro hides the repeat
+                    // picker. Do not leave a stale toggle or repeat behind.
+                    crate::bindings::playback::Playback::Once.apply(action);
                     caption(ui, "This macro uses its own press and release behavior.");
+                    if !local && input.macro_shortcut(p) {
+                        caption(ui, "Choose Play in UnSynapsed to run this macro.");
+                    }
                 }
-                if !local {
+                if standard && !local {
                     caption(
                         ui,
                         "Save reuses an exact onboard copy. You’ll be asked before a new upload.",
@@ -3028,6 +3034,38 @@ mod tests {
             );
             buttons::validate_stored(pid, &layers).unwrap();
         }
+    }
+
+    #[test]
+    fn phased_macro_clears_hidden_repeat_mode_in_local_customize() {
+        let (p, input, route) = PRODUCTS
+            .values()
+            .find_map(|p| {
+                p.layout().buttons.iter().find_map(|b| {
+                    let route = inputs::route(p, b)?;
+                    (route.local() && !route.pulse() && b.accepts_macro(p, false))
+                        .then_some((p, b, route))
+                })
+            })
+            .unwrap();
+        let library = [
+            crate::catalog::onboard::local::desktop::held_chord(&Sequence {
+                name: "Hold".into(),
+                steps: vec![Step::Down(4)],
+            })
+            .unwrap(),
+        ];
+        let mut draft = Assignment {
+            binding: Binding::new(ActionKind::MacroToggle),
+            name: Some(library[0].name.clone()),
+        };
+        let kinds = App::assignment_kinds(p, input, Some(route));
+        let _ = crate::ui::offscreen_frame(&Context::default(), Default::default(), |ui| {
+            App::binding_controls(ui, p, input, &mut draft, &library, Some(route), &kinds);
+        });
+        assert_eq!(draft.binding.kind, ActionKind::MacroRepeat);
+        assert_eq!(draft.binding.count, 1);
+        crate::catalog::onboard::local::validate(route, &draft, &library).unwrap();
     }
 
     #[test]

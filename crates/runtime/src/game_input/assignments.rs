@@ -39,7 +39,8 @@ impl Table {
         a: &Assignment,
         library: &[Sequence],
     ) -> Result<()> {
-        check_source(pointer::Button::pulse(key), a.binding.kind)?;
+        let pulse = pointer::Button::pulse(key);
+        check_source(pulse, a.binding.kind)?;
         let layer = usize::from(shift);
         ensure!(
             self.routing.get(&key).is_none_or(|r| r[layer].is_none()),
@@ -49,7 +50,7 @@ impl Table {
             ensure!(!shift, "Use Standard for the Hypershift key");
             Output::Shift
         } else {
-            Output::Program(self.actions.insert(a, library)?)
+            Output::Program(self.actions.insert(a, library, pulse)?)
         };
         self.routing.entry(key).or_default()[layer] = Some(out);
         self.labels.push(format!(
@@ -898,6 +899,15 @@ mod wheels {
             name: None,
         };
         let p = &PRODUCTS[&0x50];
+        let held = crate::catalog::onboard::local::desktop::held_chord(&Sequence {
+            name: "Hold".into(),
+            steps: vec![crate::bindings::Step::Buttons(3)],
+        })
+        .unwrap();
+        let macro_action = Assignment {
+            binding: Binding::new(ActionKind::MacroRepeat),
+            name: Some(held.name.clone()),
+        };
         for (id, valid) in [
             ("RightClick", true),
             ("ScrollButton", true),
@@ -906,7 +916,18 @@ mod wheels {
         ] {
             let b = p.layout().buttons.iter().find(|b| b.id == id).unwrap();
             assert_eq!(validate(p, b, &a, &[]).is_ok(), valid);
+            assert_eq!(
+                validate(p, b, &macro_action, std::slice::from_ref(&held)).is_ok(),
+                valid
+            );
         }
+        let mut table = Table::default();
+        assert!(
+            table
+                .add(Button::Up as u8, false, "Up", &macro_action, &[held])
+                .is_err()
+        );
+        assert!(table.is_empty() && table.actions.is_empty());
         let mut s = State::default();
         s.routing
             .outputs
