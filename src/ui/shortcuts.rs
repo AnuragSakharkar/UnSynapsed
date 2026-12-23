@@ -824,6 +824,9 @@ impl App {
             || self.welcome.is_some()
             || self.import_modal()
             || self.confirmation.is_some()
+            || self.profile_menu.busy()
+            || self.profile_name.is_some()
+            || self.profile_removal.is_some()
             || self.onboard.is_some()
             || self.pair.busy()
             || self.desk.assignment

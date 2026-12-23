@@ -38,18 +38,35 @@ pub(super) struct State {
     // A selection becomes live only after the worker verifies the operation
     // on this arrival. Local startup choices are tracked separately in resume.
     pub(super) local: std::collections::BTreeMap<u16, String>,
+    // The worker keeps the original name and the input values it replaced.
+    // A local rename, reset or deletion does not change the live device.
+    applied: std::collections::BTreeMap<u16, String>,
     pub(super) dock_write: Option<Box<Profile>>,
     pub(super) tray_request: Option<crate::worker::RequestId>,
     pub(super) last_menu: Option<std::time::Instant>,
 }
 
 impl State {
+    // Only the local alias follows a rename. The worker's original name
+    // identifies the live bank until the next confirmed activation.
+    pub(super) fn rename_local(&mut self, model: u16, old: &str, name: &str) {
+        for (&pid, local) in &mut self.local {
+            if local == old && PRODUCTS.get(&pid).is_some_and(|p| p.model == model) {
+                name.clone_into(local);
+            }
+        }
+    }
+
+    pub(super) fn clear_local(&mut self, pid: u16) {
+        self.local.remove(&pid);
+        self.applied.remove(&pid);
+    }
     pub(super) fn observe(&mut self, pid: u16, id: u8, key: Option<Slot>) -> bool {
         let known = self.observed.contains_key(&pid);
         let changed =
             self.observed.insert(pid, id) != Some(id) || self.identities.get(&pid) != key.as_ref();
         if known && changed {
-            self.local.remove(&pid);
+            self.clear_local(pid);
         }
         if let Some(key) = key.filter(|k| k.id == id) {
             self.identities.insert(pid, key);
@@ -59,7 +76,7 @@ impl State {
         changed
     }
     pub(super) fn disconnect(&mut self, pid: u16) {
-        self.local.remove(&pid);
+        self.clear_local(pid);
         self.observed.remove(&pid);
         self.identities.remove(&pid);
         self.queue.retain(|item| item.pid != pid);
@@ -302,6 +319,13 @@ impl App {
         self.queue_settings(Target::Mouse);
         self.msg = format!("{name} · Local profile active. Onboard profiles unchanged.");
     }
+    pub(super) fn live_button_owner(&self, pid: u16) -> Option<&str> {
+        self.switching
+            .applied
+            .get(&pid)
+            .filter(|_| self.live_catalog_profile(pid))
+            .map(String::as_str)
+    }
     pub(super) fn manual_plan(
         &self,
         p: &Product,
@@ -315,8 +339,18 @@ impl App {
         name: &str,
         library: &Library,
     ) -> anyhow::Result<Option<crate::catalog::buttons::live::Plan>> {
-        let Some(set) = library.products.get(&p.model) else {
-            return Ok(None);
+        let replacing = self.switching.local.contains_key(&p.pid)
+            || self.switching.applied.contains_key(&p.pid);
+        // Removing the last local copy leaves the selector's implicit Default.
+        // Explicitly selecting it must still release any previous live inputs.
+        let fallback;
+        let set = match library.products.get(&p.model) {
+            Some(set) => set,
+            None if replacing && name == "Default" => {
+                fallback = crate::product::Profiles::default();
+                &fallback
+            }
+            None => return Ok(None),
         };
         let mut plan = crate::catalog::buttons::live::Plan::manual(
             p,
@@ -325,7 +359,7 @@ impl App {
             self.hardware.plates.get(&p.pid).copied(),
             self.active_catalog_slot(p.pid),
             &library.macros,
-            self.switching.local.contains_key(&p.pid),
+            replacing,
         )?;
         if let Some(plan) = &mut plan {
             plan.expected_key = self
@@ -397,8 +431,14 @@ impl App {
         }
         if let Some(name) = plan.selection() {
             let p = &PRODUCTS[&plan.pid];
-            if !self.current_plan(&plan) {
-                self.switching.local.remove(&plan.pid);
+            let current = self.current_plan(&plan);
+            // Even if the editor changed during a successful activation,
+            // the next selection must account for what the worker installed.
+            self.switching.local.remove(&plan.pid);
+            if self.hardware.connected.contains(&plan.pid) {
+                self.switching.applied.insert(plan.pid, name.to_owned());
+            }
+            if !current {
                 self.info(
                     "The device or profile changed during activation. Refresh and try again.",
                 );
@@ -678,7 +718,7 @@ impl App {
                 self.slot_changed(*snap);
             }
             Active::Catalog(inv) => {
-                self.switching.local.remove(&s.pid);
+                self.switching.clear_local(s.pid);
                 if let Some(set) = next.products.get_mut(&s.model)
                     && set.onboard.get(&s.slot.id) == Some(&s.name)
                     && set.entries.contains_key(&s.name)

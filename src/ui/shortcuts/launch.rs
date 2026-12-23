@@ -365,6 +365,11 @@ mod tests {
         let _ = ctx.run_logic(&RawInput::default(), |ctx| app.poll_shortcuts(ctx));
         assert!(approval.upgrade().is_none());
         app.confirmation = None;
+        app.profile_removal = Some((crate::ui::profiles::Group::Catalog(0x028d), "Local".into()));
+        let grant = Arc::downgrade(&app.shortcuts.launching.approval);
+        let _ = ctx.run_logic(&RawInput::default(), |ctx| app.poll_shortcuts(ctx));
+        assert!(grant.upgrade().is_none());
+        app.profile_removal = None;
         let grant = Arc::downgrade(&app.shortcuts.launching.approval);
         let _ = ctx.run_logic(&RawInput::default(), |ctx| app.poll_shortcuts(ctx));
         assert!(grant.upgrade().is_some());

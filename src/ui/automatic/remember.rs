@@ -445,6 +445,15 @@ impl App {
             self.save_mouse_settings(|book| owner.record(book, reviewed_lighting(p, false)));
         }
     }
+    pub(in crate::ui) fn clear_saved_buttons(&mut self, target: Target, name: &str) {
+        self.save_mouse_settings(|book| {
+            for saved in book {
+                if saved.key.target == target && saved.key.profile.as_deref() == Some(name) {
+                    saved.edits.retain(|e| !matches!(e, Value::Button(..)));
+                }
+            }
+        });
+    }
     pub(in crate::ui) fn follow_mouse_settings(
         &mut self,
         target: Target,

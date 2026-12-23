@@ -1015,6 +1015,7 @@ fn catalog_button_approval_pins_the_source_actions_and_original_button() -> Resu
             steps: vec![Step::Down(4), Step::Up(4)],
         }),
         profile: "Game".into(),
+        overlay: None,
         upload: None,
     };
     assert!(session.prepare_button(target, &mut edit)?);
@@ -1033,6 +1034,7 @@ fn catalog_button_approval_pins_the_source_actions_and_original_button() -> Resu
         sequence: edit.sequence.clone(),
         binding: edit.binding.clone(),
         profile: edit.profile.clone(),
+        overlay: None,
         upload: None,
         old: edit.old,
     };

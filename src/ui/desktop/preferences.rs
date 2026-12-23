@@ -1069,7 +1069,7 @@ impl App {
             heading(ui, "Device controls");
             ui.horizontal_wrapped(|ui| {
                 if command(ui, "Devices & Modules")
-                    .on_hover_text("For supported devices, open the device page and choose … → Import Razer profiles.")
+                    .on_hover_text("For supported devices, open the device page and choose … > Import Razer profiles.")
                     .clicked()
                 {
                     self.go(Screen::Devices);

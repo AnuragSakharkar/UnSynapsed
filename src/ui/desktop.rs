@@ -617,9 +617,13 @@ impl App {
                     Target::Mouse
                 },
             );
-            if dots(ui, o + vec2(297., 101.)) {
-                self.desk.more = !self.desk.more;
-            }
+            let dock = group == Workspace::Dock;
+            self.profile_menu_button(
+                ui,
+                o + vec2(297., 101.),
+                profiles::Group::Dedicated(if dock { Target::Dock } else { Target::Mouse }),
+                if dock { DOCK } else { WIRED },
+            );
             if group == Workspace::Mouse && self.supports_onboard() {
                 self.artwork.symbol(ui, "memory", o + vec2(333., 101.), 18.);
                 if hit(ui, rect(o, 320., 87., 26., 28.), "onboard")
@@ -1168,14 +1172,6 @@ pub(super) fn tab(ui: &mut Ui, b: Rect, t: &str, current: bool) -> bool {
         },
     );
     resp.clicked()
-}
-pub(super) fn dots(ui: &mut Ui, c: Pos2) -> bool {
-    let res = hit(ui, Rect::from_center_size(c, Vec2::splat(28.)), "more");
-    for x in [-6., 0., 6.] {
-        ui.painter()
-            .circle_filled(c + vec2(x, 0.), 2., if res.hovered() { GREEN } else { INK });
-    }
-    res.clicked()
 }
 
 #[cfg(test)]

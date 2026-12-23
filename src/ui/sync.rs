@@ -81,6 +81,22 @@ fn options(p: &LightOptions) -> (bool, Option<u8>, Option<usize>) {
 }
 
 impl App {
+    /// Copy only the evidence still associated with the connected mouse. The
+    /// export worker rechecks it against the exact library snapshot it exports.
+    pub(super) fn verified_macro_snapshot(&self) -> BTreeMap<u16, Sequence> {
+        if !self.online {
+            return BTreeMap::new();
+        }
+        self.verified_keys
+            .local
+            .iter()
+            .filter(|(id, seq)| {
+                self.snap.ids.contains(id) && self.snap.names.get(id) == Some(&seq.name)
+            })
+            .map(|(&id, seq)| (id, seq.clone()))
+            .collect()
+    }
+
     /// Keep local labels only for actions still present on the mouse. Never
     /// hide a new or unassigned action behind a previously saved overlay.
     pub(super) fn reconcile_slot_bindings(&mut self) {

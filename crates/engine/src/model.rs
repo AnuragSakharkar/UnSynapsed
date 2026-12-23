@@ -590,6 +590,11 @@ impl Library {
             book.onboard.clear();
             book.stored_slots.clear();
             book.keymaps.clear();
+            for preferences in book.preferences.values_mut() {
+                for setting in preferences.values_mut() {
+                    setting.clear_hardware_approval();
+                }
+            }
         }
     }
 
@@ -768,6 +773,8 @@ mod tests {
     use super::*;
     #[test]
     fn separate_libraries_keep_drafts_but_drop_hardware_slot_claims() {
+        use crate::catalog::turn::Game;
+
         let mut original = Library::default();
         original.onboard.insert(1, "Desk".into());
         original.stored_slots.insert(1, Slot::named(1, "Desk"));
@@ -777,6 +784,13 @@ mod tests {
         book.onboard.clone_from(&original.onboard);
         book.stored_slots.clone_from(&original.stored_slots);
         book.keymaps.entry(1).or_default().insert(2, "Desk".into());
+        let game = Game {
+            approved_for: Some(235),
+            ..Game::default()
+        };
+        let mouse = original.products.entry(235).or_default();
+        Game::save(mouse, "Button4", false, Some(game.clone()));
+        mouse.copy_active("Desk".into(), false);
         let mut copy = original.clone();
         copy.clear_hardware_history();
         assert!(copy.onboard.is_empty() && copy.stored_slots.is_empty());
@@ -785,6 +799,12 @@ mod tests {
         assert_eq!(new.selected, "Desk");
         assert!(new.entries.contains_key("Desk"));
         assert!(original.products[&0xc4].onboard.contains_key(&1));
+        let mouse = copy.products.get_mut(&235).unwrap();
+        mouse.selected = "Default".into();
+        assert_eq!(Game::saved(mouse, "Button4", false), Some(&Game::default()));
+        let source = original.products.get_mut(&235).unwrap();
+        source.selected = "Default".into();
+        assert_eq!(Game::saved(source, "Button4", false), Some(&game));
     }
 
     #[test]

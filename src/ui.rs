@@ -194,6 +194,7 @@ pub struct App {
     following_slot: bool,
     preview_mouse: bool,
     confirmation: Option<Job>,
+    profile_menu: profiles::menu::State,
     profile_name: Option<profiles::names::Dialog>,
     profile_removal: Option<(profiles::Group, String)>,
 }
@@ -307,6 +308,7 @@ impl App {
             following_slot: false,
             preview_mouse: false,
             confirmation: None,
+            profile_menu: Default::default(),
             profile_name: None,
             profile_removal: None,
         }
@@ -1937,6 +1939,7 @@ impl eframe::App for App {
             && self.confirmation.is_none()
             && self.onboard.is_none()
             && self.profile_removal.is_none()
+            && !self.profile_menu.busy()
             && self.profile_name.is_none()
         {
             let files: Vec<_> = root.ctx().input(|i| {
@@ -2098,6 +2101,7 @@ impl eframe::App for App {
         self.assignment_decision(&ctx);
         self.profile_name_dialog(&ctx);
         self.confirm_profile_removal(&ctx);
+        self.confirm_profile_reset(&ctx);
         self.studio_dialog(&ctx);
         self.flush_edits(&ctx);
         self.onboard_dialog(&ctx);

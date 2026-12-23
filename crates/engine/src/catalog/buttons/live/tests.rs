@@ -129,6 +129,7 @@ fn reconnect_replays_only_confirmed_buttons_on_the_expected_layer_and_plate() ->
         old: TWO,
         binding: Binding::from_report(&FOUR).unwrap(),
         profile: "Game".into(),
+        overlay: None,
         upload: None,
         sequence: None,
     };
@@ -290,6 +291,15 @@ fn switching_local_profiles_restores_the_real_prior_value_and_preserves_an_outsi
 }
 #[test]
 fn manual_edit_preserves_the_original_value_until_a_profile_switch() -> Result<()> {
+    manual_edits("Game", "Other")
+}
+
+#[test]
+fn manual_edits_follow_a_rename_but_not_a_reused_name() -> Result<()> {
+    manual_edits("Renamed", "Game")
+}
+
+fn manual_edits(active_name: &str, unrelated_name: &str) -> Result<()> {
     use crate::catalog::{Session, Value, buttons};
     let (link, device) = mouse();
     let mut active = BTreeMap::new();
@@ -311,10 +321,15 @@ fn manual_edit_preserves_the_original_value_until_a_profile_switch() -> Result<(
             id,
             shift: false,
         };
-        let profile = if id == 81 { "Game" } else { "Other" };
+        let profile = if id == 81 {
+            active_name
+        } else {
+            unrelated_name
+        };
         let edit = buttons::Edit {
             old: FOUR,
             profile: profile.into(),
+            overlay: (id == 81).then(|| "Game".into()),
             binding: Binding::from_report(&changed).unwrap(),
             sequence: None,
             upload: None,
