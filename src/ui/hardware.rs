@@ -3991,6 +3991,56 @@ mod tests {
     }
 
     #[test]
+    fn wired_polling_refresh_preserves_the_saved_rate_and_offers_a_single_restore() {
+        let pid = 0xaa;
+        let ctx = Context::default();
+        style::configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        app.hardware.select(pid);
+        app.hardware.connected = vec![pid];
+        app.switching.observed.insert(pid, 1);
+        app.switching
+            .identities
+            .insert(pid, crate::model::Slot::named(1, "Default"));
+        let c = *PRODUCTS[&pid]
+            .controls
+            .iter()
+            .find(|c| matches!(c, Control::ProfilePolling(_)))
+            .unwrap();
+        let profiles = app.library.products.entry(pid).or_default();
+        let rates = [(pid, 500), (0xab, 1000)]
+            .into_iter()
+            .map(|(id, hz)| (id, [("Polling".into(), Value::Polling(hz))].into()))
+            .collect();
+        profiles.settings.insert(profiles.selected.clone(), rates);
+        let before = app.library.clone();
+        for hz in [500, 1000, 500] {
+            app.hardware
+                .received(pid, Ok(vec![(c, Ok(Value::Polling(hz)))]));
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                app.product_controls(ui, pid, Some(("Performance", "Polling Rate")));
+            });
+            let labels = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for label in [
+                "On device · 1000 Hz",
+                "Saved in this profile · 500 Hz",
+                "Apply saved 500 Hz",
+            ] {
+                assert_eq!(labels.contains(&label), hz == 1000, "{labels:?}");
+            }
+            assert_eq!(app.library, before);
+            assert!(!app.writes.in_progress() && app.pending.is_none());
+        }
+    }
+
+    #[test]
     fn deathadder_polling_editor_tracks_verified_receiver_firmware_and_profile() {
         use crate::{catalog::polling, pairing::HYPERPOLLING};
         let pid = 0xb7;
