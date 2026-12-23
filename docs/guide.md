@@ -577,6 +577,12 @@ Use a normal `cargo build` or `cargo run` to launch the app. Building every targ
 - **macOS** uses the native IOKit HID interface. Build with Xcode Command Line Tools on the Mac. Device permissions may be required. The optional fullscreen detector reads the frontmost app and window through macOS Accessibility. Grant UnSynapsed access under **System Settings → Privacy & Security → Accessibility** to use it. Without that permission the detector reports that it is unavailable.
 - **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler and standard system development tools. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
 
+### macOS device access
+
+Start UnSynapsed as your normal user, without `sudo`. If macOS denies access, check **System Settings → Privacy & Security → Input Monitoring**. [Apple explains what this permission allows](https://support.apple.com/guide/mac-help/control-access-to-input-monitoring-on-mac-mchl4cedafb6/mac). Only grant it to a trusted app. If macOS lists Terminal, the permission extends to other commands run there. Quit UnSynapsed completely and reopen it after changing access.
+
+If the device is busy, close other device controllers and reconnect it. Check the USB, receiver and Bluetooth entries separately in **Devices & Modules**. If the problem persists, include the connection ID, macOS version and the `IOHID` error code in your report.
+
 ### Linux device permissions
 
 If the app reports `Permission denied`, open **Settings → General → Linux device permissions**. When a USB control interface is known, the app offers a rule for that model.
