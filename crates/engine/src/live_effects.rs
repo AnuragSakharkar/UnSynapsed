@@ -152,6 +152,7 @@ impl Scene {
                         ..Light::default()
                     }
                 }
+                None if !z.effect.live() => z.effect,
                 _ => Light {
                     effect: 1,
                     random: false,
@@ -280,7 +281,9 @@ impl LiveEffects {
             })
             || self.scenes.iter().any(|(target, s)| {
                 !self.previews.contains_key(target)
-                    && s.zones.values().any(|z| z.effect.effect != 7)
+                    && s.zones
+                        .values()
+                        .any(|z| z.effect.live() && z.effect.effect != 7)
             })
     }
     pub fn overlay(&self, profile: &mut Profile) {
@@ -302,14 +305,27 @@ impl LiveEffects {
         Ok(())
     }
     pub fn start(&mut self, l: &mut Link, p: &Profile, battery: Option<u8>) -> Result<()> {
-        if !p.lights.values().any(|light| light.live()) {
+        self.start_with_local_zones(l, p, battery, 0)
+    }
+    /// Native effects on local profiles use the same reversible live bank
+    /// and ownership checks as an animation, without generating extra frames.
+    pub fn start_with_local_zones(
+        &mut self,
+        l: &mut Link,
+        p: &Profile,
+        battery: Option<u8>,
+        zones_mask: u32,
+    ) -> Result<()> {
+        let include =
+            |id: u8, light: &Light| light.live() || id < 32 && zones_mask & (1 << id) != 0;
+        if !p.lights.iter().any(|(&id, light)| include(id, light)) {
             return Ok(());
         }
         self.invalidate();
         let (slot, _) = self.live_slot(l)?;
         let mut zones = BTreeMap::new();
         for (&id, &effect) in &p.lights {
-            if !effect.live() {
+            if !include(id, &effect) {
                 continue;
             }
             ensure!(

@@ -5,7 +5,61 @@ use super::*;
 use crate::activity::{self, Activity};
 use std::collections::BTreeSet;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+fn ranges(model: u16) -> Option<(u8, u8)> {
+    use crate::panels;
+    const OFF: &str = "Switch Off Lighting";
+    panels::for_tab(model, "Lighting")
+        .iter()
+        .find(|p| p.title == OFF)?
+        .fields
+        .iter()
+        .find(|f| f.label == "Idle Timeout")
+        .map(|f| (f.min.clamp(1, 60) as u8, f.max.clamp(1, 60) as u8))
+}
+pub fn options(model: u16, values: &crate::product::Preferences, motion: bool) -> Options {
+    use crate::{
+        panels,
+        product::{Preference, preference_key},
+    };
+    const OFF: &str = "Switch Off Lighting";
+    const DIM: &str = "Smart Dimming";
+    let pref = |group, label| preference_key("Lighting", group, label);
+    let enabled = |group, name| {
+        matches!(
+            values.get(&pref(group, name)),
+            Some(Preference::Toggle(true))
+        )
+    };
+    let minutes = ranges(model)
+        .filter(|_| enabled(OFF, "Idle"))
+        .map(|(lo, hi)| {
+            if let Some(Preference::Number(n)) = values.get(&pref(OFF, "Idle Timeout")) {
+                (*n).clamp(i32::from(lo), i32::from(hi)) as u8
+            } else {
+                lo
+            }
+        });
+    let moving = if motion
+        && enabled(DIM, "Enabled")
+        && panels::for_tab(model, "Lighting")
+            .iter()
+            .any(|p| p.title == DIM)
+    {
+        Some(match values.get(&pref(DIM, "Dimming")) {
+            Some(Preference::Choice(v)) if v == "0%" => 0,
+            Some(Preference::Choice(v)) if v == "50%" => 50,
+            _ => 25,
+        })
+    } else {
+        None
+    };
+    Options {
+        display: enabled(OFF, "Display Off"),
+        minutes,
+        moving,
+    }
+}
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Options {
     pub display: bool,
     pub minutes: Option<u8>,

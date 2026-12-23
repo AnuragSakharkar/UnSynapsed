@@ -89,7 +89,7 @@ impl App {
             return;
         }
         if let Err(e) = next.remember_slot(slot, request.prepared()).and_then(|()| {
-            if let Some(k) = review.key {
+            if let Some(k) = review.key.clone() {
                 next.stored_slots.insert(slot, k);
             }
             self.commit_library(next)
@@ -98,6 +98,9 @@ impl App {
                 "Slot {slot} saved on the mouse. Could not save its local link. {e:#}"
             ));
             return;
+        }
+        if let Some(key) = review.key {
+            self.remember_slot_settings(&request.profile, key);
         }
         self.msg = format!("Saved “{name}” to onboard slot {slot}.");
         self.desk.last_status.clear();
@@ -120,6 +123,7 @@ impl App {
         self.desk.scanned = false;
         self.set_editor(self.live_profile(Target::Mouse));
         self.restore_profile(Target::Mouse);
+        self.queue_settings(Target::Mouse);
         if !self.p.maps.is_empty() {
             self.reconcile_slot_bindings();
             self.select_after_read();
@@ -391,6 +395,9 @@ impl App {
         if next == self.library || self.update_library(next) {
             if target == Target::Mouse {
                 self.following_slot = false;
+                if selection.is_none() && !preview {
+                    self.clear_resume(self.pid);
+                }
             }
             self.set_editor(p);
             if target == Target::Mouse {
@@ -603,6 +610,7 @@ impl App {
         next.selected.insert(Target::Dock, profile.name.clone());
         if next == self.library || self.update_library(next) {
             self.switching.local.insert(DOCK, profile.name.clone());
+            self.remember_dock_settings(&profile);
             self.set_editor(profile);
         }
     }
@@ -827,6 +835,9 @@ impl App {
     }
 
     fn profile_removed(&mut self, group: Group, name: &str, active: bool) {
+        if let Group::Dedicated(target) = group {
+            self.follow_mouse_settings(target, name, None);
+        }
         if group == Group::Dedicated(Target::Mouse) {
             self.follow_key_link(WIRED, name, None);
         }

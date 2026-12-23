@@ -79,7 +79,8 @@ fn follow(game: &mut Game, model: u16, old: &str, new: Option<&str>) {
 impl App {
     pub(in crate::ui) fn follow_key_link(&mut self, model: u16, old: &str, new: Option<&str>) {
         self.edit_local_approvals(model, |a| a.follow(old, new));
-        self.follow_headset_settings(model, old, new);
+        self.follow_restore_settings(model, old, new);
+        self.follow_active_profile(model, old, new);
         let mut games = self.game_links().clone();
         for game in games.values_mut() {
             follow(game, model, old, new);

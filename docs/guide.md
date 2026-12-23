@@ -55,7 +55,9 @@ If the slot you need is occupied, **Unpair…** asks you to confirm removal. Hav
 
 The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
 
-For **high polling rates**, open the paired mouse’s **Performance** tab. Available rates depend on the mouse, receiver, firmware and whether a keyboard shares the receiver. A standard 1,000 Hz dongle cannot provide HyperPolling. If the mouse reports a stored slot rate only, the editor identifies that slot. To check the connection from the command line, see [Diagnostics](#diagnostics).
+For **high polling rates**, open the paired mouse’s **Performance** tab. Available rates depend on the mouse, receiver, firmware and whether a keyboard shares the receiver. Some receivers have a live rate and a separate rate for each stored slot. The editor distinguishes the two when the device reports both. The selected rate is a setting. To measure how many motion reports actually reach Windows, see [Diagnostics](#diagnostics).
+
+On the Mouse Dock V2 Pro, both readings can show 8,000 Hz after reconnect while Windows receives about 1,000 reports per second. When the active linked slot, receiver and power policy all agree on 8,000 Hz and the mouse is paired alone, UnSynapsed can briefly switch the live rate to 1,000 Hz and back. This leaves the saved slot rate intact. Reselecting 8,000 Hz also requests a check. A routine refresh only reads the rates.
 
 **Low Power Mode** sets the battery percentage at which the mouse starts saving power. On mice with a 5–100% slider, select a live rate of 1,000 Hz or less before adjusting it. UnSynapsed saves the setting to the selected local profile and checks the device after a live change. Synapse can keep its own cached value. Close it before testing and use **Refresh** in UnSynapsed to check the mouse. Sleep time and low-battery lighting are separate settings.
 
@@ -97,12 +99,26 @@ Pairing uses direct HTTPS. UnSynapsed checks the Signify certificate chain and b
 - **Bluetooth** uses devices already connected through your operating system. Pair the device in system settings first. Choose **Devices & Modules → Scan paired Bluetooth**, then **Read controls**. Select Kitty headsets support brightness and sleep timers. The Head Cushion supports brightness when all its zones agree. Use **Read Control Pod** for battery and mode information. Pairing and switching the Pod to Audio mode require an explicit action.
 - **USB headsets and receivers** expose different subsets of brightness, sleep timers, indicator lights, sidetone and Do Not Disturb. On supported Kitty headsets, **Cosplay Mode** has its own stored effect. It stays separate from the lighting used with the computer. Some receivers briefly enter remote control mode to read sidetone. The app attempts to restore the original mode even after a failed read. Close other controllers first.
 - **Microphone and mixer controls** depend on the device. Windows endpoint controls require a uniquely identified adapter and [hardware volume or mute support](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-queryhardwaresupport). The Seiren V3 Mini has a separate HID mute command. Ripsaw HD supports four monitoring levels. The Audio Mixer has individual lighting and processor controls plus a separate local mixing session.
-- **Headset reconnect** remembers supported settings such as vibration intensity after the headset confirms an edit. With UnSynapsed running, it checks the selected profile at startup and on reconnect and restores only values that differ. Some receivers can also report a wireless wake while still plugged in. To see what will be restored or turn it off for that headset and profile, select **?** on the device page and look for **Restore headset settings on reconnect**. Existing and imported settings need a confirmed edit first. Microphone mute, gain, system volume and lighting are excluded.
+- **Headsets** can restore confirmed settings such as vibration intensity on reconnect. Some receivers also detect a wireless wake. For settings the headset manages itself, such as a firmware EQ bank, UnSynapsed reads the current value. See [what happens on reconnect](#what-happens-on-reconnect).
 - **Cameras** expose supported driver properties and selected framing, image and exposure controls. The Kiyo Pro Ultra can also store a watermark position while the watermark is hidden. Automatic settings can disable a manual slider. **Gamepads and arcade controllers** use supported PC connections for polling, D-pad, stick, sleep and mode controls. Console connections can differ.
 - **Stream Controllers** require an available USB serial port. Close Loupedeck before reading. The app checks serial number and firmware before sending brightness levels 1–10. It reports command acknowledgment only. There is no brightness readback, automatic restoration or Loupedeck profile control.
 - **ASRock B550 Taichi Razer Edition** on Windows and Linux requires a matching system board and USB controller. Static color changes are temporary and limited to individual ARGB headers already in static mode. Synchronized headers and ambiguous counts, including 30 LEDs, are excluded.
 
 See [daily controls and sessions](controls.md) for audio, lighting, display and cooling workflows. The [catalog audit](catalog-audit.md) lists coverage and testing limits. A local preference may have no corresponding hardware command.
+
+### What happens on reconnect
+
+UnSynapsed remembers the profile you activated on this computer. When you reopen the app or reconnect a recognized device, it checks the device and the active slot before restoring supported settings. On controllers that manage their own profiles, the controller chooses the active slot.
+
+- **Local profiles** can resume compatible live controls without taking up a slot. Imported profiles, previews and unconfirmed edits stay local until you activate or apply them.
+- **Linked profiles** can switch back to a known slot. Edits you confirmed for that slot can update it again if its contents have changed. A missing macro still needs approval to upload. A full profile transfer still needs review.
+- **Device settings** such as an idle timer can apply across profiles. A profile switch alone does not reapply those settings. Firmware-managed controls keep their current device values.
+
+Some mice share a low-battery threshold across cable and receiver connections. Changing it on one connection cancels a conflicting restore on the other. Each connection keeps its own polling rate.
+
+For example, a mouse with two stored profiles can open on your work profile on one PC and your gaming profile on another. Each computer keeps its own preference. Both computers share the physical slots, so an edit saved to the mouse travels with it. Use separate local profiles or separate slots to keep different configurations independent.
+
+On supported catalog pages, open **?** to review **Restore profile settings on reconnect** and **Restore device settings on reconnect**. A setting appears after a successful edit. Reconnecting checks for differences once. A regular refresh reads the device. The global lighting opt-out still takes priority.
 
 ### Editing a catalog device
 
@@ -113,7 +129,7 @@ See [daily controls and sessions](controls.md) for audio, lighting, display and 
 
 When both the cable and receiver support a mouse’s low battery threshold or sleep timer, changing that setting updates both entries in the local profile. Wired and wireless polling rates stay separate. If a power setting or polling rate differs after a refresh, use **Apply saved** to send just that value to the current connection.
 
-On supported high-speed connections, open **Performance**, read the current desktop rate, select a different full-screen rate and confirm **Start switching**. This rule covers all full-screen apps. Switching resumes after a temporary loss of focus. **Stop switching**, a device scan, another read, manual changes or closing the app end the rule. UnSynapsed tries to restore the desktop rate only if the current rate still matches the override. A rate change can persist after a disconnection or error. Read it again to verify. Saved preferences never start this rule automatically.
+On supported high-speed connections, open **Performance**, read the current desktop rate, choose a different full-screen rate and confirm **Start switching**. This rule covers all full-screen apps. A confirmed rule can resume for the same device and profile when the app restarts or the device reconnects. **Stop switching** clears the rule. On normal exit UnSynapsed tries to restore the desktop rate only if the current rate still matches its temporary override. Check the live rate after an interrupted connection.
 
 A failed read after submission can still mean a change took effect. Check the device before retrying. See [hardware checks and limits](#validation-and-limits) for the models and operations tested on physical devices. The [contributor guide](adding-a-mouse.md) explains the sources and how to register more controls.
 
@@ -247,7 +263,7 @@ On the Naga V3 Pro, open the memory chip beside the profile selector or choose *
 3. Choose **Review**. Check the occupied slots and any macros to upload, then choose **Save to mouse**. Keep the mouse awake until verification finishes. Existing macros stay in place.
 4. Repeat for the other profile. Press either assigned button to cycle. The mouse handles this in standalone mode, even after you exit both apps.
 
-The mouse stores DPI stages, wheel settings, assigned buttons, supported macros and built-in mouse lighting. Dock settings, power thresholds and calibration are separate. Live lighting and application-based polling rules require UnSynapsed to be running.
+The mouse stores DPI stages, wheel settings, assigned buttons, supported macros and built-in mouse lighting. A compatible receiver can also store a polling rate per slot. Dock settings, power thresholds and calibration are separate. Live lighting and application-based polling rules require UnSynapsed to be running.
 
 Choose **On mouse** to edit the active onboard slot, including one created in Synapse. Button, wheel and DPI changes are saved to that slot. Switching with the physical profile button reloads its settings and bindings.
 
@@ -302,7 +318,7 @@ Choose **Settings → Profiles → Import Razer profiles** to import supported m
 
 Repeat imports skip identical entries. Macros with different names stay separate even when they play the same events. Different profiles may refer to each name. Matching catalog profiles can gain settings missing from the earlier import. Conflicting saved values produce a numbered copy so existing edits are preserved.
 
-The selector remembers the last saved profile chosen for each device. On a first import it uses the active Synapse profile when available. When the dedicated mouse reconnects, **Customize** restores the selected profile’s button assignments and highlights on both layers. Other settings continue to show the device readings. Select the profile again to load all its saved settings, or choose **On mouse** or **On dock** to see the last device read.
+On a first import, the selector uses the active Synapse profile when available. Imported values are local until you apply them. On subsequent launches, [verified selections and settings can resume](#what-happens-on-reconnect). Choose **On mouse** or **On dock** to see the latest device reading.
 
 In the dedicated mouse and dock editors, clicks and slider releases save the changed settings to the named profile in the selector. **Customize → Save** saves one button on the current layer. Calibration requires confirmation. Mouse and dock profiles are separate. Choosing **On mouse** or **On dock** lets you edit the device without changing a named profile.
 
@@ -406,9 +422,9 @@ This table covers the Naga V3 Pro and Mouse Dock V2 Pro editors. For other devic
 | Power | Sleep timeout and a stored 5–100% low-battery threshold in 5% increments. The optional polling cap runs locally and pauses while charging. |
 | Profiles | The main library groups profiles by model. Numbered devices can have [separate libraries](#separate-device-libraries). A profile changes only the button assignments it contains. |
 
-The app reads settings before editing and checks device replies after writes. On the dedicated mouse, **button and wheel edits** update the onboard slot when you edit its active linked profile. Edits made in a local preview stay on this computer. Direct edits without a linked profile use live memory for buttons and the wheel. DPI, lighting, power and macro changes can persist. Direct onboard bindings use the slot ID and expected name. If a different controller rewrites the macro list, check those IDs before applying a saved profile.
+UnSynapsed checks device replies after writes. In the dedicated mouse editor, edits to buttons and the wheel update the active linked slot. **On mouse** also targets the active slot. Edits made in a preview stay on this computer. On reconnect the app verifies the slot before restoring a confirmed assignment. It matches local macros by name and actions. An onboard macro number alone cannot authorize a restore.
 
-Automatic polling requires UnSynapsed to keep running. On Windows it continues in the tray. Enabling Smart Polling or the low-battery cap activates the corresponding rule. Low battery takes priority. On normal exit the app attempts to restore the base rate only if the connection, polling selector and last rate still match. Cable and stock receiver rates belong to individual onboard slots. The dock has a shared selector. If you switch onboard slots during an override, check the original slot's rate before resuming.
+Automatic polling requires UnSynapsed to keep running. On Windows it continues in the tray. Low battery takes priority over Smart Polling. On normal exit the app attempts to restore the base rate only if the connection, polling selector and last rate still match. On receivers with separate live and stored rates, a temporary override leaves the stored rate alone.
 
 ### Lighting and calibration
 

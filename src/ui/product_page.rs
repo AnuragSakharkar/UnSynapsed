@@ -1002,7 +1002,7 @@ impl App {
             return;
         }
         let tabs = p.tabs();
-        self.headset_restore_overview(ui, p.pid);
+        self.restore_overview(ui, p.pid);
         if memory::available(p) {
             let spec = crate::catalog::onboard::MODELS[&p.model];
             let action = if spec.controller() {
@@ -2770,6 +2770,10 @@ impl App {
                 assignments.remove(&input.id);
             }
             let stored = set.then(|| draft.binding.clone());
+            let revision = match &write {
+                Some(Job::Button(t, Some(_))) => self.active_revision(p, &next, Some(*t)),
+                _ => None,
+            };
             if self.commit_button_link(stored.as_ref(), Some(next)) {
                 self.desk.changes.saved = true;
                 self.product.editing = None;
@@ -2789,6 +2793,7 @@ impl App {
                     self.send(job);
                     if idle && self.pending.is_some() {
                         self.pending_turn = pending;
+                        self.resume.revision = revision;
                     }
                 } else if inactive {
                     self.hardware.message = "Draft saved. Reopen the button and approve the shortcut to start playback.".into();

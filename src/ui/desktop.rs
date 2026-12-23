@@ -1021,11 +1021,11 @@ impl App {
                     caption(ui, &self.notice);
                     if self.online {
                         ui.label(format!(
-                            "Onboard profile {}    •    {} × {} DPI    •    {} Hz",
+                            "Onboard profile {}    •    {} × {} DPI    •    {}",
                             self.snap.slot,
                             self.snap.dpi[0],
                             self.snap.dpi[1],
-                            self.snap.hz.unwrap_or(self.p.hz)
+                            self.reported_rate()
                         ));
                     }
                     ui.add_enabled_ui(self.pending.is_none(), |ui| {

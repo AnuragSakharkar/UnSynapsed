@@ -194,6 +194,28 @@ pub(super) fn device_name(model: u16) -> String {
         .map_or_else(|| format!("Device {model:04X}"), |p| p.name.to_string())
 }
 impl App {
+    /// A game using a headset, lighting scene or a different input device
+    /// must not stop an unrelated mouse or keyboard resuming its profile.
+    pub(super) fn game_owns_profile(&self, pid: u16) -> bool {
+        if !self.games.game_open() {
+            return false;
+        }
+        let model = if self.online && self.pid == pid {
+            WIRED
+        } else if let Some(p) = PRODUCTS.get(&pid) {
+            p.model
+        } else {
+            return false;
+        };
+        self.games.active.iter().any(|key| {
+            self.game_links().get(key).is_some_and(|g| {
+                !g.removed
+                    && (g.devices.contains_key(&model)
+                        || g.local_approval.is_some()
+                            && g.local_inputs().any(|keys| keys.model == model))
+            })
+        })
+    }
     pub(super) fn stored_choices(&self) -> Vec<Selection> {
         let mut v: Vec<_> = (0..self.library.profiles.len())
             .filter_map(|i| self.mouse_selection(i))
@@ -764,6 +786,7 @@ mod tests {
                 previous: pick(from).slot,
                 selected: action.slot.clone(),
                 active: crate::worker::profiles::Active::Mouse(Box::default()),
+                warning: None,
             },
         );
     }

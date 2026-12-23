@@ -109,6 +109,16 @@ impl Session {
         extra
     }
     pub(super) fn before_lighting_change(&mut self, job: &Job) -> Result<()> {
+        if let Job::Edit(_, _, Area::Lights, p, fields) = job
+            && fields.restoring
+        {
+            anyhow::ensure!(
+                !self.games.active()
+                    && !self.live.tokens().contains_key(&p.target)
+                    && self.live.game_owner(p.target).is_none(),
+                "Another lighting session is active"
+            );
+        }
         anyhow::ensure!(
             !self.lighting_disabled || !job.writes_lighting(),
             "This operation includes lighting. Enable Manage device lighting in Settings → UnSynapsed first."

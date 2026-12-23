@@ -14,6 +14,7 @@ pub(super) enum Origin {
     Manual,
     Shortcut(crate::studio::Output, String),
     Physical,
+    Reopen,
     Game(String),
     Restore,
 }
@@ -34,8 +35,8 @@ pub(super) struct State {
     scene: Option<(Selection, std::time::Instant)>,
     pub(super) observed: std::collections::BTreeMap<u16, u8>,
     pub(super) identities: std::collections::BTreeMap<u16, Slot>,
-    // Live selections belong to the current connection, never to a future
-    // launch or a newly connected unit with the same model number.
+    // A selection becomes live only after the worker verifies the operation
+    // on this arrival. Local startup choices are tracked separately in resume.
     pub(super) local: std::collections::BTreeMap<u16, String>,
     pub(super) dock_write: Option<Box<Profile>>,
     pub(super) tray_request: Option<crate::worker::RequestId>,
@@ -233,7 +234,7 @@ impl App {
                 .get(&WIRED)
                 .is_some_and(|n| n == &self.p.name)
     }
-    fn local_mouse_request(&self, name: &str) -> anyhow::Result<Local> {
+    pub(super) fn local_mouse_request(&self, name: &str) -> anyhow::Result<Local> {
         let Some(from) = self.current_mouse_slot() else {
             anyhow::bail!("Refresh the mouse to identify the active profile.");
         };
@@ -282,17 +283,39 @@ impl App {
         }
         self.following_slot = false;
         self.preview_mouse = false;
-        self.set_editor(ticket.profile);
+        self.remember_local_mouse(&ticket);
+        // Local activation installed the inputs and active sensitivity. Take
+        // unrelated settings from the read-back until their own edits resume.
+        let mut current = self.snap.editor(Target::Mouse);
+        let draft = ticket.profile;
+        current.name = draft.name;
+        current.maps = draft.maps;
+        current.macro_names = draft.macro_names;
+        current.stages = draft.stages;
+        current.active = draft.active;
+        current.split_xy = draft.split_xy;
+        current.disabled_stages = draft.disabled_stages;
+        current.disabled_active = draft.disabled_active;
+        self.set_editor(current);
         self.desk.scanned = !self.snap.bindings.is_empty();
         self.switching.local.insert(WIRED, name.clone());
-        self.msg = format!("{name} · Live buttons and DPI active. Onboard profiles unchanged.");
+        self.queue_settings(Target::Mouse);
+        self.msg = format!("{name} · Local profile active. Onboard profiles unchanged.");
     }
     pub(super) fn manual_plan(
         &self,
         p: &Product,
         name: &str,
     ) -> anyhow::Result<Option<crate::catalog::buttons::live::Plan>> {
-        let Some(set) = self.library.products.get(&p.model) else {
+        self.manual_plan_in(p, name, &self.library)
+    }
+    pub(super) fn manual_plan_in(
+        &self,
+        p: &Product,
+        name: &str,
+        library: &Library,
+    ) -> anyhow::Result<Option<crate::catalog::buttons::live::Plan>> {
+        let Some(set) = library.products.get(&p.model) else {
             return Ok(None);
         };
         let mut plan = crate::catalog::buttons::live::Plan::manual(
@@ -301,7 +324,7 @@ impl App {
             name,
             self.hardware.plates.get(&p.pid).copied(),
             self.active_catalog_slot(p.pid),
-            &self.library.macros,
+            &library.macros,
             self.switching.local.contains_key(&p.pid),
         )?;
         if let Some(plan) = &mut plan {
@@ -356,7 +379,11 @@ impl App {
                 Ok(None) => {}
             }
         }
-        self.load_catalog_editor(p, name, false);
+        if self.load_catalog_editor(p, name, false) && self.hardware.connected.contains(&p.pid) {
+            // An explicit switch to a software-only profile supersedes the
+            // previous manual slot. Never reselect it on the next launch.
+            self.remember_playback(p);
+        }
     }
     pub(super) fn live_buttons_applied(&mut self, plan: crate::catalog::buttons::live::Plan) {
         if self.product.opened(plan.pid) {
@@ -374,6 +401,7 @@ impl App {
             if !self.load_catalog_editor(p, name, false) {
                 return;
             }
+            self.remember_catalog_plan(&plan);
             self.msg = match (plan.key_count(), plan.dpi) {
                 (0, None) => format!("{name} · Previous live settings released"),
                 (0, Some(_)) => format!("{name} · Live DPI verified"),
@@ -418,20 +446,29 @@ impl App {
             self.product.edit_locally = edit_locally;
             self.product.selected_catalog_profile();
         }
+        if !edit_locally {
+            self.reconnect.selected(p.pid);
+        }
         true
     }
     pub(super) fn follow_mouse_rules(&mut self) {
         self.games.manual(WIRED);
         self.switching.queue.retain(|s| s.model != WIRED);
         if self.online
+            && self.load_error.is_none()
             && self.linked_mouse()
             && let Some(key) = self.library.mouse_slot(self.snap.slot)
             && let Some(p) = self.selected_profile(Target::Mouse)
+            && let Some(live) = self.snap.hz
+            && self
+                .hardware
+                .mouse_rates(self.pid)
+                .contains(&p.rates(self.pid)[0])
             && (p.smart
                 || p.eco
-                || (self.snap.hz.is_some()
-                    && route(self.pid).paired().is_some()
-                    && self.snap.hz != Some(p.hz)))
+                || (self.snap.stored_hz.is_some()
+                    && (live != p.rates(self.pid)[0]
+                        || self.pid == DOCK && live == 8000 && self.snap.stored_hz == Some(live))))
         {
             self.request_switch(Selection {
                 model: WIRED,
@@ -444,6 +481,7 @@ impl App {
         }
     }
     pub(super) fn request_switch(&mut self, choice: Selection) {
+        self.resume.disconnect(choice.pid);
         if self
             .switching
             .scene
@@ -594,7 +632,7 @@ impl App {
             Ok(r) => r,
             Err(e) => {
                 self.msg = e.clone();
-                if s.origin != Origin::Physical {
+                if !matches!(s.origin, Origin::Physical | Origin::Reopen) {
                     self.info(e);
                 }
                 return;
@@ -610,6 +648,9 @@ impl App {
             self.studio.switching();
         }
         self.games.confirmed(&s, &result);
+        if matches!(s.origin, Origin::Manual | Origin::Shortcut(..)) {
+            self.remember_stored(&s, result.selected.clone());
+        }
         let mut next = self.library.clone();
         match result.active {
             Active::Mouse(snap) => {
@@ -645,6 +686,7 @@ impl App {
                     self.product.selected_catalog_profile();
                 }
                 self.catalog_slot(s.pid, inv.active, inv.key(inv.active).ok());
+                self.reconnect.selected(s.pid);
                 self.hardware.queue_read(s.pid);
             }
         }
@@ -657,6 +699,10 @@ impl App {
             },
             result.selected.id
         );
+        if let Some(warning) = result.warning {
+            self.msg = warning.clone();
+            self.info(warning);
+        }
         if matches!(s.origin, Origin::Shortcut(..))
             && !self
                 .switching

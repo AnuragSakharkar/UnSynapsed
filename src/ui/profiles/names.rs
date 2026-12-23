@@ -211,6 +211,7 @@ impl App {
                     match d.group {
                         Group::Dedicated(t) => {
                             if d.op == Action::Rename {
+                                self.follow_mouse_settings(t, &d.old, Some(&name));
                                 if t == Target::Mouse {
                                     self.follow_key_link(WIRED, &d.old, Some(&name));
                                 }

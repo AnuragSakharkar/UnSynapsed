@@ -34,6 +34,10 @@ fn change_dpi(
 }
 
 impl Applied {
+    pub(super) fn changed_buttons(&self) -> usize {
+        self.buttons.len()
+    }
+
     /// A confirmed stored button is the user's new baseline. Keep ownership
     /// of unrelated live edits and DPI until the next profile selection.
     pub fn stored_button(&mut self, target: Target) {

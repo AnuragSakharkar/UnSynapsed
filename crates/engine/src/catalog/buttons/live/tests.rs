@@ -114,6 +114,110 @@ fn request() -> Result<Request> {
     Ok(Request { plan, focus: None })
 }
 #[test]
+fn reconnect_replays_only_confirmed_buttons_on_the_expected_layer_and_plate() -> Result<()> {
+    use crate::catalog::{Session, Value, buttons};
+    let (link, device) = mouse();
+    let p = &PRODUCTS[&link.pid];
+    let target = Target {
+        pid: p.pid,
+        id: 81,
+        shift: false,
+    };
+    let edit = buttons::Edit {
+        old: TWO,
+        binding: Binding::from_report(&FOUR).unwrap(),
+        profile: "Game".into(),
+        upload: None,
+        sequence: None,
+    };
+    let mut saved = vec![];
+    for _ in 0..2 {
+        ConfirmedButton::capture(target, &edit)
+            .unwrap()
+            .replace(&mut saved);
+    }
+    assert_eq!(saved.len(), 1);
+    let saved: Vec<ConfirmedButton> = serde_json::from_slice(&serde_json::to_vec(&saved)?)?;
+    let mut set = Profiles {
+        selected: edit.profile.clone(),
+        ..Profiles::default()
+    };
+    let mut layers = Layers::default();
+    for layer in &mut layers {
+        for input in ["side-2-KEY_2", "side-2-KEY_3"] {
+            layer.insert(
+                input.into(),
+                Assignment {
+                    binding: edit.binding.clone(),
+                    name: None,
+                },
+            );
+        }
+    }
+    set.entries.insert(set.selected.clone(), layers);
+    let slot = Slot::named(1, "Default");
+    let resume = |set: &Profiles, plate| {
+        Plan::confirmed_buttons(p, set, &[], Some(plate), &saved, Some(&slot))
+    };
+    assert!(resume(&set, 12).is_none());
+    let plan = resume(&set, 6).unwrap();
+    assert_eq!(plan.key_count(), 1);
+    assert!(plan.dpi.is_none());
+    let dpi = buttons::mouse_dpi(p).unwrap();
+    let session = |link| {
+        Session(
+            Some((link, vec![(dpi, Value::Dpi(800, 800))])),
+            None,
+            Some(1),
+        )
+    };
+    let another = || Link {
+        pid: p.pid,
+        io: Box::new(Mouse(device.clone(), [0; 90])),
+    };
+    device.borrow_mut().slot = 2;
+    assert!(
+        plan.clone()
+            .restore_buttons(&mut session(another()))
+            .is_err()
+    );
+    assert!(device.borrow().writes.is_empty());
+    device.borrow_mut().slot = 1;
+    assert_eq!(plan.restore_buttons(&mut session(link))?, 1);
+    assert_eq!(
+        resume(&set, 6)
+            .unwrap()
+            .restore_buttons(&mut session(another()))?,
+        0
+    );
+    assert_eq!(device.borrow().writes, [81]);
+    assert_eq!(device.borrow().values, [FOUR, [0; 7]]);
+    set.entries.get_mut("Game").unwrap()[0]
+        .get_mut("side-2-KEY_2")
+        .unwrap()
+        .binding = Binding::from_report(&TWO).unwrap();
+    assert!(resume(&set, 6).is_none());
+    Ok(())
+}
+
+#[test]
+fn local_inputs_outlive_the_underlying_bank_but_do_not_replace_the_runtime_guard() -> Result<()> {
+    let plan = request()?.plan;
+    let mut other = plan.clone();
+    other.manual = Some(("Renamed".into(), Some(3)));
+    other.expected_key = Some(Slot::named(3, "Stored"));
+    let inputs = serde_json::to_vec(&plan.local_inputs())?;
+    assert_ne!(other, plan);
+    assert_eq!(inputs, serde_json::to_vec(&other.local_inputs())?);
+    other.keys.pop();
+    assert_ne!(inputs, serde_json::to_vec(&other.local_inputs())?);
+    other.keys.clone_from(&plan.keys);
+    other.dpi = Some([1600, 1600]);
+    assert_ne!(inputs, serde_json::to_vec(&other.local_inputs())?);
+    Ok(())
+}
+
+#[test]
 fn manual_tilts_address_the_live_switch_and_layer_not_the_output_id() -> Result<()> {
     for pid in [0x8f, 0x90] {
         let p = &PRODUCTS[&pid];

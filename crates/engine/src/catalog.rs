@@ -10,7 +10,6 @@ pub mod advanced;
 pub(crate) mod asrock;
 mod audio;
 pub mod audio_presence;
-pub mod audio_restore;
 pub mod backlight;
 pub mod bands;
 pub mod ble;
@@ -49,6 +48,7 @@ pub mod power;
 pub mod presets;
 pub mod prompts;
 pub mod quick_lighting;
+pub mod restore;
 pub mod room_lights;
 pub mod saved;
 pub mod scenes;
@@ -1909,7 +1909,13 @@ impl Control {
     }
     fn change(self, l: &mut Link, old: Value, new: Value) -> Result<()> {
         // One field per confirmation. Never retry an ambiguous write.
-        ensure!(old != new, "No change");
+        ensure!(
+            old != new
+                || self
+                    .saved_polling()
+                    .is_some_and(|(_, saved)| matches!(new, Value::Polling(hz) if hz != saved)),
+            "No change"
+        );
         let slot = self.edit_slot(l)?;
         if self == Self::Ports {
             return strips::Ports::change(l, old, new);
@@ -2350,7 +2356,13 @@ fn read_controls(p: &Product, link: &mut Link) -> Readings {
 fn verified_controls(p: &Product, link: &mut Link) -> Result<(Option<u8>, Readings)> {
     let receiver = link.io.paired_receiver();
     let slot = onboard::baseline(link)?;
-    let values = read_controls(p, link);
+    let mut values = read_controls(p, link);
+    for (control, reading) in &mut values {
+        if matches!(reading, Ok(Value::Polling(_))) {
+            // A missing stored response does not invalidate a valid live GET.
+            *control = control.observe_polling(link).unwrap_or(*control);
+        }
+    }
     ensure!(
         onboard::baseline(link)? == slot,
         "Profile switched during read. Refresh the device."
@@ -3933,7 +3945,7 @@ mod tests {
     }
 
     #[test]
-    fn blackshark_rejects_absent_headsets_and_invalid_values_before_writing() {
+    fn blackshark_rejects_absent_reconnect_and_invalid_values_before_writing() {
         let mut sim = headset();
         sim.values.insert((0, 0x38, 0, 0), vec![0]);
         sim.values.insert((7, 0, 0, 0), vec![0, 101]);
