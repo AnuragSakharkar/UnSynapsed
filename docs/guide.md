@@ -596,7 +596,9 @@ sudo udevadm control --reload
 
 Unplug and reconnect the USB device, then start UnSynapsed as your normal user. The Naga V3 Pro stock receiver (`1532:00E8`) uses interface 3 for settings. The v0.1.0 executable and its bundled rule both select interface 0. That receiver needs both the corrected build and the updated rule.
 
-Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use. The [optional pairing rules](../devices/71-unsynapsed-pairing.rules) cover receiver notifications during pairing. They can expose mouse input or keypad keystrokes to processes running as the active desktop user. Install them only when needed on a trusted computer and restrict them to your receiver.
+If **Check receiver** works but scanning fails with a permission error, expand **Pairing permissions** under that receiver and repeat the steps with its separate command. Discovery uses interface 1, which can also carry keystrokes and mouse input. Only allow this on a trusted computer. After pairing you can remove just the extra `70-unsynapsed-XXXX-pairing.rules` file from `/etc/udev/rules.d/`, reload udev and reconnect. Ordinary settings use the original rule. The [optional pairing rules](../devices/71-unsynapsed-pairing.rules) show both interfaces for each supported receiver.
+
+Other models may need access to their specific hidraw interface, video device or USB serial port. Grant access only to the device in use.
 
 #### USB audio permissions
 

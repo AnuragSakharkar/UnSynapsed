@@ -945,6 +945,34 @@ impl App {
     #[cfg(target_os = "linux")]
     fn linux_permissions(&self, ui: &mut Ui) {
         use crate::catalog::units::access;
+        fn show_command(ui: &mut Ui, name: Option<String>, setup: String) {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(name) = name {
+                    ui.label(name);
+                }
+                let copied = ui.make_persistent_id("copied");
+                let now = ui.input(|i| i.time);
+                if command(ui, tr("Copy setup command")).clicked() {
+                    ui.ctx().copy_text(setup.clone());
+                    ui.data_mut(|d| d.insert_temp(copied, now + 3.));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(3));
+                }
+                if ui
+                    .data(|d| d.get_temp::<f64>(copied))
+                    .is_some_and(|end| end > now)
+                {
+                    ui.colored_label(GREEN, tr("Copied"));
+                }
+            });
+            ui.collapsing(tr("Review command"), |ui| {
+                ui.add(
+                    Label::new(RichText::new(setup).monospace())
+                        .wrap()
+                        .selectable(true),
+                );
+            });
+        }
         // Receivers can also list a paired child. Only a physical USB
         // interface has a hidraw node that a udev rule can match.
         let devices = self
@@ -977,30 +1005,14 @@ impl App {
                     continue;
                 };
                 ui.push_id(pid, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("{} · 1532:{pid:04X}", PRODUCTS[&pid].name));
-                        let copied = ui.make_persistent_id("copied");
-                        let now = ui.input(|i| i.time);
-                        if command(ui, tr("Copy setup command")).clicked() {
-                            ui.ctx().copy_text(setup.clone());
-                            ui.data_mut(|d| d.insert_temp(copied, now + 3.));
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_secs(3));
-                        }
-                        if ui
-                            .data(|d| d.get_temp::<f64>(copied))
-                            .is_some_and(|end| end > now)
-                        {
-                            ui.colored_label(GREEN, tr("Copied"));
-                        }
-                    });
-                    ui.collapsing(tr("Review command"), |ui| {
-                        ui.add(
-                            Label::new(RichText::new(setup).monospace())
-                                .wrap()
-                                .selectable(true),
-                        );
-                    });
+                    let label = format!("{} · 1532:{pid:04X}", PRODUCTS[&pid].name);
+                    show_command(ui,Some(label),setup);
+                    if let Some(pairing) = access::pairing_commands(pid) {
+                        ui.collapsing(tr("Pairing permissions"),|ui| {
+                            caption(ui, tr("Only needed to pair a device. This also lets apps in your desktop session read keystrokes and mouse input from this receiver."));
+                            ui.push_id("pairing", |ui| show_command(ui,None,pairing));
+                        });
+                    }
                 });
             }
         });
@@ -1309,6 +1321,7 @@ mod tests {
             mouse,
             Unit::new(0x0568, b"audio", 1),
             Unit::paired(0x0567, b"bt"),
+            Unit::new(0x00f1, b"dock", 1),
         ];
         let frame = |events| {
             crate::ui::offscreen_frame(
@@ -1332,9 +1345,18 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons.len(), 3);
+        assert_eq!(
+            out.shapes
+                .iter()
+                .filter(
+                    |s| matches!(&s.shape, Shape::Text(t) if t.galley.text()=="Pairing permissions")
+                )
+                .count(),
+            1
+        );
         assert!(out.platform_output.commands.is_empty());
-        let pos = buttons[1];
+        let pos = buttons[2];
         frame(vec![Event::PointerMoved(pos)]);
         let click = |pressed| Event::PointerButton {
             pos,

@@ -1,5 +1,6 @@
 //! Optional Linux access to a physical USB control interface. Never grant
-//! every hidraw node, a whole USB bus, evdev input or pairing permissions.
+//! every hidraw node, a whole USB bus or evdev input. Pairing permissions
+//! stay separate from ordinary controls.
 use crate::catalog::{PRODUCTS, Product, emote};
 use hidapi::{BusType, DeviceInfo, HidError};
 
@@ -30,12 +31,27 @@ pub fn interface(pid: u16) -> Option<i32> {
 /// Copyable instructions only. Build both the rule and its filename from
 /// validated numbers, never device strings, paths or application settings.
 pub fn commands(pid: u16) -> Option<String> {
-    let index = interface(pid)?;
+    Some(setup(pid, interface(pid)?, false))
+}
+
+fn pairing_receiver(pid: u16) -> bool {
+    crate::pairing::RECEIVERS.iter().any(|r| r.0 == pid)
+}
+
+/// Protocol 2.5 scan notifications are on interface 1. This can carry
+/// keyboard input too. Offer the extra rule only for a supported receiver,
+/// in a separate file users can remove without breaking normal controls.
+pub fn pairing_commands(pid: u16) -> Option<String> {
+    pairing_receiver(pid).then(|| setup(pid, crate::pairing::NOTIFICATIONS, true))
+}
+
+fn setup(pid: u16, index: i32, pairing: bool) -> String {
+    let suffix = if pairing { "-pairing" } else { "" };
     // The interface number and the USB IDs are attributes of two different
     // parents. udev requires all ATTRS predicates in a rule to share a parent.
-    Some(format!(
-        r#"printf '%s\n' 'ACTION=="add|change", SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", ATTRS{{bInterfaceClass}}=="03", ATTRS{{bInterfaceNumber}}=="{index:02x}", ENV{{.UNSYNAPSED_{pid:04X}}}="1"' 'SUBSYSTEM=="hidraw", ENV{{.UNSYNAPSED_{pid:04X}}}=="1", ATTRS{{idVendor}}=="1532", ATTRS{{idProduct}}=="{pid:04x}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-unsynapsed-{pid:04x}.rules && sudo udevadm control --reload"#
-    ))
+    format!(
+        r#"printf '%s\n' 'ACTION=="add|change", SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", ATTRS{{bInterfaceClass}}=="03", ATTRS{{bInterfaceNumber}}=="{index:02x}", ENV{{.UNSYNAPSED_{pid:04X}_{index:02x}}}="1"' 'SUBSYSTEM=="hidraw", ENV{{.UNSYNAPSED_{pid:04X}_{index:02x}}}=="1", ATTRS{{idVendor}}=="1532", ATTRS{{idProduct}}=="{pid:04x}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-unsynapsed-{pid:04x}{suffix}.rules && sudo udevadm control --reload"#
+    )
 }
 
 fn denied(e: &HidError) -> bool {
@@ -56,7 +72,8 @@ pub(super) fn explain(d: &DeviceInfo, e: HidError) -> anyhow::Error {
     if d.vendor_id() == 0x1532
         && matches!(d.bus_type(), BusType::Usb)
         && denied(&e)
-        && interface(pid) == Some(index)
+        && (interface(pid) == Some(index)
+            || (index == crate::pairing::NOTIFICATIONS && pairing_receiver(pid)))
     {
         let alternative = if PRODUCTS.get(&pid).and_then(audio_interface) == Some(index) {
             " Or use devices/70-unsynapsed-audio.rules."
@@ -120,6 +137,61 @@ mod tests {
             }
         }
         assert!(granted.is_empty());
+    }
+
+    #[test]
+    fn pairing_access_is_explicit_and_separate_from_the_control_interface() {
+        let example = include_str!("../../../../../devices/71-unsynapsed-pairing.rules");
+        assert!(example.contains(r#"SUBSYSTEMS=="usb", ATTRS{bInterfaceClass}=="03""#));
+        assert!(!example.contains("ID_USB_INTERFACE_NUM"));
+        let mut found = std::collections::BTreeSet::new();
+        for line in example.lines().filter(|line| line.contains("uaccess")) {
+            assert!(line.starts_with(r#"ATTRS{idVendor}=="1532""#));
+            let ids = line
+                .split(r#"ATTRS{idProduct}==""#)
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let indexes = line
+                .split(r#"ENV{.UNSYNAPSED_PAIR_IFACE}==""#)
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            for id in ids.split('|') {
+                let pid = u16::from_str_radix(id, 16).unwrap();
+                assert!(pairing_receiver(pid) && found.insert(pid));
+                assert_eq!(
+                    indexes,
+                    if interface(pid) == Some(3) {
+                        "01|03"
+                    } else {
+                        "00|01"
+                    }
+                );
+            }
+        }
+        for &pid in PRODUCTS.keys() {
+            let Some(pairing) = pairing_commands(pid) else {
+                assert!(!pairing_receiver(pid));
+                continue;
+            };
+            let normal = commands(pid).unwrap();
+            assert!(found.contains(&pid));
+            assert!(pairing.contains(&format!(r#"ATTRS{{idProduct}}=="{pid:04x}""#)));
+            assert!(pairing.contains(r#"ATTRS{bInterfaceNumber}=="01""#));
+            assert!(pairing.contains(&format!("70-unsynapsed-{pid:04x}-pairing.rules")));
+            assert!(
+                !normal.contains("-pairing")
+                    && !normal.contains(r#"ATTRS{bInterfaceNumber}=="01""#)
+            );
+            assert!(pairing.contains("uaccess") && !pairing.contains("MODE="));
+        }
+        assert_eq!(found.len(), crate::pairing::RECEIVERS.len());
+        assert!(pairing_commands(0xffff).is_none());
     }
 
     #[test]
