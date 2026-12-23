@@ -13,8 +13,41 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     out.resize(out.len().next_multiple_of(4), 0);
 }
 
+#[path = "src/ui/photos/archive.rs"]
+mod archive;
+
+// Leave the source artwork untouched. Sharing identical images in the
+// binary makes room for offline translations under the old update limit.
+fn pack_artwork(out: &std::path::Path) {
+    for name in ["products", "boards", "top", "sides", "guides", "surfaces"] {
+        let source = format!("assets/devices/{name}.art");
+        println!("cargo:rerun-if-changed={source}");
+        let bytes = fs::read(&source).unwrap();
+        let images = archive::index(&bytes).unwrap_or_else(|| panic!("Invalid {source}"));
+        let mut seen = std::collections::HashMap::<&[u8], u16>::new();
+        let mut packed = archive::PACKED.to_vec();
+        for (&id, &image) in &images {
+            packed.extend(id.to_le_bytes());
+            if let Some(first) = seen.get(image) {
+                packed.extend(0u32.to_le_bytes());
+                packed.extend(first.to_le_bytes());
+            } else {
+                seen.insert(image, id);
+                packed.extend((image.len() as u32).to_le_bytes());
+                packed.extend_from_slice(image);
+            }
+        }
+        assert!(
+            archive::index(&packed).as_ref() == Some(&images),
+            "Changed data in {source}"
+        );
+        fs::write(out.join(format!("{name}.art")), packed).unwrap();
+    }
+}
+
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    pack_artwork(&out);
     // Keep the portable executable small enough for older updaters. The
     // original JSON remains available to catalog tools and contributors.
     // The engine packs its own tables in crates/engine/build.rs.
