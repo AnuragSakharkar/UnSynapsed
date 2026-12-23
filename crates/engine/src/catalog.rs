@@ -16,6 +16,8 @@ pub mod ble;
 pub mod buttons;
 pub mod calibration;
 pub mod camera;
+#[cfg(test)]
+mod device_files;
 #[cfg(windows)]
 mod devnode;
 pub mod display;
