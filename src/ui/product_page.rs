@@ -29,6 +29,10 @@ use crate::{
         function_row::{self, Row as FunctionRow},
     },
 };
+pub(super) fn input_location(p: &Product, b: &Input) -> String {
+    format!("{} · {}", tr(&b.view), hand::caption(p, b))
+}
+
 // Macro names are user content, even if they match a localized action.
 pub(super) fn assignment_text(a: &Assignment, p: &Product) -> String {
     if let Some(name) = &a.name {
@@ -1345,9 +1349,7 @@ impl App {
                 rows.push(assignment::Row {
                     key: i,
                     view: label.clone(),
-                    input: input_caption(
-                        &hand::physical(left_handed, &p.layout().buttons, key).label,
-                    ),
+                    input: hand::caption(p, hand::physical(left_handed, &p.layout().buttons, key)),
                     output,
                     category: category.into(),
                     custom,
@@ -1676,12 +1678,12 @@ impl App {
                 } else {
                     function_row.editable(p, key, shift)
                 };
-            // Synapse draws the underside profile switch on the top view.
-            // Its DKM name is neither a side-plate number nor a ring click.
-            let control = if p.family == "Mouse" && physical.input == "DKM_SB_01" {
-                tr("Profile switch (underside)").to_owned()
+            let physical_name = hand::caption(p, physical);
+            let underside = hand::profile_switch(p, physical);
+            let control = if underside {
+                physical_name.clone()
             } else {
-                format!("{}   ·   {}", input_caption(&physical.label), key.input)
+                format!("{}   ·   {}", physical_name, key.input)
             };
             let tooltip = format!(
                 "{control}\n{}",
@@ -1722,7 +1724,7 @@ impl App {
             {
                 let (hot, clicked) =
                     surface.paint_cap(ui, polygon, enabled, changed, hover, || {
-                        format!("{}  ·  {}", input_caption(&physical.label), value)
+                        format!("{physical_name}  ·  {value}")
                     });
                 hover = hot;
                 plate_click |= clicked;
@@ -1732,7 +1734,9 @@ impl App {
             {
                 let cap = hit(ui, Rect::from_center_size(at, Vec2::splat(15.)), ("top", i));
                 hover |= cap.hovered();
-                plate_click |= cap.on_hover_text(&value).clicked();
+                plate_click |= cap
+                    .on_hover_text(format!("{physical_name}  ·  {value}"))
+                    .clicked();
             }
             hover |= highlighted;
             let col = if !enabled {
@@ -1812,9 +1816,10 @@ impl App {
                     let bounds = align.anchor_size(label + vec2(0., dy), line.size());
                     paint.galley(bounds.min, line, ink);
                 };
-                draw(if changed { -8. } else { 0. }, &value, 14., col);
-                if changed {
-                    draw(10., &input_caption(&physical.label), 11., SOFT);
+                let subtitle = changed || underside;
+                draw(if subtitle { -8. } else { 0. }, &value, 14., col);
+                if subtitle {
+                    draw(10., &physical_name, 11., SOFT);
                 }
             }
             if plate_click && enabled {
@@ -2585,7 +2590,10 @@ impl App {
         let drawer = assignment::Drawer {
             id: Id::new(("assign-input", p.pid, &input.id, layer)),
             current: self.product.draft.binding.clone(),
-            title: &hand::physical(self.mouse_left_handed(p), &p.layout().buttons, input).label,
+            title: &hand::caption(
+                p,
+                hand::physical(self.mouse_left_handed(p), &p.layout().buttons, input),
+            ),
             types: &kinds,
             pid: p.pid,
             model: p.model,
@@ -2999,7 +3007,10 @@ impl App {
             .map_or_else(
                 || trf!("Button {0}", t.id),
                 |b| {
-                    notice(&hand::physical(self.mouse_left_handed(p), &p.layout().buttons, b).label)
+                    hand::caption(
+                        p,
+                        hand::physical(self.mouse_left_handed(p), &p.layout().buttons, b),
+                    )
                 },
             );
         let layer = if t.shift {

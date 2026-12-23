@@ -289,7 +289,7 @@ impl App {
                 (10, "Scroll Down", "ScrollDown"),
                 (52, "Repeat Scroll Left", "RepeatScrollLeft"),
                 (53, "Repeat Scroll Right", "RepeatScrollRight"),
-                (14, "Cycle Up Profile", "DKM_SB_01"),
+                (naga_v3_pro::PROFILE_SWITCH, "Cycle Up Profile", "DKM_SB_01"),
                 (11, "Sensitivity Stage Up", "DKM_M_01"),
                 (12, "Sensitivity Stage Down", "DKM_M_02"),
                 (128, "Top Button", "DKM_SB_210"),
@@ -352,6 +352,12 @@ impl App {
             );
             let mut hot = selected || res.hovered();
             let mut cap_click = false;
+            let control = if side.is_none() && id == naga_v3_pro::PROFILE_SWITCH {
+                tr("Profile switch (underside)").to_owned()
+            } else {
+                input_caption(&name)
+            };
+            let tooltip = format!("{control} • {title}");
             if side.is_none() && (id != 1 || shift) {
                 let target = hit(
                     ui,
@@ -359,7 +365,7 @@ impl App {
                     ("top", id),
                 );
                 hot |= target.hovered();
-                cap_click = target.on_hover_text(&title).clicked();
+                cap_click = target.on_hover_text(&tooltip).clicked();
             }
             if let Some((_, count)) = side
                 && let Some((image, bounds, surface)) = &panel
@@ -417,8 +423,7 @@ impl App {
                 };
                 leader(ui, at, o.x + sign * 99., o + end, ink);
             }
-            if (res.on_hover_text(format!("{name} • {title}")).clicked() || cap_click) && !disabled
-            {
+            if (res.on_hover_text(tooltip).clicked() || cap_click) && !disabled {
                 clicked = Some(id);
             }
         }

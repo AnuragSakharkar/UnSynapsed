@@ -401,8 +401,14 @@ fn references(before: &Library, after: &Library, rows: &mut [Match]) {
                     if let Some(name) = a.name.as_deref() {
                         let label = crate::catalog::PRODUCTS
                             .get(&id)
-                            .and_then(|p| p.layout().buttons.iter().find(|b| &b.id == key))
-                            .map_or_else(|| key.to_owned(), input_location);
+                            .and_then(|p| {
+                                p.layout()
+                                    .buttons
+                                    .iter()
+                                    .find(|b| &b.id == key)
+                                    .map(|b| input_location(p, b))
+                            })
+                            .unwrap_or_else(|| key.to_owned());
                         bindings.entry(name).or_default().push(format!(
                             "{} · {profile} · {} · {label}",
                             games::device_name(id),

@@ -323,7 +323,7 @@ impl App {
                                     .buttons
                                     .iter()
                                     .find(|b| &b.id == key)
-                                    .map(input_location)
+                                    .map(|b| input_location(p, b))
                             })
                             .unwrap_or_else(|| key.clone());
                         let layer = if index == 0 {
@@ -559,17 +559,21 @@ impl App {
                 .filter(|&i| inputs.get(i).is_some_and(available));
             ui.vertical(|ui| {
                 ui.label(tr("Assigned Key"));
-                let selection = draft
-                    .input
-                    .and_then(|i| inputs.get(i))
-                    .map_or_else(|| tr("Choose a control").to_owned(), input_location);
+                let selection = draft.input.and_then(|i| inputs.get(i)).map_or_else(
+                    || tr("Choose a control").to_owned(),
+                    |b| input_location(product, b),
+                );
                 ComboBox::from_id_salt("bind-input")
                     .width(245.)
                     .truncate()
                     .selected_text(selection)
                     .show_ui(ui, |ui| {
                         for (i, b) in inputs.iter().enumerate().filter(|(_, b)| available(b)) {
-                            ui.selectable_value(&mut draft.input, Some(i), input_location(b));
+                            ui.selectable_value(
+                                &mut draft.input,
+                                Some(i),
+                                input_location(product, b),
+                            );
                         }
                     });
             });
@@ -803,7 +807,7 @@ impl App {
                                 let label = input.map_or_else(
                                     || format!("{mode} · {key}"),
                                     |(_, b)| {
-                                        let label = format!("{mode} · {}", input_location(b));
+                                        let label = format!("{mode} · {}", input_location(product,b));
                                         if action.binding.kind.is_macro() && b.requires_macro_shortcut(product) {
                                             trf!("Draft · {0}", label)
                                         } else {

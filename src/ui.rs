@@ -7,6 +7,7 @@ use crate::{
     worker::{Job, Reply, RequestId, Worker},
 };
 use eframe::egui::*;
+use product_page::input_location;
 use std::time::Duration;
 mod art;
 mod assignment;
@@ -117,10 +118,6 @@ fn action_text(report: &[u8; 7], name: impl Fn(u16) -> String) -> String {
         Some(MacroRepeat | Shortcut | TurboKey) => describe(report, name),
         _ => notice(describe(report, name)),
     }
-}
-
-fn input_location(b: &crate::product::Input) -> String {
-    format!("{} · {}", tr(&b.view), input_caption(&b.label))
 }
 
 fn key_menu(ui: &mut Ui, v: &mut u16) {
