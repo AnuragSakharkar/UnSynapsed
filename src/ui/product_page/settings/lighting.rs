@@ -332,6 +332,47 @@ impl App {
             .filter_map(|(c, v, _)| v.as_ref().ok().map(|v| (*c, *v)))
             .collect()
     }
+    pub(super) fn edit_fixed_leds(&mut self, ui: &mut Ui, p: &Product, form: &mut Form) {
+        let key = effects("Quick Effect");
+        let local = self.catalog_preview(p.pid) || !self.hardware.connected.contains(&p.pid);
+        let actual = self.live_rows(p.pid);
+        let mut selected = None;
+        let mut available = local;
+        let ready = self.pending.is_none() && self.confirmation.is_none();
+        ui.horizontal_wrapped(|ui| {
+            for name in ["Static", "Breathing"] {
+                let plan = Plan::fixed(p.pid, &actual, name).ok();
+                available |= plan.is_some();
+                let active = if local {
+                    matches!(form.get(&key), Some(Preference::Choice(saved)) if saved == name)
+                } else {
+                    plan.as_ref()
+                        .is_some_and(|plan| plan.live_edits().iter().all(|c| c.previous == c.next))
+                };
+                ui.add_enabled_ui(ready && (local || plan.is_some()), |ui| {
+                    if ui.selectable_label(active, tr(name)).clicked() {
+                        selected = Some((name, plan.filter(|_| !local && !active)));
+                    }
+                });
+            }
+        });
+        if !available {
+            let problem = self.hardware.readings.iter().find_map(|row| match row {
+                (Control::Effect { .. }, Err(error), _) => Some(error.as_str()),
+                _ => None,
+            });
+            caption(ui, notice(problem.unwrap_or("Read controls first")));
+        }
+        if let Some((name, plan)) = selected {
+            form.set(key.clone(), Preference::Choice(name.into()));
+            if self.save_completed_preferences(p, form, &[key])
+                && let Some(plan) = plan
+            {
+                self.send(Job::QuickLighting(plan));
+            }
+        }
+    }
+
     pub(super) fn edit_quick_lighting(
         &mut self,
         ui: &mut Ui,
@@ -757,6 +798,50 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn fixed_leds_share_one_card_and_never_start_a_write_on_open() {
+        let ctx = Context::default();
+        for pid in [0x6e, 0x71, 0x98] {
+            let mut app = App::workspace(&ctx);
+            app.open_product(pid);
+            app.hardware.connected = vec![pid];
+            let p = &crate::catalog::PRODUCTS[&pid];
+            let zones = if pid == 0x98 { vec![4] } else { vec![4, 1] };
+            let rows = zones
+                .into_iter()
+                .map(|zone| {
+                    (
+                        Control::Effect {
+                            tx: 0x3f,
+                            zone,
+                            mask: 6,
+                        },
+                        Ok(Value::Effect(1, [255; 3])),
+                    )
+                })
+                .collect();
+            app.hardware.received(pid, Ok(rows));
+            let cards = groups(&app, p, "Lighting");
+            let mut effects = cards.iter().filter(|card| card.name == "Effects");
+            let card = effects.next().unwrap();
+            assert!(effects.next().is_none());
+            let before = app.library.clone();
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                app.render_group(ui, p, "Lighting", card, &mut Form::default(), true);
+            });
+            for name in ["Breathing", "Static"] {
+                assert!(
+                    frame
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text()==name))
+                );
+            }
+            assert!(app.pending.is_none() && app.confirmation.is_none());
+            assert_eq!(before, app.library);
+        }
     }
 
     #[test]

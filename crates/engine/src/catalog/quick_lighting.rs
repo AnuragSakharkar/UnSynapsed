@@ -7,6 +7,33 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 
+// Synapse marks these mice isNonChromaDevice. They still implement
+// 0F/02 on the fixed logo (and on the wheel on the original editions).
+// Keep the catalog's explicit LED list and the edition's reported color.
+// Neither the RGB zone discovery path nor the Studio frame protocol applies.
+pub fn monochrome(pid: u16) -> bool {
+    matches!(pid, 0x6e | 0x71 | 0x98)
+}
+
+pub(super) fn fixed_effect(pid: u16, c: Control) -> Option<Control> {
+    if monochrome(pid)
+        && let Control::Brightness {
+            tx: 0x3f,
+            extended: true,
+            zone,
+        } = c
+        && (zone == 4 || (zone == 1 && pid != 0x98))
+    {
+        Some(Control::Effect {
+            tx: 0x3f,
+            zone,
+            mask: 0b110,
+        })
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Zone {
     pub tx: u8,
@@ -119,6 +146,41 @@ impl Plan {
         } else {
             &[]
         }
+    }
+
+    pub fn fixed(pid: u16, actual: &[(Control, Value)], name: &str) -> Result<Self> {
+        let id = match name {
+            "Static" => 1,
+            "Breathing" => 2,
+            _ => bail!("No supported quick effects"),
+        };
+        ensure!(monochrome(pid), "No supported quick effects");
+        let mut edits = Vec::new();
+        for control in PRODUCTS[&pid]
+            .controls
+            .iter()
+            .filter_map(|&c| fixed_effect(pid, c))
+        {
+            let mut rows = actual.iter().filter(|(c, _)| *c == control);
+            let Some(&(_, previous @ Value::Effect(1 | 2, color))) = rows.next() else {
+                bail!("Unknown previous lighting effect")
+            };
+            ensure!(rows.next().is_none(), "Duplicate effect response");
+            edits.push(Change {
+                pid,
+                control,
+                previous,
+                next: Value::Effect(id, color),
+            });
+        }
+        ensure!(!edits.is_empty(), "No supported quick effects");
+        Ok(Self {
+            pid,
+            edits,
+            zones: vec![],
+            stored: None,
+            frame: None,
+        })
     }
 
     pub fn build(
@@ -372,7 +434,7 @@ impl Session {
         let (mut l, allowed) = self.0.take().context("Read controls first")?;
         let slot = self.2.take();
         ensure!(
-            l.pid == plan.pid && scenes::candidate(l.pid),
+            l.pid == plan.pid && (scenes::candidate(l.pid) || monochrome(l.pid)),
             "Wrong lighting connection"
         );
         plan.guard(&mut l, slot)?;

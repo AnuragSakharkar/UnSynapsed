@@ -1062,6 +1062,13 @@ impl App {
             self.light_rule_card(ui, p, g, form);
             return;
         }
+        if section == "Lighting"
+            && g.name == "Effects"
+            && crate::catalog::quick_lighting::monochrome(p.pid)
+        {
+            self.edit_fixed_leds(ui, p, form);
+            return;
+        }
         if section == "Lighting" && crate::studio::quick::handles(p.pid) {
             if g.name == "Effects" {
                 self.edit_port_effects(ui, p, form);
