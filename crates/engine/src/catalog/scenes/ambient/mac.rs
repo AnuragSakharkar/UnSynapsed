@@ -80,12 +80,33 @@ fn grab_rgba(area: Area) -> Result<[[u8; 4]; W * H]> {
     }
 }
 
-pub(super) fn color(area: Area) -> Result<Rgb> {
+pub(super) fn color(area: Area, slice: Option<CanvasSlice>) -> Result<Rgb> {
     let rgba = grab_rgba(area)?;
-    mean(rgba.iter().map(|p| [p[0], p[1], p[2]]))
+    let Some(slice) = slice else {
+        return mean(rgba.iter().map(|p| [p[0], p[1], p[2]]));
+    };
+    let (w, h) = (W as u32, H as u32);
+    let stride = w * 4;
+    let view = FrameView::new(
+        rgba.as_flattened(),
+        w,
+        h,
+        stride,
+        PixelFormat::Rgbx,
+        Transform::Normal,
+    )?;
+    let full = FrameRect { x: 0, y: 0, w, h };
+    match slice.sub_rect(full) {
+        Some(sub) => view.mean_rect(sub),
+        None => Ok([0; 3]),
+    }
 }
 
-pub(super) fn cells(area: Area, layout: &Layout) -> Result<Vec<(u16, Rgb)>> {
+pub(super) fn cells(
+    area: Area,
+    layout: &Layout,
+    slice: Option<CanvasSlice>,
+) -> Result<Vec<(u16, Rgb)>> {
     let rgba = grab_rgba(area)?;
     let (w, h) = (W as u32, H as u32);
     let stride = w * 4;
@@ -98,15 +119,8 @@ pub(super) fn cells(area: Area, layout: &Layout) -> Result<Vec<(u16, Rgb)>> {
         Transform::Normal,
     )?;
     let full = FrameRect { x: 0, y: 0, w, h };
-    let plan = SamplePlan::build(
-        layout,
-        full,
-        DeviceRect::from_rect(full),
-        w,
-        h,
-        stride,
-        Transform::Normal,
-    );
+    let dev = slice.map_or_else(|| DeviceRect::from_rect(full), |s| s.device_rect(full));
+    let plan = SamplePlan::build(layout, full, dev, w, h, stride, Transform::Normal);
     let mut out = Vec::new();
     plan.apply(&view, None, &mut out);
     Ok(out)

@@ -212,3 +212,113 @@ fn arrangement_is_scoped_and_survives_saving_a_timeline() {
     assert_ne!(color(Output::Mouse), color(Output::Dock));
     assert_eq!(color(Output::Mouse), color(Output::Product(619)));
 }
+
+#[test]
+fn arrange_resize_handle_and_numeric_extents_update_draft() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let mouse = Output::Mouse;
+    let kb = Output::Product(619);
+    let zones: Zones = [(mouse, vec![(1, "Logo")]), (kb, vec![(5, "Backlight")])].into();
+    let maps: Maps = [(kb, (1, true, None))].into();
+    let plain = Modifiers::NONE;
+
+    let draw = |e: &mut Editor, events: Vec<Event>| {
+        let input = RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1030., 1200.))),
+            ..Default::default()
+        };
+        crate::ui::offscreen_frame(&ctx, input, |ui| {
+            e.draw(ui, &zones, &maps, None);
+        })
+    };
+
+    // Switch to Move mode.
+    draw(&mut e, vec![]);
+    draw(&mut e, vec![key(Key::M, plain)]);
+    assert_eq!(e.canvas.tool, Tool::Move);
+    let frame = draw(&mut e, vec![]);
+    let selected = e.canvas.arranged.expect("selected arranged output");
+    assert_eq!(selected, mouse);
+
+    // Find device rects (filled with gray 30) and pick the first (leftmost) device's resize grip.
+    let mut dev_rects: Vec<Rect> = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r) if r.fill == Color32::from_gray(30) => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    dev_rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    assert_eq!(dev_rects.len(), 2);
+    let grip = dev_rects[0].right_bottom() - vec2(4., 4.);
+    let target = grip + vec2(40., 25.);
+
+    draw(
+        &mut e,
+        vec![Event::PointerMoved(grip), pointer(grip, true, plain)],
+    );
+    draw(&mut e, vec![Event::PointerMoved(target)]);
+    let frame = draw(&mut e, vec![pointer(target, false, plain)]);
+
+    let after_drag_ext = *e
+        .draft
+        .extents
+        .get(&selected)
+        .expect("extent updated by corner drag");
+    let positions_after_drag = e.draft.positions.clone();
+    assert_eq!(positions_after_drag.get(&selected), Some(&[-500, 0]));
+    assert_ne!(after_drag_ext, crate::studio::default_extent(selected));
+
+    // Edit Width and Height via DragValue without shifting positions.
+    let value_near = |f: &FullOutput, caption: &str| -> Pos2 {
+        let cap = label(f, caption);
+        f.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t)
+                    if t.galley.text().chars().all(|c| c.is_ascii_digit())
+                        && !t.galley.text().is_empty() =>
+                {
+                    let c = t.visual_bounding_rect().center();
+                    (c.x > cap.x && (c.y - cap.y).abs() < 12.).then_some(c)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap_or_else(|| panic!("Missing DragValue next to {caption}"))
+    };
+
+    let w_pos = value_near(&frame, "Width");
+    draw(
+        &mut e,
+        vec![Event::PointerMoved(w_pos), pointer(w_pos, true, plain)],
+    );
+    draw(&mut e, vec![Event::PointerMoved(w_pos + vec2(30., 0.))]);
+    let frame = draw(&mut e, vec![pointer(w_pos + vec2(30., 0.), false, plain)]);
+    let after_width = e.draft.extents[&selected];
+    assert_ne!(after_width[0], after_drag_ext[0]);
+    assert_eq!(e.draft.positions, positions_after_drag);
+
+    let h_pos = value_near(&frame, "Height");
+    draw(
+        &mut e,
+        vec![Event::PointerMoved(h_pos), pointer(h_pos, true, plain)],
+    );
+    draw(&mut e, vec![Event::PointerMoved(h_pos + vec2(30., 0.))]);
+    let frame = draw(&mut e, vec![pointer(h_pos + vec2(30., 0.), false, plain)]);
+    let after_height = e.draft.extents[&selected];
+    assert_ne!(after_height[1], after_width[1]);
+    assert_eq!(e.draft.positions, positions_after_drag);
+
+    // Click "Reset sizes" and verify extents are cleared.
+    let reset = label(&frame, "Reset sizes");
+    draw(
+        &mut e,
+        vec![Event::PointerMoved(reset), pointer(reset, true, plain)],
+    );
+    draw(&mut e, vec![pointer(reset, false, plain)]);
+    assert!(e.draft.extents.is_empty());
+}

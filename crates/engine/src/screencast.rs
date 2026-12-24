@@ -86,8 +86,10 @@ mod imp {
     pub(super) const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
     pub(super) type Outcome<T> = Result<T, &'static str>;
-    type Colors = BTreeMap<Area, Rgb>;
-    type CellGrids = BTreeMap<Area, Vec<(u16, Rgb)>>;
+    pub(crate) type AreaKey = (Area, Option<frame::CanvasSlice>);
+    pub(super) type LayoutEntryKey = (Area, Option<frame::CanvasSlice>, LayoutKey);
+    type Colors = BTreeMap<AreaKey, Rgb>;
+    type CellGrids = BTreeMap<AreaKey, Vec<(u16, Rgb)>>;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(super) struct PlanGeom {
@@ -110,8 +112,8 @@ mod imp {
     }
 
     pub(super) struct Samples {
-        areas: BTreeMap<Area, Region>,
-        layouts: BTreeMap<(Area, LayoutKey), LayoutRegion>,
+        areas: BTreeMap<AreaKey, Region>,
+        layouts: BTreeMap<LayoutEntryKey, LayoutRegion>,
         pub(super) requested: bool,
         received: bool,
         last_poll: Instant,
@@ -143,7 +145,7 @@ mod imp {
             self.requested = false;
         }
 
-        fn unregister(&mut self, area: &Area) {
+        fn unregister(&mut self, area: &AreaKey) {
             if let Some(region) = self.areas.get_mut(area) {
                 region.users -= 1;
                 if region.users == 0 {
@@ -152,7 +154,7 @@ mod imp {
             }
         }
 
-        fn unregister_layout(&mut self, key: &(Area, LayoutKey)) {
+        fn unregister_layout(&mut self, key: &LayoutEntryKey) {
             if let Some(region) = self.layouts.get_mut(key) {
                 region.users -= 1;
                 if region.users == 0 {
@@ -165,17 +167,25 @@ mod imp {
             &mut self,
             view: &frame::FrameView<'_>,
             damage: Option<&[frame::Rect]>,
-            plans: &mut BTreeMap<(Area, LayoutKey), (PlanGeom, frame::SamplePlan)>,
+            plans: &mut BTreeMap<LayoutEntryKey, (PlanGeom, frame::SamplePlan)>,
         ) -> Result<()> {
             if !self.requested || self.failure.is_some() {
                 return Ok(());
             }
             let [w, h] = view.logical_size();
-            for (&area, region) in &mut self.areas {
+            for (&key, region) in &mut self.areas {
+                let (area, canvas_slice) = key;
                 if matches!(damage, Some([])) && region.color.is_some() {
                     continue;
                 }
-                region.color = Some(view.mean_rect(frame::area_rect(area, w, h)?)?);
+                let rect = frame::area_rect(area, w, h)?;
+                region.color = Some(match canvas_slice {
+                    Some(s) => match s.sub_rect(rect) {
+                        Some(sub) => view.mean_rect(sub)?,
+                        None => [0; 3],
+                    },
+                    None => view.mean_rect(rect)?,
+                });
             }
             plans.retain(|k, _| self.layouts.contains_key(k));
             let geom = PlanGeom {
@@ -185,13 +195,18 @@ mod imp {
                 transform: view.transform(),
             };
             for (&key, entry) in &mut self.layouts {
-                let rect = frame::area_rect(key.0, w, h)?;
+                let (area, canvas_slice, _) = key;
+                let rect = frame::area_rect(area, w, h)?;
                 let rebuilt = !plans.get(&key).is_some_and(|(g, _)| *g == geom);
                 if rebuilt {
+                    let dev = canvas_slice.map_or_else(
+                        || frame::DeviceRect::from_rect(rect),
+                        |s| s.device_rect(rect),
+                    );
                     let plan = frame::SamplePlan::build(
                         &entry.layout,
                         rect,
-                        frame::DeviceRect::from_rect(rect),
+                        dev,
                         view.width(),
                         view.height(),
                         view.stride(),
@@ -230,13 +245,13 @@ mod imp {
 
     pub(crate) struct Subscription {
         session: Arc<Session>,
-        areas: BTreeSet<Area>,
-        layouts: BTreeSet<(Area, LayoutKey)>,
+        areas: BTreeSet<AreaKey>,
+        layouts: BTreeSet<LayoutEntryKey>,
         changed: Instant,
     }
 
     impl Subscription {
-        pub(crate) fn start(areas: BTreeSet<Area>) -> Result<Self> {
+        pub(crate) fn start(areas: BTreeSet<AreaKey>) -> Result<Self> {
             ensure!(
                 !crate::TEST_SUPPORT && crate::foreground::LINUX_SESSION.wayland,
                 "{PORTAL}"
@@ -245,7 +260,7 @@ mod imp {
         }
 
         pub(crate) fn start_layout(
-            areas: BTreeSet<Area>,
+            areas: BTreeSet<AreaKey>,
             layout_key: LayoutKey,
             layout: &Layout,
         ) -> Result<Self> {
@@ -282,7 +297,7 @@ mod imp {
 
         fn subscribe(
             current: &Mutex<Weak<Session>>,
-            areas: BTreeSet<Area>,
+            areas: BTreeSet<AreaKey>,
             start: impl FnOnce(Shared, oneshot::Receiver<()>) -> Result<()>,
         ) -> Result<Self> {
             ensure!(!areas.is_empty(), "{REGION}");
@@ -303,7 +318,7 @@ mod imp {
 
         fn subscribe_layout(
             current: &Mutex<Weak<Session>>,
-            areas: BTreeSet<Area>,
+            areas: BTreeSet<AreaKey>,
             layout_key: LayoutKey,
             layout: &Layout,
             start: impl FnOnce(Shared, oneshot::Receiver<()>) -> Result<()>,
@@ -324,7 +339,7 @@ mod imp {
             Ok(user)
         }
 
-        pub(crate) fn set_areas(&mut self, areas: BTreeSet<Area>) {
+        pub(crate) fn set_areas(&mut self, areas: BTreeSet<AreaKey>) {
             if self.areas == areas && self.layouts.is_empty() {
                 return;
             }
@@ -348,11 +363,11 @@ mod imp {
 
         pub(crate) fn set_layout(
             &mut self,
-            areas: BTreeSet<Area>,
+            areas: BTreeSet<AreaKey>,
             layout_key: LayoutKey,
             layout: &Layout,
         ) {
-            let next: BTreeSet<_> = areas.into_iter().map(|a| (a, layout_key)).collect();
+            let next: BTreeSet<_> = areas.into_iter().map(|(a, s)| (a, s, layout_key)).collect();
             if self.layouts == next && self.areas.is_empty() {
                 return;
             }
@@ -421,7 +436,7 @@ mod imp {
             let grids: Option<CellGrids> = self
                 .layouts
                 .iter()
-                .map(|key| Some((key.0, samples.layouts.get(key)?.cells.clone()?)))
+                .map(|key| Some(((key.0, key.1), samples.layouts.get(key)?.cells.clone()?)))
                 .collect();
             if grids.is_none() && samples.received && self.changed.elapsed() >= FRAME_TIMEOUT {
                 return Err(REGION);
@@ -502,7 +517,7 @@ mod imp {
 
     #[cfg(test)]
     impl Simulated {
-        pub(crate) fn start(area: Area) -> (Subscription, Self) {
+        pub(crate) fn start(area: AreaKey) -> (Subscription, Self) {
             let mut worker = None;
             let user = Subscription::subscribe(
                 &Mutex::new(Weak::new()),
@@ -542,9 +557,9 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
-        const FULL: Area = Area([0, 0, 100, 100]);
-        const LEFT: Area = Area([0, 0, 50, 100]);
-        const RIGHT: Area = Area([50, 0, 100, 100]);
+        const FULL: AreaKey = (Area([0, 0, 100, 100]), None);
+        const LEFT: AreaKey = (Area([0, 0, 50, 100]), None);
+        const RIGHT: AreaKey = (Area([50, 0, 100, 100]), None);
 
         #[test]
         fn overlapping_consumers_share_a_single_session_and_only_keep_live_areas() -> Result<()> {
@@ -587,14 +602,14 @@ mod imp {
         fn changing_regions_does_not_retain_colors_or_starve_later_areas() {
             let (mut user, worker) = Simulated::start(FULL);
             for x in 0..100 {
-                let area = Area([x, 0, x + 1, 100]);
+                let area = (Area([x, 0, x + 1, 100]), None);
                 user.set_areas([area].into());
                 assert_eq!(user.read(), Ok(None));
                 worker.frame([x, 2, 3]);
                 assert_eq!(user.read(), Ok(Some([(area, [x, 2, 3])].into())));
                 assert_eq!(worker.samples.lock().unwrap().areas.len(), 1);
             }
-            user.set_areas((0..100).map(|x| Area([x, 0, x + 1, 100])).collect());
+            user.set_areas((0..100).map(|x| (Area([x, 0, x + 1, 100]), None)).collect());
             worker.frame([1, 2, 3]);
             assert_eq!(user.read().unwrap().unwrap().len(), 100);
         }
@@ -738,4 +753,6 @@ pub(crate) use imp::Simulated;
 #[cfg(target_os = "linux")]
 pub(crate) use imp::Subscription;
 #[cfg(target_os = "linux")]
-use imp::{CLOSED, DESKTOP, FRAME_TIMEOUT, Outcome, PORTAL, PlanGeom, REGION, Shared};
+use imp::{
+    CLOSED, DESKTOP, FRAME_TIMEOUT, LayoutEntryKey, Outcome, PORTAL, PlanGeom, REGION, Shared,
+};

@@ -41,7 +41,7 @@ fn quick(l: Light) -> Program {
         level: l.brightness(),
         length,
         layers: vec![layer],
-        positions: Default::default(),
+        ..Default::default()
     })
 }
 

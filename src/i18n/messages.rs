@@ -1357,4 +1357,13 @@ mod tests {
         }
         previous.activate();
     }
+
+    #[test]
+    fn studio_device_size_error_translates() {
+        Language::Japanese.activate();
+        let size_err = notice("Invalid Studio device size");
+        assert_eq!(size_err, tr("Invalid Studio device size"));
+        assert!(!size_err.contains("Invalid Studio device size"));
+        Language::English.activate();
+    }
 }

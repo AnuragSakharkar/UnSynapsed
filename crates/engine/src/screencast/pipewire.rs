@@ -2,11 +2,10 @@
 //! worker so cancelling its future drops the stream, core, context and FD there.
 //! Each buffer is returned by RAII before the next poll. Only RGB means escape.
 use super::{
-    FRAME_TIMEOUT, LayoutKey, PlanGeom, Shared,
+    FRAME_TIMEOUT, LayoutEntryKey, PlanGeom, Shared,
     frame::{FrameView, PixelFormat, Rect, SamplePlan, Transform},
     portal::StreamTarget,
 };
-use crate::studio::quick::Area;
 use anyhow::{Context as _, Result, bail, ensure};
 use kodecs_pipewire as pw;
 use pw::{
@@ -158,7 +157,7 @@ struct StreamData {
     video: Option<VideoSpec>,
     pending_damage: Vec<Rect>,
     pending_full_damage: bool,
-    plans: BTreeMap<(Area, LayoutKey), (PlanGeom, SamplePlan)>,
+    plans: BTreeMap<LayoutEntryKey, (PlanGeom, SamplePlan)>,
 }
 
 impl StreamData {
@@ -257,7 +256,7 @@ impl VideoSpec {
         self,
         buffer: &Buffer<'_>,
         damage: Option<&[Rect]>,
-        plans: &mut BTreeMap<(Area, LayoutKey), (PlanGeom, SamplePlan)>,
+        plans: &mut BTreeMap<LayoutEntryKey, (PlanGeom, SamplePlan)>,
         shared: &Shared,
     ) -> Result<bool> {
         let [plane] = buffer.datas() else {

@@ -59,6 +59,7 @@ pub(super) struct Canvas {
     hover_key: Option<(Output, u16)>,
     tool: Tool,
     pub(super) current: Option<Output>,
+    arranged: Option<Output>,
     search: String,
     variants: BTreeMap<Output, u8>,
     zoom: f32,
@@ -526,22 +527,27 @@ impl Canvas {
             if small(ui, tr("Reset positions")).clicked() {
                 t.positions.clear();
             }
+            if ui
+                .add_enabled_ui(!t.extents.is_empty(), |ui| small(ui, tr("Reset sizes")))
+                .inner
+                .clicked()
+            {
+                t.extents.clear();
+            }
             let mut show = !self.no_names;
             if ui.checkbox(&mut show, tr("Device names")).changed() {
                 self.no_names = !show;
             }
-            ui.weak(tr("Drag devices to set the path of waves and ripples."));
+            ui.weak(tr(
+                "Drag devices to arrange waves and shared screen regions. Drag a corner to resize.",
+            ));
         });
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 285.), Sense::hover());
         ui.painter().rect_filled(r, 5, Color32::from_gray(11));
         let mut origins = BTreeMap::new();
         let cols = n.min(4);
         let rows = n.div_ceil(cols);
-        let half = vec2(
-            (r.width() / cols as f32 * 0.44).min(94.),
-            (r.height() / rows as f32 * 0.44).min(38.),
-        );
-        let area = r.shrink2(half + vec2(6., 6.));
+        let area = r.shrink2(vec2(12., 12.));
         let unit = area.size().max(Vec2::splat(1.)) / 2000.;
         for (rank, id) in ids.into_iter().enumerate() {
             let axis =
@@ -554,15 +560,72 @@ impl Canvas {
                     .unwrap_or([axis(rank % cols, cols), axis(rank / cols, rows)]),
             );
         }
-        for (&id, &xy) in &origins {
-            let at = area.center() + vec2(xy[0] as f32, xy[1] as f32) * unit;
-            let rect = Rect::from_center_size(at, half * 2.);
+        if !self.arranged.is_some_and(|id| origins.contains_key(&id)) {
+            self.arranged = origins.keys().next().copied();
+        }
+        let rects: Vec<(Output, Pos2, Rect)> = origins
+            .iter()
+            .map(|(&id, &xy)| {
+                let at = area.center() + vec2(xy[0] as f32, xy[1] as f32) * unit;
+                let ext = t
+                    .extents
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_else(|| crate::studio::default_extent(id));
+                let size = vec2(
+                    (ext[0] as f32 * unit.x).max(28.),
+                    (ext[1] as f32 * unit.y).max(24.),
+                );
+                (id, at, Rect::from_center_size(at, size))
+            })
+            .collect();
+        if origins.len() > 1
+            && let Some(bounds) = rects.iter().map(|&(_, _, rect)| rect).reduce(Rect::union)
+        {
+            ui.painter().rect_stroke(
+                bounds,
+                4,
+                Stroke::new(1., GREEN.gamma_multiply(0.35)),
+                StrokeKind::Outside,
+            );
+        }
+        for (id, at, rect) in rects {
+            let grip =
+                Rect::from_min_max(rect.right_bottom() - vec2(10., 10.), rect.right_bottom());
             let handle = ui.interact(
                 rect,
                 ui.id().with(("move-device", id)),
                 Sense::click_and_drag(),
             );
+            let resize = ui.interact(
+                grip,
+                ui.id().with(("resize-device", id)),
+                Sense::click_and_drag(),
+            );
+            if resize.clicked() || resize.drag_started() || resize.dragged() {
+                self.arranged = Some(id);
+            }
+            if resize.dragged()
+                && let Some(p) = resize.interact_pointer_pos()
+            {
+                if t.positions.is_empty() {
+                    t.positions = origins.clone();
+                }
+                let w = ((p.x - at.x) * 2. / unit.x).round().clamp(
+                    crate::studio::EXTENT_MIN as f32,
+                    crate::studio::EXTENT_MAX as f32,
+                ) as u16;
+                let h = ((p.y - at.y) * 2. / unit.y).round().clamp(
+                    crate::studio::EXTENT_MIN as f32,
+                    crate::studio::EXTENT_MAX as f32,
+                ) as u16;
+                t.extents.insert(id, [w, h]);
+            }
+            if handle.clicked() || handle.drag_started() || handle.dragged() {
+                self.arranged = Some(id);
+            }
             if handle.dragged()
+                && !resize.dragged()
                 && let Some(p) = handle.interact_pointer_pos()
             {
                 let pos = (area.clamp(p) - area.center()) / unit;
@@ -572,13 +635,14 @@ impl Canvas {
                 t.positions
                     .insert(id, [pos.x.round() as i16, pos.y.round() as i16]);
             }
-            let on = handle.hovered() || handle.dragged();
+            let selected = self.arranged == Some(id);
+            let on = handle.hovered() || handle.dragged() || resize.hovered() || resize.dragged();
             ui.painter()
                 .rect_filled(rect, 4, Color32::from_gray(if on { 42 } else { 30 }));
             ui.painter().rect_stroke(
                 rect,
                 4,
-                Stroke::new(1., if on { GREEN } else { SOFT }),
+                Stroke::new(1., if on || selected { GREEN } else { SOFT }),
                 StrokeKind::Inside,
             );
             let painter = ui.painter_at(rect);
@@ -618,6 +682,23 @@ impl Canvas {
                     INK,
                 );
             }
+            let grip_color = if resize.hovered() || resize.dragged() {
+                GREEN
+            } else {
+                SOFT
+            };
+            let br = rect.right_bottom() - vec2(2., 2.);
+            painter.line_segment(
+                [br - vec2(6., 0.), br - vec2(0., 6.)],
+                Stroke::new(1.2, grip_color),
+            );
+            painter.line_segment(
+                [br - vec2(3., 0.), br - vec2(0., 3.)],
+                Stroke::new(1.2, grip_color),
+            );
+            resize
+                .on_hover_cursor(CursorIcon::ResizeNwSe)
+                .on_hover_text(tr("Resize device"));
             handle
                 .on_hover_cursor(if on && ui.input(|i| i.pointer.primary_down()) {
                     CursorIcon::Grabbing
@@ -625,6 +706,29 @@ impl Canvas {
                     CursorIcon::Grab
                 })
                 .on_hover_text(output_name(id));
+        }
+        if let Some(sel) = self.arranged {
+            let mut ext = t
+                .extents
+                .get(&sel)
+                .copied()
+                .unwrap_or_else(|| crate::studio::default_extent(sel));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(output_name(sel));
+                ui.label(tr("Width"));
+                let w = ui.add(
+                    DragValue::new(&mut ext[0])
+                        .range(crate::studio::EXTENT_MIN..=crate::studio::EXTENT_MAX),
+                );
+                ui.label(tr("Height"));
+                let h = ui.add(
+                    DragValue::new(&mut ext[1])
+                        .range(crate::studio::EXTENT_MIN..=crate::studio::EXTENT_MAX),
+                );
+                if w.changed() || h.changed() {
+                    t.extents.insert(sel, ext);
+                }
+            });
         }
     }
 

@@ -1,7 +1,7 @@
 //! Volatile, opt-in screen color sampling. Only the live effect picker can
 //! construct an Area. No screen images are saved, sent or returned to the UI.
 use crate::{
-    screencast::LayoutKey,
+    screencast::{LayoutKey, frame::CanvasSlice},
     studio::{Program, Rgb, layout::Layout, quick::Area},
 };
 use anyhow::{Result, ensure};
@@ -82,12 +82,13 @@ impl Ambient {
         if self.recent(interval) {
             return Ok(true);
         }
+        let slice = t.canvas_slice;
         if let Some((_, map)) = layout {
             let mut grids = BTreeMap::new();
             for l in t.layers.iter_mut().filter(|l| l.enabled()) {
                 if let Some(a) = l.quick.and_then(|q| q.screen) {
                     if let std::collections::btree_map::Entry::Vacant(e) = grids.entry(a) {
-                        e.insert(sample_layout(a, map)?);
+                        e.insert(sample_layout(a, map, slice)?);
                     }
                     l.screen_cells = grids[&a].clone();
                 }
@@ -97,7 +98,7 @@ impl Ambient {
             for l in t.layers.iter_mut().filter(|l| l.enabled()) {
                 if let Some(a) = l.quick.and_then(|q| q.screen) {
                     if let std::collections::btree_map::Entry::Vacant(e) = colors.entry(a) {
-                        e.insert(sample(a)?);
+                        e.insert(sample(a, slice)?);
                     }
                     for value in l.stops.values_mut() {
                         *value = colors[&a];
@@ -120,13 +121,14 @@ impl Ambient {
         interval: Duration,
         layout: Option<(LayoutKey, &Layout)>,
     ) -> Result<bool> {
-        let areas: std::collections::BTreeSet<_> = t
+        let slice = t.canvas_slice;
+        let keys: std::collections::BTreeSet<_> = t
             .layers
             .iter()
             .filter(|l| l.enabled())
-            .filter_map(|l| l.quick.and_then(|q| q.screen))
+            .filter_map(|l| l.quick.and_then(|q| q.screen).map(|a| (a, slice)))
             .collect();
-        if areas.is_empty() {
+        if keys.is_empty() {
             self.interrupt();
             return Ok(true);
         }
@@ -134,16 +136,16 @@ impl Ambient {
             Capture::Idle => {
                 let user = match layout {
                     Some((key, map)) => {
-                        crate::screencast::Subscription::start_layout(areas, key, map)
+                        crate::screencast::Subscription::start_layout(keys, key, map)
                     }
-                    None => crate::screencast::Subscription::start(areas),
+                    None => crate::screencast::Subscription::start(keys),
                 }
                 .map_err(|e| anyhow::anyhow!("Ambient screen capture failed. {e}"))?;
                 self.capture = Capture::Sharing(user);
             }
             Capture::Sharing(user) => match layout {
-                Some((key, map)) => user.set_layout(areas, key, map),
-                None => user.set_areas(areas),
+                Some((key, map)) => user.set_layout(keys, key, map),
+                None => user.set_areas(keys),
             },
             Capture::Stopped(_) => {
                 ensure!(
@@ -174,7 +176,7 @@ impl Ambient {
             };
             for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
                 if let Some(area) = layer.quick.and_then(|q| q.screen) {
-                    layer.screen_cells = grids[&area].clone();
+                    layer.screen_cells = grids[&(area, slice)].clone();
                 }
             }
         } else {
@@ -195,7 +197,7 @@ impl Ambient {
             for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
                 if let Some(area) = layer.quick.and_then(|q| q.screen) {
                     for value in layer.stops.values_mut() {
-                        *value = colors[&area];
+                        *value = colors[&(area, slice)];
                     }
                 }
             }
@@ -270,7 +272,7 @@ mod wayland_tests {
             screen: Some(area),
             ..Default::default()
         });
-        let (user, worker) = Simulated::start(area);
+        let (user, worker) = Simulated::start((area, None));
         player.ambient.capture = Capture::Sharing(user);
         Ok((panel, player, worker))
     }

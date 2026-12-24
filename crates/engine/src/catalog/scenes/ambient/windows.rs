@@ -69,26 +69,33 @@ fn grab_bgrx(a: Area) -> Result<Vec<u8>> {
     }
 }
 
-pub(super) fn color(a: Area) -> Result<Rgb> {
+pub(super) fn color(a: Area, slice: Option<CanvasSlice>) -> Result<Rgb> {
     let bytes = grab_bgrx(a)?;
-    mean(bytes.chunks_exact(4).map(|p| [p[2], p[1], p[0]]))
+    let Some(slice) = slice else {
+        return mean(bytes.chunks_exact(4).map(|p| [p[2], p[1], p[0]]));
+    };
+    let (w, h) = (W as u32, H as u32);
+    let stride = w * 4;
+    let view = FrameView::new(&bytes, w, h, stride, PixelFormat::Bgrx, Transform::Normal)?;
+    let full = Rect { x: 0, y: 0, w, h };
+    match slice.sub_rect(full) {
+        Some(sub) => view.mean_rect(sub),
+        None => Ok([0; 3]),
+    }
 }
 
-pub(super) fn cells(a: Area, layout: &Layout) -> Result<Vec<(u16, Rgb)>> {
+pub(super) fn cells(
+    a: Area,
+    layout: &Layout,
+    slice: Option<CanvasSlice>,
+) -> Result<Vec<(u16, Rgb)>> {
     let bytes = grab_bgrx(a)?;
     let (w, h) = (W as u32, H as u32);
     let stride = w * 4;
     let view = FrameView::new(&bytes, w, h, stride, PixelFormat::Bgrx, Transform::Normal)?;
     let full = Rect { x: 0, y: 0, w, h };
-    let plan = SamplePlan::build(
-        layout,
-        full,
-        DeviceRect::from_rect(full),
-        w,
-        h,
-        stride,
-        Transform::Normal,
-    );
+    let dev = slice.map_or_else(|| DeviceRect::from_rect(full), |s| s.device_rect(full));
+    let plan = SamplePlan::build(layout, full, dev, w, h, stride, Transform::Normal);
     let mut out = Vec::new();
     plan.apply(&view, None, &mut out);
     Ok(out)

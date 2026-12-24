@@ -125,6 +125,105 @@ impl DeviceRect {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VirtualRect {
+    pub x0: i64,
+    pub y0: i64,
+    pub x1: i64,
+    pub y1: i64,
+}
+
+impl VirtualRect {
+    pub fn from_center_extent(pos: [i16; 2], extent: [u16; 2]) -> Self {
+        let (cx, cy) = (i64::from(pos[0]) * 2, i64::from(pos[1]) * 2);
+        let (w, h) = (i64::from(extent[0]), i64::from(extent[1]));
+        Self {
+            x0: cx - w,
+            y0: cy - h,
+            x1: cx + w,
+            y1: cy + h,
+        }
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.x0 < self.x1 && self.y0 < self.y1
+    }
+
+    pub fn union(rects: impl IntoIterator<Item = Self>) -> Option<Self> {
+        rects
+            .into_iter()
+            .filter(|r| r.is_valid())
+            .reduce(|a, b| Self {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CanvasSlice {
+    pub device: VirtualRect,
+    pub canvas: VirtualRect,
+}
+
+impl CanvasSlice {
+    pub fn is_full(&self) -> bool {
+        self.device == self.canvas
+    }
+
+    pub fn device_rect(&self, area: Rect) -> DeviceRect {
+        if !self.device.is_valid() || !self.canvas.is_valid() {
+            return DeviceRect {
+                x0: 0,
+                y0: 0,
+                x1: 0,
+                y1: 0,
+            };
+        }
+        if self.is_full() {
+            return DeviceRect::from_rect(area);
+        }
+        let cw = i128::from(self.canvas.x1) - i128::from(self.canvas.x0);
+        let ch = i128::from(self.canvas.y1) - i128::from(self.canvas.y0);
+        let map_lo = |v: i64, c0: i64, den: i128, a0: u32, a_len: u32| -> i64 {
+            let num = (i128::from(v) - i128::from(c0)) * i128::from(a_len);
+            (i128::from(a0) + num.div_euclid(den)).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                as i64
+        };
+        let map_hi = |v: i64, c0: i64, den: i128, a0: u32, a_len: u32| -> i64 {
+            let num = (i128::from(v) - i128::from(c0)) * i128::from(a_len) + den - 1;
+            (i128::from(a0) + num.div_euclid(den)).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+                as i64
+        };
+        DeviceRect {
+            x0: map_lo(self.device.x0, self.canvas.x0, cw, area.x, area.w),
+            y0: map_lo(self.device.y0, self.canvas.y0, ch, area.y, area.h),
+            x1: map_hi(self.device.x1, self.canvas.x0, cw, area.x, area.w),
+            y1: map_hi(self.device.y1, self.canvas.y0, ch, area.y, area.h),
+        }
+    }
+
+    pub fn sub_rect(&self, area: Rect) -> Option<Rect> {
+        let dev = self.device_rect(area);
+        let ax0 = i64::from(area.x);
+        let ay0 = i64::from(area.y);
+        let ax1 = i64::from(area.x.saturating_add(area.w));
+        let ay1 = i64::from(area.y.saturating_add(area.h));
+        let x0 = dev.x0.max(ax0);
+        let y0 = dev.y0.max(ay0);
+        let x1 = dev.x1.min(ax1);
+        let y1 = dev.y1.min(ay1);
+        (x0 < x1 && y0 < y1).then(|| Rect {
+            x: x0 as u32,
+            y: y0 as u32,
+            w: (x1 - x0) as u32,
+            h: (y1 - y0) as u32,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellPlan {
     pub cell_id: u16,
@@ -964,6 +1063,207 @@ mod tests {
         // Absent damage (None): full recompute updates cell 2 to red.
         plan.apply(&view, None, &mut grid);
         assert_eq!(grid, vec![(1, [220, 0, 0]), (2, [220, 0, 0])]);
+        Ok(())
+    }
+
+    #[test]
+    fn union_mapping_splits_two_side_by_side_devices_into_left_and_right_halves() -> Result<()> {
+        let (w, h) = (200u32, 100u32);
+        let stride = w * 4;
+        let mut buf = vec![0u8; (h * stride) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let rgb = if x < 100 { [240, 0, 0] } else { [0, 0, 240] };
+                let off = (y * stride + x * 4) as usize;
+                buf[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Rgbx, rgb));
+            }
+        }
+        let view = FrameView::new(&buf, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+        let area = Rect { x: 0, y: 0, w, h };
+
+        let left_v = VirtualRect::from_center_extent([-200, 0], [400, 200]);
+        let right_v = VirtualRect::from_center_extent([200, 0], [400, 200]);
+        let canvas = VirtualRect::union([left_v, right_v]).unwrap();
+        let left_slice = CanvasSlice {
+            device: left_v,
+            canvas,
+        };
+        let right_slice = CanvasSlice {
+            device: right_v,
+            canvas,
+        };
+
+        assert_eq!(
+            left_slice.sub_rect(area),
+            Some(Rect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 100
+            })
+        );
+        assert_eq!(
+            right_slice.sub_rect(area),
+            Some(Rect {
+                x: 100,
+                y: 0,
+                w: 100,
+                h: 100
+            })
+        );
+        assert_eq!(
+            view.mean_rect(left_slice.sub_rect(area).unwrap())?,
+            [240, 0, 0]
+        );
+        assert_eq!(
+            view.mean_rect(right_slice.sub_rect(area).unwrap())?,
+            [0, 0, 240]
+        );
+
+        let layout = test_layout(
+            [1000, 1000],
+            &[(1, [250, 500, 400, 400]), (2, [750, 500, 400, 400])],
+        );
+        let left_plan = SamplePlan::build(
+            &layout,
+            area,
+            left_slice.device_rect(area),
+            w,
+            h,
+            stride,
+            Transform::Normal,
+        );
+        let right_plan = SamplePlan::build(
+            &layout,
+            area,
+            right_slice.device_rect(area),
+            w,
+            h,
+            stride,
+            Transform::Normal,
+        );
+        let mut left_out = Vec::new();
+        let mut right_out = Vec::new();
+        left_plan.apply(&view, None, &mut left_out);
+        right_plan.apply(&view, None, &mut right_out);
+        assert_eq!(left_out, vec![(1, [240, 0, 0]), (2, [240, 0, 0])]);
+        assert_eq!(right_out, vec![(1, [0, 0, 240]), (2, [0, 0, 240])]);
+        Ok(())
+    }
+
+    #[test]
+    fn device_fully_outside_canvas_samples_black() -> Result<()> {
+        let (w, h) = (100u32, 100u32);
+        let stride = w * 4;
+        let mut buf = vec![0u8; (h * stride) as usize];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&encode_pixel(PixelFormat::Rgbx, [200, 100, 50]));
+        }
+        let view = FrameView::new(&buf, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+        let area = Rect { x: 0, y: 0, w, h };
+        let canvas = VirtualRect {
+            x0: 0,
+            y0: 0,
+            x1: 400,
+            y1: 400,
+        };
+        let layout = test_layout(
+            [1000, 1000],
+            &[(1, [250, 500, 400, 400]), (2, [750, 500, 400, 400])],
+        );
+
+        for device in [
+            VirtualRect {
+                x0: -400,
+                y0: 0,
+                x1: -100,
+                y1: 400,
+            },
+            VirtualRect {
+                x0: 500,
+                y0: 0,
+                x1: 800,
+                y1: 400,
+            },
+        ] {
+            let slice = CanvasSlice { device, canvas };
+            assert_eq!(slice.sub_rect(area), None);
+            let plan = SamplePlan::build(
+                &layout,
+                area,
+                slice.device_rect(area),
+                w,
+                h,
+                stride,
+                Transform::Normal,
+            );
+            let mut out = Vec::new();
+            plan.apply(&view, None, &mut out);
+            assert_eq!(out, vec![(1, [0, 0, 0]), (2, [0, 0, 0])]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_overlap_and_single_device_identity() -> Result<()> {
+        let (w, h) = (100u32, 100u32);
+        let stride = w * 4;
+        let mut buf = vec![0u8; (h * stride) as usize];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&encode_pixel(PixelFormat::Rgbx, [50, 180, 90]));
+        }
+        let view = FrameView::new(&buf, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+        let area = Rect { x: 0, y: 0, w, h };
+        let canvas = VirtualRect {
+            x0: 0,
+            y0: 0,
+            x1: 400,
+            y1: 400,
+        };
+
+        let full_slice = CanvasSlice {
+            device: canvas,
+            canvas,
+        };
+        assert!(full_slice.is_full());
+        assert_eq!(full_slice.device_rect(area), DeviceRect::from_rect(area));
+        assert_eq!(full_slice.sub_rect(area), Some(area));
+
+        // Device spans [-200..200], so left half is outside canvas and right half overlaps [0..50].
+        let partial = CanvasSlice {
+            device: VirtualRect {
+                x0: -200,
+                y0: 0,
+                x1: 200,
+                y1: 400,
+            },
+            canvas,
+        };
+        assert_eq!(
+            partial.sub_rect(area),
+            Some(Rect {
+                x: 0,
+                y: 0,
+                w: 50,
+                h: 100
+            })
+        );
+        let layout = test_layout(
+            [1000, 1000],
+            &[(1, [200, 500, 200, 200]), (2, [800, 500, 200, 200])],
+        );
+        let plan = SamplePlan::build(
+            &layout,
+            area,
+            partial.device_rect(area),
+            w,
+            h,
+            stride,
+            Transform::Normal,
+        );
+        let mut out = Vec::new();
+        plan.apply(&view, None, &mut out);
+        assert_eq!(out, vec![(1, [0, 0, 0]), (2, [50, 180, 90])]);
         Ok(())
     }
 }

@@ -112,6 +112,8 @@ impl Player {
                     "Turn on color lighting before starting a Studio effect."
                 );
                 t.positions.clear();
+                t.extents.clear();
+                t.canvas_slice = None;
                 self.length = if pid == room_lights::STRIP {
                     Some(out.channel.strip_length()?)
                 } else {

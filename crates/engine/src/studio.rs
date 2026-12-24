@@ -282,6 +282,39 @@ impl Layer {
     }
 }
 
+pub const EXTENT_MIN: u16 = 50;
+pub const EXTENT_MAX: u16 = 2000;
+pub const DEFAULT_EXTENT_LONG_EDGE: u16 = 400;
+
+pub fn extent_from_size(size: [u16; 2]) -> [u16; 2] {
+    let [w, h] = size;
+    let long = w.max(h);
+    if long == 0 {
+        return [DEFAULT_EXTENT_LONG_EDGE; 2];
+    }
+    let scale = |v: u16| -> u16 {
+        ((u32::from(v) * u32::from(DEFAULT_EXTENT_LONG_EDGE) + u32::from(long) / 2)
+            / u32::from(long)) as u16
+    };
+    [
+        scale(w).clamp(EXTENT_MIN, EXTENT_MAX),
+        scale(h).clamp(EXTENT_MIN, EXTENT_MAX),
+    ]
+}
+
+pub fn default_extent(output: Output) -> [u16; 2] {
+    let model = match output {
+        Output::Mouse => crate::model::WIRED,
+        Output::Dock => crate::model::DOCK,
+        Output::Product(id) => id,
+    };
+    layout::variants(model)
+        .next()
+        .map_or([DEFAULT_EXTENT_LONG_EDGE; 2], |(_, m)| {
+            extent_from_size(m.size)
+        })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Timeline {
     pub length: u32,
@@ -290,6 +323,11 @@ pub struct Timeline {
     pub layers: Vec<Layer>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub positions: BTreeMap<Output, [i16; 2]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extents: BTreeMap<Output, [u16; 2]>,
+    /// Runtime virtual-canvas slice populated by `select_output`. Never serialized.
+    #[serde(skip)]
+    pub canvas_slice: Option<crate::screencast::frame::CanvasSlice>,
 }
 impl Default for Timeline {
     fn default() -> Self {
@@ -298,6 +336,8 @@ impl Default for Timeline {
             level: 35,
             layers: vec![Layer::new(Kind::Gradient, 4000)],
             positions: BTreeMap::new(),
+            extents: BTreeMap::new(),
+            canvas_slice: None,
         }
     }
 }
@@ -322,6 +362,15 @@ impl Timeline {
                     .all(|x| (-1000..=1000).contains(x)),
             "Invalid Studio device position"
         );
+        ensure!(
+            self.extents.len() <= 512
+                && self
+                    .extents
+                    .values()
+                    .flatten()
+                    .all(|x| (EXTENT_MIN..=EXTENT_MAX).contains(x)),
+            "Invalid Studio device size"
+        );
         layers::check(&self.layers)?;
         layout::validate(&self.layers)?;
         for l in &self.layers {
@@ -340,9 +389,52 @@ impl Timeline {
         }
         Ok(())
     }
+    pub fn arranged_rect(&self, target: Output) -> crate::screencast::frame::VirtualRect {
+        let pos = self.positions.get(&target).copied().unwrap_or([0, 0]);
+        let ext = self
+            .extents
+            .get(&target)
+            .copied()
+            .unwrap_or_else(|| default_extent(target));
+        crate::screencast::frame::VirtualRect::from_center_extent(pos, ext)
+    }
+    pub fn virtual_canvas(&self) -> Option<crate::screencast::frame::VirtualRect> {
+        let outputs: BTreeSet<Output> = self
+            .positions
+            .keys()
+            .chain(self.extents.keys())
+            .copied()
+            .collect();
+        crate::screencast::frame::VirtualRect::union(
+            outputs.into_iter().map(|o| self.arranged_rect(o)),
+        )
+    }
+    pub fn canvas_slice_for(
+        &self,
+        target: Output,
+    ) -> Option<crate::screencast::frame::CanvasSlice> {
+        let outputs: BTreeSet<Output> = self
+            .positions
+            .keys()
+            .chain(self.extents.keys())
+            .copied()
+            .collect();
+        if outputs.len() <= 1 || !outputs.contains(&target) {
+            return None;
+        }
+        let canvas = crate::screencast::frame::VirtualRect::union(
+            outputs.into_iter().map(|o| self.arranged_rect(o)),
+        )?;
+        Some(crate::screencast::frame::CanvasSlice {
+            device: self.arranged_rect(target),
+            canvas,
+        })
+    }
     fn select_output(&mut self, target: Output) {
+        self.canvas_slice = self.canvas_slice_for(target);
         self.layers.retain(|l| l.target.is_none_or(|t| t == target));
         self.positions.retain(|&t, _| t == target);
+        self.extents.retain(|&t, _| t == target);
     }
     pub fn selected(&self, target: Output) -> std::borrow::Cow<'_, Self> {
         if self
@@ -350,6 +442,7 @@ impl Timeline {
             .iter()
             .all(|l| l.target.is_none_or(|t| t == target))
             && self.positions.keys().all(|&t| t == target)
+            && self.extents.keys().all(|&t| t == target)
         {
             return std::borrow::Cow::Borrowed(self);
         }
@@ -814,6 +907,144 @@ mod tests {
             timeline.pixel_with_press(0, 5, &map, &map.cells[2], 0., None)?,
             [0, 0, 100]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn extents_serde_default_and_validation_bounds() -> Result<()> {
+        let mut legacy = Timeline::default();
+        legacy.positions.insert(Output::Mouse, [-200, 0]);
+        legacy.positions.insert(Output::Dock, [200, 0]);
+        let json = serde_json::to_string(&legacy)?;
+        assert!(!json.contains("\"extents\""));
+        assert!(!json.contains("canvas_slice"));
+        let round: Timeline = serde_json::from_str(&json)?;
+        assert_eq!(round, legacy);
+        assert!(round.extents.is_empty());
+        assert_eq!(round.canvas_slice, None);
+        round.validate()?;
+        assert!(!serde_json::to_string(&round)?.contains("\"extents\""));
+
+        let mut ok = Timeline::default();
+        ok.extents.insert(Output::Mouse, [EXTENT_MIN, EXTENT_MAX]);
+        ok.validate()?;
+
+        for bad in [[EXTENT_MIN - 1, 200], [200, EXTENT_MAX + 1]] {
+            let mut t = Timeline::default();
+            t.extents.insert(Output::Mouse, bad);
+            let err = t.validate().unwrap_err();
+            assert!(
+                err.to_string().contains("Invalid Studio device size"),
+                "{err:#}"
+            );
+        }
+
+        let mut too_many = Timeline::default();
+        for id in 1..=513u16 {
+            too_many.extents.insert(Output::Product(id), [400, 400]);
+        }
+        let err = too_many.validate().unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid Studio device size"),
+            "{err:#}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn default_extent_derives_from_layout_aspect_at_shared_scale() {
+        assert_eq!(extent_from_size([4096, 1536]), [400, 150]);
+        assert_eq!(extent_from_size([2048, 4096]), [200, 400]);
+        assert_eq!(extent_from_size([4096, 128]), [400, 50]);
+        assert_eq!(extent_from_size([0, 0]), [400, 400]);
+        for size in [[4096, 1536], [2048, 4096], [4096, 128], [0, 0], [100, 100]] {
+            let [w, h] = extent_from_size(size);
+            assert!((EXTENT_MIN..=EXTENT_MAX).contains(&w));
+            assert!((EXTENT_MIN..=EXTENT_MAX).contains(&h));
+        }
+        // Layout-less product gets default square extent.
+        assert_eq!(default_extent(Output::Product(0xFFFE)), [400, 400]);
+    }
+
+    #[test]
+    fn select_output_preserves_canvas_slice_and_keeps_legacy_wave_unchanged() -> Result<()> {
+        let mut t = Timeline::default();
+        t.layers[0].kind = Kind::Wave;
+        let left = Output::Product(0x026B);
+        let right = Output::Product(0x026C);
+        t.positions.insert(left, [-200, 0]);
+        t.positions.insert(right, [200, 0]);
+        t.extents.insert(left, [400, 200]);
+        t.extents.insert(right, [400, 200]);
+
+        let expected_canvas = t.virtual_canvas().unwrap();
+        let mut group = Group {
+            pid: 0,
+            slot: 0,
+            token: 1,
+            targets: BTreeMap::from([
+                (left, Program::Layers(t.clone())),
+                (right, Program::Layers(t.clone())),
+            ]),
+            replacing: BTreeMap::new(),
+            panels: BTreeMap::new(),
+            start: std::time::Instant::now(),
+        };
+        group.route()?;
+
+        let Program::Layers(left_t) = &group.targets[&left] else {
+            unreachable!()
+        };
+        let Program::Layers(right_t) = &group.targets[&right] else {
+            unreachable!()
+        };
+        assert_eq!(
+            left_t.canvas_slice,
+            Some(crate::screencast::frame::CanvasSlice {
+                device: crate::screencast::frame::VirtualRect::from_center_extent(
+                    [-200, 0],
+                    [400, 200],
+                ),
+                canvas: expected_canvas,
+            })
+        );
+        assert_eq!(
+            right_t.canvas_slice,
+            Some(crate::screencast::frame::CanvasSlice {
+                device: crate::screencast::frame::VirtualRect::from_center_extent(
+                    [200, 0],
+                    [400, 200],
+                ),
+                canvas: expected_canvas,
+            })
+        );
+        assert_eq!(left_t.positions.len(), 1);
+        assert_eq!(left_t.extents.len(), 1);
+        assert_eq!(right_t.positions.len(), 1);
+        assert_eq!(right_t.extents.len(), 1);
+
+        // Legacy timeline without extents keeps identical Wave sample() output.
+        let mut legacy = Timeline::default();
+        legacy.layers[0].kind = Kind::Wave;
+        legacy.positions.insert(left, [-200, 0]);
+        legacy.positions.insert(right, [200, 0]);
+        assert_eq!(
+            legacy.selected(left).sample(750, 1, 0, None, 0.)?,
+            left_t.sample(750, 1, 0, None, 0.)?
+        );
+        assert_eq!(
+            legacy.selected(right).sample(750, 1, 0, None, 0.)?,
+            right_t.sample(750, 1, 0, None, 0.)?
+        );
+
+        // Single-device timeline has canvas_slice == None.
+        let mut single = Timeline::default();
+        single.positions.insert(left, [100, 0]);
+        single.extents.insert(left, [400, 200]);
+        assert_eq!(single.canvas_slice_for(left), None);
+        assert_eq!(single.selected(left).canvas_slice, None);
+        // Unarranged target also gets canvas_slice == None.
+        assert_eq!(t.canvas_slice_for(Output::Mouse), None);
         Ok(())
     }
 }

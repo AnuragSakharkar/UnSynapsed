@@ -76,6 +76,8 @@ impl Session {
     pub fn effect(&self, mut t: Timeline) -> Result<()> {
         ensure!(Area::supports(&t), "Choose a compatible Hue scene");
         t.positions.clear();
+        t.extents.clear();
+        t.canvas_slice = None;
         *self
             .state
             .effect
@@ -109,6 +111,8 @@ impl State {
 }
 fn run(b: &Bridge, area: &Area, mut t: Timeline, state: Arc<State>) -> Result<()> {
     t.positions.clear();
+    t.extents.clear();
+    t.canvas_slice = None;
     let app = b.application()?;
     let key = b
         .client
