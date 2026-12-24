@@ -87,6 +87,8 @@ You can run both at once. For stereo playback on headsets with spatial processin
 The temporary routes stop when you stop processing, change the device profile, disconnect the device or quit UnSynapsed. Closing the window to the tray also stops the microphone. Loading a profile never starts recording.
 
 ## Mixers
+If **Start app mic** times out, check that `pipewire` and `pipewire-pulse` are running in the same desktop session and that `/usr/bin/pw-cat --help` works. UnSynapsed selects raw audio automatically on both older and newer versions of `pw-cat`. Choose the connected USB microphone again, start processing and wait for **UnSynapsed Mic** to appear in your voice app.
+
 
 For a supported **Stream Mixer**, use **Add input**, choose the source and select distinct playback and stream outputs. **Link levels** moves both gains together. **Monitor Stream Mix** lets you hear the stream mix. Review the source and destination names with **Start mixer**. Choose **Start audio** to open the streams.
 
