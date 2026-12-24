@@ -673,7 +673,7 @@ Choose the archive for your operating system and processor from the [latest rele
 
 ```sh
 python -m pip install "cryptography>=41"
-python tools/verify-release.py --version 0.2.0 ../downloads/UnSynapsed-Windows-x64.zip
+python tools/verify-release.py --version 0.3.0 ../downloads/UnSynapsed-Windows-x64.zip
 ```
 
 The verifier checks both Ed25519 signatures and matches the file name, size and SHA-256 checksum to the signed release. It also accepts standalone executables with their signatures. Stop if any check fails. Extract a verified archive before running it. For a standalone executable, rename it to `UnSynapsed.exe` on Windows or `UnSynapsed` on Linux and macOS. On Unix, use `chmod +x UnSynapsed` if needed.
@@ -700,7 +700,7 @@ Save device edits first. **Yes, install and restart** downloads the matching por
 
 The portable app needs its original filename and a writable folder. The updater replaces only the executable. Use a full archive when companion files change.
 
-**Upgrading from 0.1.0 on Linux?** The 0.2.0 archive includes updated [device access rules](#linux-device-permissions) and new [USB audio rules](#usb-audio-permissions). Review the rules for your device. An in-app update leaves previously installed rules unchanged.
+**Upgrading on Linux?** The in-app updater leaves installed rules unchanged. If a device or pairing scan reports a permission error, open **Settings → General → Linux device permissions**. You can review a command for that device or receiver. The 0.3.0 archive also includes updated [device and pairing rules](#linux-device-permissions) and the [USB audio rules](#usb-audio-permissions).
 
 Maintainers can find build and signing instructions in [Preparing a release](releasing.md).
 
