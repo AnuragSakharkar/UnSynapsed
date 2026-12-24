@@ -504,9 +504,11 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 
 ### Ambient on Wayland
 
-On a supported Chroma ARGB controller, open **Lighting**, choose **Ambient**, select a screen region and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor, including while the app is in the tray. UnSynapsed keeps only average colors in memory. It saves no images or permission tokens.
+On a supported Chroma ARGB controller or addressable lighting device, open **Lighting**, choose **Ambient**, select a **Screen region** (with presets, percentages, or by dragging directly on the region preview), choose a **Frame rate** (5–30 fps, default 15 fps) and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor—for each addressable LED, or as a zone mean on devices without a pixel layout—including while the app is in the tray. UnSynapsed keeps sampled colors and downscaled preview frames only in memory. It saves no images or permission tokens.
 
-Choose **Stop live effect** on the last controller to end sharing or cancel an open dialog. Sharing also ends when you turn off **Manage device lighting** or the desktop reports a lock or suspend event. If the desktop stops sharing during playback, the last colors can remain visible while other effects continue. Choose **Start Ambient** again to request a new session.
+On Wayland, the opt-in settings preview runs only while Ambient settings remain visible. Choose **Stop live effect** on the last device (and **Stop preview**, if open) to end sharing or cancel an open dialog. Sharing also ends when you turn off **Manage device lighting** or the desktop reports a lock or suspend event. If the desktop stops sharing during playback, the last colors can remain visible while other effects continue. Choose **Start Ambient** again to request a new session.
+
+When you arrange multiple devices together under **Studio → Move**, their positions and sizes form one shared virtual canvas so Ambient spans seamlessly across every device in the layout group.
 
 This effect needs a local session with logind, a desktop portal with ScreenCast support and PipeWire 0.3.50 or later with CPU-readable video buffers. Restart UnSynapsed after installing PipeWire. These requirements apply only to Ambient on Wayland. On X11 the effect still samples the primary display.
 

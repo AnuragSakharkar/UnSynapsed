@@ -163,6 +163,7 @@ pub(super) struct Page {
     wheels: wheel::Editor,
     #[cfg(any(windows, target_os = "linux"))]
     video: video::Video,
+    pub(super) ambient_preview: settings::port_effects::AmbientPreview,
     pub(super) switches: actuation::Switches,
     pairs: actuation::pairs::Capture,
     saved_lighting: SavedLighting,
@@ -374,6 +375,7 @@ impl Page {
         {
             self.video = Default::default();
         }
+        self.ambient_preview.stop();
     }
     pub(super) fn disconnected(&mut self, pid: u16) {
         if !self.opened(pid) {

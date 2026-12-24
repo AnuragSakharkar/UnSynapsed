@@ -5,6 +5,15 @@ use crate::studio::{Rgb, layout::Layout, quick::Area};
 use anyhow::{Result, bail, ensure};
 
 pub const MAX_SAMPLE_POINTS: usize = 2000;
+pub const PREVIEW_MAX_W: u32 = 160;
+pub const PREVIEW_MAX_H: u32 = 90;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -624,6 +633,52 @@ impl<'a> FrameView<'a> {
         }
         let n = u64::from(cols) * u64::from(rows);
         Ok(sums.map(|v| ((v + n / 2) / n) as u8))
+    }
+
+    pub fn downsample_rgb(&self, max_w: u32, max_h: u32, out: &mut Vec<u8>) -> [u32; 2] {
+        let [lw, lh] = self.logical_size();
+        if lw == 0 || lh == 0 || max_w == 0 || max_h == 0 {
+            out.clear();
+            return [0, 0];
+        }
+        let [pw, ph] = if lw <= max_w && lh <= max_h {
+            [lw, lh]
+        } else if u64::from(lw) * u64::from(max_h) >= u64::from(lh) * u64::from(max_w) {
+            let ph = (((u64::from(lh) * u64::from(max_w) + u64::from(lw) / 2) / u64::from(lw))
+                as u32)
+                .clamp(1, max_h);
+            [max_w, ph]
+        } else {
+            let pw = (((u64::from(lw) * u64::from(max_h) + u64::from(lh) / 2) / u64::from(lh))
+                as u32)
+                .clamp(1, max_w);
+            [pw, max_h]
+        };
+        let bytes = (pw as usize) * (ph as usize) * 3;
+        out.clear();
+        if out.capacity() < bytes {
+            out.reserve(bytes - out.len());
+        }
+        let (r_idx, b_idx) = self.format.channels();
+        let lw_u64 = u64::from(lw);
+        let lh_u64 = u64::from(lh);
+        let pw_2 = 2 * u64::from(pw);
+        let ph_2 = 2 * u64::from(ph);
+        let stride = u64::from(self.stride);
+        for py in 0..ph {
+            let ly = ((2 * u64::from(py) + 1) * lh_u64 / ph_2) as u32;
+            for px in 0..pw {
+                let lx = ((2 * u64::from(px) + 1) * lw_u64 / pw_2) as u32;
+                let [bx, by] = self.transform.to_buffer(lx, ly, self.width, self.height);
+                let off = (u64::from(by) * stride + u64::from(bx) * 4) as usize;
+                if let Some(p) = self.data.get(off..off + 4) {
+                    out.extend_from_slice(&[p[r_idx], p[1], p[b_idx]]);
+                } else {
+                    out.extend_from_slice(&[0, 0, 0]);
+                }
+            }
+        }
+        [pw, ph]
     }
 }
 
@@ -1264,6 +1319,124 @@ mod tests {
         let mut out = Vec::new();
         plan.apply(&view, None, &mut out);
         assert_eq!(out, vec![(1, [0, 0, 0]), (2, [50, 180, 90])]);
+        Ok(())
+    }
+
+    #[test]
+    fn downsample_rgb_preserves_aspect_handles_transforms_and_reuses_buffer() -> Result<()> {
+        let mut out = Vec::with_capacity((PREVIEW_MAX_W * PREVIEW_MAX_H * 3) as usize);
+        let initial_ptr = out.as_ptr();
+        let initial_cap = out.capacity();
+
+        // 5120x2160 ultrawide -> 160x68
+        let wide = vec![0u8; 5120 * 2160 * 4];
+        let view_wide = FrameView::new(
+            &wide,
+            5120,
+            2160,
+            5120 * 4,
+            PixelFormat::Bgrx,
+            Transform::Normal,
+        )?;
+        assert_eq!(
+            view_wide.downsample_rgb(PREVIEW_MAX_W, PREVIEW_MAX_H, &mut out),
+            [160, 68]
+        );
+        assert_eq!(out.len(), 160 * 68 * 3);
+        assert_eq!(out.as_ptr(), initial_ptr);
+        assert_eq!(out.capacity(), initial_cap);
+        drop(wide);
+
+        // 1080x1920 portrait -> 51x90
+        let tall = vec![0u8; 1080 * 1920 * 4];
+        let view_tall = FrameView::new(
+            &tall,
+            1080,
+            1920,
+            1080 * 4,
+            PixelFormat::Rgbx,
+            Transform::Normal,
+        )?;
+        assert_eq!(
+            view_tall.downsample_rgb(PREVIEW_MAX_W, PREVIEW_MAX_H, &mut out),
+            [51, 90]
+        );
+        assert_eq!(out.len(), 51 * 90 * 3);
+        assert_eq!(out.as_ptr(), initial_ptr);
+        assert_eq!(out.capacity(), initial_cap);
+        drop(tall);
+
+        // 64x48 smaller than bounds -> kept 1:1, with padded stride and both formats
+        for format in [PixelFormat::Bgrx, PixelFormat::Rgbx] {
+            let (w, h) = (64u32, 48u32);
+            let stride = w * 4 + 16;
+            let mut buf = vec![0x55; ((h - 1) * stride + w * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let rgb = [(x * 3) as u8, (y * 5) as u8, ((x + y) * 2) as u8];
+                    let off = (y * stride + x * 4) as usize;
+                    buf[off..off + 4].copy_from_slice(&encode_pixel(format, rgb));
+                }
+            }
+            let view = FrameView::new(&buf, w, h, stride, format, Transform::Normal)?;
+            assert_eq!(
+                view.downsample_rgb(PREVIEW_MAX_W, PREVIEW_MAX_H, &mut out),
+                [64, 48]
+            );
+            assert_eq!(out.len(), 64 * 48 * 3);
+            assert_eq!(out.as_ptr(), initial_ptr);
+            assert_eq!(out.capacity(), initial_cap);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = ((y * w + x) * 3) as usize;
+                    assert_eq!(
+                        &out[i..i + 3],
+                        &[(x * 3) as u8, (y * 5) as u8, ((x + y) * 2) as u8]
+                    );
+                }
+            }
+        }
+
+        // Rotate90: buffer 4x2 -> logical 2x4, verifying coordinate transform and BGRx decoding
+        let (bw, bh) = (4u32, 2u32);
+        let stride = bw * 4 + 8;
+        let mut rot_buf = vec![0u8; ((bh - 1) * stride + bw * 4) as usize];
+        for by in 0..bh {
+            for bx in 0..bw {
+                let rgb = [10 + bx as u8 * 40, 20 + by as u8 * 80, 200];
+                let off = (by * stride + bx * 4) as usize;
+                rot_buf[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Bgrx, rgb));
+            }
+        }
+        let rot_view = FrameView::new(
+            &rot_buf,
+            bw,
+            bh,
+            stride,
+            PixelFormat::Bgrx,
+            Transform::Rotate90,
+        )?;
+        assert_eq!(
+            rot_view.downsample_rgb(PREVIEW_MAX_W, PREVIEW_MAX_H, &mut out),
+            [2, 4]
+        );
+        for ly in 0..4u32 {
+            for lx in 0..2u32 {
+                let i = ((ly * 2 + lx) * 3) as usize;
+                assert_eq!(
+                    Some([out[i], out[i + 1], out[i + 2]]),
+                    rot_view.rgb_at(lx, ly)
+                );
+            }
+        }
+
+        // Zero max bounds clear output and return [0, 0]
+        assert_eq!(rot_view.downsample_rgb(0, PREVIEW_MAX_H, &mut out), [0, 0]);
+        assert!(out.is_empty());
+        assert_eq!(rot_view.downsample_rgb(PREVIEW_MAX_W, 0, &mut out), [0, 0]);
+        assert!(out.is_empty());
+        assert_eq!(out.as_ptr(), initial_ptr);
+        assert_eq!(out.capacity(), initial_cap);
         Ok(())
     }
 }

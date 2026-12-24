@@ -275,6 +275,9 @@ impl Stream {
             }
             return Ok(());
         }
+        if !refresh && self.last == image {
+            return Ok(());
+        }
         let stride = self.layout.cols as usize * 3;
         let mut guard = Instant::now();
         for (i, row) in image.chunks_exact(stride).enumerate() {
@@ -620,6 +623,34 @@ mod tests {
         assert!(player.frame().is_err());
         player.restore()?;
         assert!(state.borrow().writes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_matrix_frame_skips_writes_while_full_refresh_checks_hardware() -> Result<()> {
+        let state = Rc::new(RefCell::new(State::default()));
+        let mut player = start(&state)?;
+        player.frame()?;
+        let writes = state.borrow().writes.len();
+        assert_eq!(writes, 3);
+
+        // Identical frame while !full performs zero writes.
+        player.frame()?;
+        assert_eq!(state.borrow().writes.len(), writes);
+
+        // 1 Hz full refresh checks hardware and detects an external change with zero writes.
+        state.borrow_mut().external = true;
+        player.verified = Instant::now() - Duration::from_secs(2);
+        assert!(player.frame().is_err());
+        assert_eq!(state.borrow().writes.len(), writes);
+
+        // Restoring external state lets the 1 Hz full refresh pass and send its keepalive row.
+        state.borrow_mut().external = false;
+        player.verified = Instant::now() - Duration::from_secs(2);
+        player.frame()?;
+        assert_eq!(state.borrow().writes.len(), writes + 1);
+
+        player.restore()?;
         Ok(())
     }
 }

@@ -21,7 +21,7 @@ pub(super) mod instructions;
 mod layout;
 mod lighting;
 mod performance;
-mod port_effects;
+pub(super) mod port_effects;
 mod power_sources;
 mod rates;
 pub(super) mod report;
@@ -626,7 +626,14 @@ impl Form {
             self.draft.insert(k, v);
         }
     }
-    fn fields(&mut self, ui: &mut Ui, pid: u16, section: &str, group: &Group) {
+    fn fields(
+        &mut self,
+        ui: &mut Ui,
+        pid: u16,
+        section: &str,
+        group: &Group,
+        preview: &mut port_effects::AmbientPreview,
+    ) {
         for f in &group.fields {
             if f.label == "Quick Effect" {
                 continue;
@@ -648,7 +655,7 @@ impl Form {
             });
         }
         if group.fields.iter().any(|f| f.label == "Quick Effect") {
-            self.effect_fields(ui, section, group, None, pid);
+            self.effect_fields(ui, section, group, None, pid, preview);
         }
     }
 }
@@ -687,15 +694,13 @@ impl App {
         self.headphone_adjustments(p, &form.saved);
         true
     }
-    fn local_gesture(
+    fn finish_local_gesture(
         &mut self,
         ui: &mut Ui,
         p: &Product,
         form: &mut Form,
-        show: impl FnOnce(&mut Ui, &mut Form),
+        before: Preferences,
     ) {
-        let before = form.draft.clone();
-        show(ui, form);
         let selected = self.library.products.get(&p.model).map(|s| &s.selected);
         let id = ui.id().with(("local-fields", p.pid, selected));
         if let Some(start) = hardware::completed_edit(ui, id, before, form.draft.clone()) {
@@ -712,6 +717,17 @@ impl App {
                 self.product.saved_lighting.include(&keep);
             }
         }
+    }
+    fn local_gesture(
+        &mut self,
+        ui: &mut Ui,
+        p: &Product,
+        form: &mut Form,
+        show: impl FnOnce(&mut Ui, &mut Form),
+    ) {
+        let before = form.draft.clone();
+        show(ui, form);
+        self.finish_local_gesture(ui, p, form, before);
     }
     fn catalog_switcher(&mut self, ui: &mut Ui, p: &Product, form: &mut Form) {
         use crate::catalog::Value;
@@ -1352,7 +1368,9 @@ impl App {
             } else if live {
                 caption(ui, tr("Edits save to this local profile only."));
             }
-            self.local_gesture(ui, p, form, |ui, form| form.fields(ui, p.pid, section, g));
+            let before = form.draft.clone();
+            form.fields(ui, p.pid, section, g, &mut self.product.ambient_preview);
+            self.finish_local_gesture(ui, p, form, before);
         }
     }
 }

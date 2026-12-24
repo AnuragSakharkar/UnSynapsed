@@ -59,6 +59,8 @@ pub(super) struct Ambient {
     sampled: Option<Instant>,
     #[cfg(target_os = "linux")]
     capture: Capture,
+    #[cfg(target_os = "linux")]
+    last_gen: BTreeMap<(Area, Option<CanvasSlice>), u64>,
 }
 
 impl Ambient {
@@ -162,7 +164,7 @@ impl Ambient {
             unreachable!()
         };
         if layout.is_some() {
-            let grids = match user.read_cells() {
+            let grids = match user.read_cells(&mut self.last_gen) {
                 Ok(Some(grids)) => grids,
                 Ok(None) => return Ok(false),
                 Err(reason) => {
@@ -175,8 +177,10 @@ impl Ambient {
                 }
             };
             for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
-                if let Some(area) = layer.quick.and_then(|q| q.screen) {
-                    layer.screen_cells = grids[&(area, slice)].clone();
+                if let Some(area) = layer.quick.and_then(|q| q.screen)
+                    && let Some(Some(cells)) = grids.get(&(area, slice))
+                {
+                    layer.screen_cells = cells.clone();
                 }
             }
         } else {
@@ -208,6 +212,7 @@ impl Ambient {
 
     #[cfg(target_os = "linux")]
     pub(super) fn interrupt(&mut self) {
+        self.last_gen.clear();
         if matches!(self.capture, Capture::Sharing(_))
             || (matches!(self.capture, Capture::Idle) && crate::foreground::LINUX_SESSION.wayland)
         {

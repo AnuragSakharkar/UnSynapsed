@@ -84,12 +84,13 @@ mod imp {
     pub(super) const DESKTOP: &str =
         "Wayland Ambient needs an unlocked, active desktop session with logind.";
     pub(super) const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+    const PREVIEW_INTERVAL: Duration = Duration::from_millis(250);
 
     pub(super) type Outcome<T> = Result<T, &'static str>;
     pub(crate) type AreaKey = (Area, Option<frame::CanvasSlice>);
     pub(super) type LayoutEntryKey = (Area, Option<frame::CanvasSlice>, LayoutKey);
     type Colors = BTreeMap<AreaKey, Rgb>;
-    type CellGrids = BTreeMap<AreaKey, Vec<(u16, Rgb)>>;
+    type CellUpdates = BTreeMap<AreaKey, Option<Vec<(u16, Rgb)>>>;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(super) struct PlanGeom {
@@ -97,6 +98,7 @@ mod imp {
         height: u32,
         stride: u32,
         transform: frame::Transform,
+        layout_rev: u64,
     }
 
     #[derive(Default)]
@@ -108,12 +110,29 @@ mod imp {
     struct LayoutRegion {
         users: usize,
         layout: Layout,
+        layout_rev: u64,
+        generation: u64,
         cells: Option<Vec<(u16, Rgb)>>,
+    }
+
+    fn layout_changed(a: &Layout, b: &Layout) -> bool {
+        a.size != b.size
+            || a.cells.len() != b.cells.len()
+            || a.cells
+                .iter()
+                .zip(&b.cells)
+                .any(|(x, y)| x.id != y.id || x.bounds != y.bounds)
     }
 
     pub(super) struct Samples {
         areas: BTreeMap<AreaKey, Region>,
         layouts: BTreeMap<LayoutEntryKey, LayoutRegion>,
+        preview_users: usize,
+        preview_wanted: bool,
+        preview_last: Option<Instant>,
+        preview_gen: u64,
+        preview_buf: Vec<u8>,
+        preview_size: [u32; 2],
         pub(super) requested: bool,
         received: bool,
         last_poll: Instant,
@@ -127,6 +146,12 @@ mod imp {
             Self {
                 areas: BTreeMap::new(),
                 layouts: BTreeMap::new(),
+                preview_users: 0,
+                preview_wanted: false,
+                preview_last: None,
+                preview_gen: 0,
+                preview_buf: Vec::new(),
+                preview_size: [0, 0],
                 requested: true,
                 received: false,
                 last_poll: Instant::now(),
@@ -135,13 +160,30 @@ mod imp {
         }
 
         fn is_empty(&self) -> bool {
-            self.areas.is_empty() && self.layouts.is_empty()
+            self.areas.is_empty() && self.layouts.is_empty() && self.preview_users == 0
+        }
+
+        pub(super) fn wants_preview(&self) -> bool {
+            self.failure.is_none()
+                && self.preview_wanted
+                && self
+                    .preview_last
+                    .is_none_or(|t| t.elapsed() >= PREVIEW_INTERVAL)
+        }
+
+        pub(super) fn needs_frame(&self) -> bool {
+            self.failure.is_none() && (self.requested || self.wants_preview())
         }
 
         fn fail(&mut self, reason: &'static str) {
             self.failure.get_or_insert(reason);
             self.areas.clear();
             self.layouts.clear();
+            self.preview_users = 0;
+            self.preview_wanted = false;
+            self.preview_last = None;
+            self.preview_buf.clear();
+            self.preview_size = [0, 0];
             self.requested = false;
         }
 
@@ -169,63 +211,88 @@ mod imp {
             damage: Option<&[frame::Rect]>,
             plans: &mut BTreeMap<LayoutEntryKey, (PlanGeom, frame::SamplePlan)>,
         ) -> Result<()> {
-            if !self.requested || self.failure.is_some() {
+            if self.failure.is_some() {
                 return Ok(());
             }
-            let [w, h] = view.logical_size();
-            for (&key, region) in &mut self.areas {
-                let (area, canvas_slice) = key;
-                if matches!(damage, Some([])) && region.color.is_some() {
-                    continue;
-                }
-                let rect = frame::area_rect(area, w, h)?;
-                region.color = Some(match canvas_slice {
-                    Some(s) => match s.sub_rect(rect) {
-                        Some(sub) => view.mean_rect(sub)?,
-                        None => [0; 3],
-                    },
-                    None => view.mean_rect(rect)?,
-                });
+            let do_sample = self.requested;
+            let want_preview = self.wants_preview();
+            if !do_sample && !want_preview {
+                return Ok(());
             }
-            plans.retain(|k, _| self.layouts.contains_key(k));
-            let geom = PlanGeom {
-                width: view.width(),
-                height: view.height(),
-                stride: view.stride(),
-                transform: view.transform(),
-            };
-            for (&key, entry) in &mut self.layouts {
-                let (area, canvas_slice, _) = key;
-                let rect = frame::area_rect(area, w, h)?;
-                let rebuilt = !plans.get(&key).is_some_and(|(g, _)| *g == geom);
-                if rebuilt {
-                    let dev = canvas_slice.map_or_else(
-                        || frame::DeviceRect::from_rect(rect),
-                        |s| s.device_rect(rect),
-                    );
-                    let plan = frame::SamplePlan::build(
-                        &entry.layout,
-                        rect,
-                        dev,
-                        view.width(),
-                        view.height(),
-                        view.stride(),
-                        view.transform(),
-                    );
-                    plans.insert(key, (geom, plan));
+            if do_sample {
+                let [w, h] = view.logical_size();
+                for (&key, region) in &mut self.areas {
+                    let (area, canvas_slice) = key;
+                    if matches!(damage, Some([])) && region.color.is_some() {
+                        continue;
+                    }
+                    let rect = frame::area_rect(area, w, h)?;
+                    region.color = Some(match canvas_slice {
+                        Some(s) => match s.sub_rect(rect) {
+                            Some(sub) => view.mean_rect(sub)?,
+                            None => [0; 3],
+                        },
+                        None => view.mean_rect(rect)?,
+                    });
                 }
-                if let Some((_, plan)) = plans.get(&key) {
-                    let eff_damage = if rebuilt || entry.cells.is_none() {
-                        None
-                    } else {
-                        damage
+                plans.retain(|k, _| self.layouts.contains_key(k));
+                for (&key, entry) in &mut self.layouts {
+                    let (area, canvas_slice, _) = key;
+                    let rect = frame::area_rect(area, w, h)?;
+                    let geom = PlanGeom {
+                        width: view.width(),
+                        height: view.height(),
+                        stride: view.stride(),
+                        transform: view.transform(),
+                        layout_rev: entry.layout_rev,
                     };
-                    let cells = entry.cells.get_or_insert_with(Vec::new);
-                    plan.apply(view, eff_damage, cells);
+                    let rebuilt = !plans.get(&key).is_some_and(|(g, _)| *g == geom);
+                    if rebuilt {
+                        let dev = canvas_slice.map_or_else(
+                            || frame::DeviceRect::from_rect(rect),
+                            |s| s.device_rect(rect),
+                        );
+                        let plan = frame::SamplePlan::build(
+                            &entry.layout,
+                            rect,
+                            dev,
+                            view.width(),
+                            view.height(),
+                            view.stride(),
+                            view.transform(),
+                        );
+                        plans.insert(key, (geom, plan));
+                    }
+                    if !rebuilt && entry.cells.is_some() && matches!(damage, Some([])) {
+                        continue;
+                    }
+                    if let Some((_, plan)) = plans.get(&key) {
+                        let eff_damage = if rebuilt || entry.cells.is_none() {
+                            None
+                        } else {
+                            damage
+                        };
+                        let cells = entry.cells.get_or_insert_with(Vec::new);
+                        plan.apply(view, eff_damage, cells);
+                        entry.generation = entry.generation.wrapping_add(1).max(1);
+                    }
+                }
+                self.received = true;
+                self.requested = false;
+            }
+            if want_preview {
+                let size = view.downsample_rgb(
+                    frame::PREVIEW_MAX_W,
+                    frame::PREVIEW_MAX_H,
+                    &mut self.preview_buf,
+                );
+                if size[0] > 0 && size[1] > 0 {
+                    self.preview_size = size;
+                    self.preview_gen = self.preview_gen.wrapping_add(1).max(1);
+                    self.preview_last = Some(Instant::now());
+                    self.received = true;
                 }
             }
-            self.received = true;
-            self.requested = false;
             Ok(())
         }
 
@@ -239,9 +306,171 @@ mod imp {
         samples: Shared,
         // Dropping the last player wakes the worker, even during a portal prompt.
         cancel: oneshot::Sender<()>,
+        #[cfg(any(test, feature = "test-support"))]
+        _test_keep: Option<oneshot::Receiver<()>>,
+    }
+
+    impl Session {
+        fn is_live(&self) -> bool {
+            let samples = self.samples.lock().unwrap();
+            !self.cancel.is_closed() && samples.failure.is_none() && !samples.is_empty()
+        }
     }
 
     static CURRENT: Mutex<Weak<Session>> = Mutex::new(Weak::new());
+
+    fn acquire_session(
+        current: &Mutex<Weak<Session>>,
+    ) -> (
+        std::sync::MutexGuard<'_, Weak<Session>>,
+        Arc<Session>,
+        Option<oneshot::Receiver<()>>,
+    ) {
+        let current = current.lock().unwrap();
+        let existing = current.upgrade().filter(|s| s.is_live());
+        let mut launch = None;
+        let session = existing.unwrap_or_else(|| {
+            let (cancel, stopped) = oneshot::channel();
+            launch = Some(stopped);
+            Arc::new(Session {
+                samples: Arc::new(Mutex::new(Samples::new())),
+                cancel,
+                #[cfg(any(test, feature = "test-support"))]
+                _test_keep: None,
+            })
+        });
+        (current, session, launch)
+    }
+
+    #[derive(Debug)]
+    pub struct PreviewHandle {
+        session: Option<Arc<Session>>,
+    }
+
+    impl std::fmt::Debug for Session {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Session").finish_non_exhaustive()
+        }
+    }
+
+    impl PreviewHandle {
+        pub fn is_alive(&self) -> bool {
+            self.session.as_ref().is_some_and(|s| s.is_live())
+        }
+    }
+
+    impl Drop for PreviewHandle {
+        fn drop(&mut self) {
+            if let Some(session) = self.session.take() {
+                let mut samples = session.samples.lock().unwrap();
+                samples.preview_users = samples.preview_users.saturating_sub(1);
+                if samples.preview_users == 0 {
+                    samples.preview_wanted = false;
+                }
+            }
+        }
+    }
+
+    pub fn preview_available() -> bool {
+        super::available()
+    }
+
+    pub fn capturing() -> bool {
+        CURRENT
+            .lock()
+            .unwrap()
+            .upgrade()
+            .is_some_and(|s| s.is_live())
+    }
+
+    pub fn set_preview_wanted(wanted: bool) {
+        if let Some(session) = CURRENT.lock().unwrap().upgrade() {
+            let mut samples = session.samples.lock().unwrap();
+            if samples.failure.is_none() {
+                samples.preview_wanted = wanted;
+            }
+        }
+    }
+
+    pub fn take_preview(last_gen: u64) -> Option<(u64, frame::PreviewFrame)> {
+        let session = CURRENT.lock().unwrap().upgrade()?;
+        let mut samples = session.samples.lock().unwrap();
+        if session.cancel.is_closed() {
+            samples.fail(CLOSED);
+        }
+        if samples.failure.is_some() || samples.is_empty() {
+            return None;
+        }
+        samples.last_poll = Instant::now();
+        let expected_len = (samples.preview_size[0] as usize)
+            .checked_mul(samples.preview_size[1] as usize)?
+            .checked_mul(3)?;
+        if samples.preview_gen == last_gen
+            || expected_len == 0
+            || samples.preview_buf.len() != expected_len
+        {
+            return None;
+        }
+        Some((
+            samples.preview_gen,
+            frame::PreviewFrame {
+                width: samples.preview_size[0],
+                height: samples.preview_size[1],
+                rgb: samples.preview_buf.clone(),
+            },
+        ))
+    }
+
+    pub fn open_preview() -> PreviewHandle {
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::TEST_SUPPORT {
+            let mut current = CURRENT.lock().unwrap();
+            let session = current
+                .upgrade()
+                .filter(|s| s.is_live())
+                .unwrap_or_else(|| {
+                    let (cancel, stopped) = oneshot::channel();
+                    let s = Arc::new(Session {
+                        samples: Arc::new(Mutex::new(Samples::new())),
+                        cancel,
+                        _test_keep: Some(stopped),
+                    });
+                    *current = Arc::downgrade(&s);
+                    s
+                });
+            {
+                let mut samples = session.samples.lock().unwrap();
+                samples.preview_users += 1;
+                samples.preview_wanted = true;
+                samples.last_poll = Instant::now();
+            }
+            return PreviewHandle {
+                session: Some(session),
+            };
+        }
+        if !crate::foreground::LINUX_SESSION.wayland {
+            return PreviewHandle { session: None };
+        }
+        let (mut current, session, launch) = acquire_session(&CURRENT);
+        {
+            let mut samples = session.samples.lock().unwrap();
+            samples.preview_users += 1;
+            samples.preview_wanted = true;
+            samples.last_poll = Instant::now();
+        }
+        if let Some(stopped) = launch {
+            if start_worker(Arc::clone(&session.samples), stopped).is_err() {
+                let mut samples = session.samples.lock().unwrap();
+                samples.preview_users = samples.preview_users.saturating_sub(1);
+                samples.preview_wanted = false;
+                return PreviewHandle { session: None };
+            }
+            *current = Arc::downgrade(&session);
+        }
+        PreviewHandle {
+            session: Some(session),
+        }
+    }
 
     pub(crate) struct Subscription {
         session: Arc<Session>,
@@ -271,37 +500,13 @@ mod imp {
             Self::subscribe_layout(&CURRENT, areas, layout_key, layout, start_worker)
         }
 
-        fn acquire_session(
-            current: &Mutex<Weak<Session>>,
-        ) -> (
-            std::sync::MutexGuard<'_, Weak<Session>>,
-            Arc<Session>,
-            Option<oneshot::Receiver<()>>,
-        ) {
-            let current = current.lock().unwrap();
-            let existing = current.upgrade().filter(|s| {
-                let samples = s.samples.lock().unwrap();
-                !s.cancel.is_closed() && samples.failure.is_none() && !samples.is_empty()
-            });
-            let mut launch = None;
-            let session = existing.unwrap_or_else(|| {
-                let (cancel, stopped) = oneshot::channel();
-                launch = Some(stopped);
-                Arc::new(Session {
-                    samples: Arc::new(Mutex::new(Samples::new())),
-                    cancel,
-                })
-            });
-            (current, session, launch)
-        }
-
         fn subscribe(
             current: &Mutex<Weak<Session>>,
             areas: BTreeSet<AreaKey>,
             start: impl FnOnce(Shared, oneshot::Receiver<()>) -> Result<()>,
         ) -> Result<Self> {
             ensure!(!areas.is_empty(), "{REGION}");
-            let (mut current, session, launch) = Self::acquire_session(current);
+            let (mut current, session, launch) = acquire_session(current);
             let mut user = Self {
                 session,
                 areas: BTreeSet::new(),
@@ -324,7 +529,7 @@ mod imp {
             start: impl FnOnce(Shared, oneshot::Receiver<()>) -> Result<()>,
         ) -> Result<Self> {
             ensure!(!areas.is_empty(), "{REGION}");
-            let (mut current, session, launch) = Self::acquire_session(current);
+            let (mut current, session, launch) = acquire_session(current);
             let mut user = Self {
                 session,
                 areas: BTreeSet::new(),
@@ -368,10 +573,27 @@ mod imp {
             layout: &Layout,
         ) {
             let next: BTreeSet<_> = areas.into_iter().map(|(a, s)| (a, s, layout_key)).collect();
+            let mut samples = self.session.samples.lock().unwrap();
+            let mut geometry_changed = false;
+            if samples.failure.is_none() {
+                for &key in next.intersection(&self.layouts) {
+                    if let Some(entry) = samples.layouts.get_mut(&key)
+                        && layout_changed(&entry.layout, layout)
+                    {
+                        entry.layout = layout.clone();
+                        entry.cells = None;
+                        entry.layout_rev = entry.layout_rev.wrapping_add(1).max(1);
+                        geometry_changed = true;
+                    }
+                }
+            }
             if self.layouts == next && self.areas.is_empty() {
+                if geometry_changed {
+                    samples.requested = true;
+                    self.changed = Instant::now();
+                }
                 return;
             }
-            let mut samples = self.session.samples.lock().unwrap();
             if samples.failure.is_none() {
                 for area in &self.areas {
                     samples.unregister(area);
@@ -380,15 +602,26 @@ mod imp {
                     samples.unregister_layout(key);
                 }
                 for &key in next.difference(&self.layouts) {
-                    samples
-                        .layouts
-                        .entry(key)
-                        .or_insert_with(|| LayoutRegion {
-                            users: 0,
-                            layout: layout.clone(),
-                            cells: None,
-                        })
-                        .users += 1;
+                    match samples.layouts.entry(key) {
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            e.insert(LayoutRegion {
+                                users: 1,
+                                layout: layout.clone(),
+                                layout_rev: 1,
+                                generation: 0,
+                                cells: None,
+                            });
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut e) => {
+                            let entry = e.get_mut();
+                            entry.users += 1;
+                            if layout_changed(&entry.layout, layout) {
+                                entry.layout = layout.clone();
+                                entry.cells = None;
+                                entry.layout_rev = entry.layout_rev.wrapping_add(1).max(1);
+                            }
+                        }
+                    }
                 }
                 samples.requested = true;
             }
@@ -422,8 +655,12 @@ mod imp {
         }
 
         /// A per-LED frame is usable only when every selected layout region has
-        /// measured cells.
-        pub(crate) fn read_cells(&self) -> Outcome<Option<CellGrids>> {
+        /// measured cells. Entries whose generation matches `last_gen` return
+        /// `None` so callers skip unchanged clones.
+        pub(crate) fn read_cells(
+            &self,
+            last_gen: &mut BTreeMap<AreaKey, u64>,
+        ) -> Outcome<Option<CellUpdates>> {
             let mut samples = self.session.samples.lock().unwrap();
             if self.session.cancel.is_closed() {
                 samples.fail(CLOSED);
@@ -433,15 +670,32 @@ mod imp {
             }
             samples.last_poll = Instant::now();
             samples.requested = true;
-            let grids: Option<CellGrids> = self
-                .layouts
-                .iter()
-                .map(|key| Some(((key.0, key.1), samples.layouts.get(key)?.cells.clone()?)))
-                .collect();
-            if grids.is_none() && samples.received && self.changed.elapsed() >= FRAME_TIMEOUT {
-                return Err(REGION);
+            let mut grids = CellUpdates::new();
+            for key in &self.layouts {
+                let Some(entry) = samples.layouts.get(key) else {
+                    return if samples.received && self.changed.elapsed() >= FRAME_TIMEOUT {
+                        Err(REGION)
+                    } else {
+                        Ok(None)
+                    };
+                };
+                let Some(cells) = &entry.cells else {
+                    return if samples.received && self.changed.elapsed() >= FRAME_TIMEOUT {
+                        Err(REGION)
+                    } else {
+                        Ok(None)
+                    };
+                };
+                let area_key = (key.0, key.1);
+                let prev = last_gen.get(&area_key).copied().unwrap_or(0);
+                if entry.generation != prev {
+                    last_gen.insert(area_key, entry.generation);
+                    grids.insert(area_key, Some(cells.clone()));
+                } else {
+                    grids.insert(area_key, None);
+                }
             }
-            Ok(grids)
+            Ok(Some(grids))
         }
     }
 
@@ -690,39 +944,30 @@ mod imp {
         }
 
         #[test]
-        fn layout_and_area_consumers_share_one_session() -> Result<()> {
+        fn layout_generation_skip_and_geometry_invalidation_work_on_shared_session() -> Result<()> {
             use crate::studio::layout::Cell;
-            let layout = Layout {
+            let make_layout = |x: u16| Layout {
                 frames: true,
                 rows: 1,
-                cols: 2,
-                cells: vec![
-                    Cell {
-                        id: 1,
-                        region: 5,
-                        key: None,
-                        groups: 0,
-                        bounds: [250, 500, 400, 400],
-                        leds: vec![0],
-                    },
-                    Cell {
-                        id: 2,
-                        region: 5,
-                        key: None,
-                        groups: 0,
-                        bounds: [750, 500, 400, 400],
-                        leds: vec![1],
-                    },
-                ],
+                cols: 1,
+                cells: vec![Cell {
+                    id: 1,
+                    region: 5,
+                    key: None,
+                    groups: 0,
+                    bounds: [x, 500, 200, 200],
+                    leds: vec![0],
+                }],
                 size: [1000, 1000],
                 outline: 0,
                 design_size: 1000,
             };
             let (first, mut worker) = Simulated::start(FULL);
             let current = Mutex::new(Arc::downgrade(&first.session));
-            let key = (0x0226, 0, layout.size);
-            let second =
-                Subscription::subscribe_layout(&current, [FULL].into(), key, &layout, |_, _| {
+            let key = (0x0226, 0, [1000, 1000]);
+            let left = make_layout(200);
+            let mut second =
+                Subscription::subscribe_layout(&current, [FULL].into(), key, &left, |_, _| {
                     panic!("second portal")
                 })?;
             let frame = frame::FrameView::new(
@@ -733,11 +978,39 @@ mod imp {
                 frame::PixelFormat::Rgbx,
                 frame::Transform::Normal,
             )?;
-            worker.samples.lock().unwrap().sample(&frame)?;
-            assert_eq!(first.read().unwrap().unwrap()[&FULL], [100, 0, 100]);
+            let mut plans = BTreeMap::new();
+            worker
+                .samples
+                .lock()
+                .unwrap()
+                .sample_with_plans(&frame, None, &mut plans)?;
+            let mut last_gen = BTreeMap::new();
             assert_eq!(
-                second.read_cells().unwrap().unwrap()[&FULL],
-                vec![(1, [200, 0, 0]), (2, [0, 0, 200])]
+                second.read_cells(&mut last_gen).unwrap().unwrap()[&FULL],
+                Some(vec![(1, [200, 0, 0])])
+            );
+            // Empty damage does not advance generation, so read_cells skips cloning.
+            worker
+                .samples
+                .lock()
+                .unwrap()
+                .sample_with_plans(&frame, Some(&[]), &mut plans)?;
+            assert_eq!(
+                second.read_cells(&mut last_gen).unwrap().unwrap()[&FULL],
+                None
+            );
+            // Editing cell bounds under the same LayoutKey invalidates cached cells and plan.
+            let right = make_layout(800);
+            second.set_layout([FULL].into(), key, &right);
+            assert_eq!(second.read_cells(&mut last_gen), Ok(None));
+            worker
+                .samples
+                .lock()
+                .unwrap()
+                .sample_with_plans(&frame, None, &mut plans)?;
+            assert_eq!(
+                second.read_cells(&mut last_gen).unwrap().unwrap()[&FULL],
+                Some(vec![(1, [0, 0, 200])])
             );
             drop(first);
             assert!(!worker.stopped());
@@ -756,3 +1029,41 @@ pub(crate) use imp::Subscription;
 use imp::{
     CLOSED, DESKTOP, FRAME_TIMEOUT, LayoutEntryKey, Outcome, PORTAL, PlanGeom, REGION, Shared,
 };
+#[cfg(target_os = "linux")]
+pub use imp::{
+    PreviewHandle, capturing, open_preview, preview_available, set_preview_wanted, take_preview,
+};
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub struct PreviewHandle(());
+
+#[cfg(not(target_os = "linux"))]
+impl PreviewHandle {
+    pub fn is_alive(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn preview_available() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn capturing() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_preview_wanted(_wanted: bool) {}
+
+#[cfg(not(target_os = "linux"))]
+pub fn take_preview(_last_gen: u64) -> Option<(u64, frame::PreviewFrame)> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn open_preview() -> PreviewHandle {
+    PreviewHandle(())
+}

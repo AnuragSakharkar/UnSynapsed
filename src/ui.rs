@@ -2016,6 +2016,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, root: &mut Ui, _: &mut eframe::Frame) {
+        self.draw_ui(root);
+        self.product.ambient_preview.end_frame();
+    }
+}
+
+impl App {
+    fn draw_ui(&mut self, root: &mut Ui) {
         if self.closing {
             return;
         }

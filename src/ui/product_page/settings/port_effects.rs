@@ -13,6 +13,80 @@ use crate::{
     ui::preset::Editor,
 };
 
+#[derive(Default)]
+pub(in crate::ui) struct AmbientPreview {
+    handle: Option<unsynapsed_engine::screencast::PreviewHandle>,
+    texture: Option<TextureHandle>,
+    last_gen: u64,
+    size: [u32; 2],
+    seen: bool,
+}
+
+impl AmbientPreview {
+    pub(in crate::ui) fn stop(&mut self) {
+        self.handle = None;
+        self.texture = None;
+        self.last_gen = 0;
+        self.size = [0, 0];
+        self.seen = false;
+        unsynapsed_engine::screencast::set_preview_wanted(false);
+    }
+
+    pub(in crate::ui) fn end_frame(&mut self) {
+        if !std::mem::take(&mut self.seen) {
+            if self.handle.is_some()
+                || self.texture.is_some()
+                || self.last_gen != 0
+                || self.size != [0, 0]
+            {
+                self.handle = None;
+                self.texture = None;
+                self.last_gen = 0;
+                self.size = [0, 0];
+            }
+            unsynapsed_engine::screencast::set_preview_wanted(false);
+        }
+    }
+}
+
+impl Drop for AmbientPreview {
+    fn drop(&mut self) {
+        unsynapsed_engine::screencast::set_preview_wanted(false);
+    }
+}
+
+pub(super) fn drag_area(origin: Pos2, current: Pos2, bounds: Rect) -> [i32; 4] {
+    let pct = |val: f32, min: f32, size: f32| -> i32 {
+        if size <= 0. {
+            return 0;
+        }
+        (((val - min) / size).clamp(0., 1.) * 100.).round() as i32
+    };
+    let x0 = pct(origin.x, bounds.left(), bounds.width());
+    let x1 = pct(current.x, bounds.left(), bounds.width());
+    let y0 = pct(origin.y, bounds.top(), bounds.height());
+    let y1 = pct(current.y, bounds.top(), bounds.height());
+    let (mut left, mut right) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+    let (mut top, mut bottom) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
+    if left >= right {
+        if right < 100 {
+            right = left + 1;
+        } else {
+            left = 99;
+            right = 100;
+        }
+    }
+    if top >= bottom {
+        if bottom < 100 {
+            bottom = top + 1;
+        } else {
+            top = 99;
+            bottom = 100;
+        }
+    }
+    [left, top, right, bottom]
+}
+
 // Paint the monitor and its sampled area instead of relying on font glyphs.
 fn screen_region_icon(ui: &mut Ui, selected: bool, label: &str, region: [i32; 4]) -> bool {
     let (bounds, response) = ui.allocate_exact_size(vec2(42., 34.), Sense::click());
@@ -56,7 +130,56 @@ fn screen_region_icon(ui: &mut Ui, selected: bool, label: &str, region: [i32; 4]
     response.clicked()
 }
 
-pub(super) fn ambient_controls(ui: &mut Ui, edit: &mut Editor) {
+pub(super) fn ambient_controls(ui: &mut Ui, edit: &mut Editor, preview: &mut AmbientPreview) {
+    preview.seen = true;
+    if preview.handle.as_ref().is_some_and(|h| !h.is_alive()) {
+        preview.handle = None;
+    }
+    let preview_avail = unsynapsed_engine::screencast::preview_available();
+    if preview_avail {
+        let capturing = unsynapsed_engine::screencast::capturing();
+        ui.horizontal_wrapped(|ui| {
+            if preview.handle.is_some() {
+                if command(ui, tr("Stop preview")).clicked() {
+                    preview.stop();
+                    preview.seen = true;
+                }
+            } else if !capturing && command(ui, tr("Enable Preview")).clicked() {
+                let handle = unsynapsed_engine::screencast::open_preview();
+                if handle.is_alive() {
+                    preview.handle = Some(handle);
+                }
+            }
+        });
+    }
+    let active =
+        preview_avail && (preview.handle.is_some() || unsynapsed_engine::screencast::capturing());
+    if active {
+        unsynapsed_engine::screencast::set_preview_wanted(true);
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        if let Some((generation, frame)) =
+            unsynapsed_engine::screencast::take_preview(preview.last_gen)
+        {
+            preview.last_gen = generation;
+            preview.size = [frame.width, frame.height];
+            let image =
+                ColorImage::from_rgb([frame.width as usize, frame.height as usize], &frame.rgb);
+            if let Some(tex) = &mut preview.texture {
+                tex.set(image, TextureOptions::LINEAR);
+            } else {
+                preview.texture = Some(ui.ctx().load_texture(
+                    "ambient-preview",
+                    image,
+                    TextureOptions::LINEAR,
+                ));
+            }
+        }
+    } else if preview.texture.is_some() || preview.last_gen != 0 || preview.size != [0, 0] {
+        preview.texture = None;
+        preview.last_gen = 0;
+        preview.size = [0, 0];
+    }
+
     ui.label(tr("Screen region"));
     let mut rect = std::array::from_fn::<_, 4, _>(|i| {
         value(edit, SIZE_KEYS[i], if i < 2 { 0 } else { 100 }).clamp(0, 100)
@@ -87,15 +210,77 @@ pub(super) fn ambient_controls(ui: &mut Ui, edit: &mut Editor) {
             ui.add(DragValue::new(&mut rect[i]).range(range).suffix("%"));
         }
     });
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(208.), 112.), Sense::hover());
-    ui.painter().rect_filled(r, 3., Color32::from_gray(47));
+
+    let box_size = if preview.size[0] > 0 && preview.size[1] > 0 {
+        let max_w = ui.available_width().clamp(1., 240.);
+        let max_h = 135.;
+        let aspect = preview.size[0] as f32 / preview.size[1] as f32;
+        if max_w / aspect <= max_h {
+            vec2(max_w, (max_w / aspect).max(32.))
+        } else {
+            vec2((max_h * aspect).min(max_w).max(32.), max_h)
+        }
+    } else {
+        let w = ui.available_width().clamp(1., 208.);
+        vec2(w, w * 117. / 208.)
+    };
+    let (r, response) = ui.allocate_exact_size(box_size, Sense::click_and_drag());
+    let response = response
+        .on_hover_cursor(CursorIcon::Crosshair)
+        .on_hover_text(tr("Drag to select the sampled screen region."));
+    if response.dragged()
+        && let (Some(origin), Some(current)) = (
+            ui.input(|i| i.pointer.press_origin()),
+            response.interact_pointer_pos(),
+        )
+    {
+        rect = drag_area(origin, current, r);
+    }
+
     let pos =
         |i: usize| r.left_top() + r.size() * vec2(rect[i] as f32 * 0.01, rect[i + 1] as f32 * 0.01);
     let area = Rect::from_two_pos(pos(0), pos(2));
-    ui.painter()
-        .rect_filled(area, 2., GREEN.gamma_multiply(0.22));
-    ui.painter()
-        .rect_stroke(area, 2., Stroke::new(1., GREEN), StrokeKind::Inside);
+    let painter = ui.painter();
+    if let Some(tex) = &preview.texture {
+        painter.image(
+            tex.id(),
+            r,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color32::WHITE,
+        );
+        let dim = Color32::from_black_alpha(110);
+        for strip in [
+            Rect::from_min_max(r.left_top(), pos2(r.right(), area.top())),
+            Rect::from_min_max(pos2(r.left(), area.bottom()), r.right_bottom()),
+            Rect::from_min_max(pos2(r.left(), area.top()), pos2(area.left(), area.bottom())),
+            Rect::from_min_max(
+                pos2(area.right(), area.top()),
+                pos2(r.right(), area.bottom()),
+            ),
+        ] {
+            if strip.width() > 0. && strip.height() > 0. {
+                painter.rect_filled(strip, 0., dim);
+            }
+        }
+    } else {
+        painter.rect_filled(r, 3., Color32::from_gray(47));
+        painter.rect_filled(area, 2., GREEN.gamma_multiply(0.22));
+        if active {
+            let galley = painter.layout(
+                tr("Waiting for screen preview…").into(),
+                FontId::proportional(11.),
+                Color32::LIGHT_GRAY,
+                (r.width() - 16.).max(32.),
+            );
+            painter.galley(
+                r.center() - galley.size() * 0.5,
+                galley,
+                Color32::LIGHT_GRAY,
+            );
+        }
+    }
+    painter.rect_stroke(area, 2., Stroke::new(1., GREEN), StrokeKind::Inside);
+
     if rect != before {
         for (k, v) in SIZE_KEYS.into_iter().zip(rect) {
             edit.0.insert(k, Preference::Number(v));
@@ -115,7 +300,7 @@ pub(super) fn ambient_controls(ui: &mut Ui, edit: &mut Editor) {
     }
 }
 
-fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
+fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool, preview: &mut AmbientPreview) {
     match edit.name() {
         "Tidal" => {
             ui.horizontal_wrapped(|ui| {
@@ -139,7 +324,7 @@ fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
                 edit.0.insert("Color boost", Preference::Number(gain));
             }
         }
-        "Ambient" => ambient_controls(ui, edit),
+        "Ambient" => ambient_controls(ui, edit, preview),
         _ => {}
     }
 }
@@ -150,7 +335,13 @@ fn value(ed: &Editor, k: &str, default: i32) -> i32 {
         default
     }
 }
-fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
+fn fields(
+    ui: &mut Ui,
+    p: &Product,
+    form: &mut Form,
+    ids: &[(u8, String)],
+    preview: &mut AmbientPreview,
+) {
     let k = port_key(None, LINK_PORTS);
     let mut global = form.get(&k) != Some(&Preference::Toggle(false));
     let link_label = if v2::lighting(p.pid) {
@@ -191,7 +382,7 @@ fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
         if ed.name() == "Ambient"
             || presets::quick_field(p.pid).is_some_and(|f| f.options.iter().any(|v| v == ed.name()))
         {
-            additional(ui, &mut ed, fill);
+            additional(ui, &mut ed, fill, preview);
         }
     });
     if old != ed {
@@ -271,7 +462,9 @@ impl App {
             return;
         }
         let before = form.saved.clone();
-        self.local_gesture(ui, p, form, |ui, form| fields(ui, p, form, &items));
+        let before_draft = form.draft.clone();
+        fields(ui, p, form, &items, &mut self.product.ambient_preview);
+        self.finish_local_gesture(ui, p, form, before_draft);
         let started = self.playing_on(target);
         let ready = self.scene_ready();
         let can_play = self.can_play_target(target) && !self.catalog_preview(p.pid);
@@ -359,37 +552,104 @@ impl App {
     }
 }
 
-#[test]
-fn wayland_ambient_notice_wraps_and_localizes_without_opening_a_portal() {
-    use crate::i18n::Language;
-    let ctx = Context::default();
-    let previous = Language::current();
-    Language::English.activate();
-    let english = ambient_notice(true);
-    assert!(ambient_notice(false).contains("primary display"));
-    for &language in Language::ALL {
-        language.activate();
-        crate::ui::style::configure_fonts(&ctx);
-        let message = ambient_notice(true);
-        assert_ne!(message, ambient_notice(false));
-        if language != Language::English {
-            assert_ne!(message, english, "{language:?}");
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_ambient_notice_wraps_and_localizes_without_opening_a_portal() {
+        use crate::i18n::Language;
+        let ctx = Context::default();
+        let previous = Language::current();
+        Language::English.activate();
+        let english = ambient_notice(true);
+        assert!(ambient_notice(false).contains("primary display"));
+        for &language in Language::ALL {
+            language.activate();
+            crate::ui::style::configure_fonts(&ctx);
+            let message = ambient_notice(true);
+            assert_ne!(message, ambient_notice(false));
+            if language != Language::English {
+                assert_ne!(message, english, "{language:?}");
+            }
+            for (width, scale) in [(280., 1.5), (520., 1.)] {
+                ctx.set_pixels_per_point(scale);
+                let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                    ui.set_width(width);
+                    caption(ui, message);
+                });
+                assert!(
+                    frame
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t)
+                        if t.galley.text() == message && t.galley.size().x <= width + 1.)),
+                    "{language:?} at {width}"
+                );
+            }
         }
-        for (width, scale) in [(280., 1.5), (520., 1.)] {
-            ctx.set_pixels_per_point(scale);
-            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
-                ui.set_width(width);
-                caption(ui, message);
-            });
-            assert!(
-                frame
-                    .shapes
-                    .iter()
-                    .any(|s| matches!(&s.shape, Shape::Text(t)
-                    if t.galley.text() == message && t.galley.size().x <= width + 1.)),
-                "{language:?} at {width}"
-            );
-        }
+        previous.activate();
     }
-    previous.activate();
+
+    #[test]
+    fn drag_area_clamps_normalizes_and_enforces_positive_extent() {
+        let bounds = Rect::from_min_size(pos2(10., 20.), vec2(200., 100.));
+        assert_eq!(
+            drag_area(pos2(60., 45.), pos2(160., 95.), bounds),
+            [25, 25, 75, 75]
+        );
+        // Reversed drag direction normalizes min/max.
+        assert_eq!(
+            drag_area(pos2(160., 95.), pos2(60., 45.), bounds),
+            [25, 25, 75, 75]
+        );
+        // Out-of-bounds coordinates clamp to 0..=100.
+        assert_eq!(
+            drag_area(pos2(-50., -10.), pos2(400., 300.), bounds),
+            [0, 0, 100, 100]
+        );
+        // Zero-width/height drag enforces positive extent, including at both edges.
+        assert_eq!(
+            drag_area(pos2(10., 20.), pos2(10., 20.), bounds),
+            [0, 0, 1, 1]
+        );
+        assert_eq!(
+            drag_area(pos2(210., 120.), pos2(210., 120.), bounds),
+            [99, 99, 100, 100]
+        );
+        assert_eq!(
+            drag_area(pos2(110., 70.), pos2(110., 70.), bounds),
+            [50, 50, 51, 51]
+        );
+    }
+
+    #[test]
+    fn ambient_preview_stops_when_controls_leave_frame() {
+        let ctx = Context::default();
+        let mut preview = AmbientPreview::default();
+        preview.last_gen = 7;
+        let mut editor = Editor::read(|_| None);
+        preview.handle = Some(unsynapsed_engine::screencast::open_preview());
+        #[cfg(target_os = "linux")]
+        assert!(unsynapsed_engine::screencast::capturing());
+
+        // While ambient_controls renders this frame, end_frame keeps the preview alive.
+        crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ambient_controls(ui, &mut editor, &mut preview);
+            preview.end_frame();
+        });
+        assert!(preview.handle.is_some());
+        #[cfg(target_os = "linux")]
+        assert!(unsynapsed_engine::screencast::capturing());
+
+        // Once ambient_controls is no longer drawn, end_frame immediately releases it.
+        crate::ui::offscreen_frame(&ctx, RawInput::default(), |_| {
+            preview.end_frame();
+        });
+        assert!(preview.handle.is_none());
+        assert!(preview.texture.is_none());
+        assert_eq!(preview.last_gen, 0);
+        #[cfg(target_os = "linux")]
+        assert!(!unsynapsed_engine::screencast::capturing());
+    }
 }

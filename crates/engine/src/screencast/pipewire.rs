@@ -406,12 +406,19 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
                 let mut data = data.borrow_mut();
                 let Some(video) = data.video else { return };
                 data.accumulate_damage(&buffer);
-                if failed.get() || !shared.lock().is_ok_and(|s| s.requested) {
+                let (needs_frame, do_sample) = shared
+                    .lock()
+                    .map_or((false, false), |s| (s.needs_frame(), s.requested));
+                if failed.get() || !needs_frame {
                     return;
                 }
                 let damage_full = data.pending_full_damage;
-                let damage_rects = std::mem::take(&mut data.pending_damage);
-                data.pending_full_damage = false;
+                let damage_rects = if do_sample {
+                    data.pending_full_damage = false;
+                    std::mem::take(&mut data.pending_damage)
+                } else {
+                    Vec::new()
+                };
                 let damage = (!damage_full).then_some(damage_rects.as_slice());
                 match video
                     .sample(&buffer, damage, &mut data.plans, &shared)

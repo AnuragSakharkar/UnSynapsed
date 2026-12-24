@@ -263,6 +263,7 @@ impl Form {
         g: &Group,
         mask: Option<u16>,
         pid: u16,
+        preview: &mut port_effects::AmbientPreview,
     ) {
         let field = g.fields.iter().copied().find(|f| f.label == "Quick Effect");
         let get_key = |label: &str| key(section, g.name, label);
@@ -278,7 +279,7 @@ impl Form {
         let before = editor.clone();
         editor.show_quick(ui, field, mask, ambient);
         if ambient && editor.name() == "Ambient" {
-            port_effects::ambient_controls(ui, &mut editor);
+            port_effects::ambient_controls(ui, &mut editor, preview);
         }
         if editor != before {
             for (k, v) in editor.0 {
@@ -511,11 +512,11 @@ impl App {
                 );
             }
         }
-        let show = |ui: &mut Ui, form: &mut Form| {
+        let show = |ui: &mut Ui, form: &mut Form, preview: &mut port_effects::AmbientPreview| {
             if level {
                 form.level_fields(ui);
             } else {
-                form.effect_fields(ui, "Lighting", g, mask, p.pid);
+                form.effect_fields(ui, "Lighting", g, mask, p.pid, preview);
                 if battery_effect(p.pid, form.get(&effects("Quick Effect"))) {
                     caption(
                         ui,
@@ -554,14 +555,17 @@ impl App {
             }
         };
         if !can_write || !together || (!level && mask.is_none()) {
-            self.local_gesture(ui, p, form, show);
+            let before = form.draft.clone();
+            show(ui, form, &mut self.product.ambient_preview);
+            self.finish_local_gesture(ui, p, form, before);
             return;
         }
         let ready = self.pending.is_none() && self.confirmation.is_none();
         let before = form.draft.clone();
         let profile = self.library.products.get(&p.model).map(|set| &set.selected);
+        let preview = &mut self.product.ambient_preview;
         ui.push_id((p.pid, profile), |ui| {
-            ui.add_enabled_ui(ready, |ui| show(ui, form));
+            ui.add_enabled_ui(ready, |ui| show(ui, form, preview));
         });
         let id = ui.id().with(("zones", p.pid, profile, level));
         if !ready || hardware::completed_edit(ui, id, before, form.draft.clone()).is_none() {
