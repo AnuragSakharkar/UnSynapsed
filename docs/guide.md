@@ -6,7 +6,7 @@
 - **Devices** · [Support](#device-support) · [Pairing](#pairing-a-mouse-or-keyboard) · [Wi-Fi](#add-wifi-device) · [Catalog controls](#editing-a-catalog-device) · [Dedicated controls](#dedicated-mouse-and-dock-controls)
 - **Profiles and macros** · [Linked Games](#linked-games) · [Import profiles](#moving-device-profiles-from-synapse-4) · [Import macros](#importing-macros) · [Record and edit](#editing-and-recording-macros) · [Recovery](#importing-and-recovering-local-data)
 - **App** · [Privacy and storage](#privacy-and-files) · [Verify a download](#verify-a-download) · [Firmware](#device-firmware) · [Updates](#manual-updates) · [Diagnostics](#diagnostics)
-- **Development** · [Testing and limitations](#validation-and-limits) · [Contributing](../CONTRIBUTING.md) · [References](#references)
+- **Development** · [Testing and limitations](#validation-and-limits) · [Contributing](../CONTRIBUTING.md) · [Translations](../locales/README.md) · [References](#references)
 
 ## Device support
 
@@ -574,14 +574,14 @@ The `unsynapsed` package builds `UnSynapsed.exe` on Windows and `UnSynapsed` on 
 
 The app uses five internal crates. The engine depends on the base crate. The importer, Wi-Fi and runtime crates share those two layers and can be tested independently.
 
-| Crate | Contents |
+| Cargo package (`-p`) | Contents |
 | --- | --- |
-| [`base`](../crates/base/src/lib.rs) | Operating system services with no device knowledge |
-| [`engine`](../crates/engine/src/lib.rs) | Device protocols, profiles, lighting and the simulator |
-| [`import`](../crates/import/src/lib.rs) | Synapse databases, exported macros and profile files |
-| [`wifi`](../crates/wifi/src/lib.rs) | Wi-Fi and Hue lights |
-| [`runtime`](../crates/runtime/src/lib.rs) | Device worker and live game key handling |
-| [`unsynapsed`](../src/main.rs) | Interface, tray, updates and command line |
+| [`unsynapsed-base`](../crates/base/src/lib.rs) | Operating system services with no device knowledge |
+| [`unsynapsed-engine`](../crates/engine/src/lib.rs) | Device protocols, profiles, lighting and the simulator |
+| [`unsynapsed-import`](../crates/import/src/lib.rs) | Synapse profiles, installed macro libraries and [exported files](#supported-macro-sources) |
+| [`unsynapsed-wifi`](../crates/wifi/src/lib.rs) | Wi-Fi and Hue lights |
+| [`unsynapsed-runtime`](../crates/runtime/src/lib.rs) | Device worker and live game key handling |
+| [`unsynapsed`](../src/main.rs) | Interface, translations, tray, updates and command line |
 
 For example, run `cargo test --locked -p unsynapsed-wifi` while editing Wi-Fi support. Cargo may build dependencies on the first run. Changes to shared code can still rebuild all the crates that use it. Run the full checks before opening a pull request.
 
@@ -736,7 +736,7 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 
 ## Validation and limits
 
-The native CI workflow runs formatting checks, Clippy and tests on Windows, Ubuntu and macOS when this repository is hosted with Actions enabled. It fetches locked Rust dependencies before switching Cargo to offline mode. On the main branch it also builds release candidates. It does not sign releases, publish them or exercise real hardware.
+The [native checks](../CONTRIBUTING.md#checks-and-test-builds) run formatting, Clippy and tests on Windows, Ubuntu and macOS for code changes ready for review. Drafts run on Ubuntu and documentation-only changes get a quick diff check. CI fetches locked Rust dependencies before switching Cargo to offline mode. Code pushes to `main` also produce unsigned release candidates. Hardware tests, signing and publication are separate steps.
 
 **The Naga V2 Pro uses experimental catalog controls.** Windows checks read DPI, polling, charge status, battery threshold, standard tracking distance and two live zones on a wired V2. No V2 hardware writes were tested. The V3 and dock share a connection. A dash means the battery level is unknown. The dock Pairing tab checks existing pairing and opens the pairing utility. Cloud modules, system notifications and account services are unavailable.
 
