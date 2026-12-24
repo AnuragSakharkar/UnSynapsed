@@ -659,6 +659,10 @@ Opening another copy with the same local data directory brings back the existing
 
 On Windows, **X** and **Alt+F4** hide the window when the tray icon is available. Click the icon or right-click and choose **Show Window** to return. Right-click and choose **Exit** to stop UnSynapsed. Closing the window during a recording stops capture and keeps the draft open. Exiting prompts you to save unsaved macro changes.
 
+If other windows stutter when UnSynapsed has focus on a G-SYNC display, try **Settings → UnSynapsed → Display → Use Windows desktop composition**. Choose **Exit** from the tray, then reopen UnSynapsed. This changes how the app draws its window and leaves your monitor and driver settings alone.
+
+The **Display** card shows the active renderer. **DirectX 12** means the new setting took effect. **OpenGL** is the default and the fallback if DirectX setup fails. If the window won't open, run `.\UnSynapsed.exe --opengl` in PowerShell from the app folder. This uses OpenGL for one session. Clear the checkbox to keep using it.
+
 On native Wayland with a tray icon, **X**, **Alt+F4** and the taskbar’s **Close** command remove the window from the taskbar. UnSynapsed keeps running with your drafts open. Choose **Show Window** in the tray or launch UnSynapsed again to return. **Minimize** keeps a taskbar entry. Choose **Exit** in the tray to quit. If the tray disappears, the window reopens. Without a tray, closing the window quits after any prompts for unsaved work.
 
 Exit the desktop app to run `--status`, `--probe`, `--check-device` or `--read-controls`. Inventory, catalog queries and offline draft checks can run while the app is open.

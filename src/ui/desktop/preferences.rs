@@ -92,6 +92,9 @@ struct Preferences {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tutorials: Vec<String>,
     start_in_tray: bool,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    desktop_composition: bool,
     hide_notices: bool,
     desktop_notices: notifications::Options,
     shortcuts: bool,
@@ -141,6 +144,8 @@ impl Default for Preferences {
             record: Default::default(),
             tutorials: Vec::new(),
             start_in_tray: false,
+            #[cfg(windows)]
+            desktop_composition: false,
             hide_notices: false,
             desktop_notices: Default::default(),
             shortcuts: true,
@@ -232,6 +237,30 @@ impl Preferences {
             "Another instance changed these preferences. Reopen UnSynapsed first."
         );
         crate::storage::persist_checked(path, original.as_deref(), self)
+    }
+}
+
+// The window needs its renderer before eframe calls App::new. Pass the same
+// checked settings (or the original load error) through to the primary editor.
+pub(crate) struct DesktopStartup(Result<Preferences>);
+
+impl DesktopStartup {
+    pub(crate) fn read() -> Self {
+        Self::load(&State::default())
+    }
+
+    fn load(state: &State) -> Self {
+        Self(state.path().and_then(|file| Preferences::read(&file)))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn renderer(&self, force_opengl: bool) -> eframe::Renderer {
+        // With both renderers enabled eframe defaults to wgpu.
+        if !force_opengl && self.0.as_ref().is_ok_and(|p| p.desktop_composition) {
+            eframe::Renderer::Wgpu
+        } else {
+            eframe::Renderer::Glow
+        }
     }
 }
 
@@ -495,12 +524,11 @@ impl App {
         self.welcome = None;
     }
     pub(in crate::ui) fn start_desktop(&mut self) -> bool {
-        match self
-            .desk
-            .prefs
-            .path()
-            .and_then(|file| Preferences::read(&file))
-        {
+        self.init_desktop(DesktopStartup::load(&self.desk.prefs))
+    }
+
+    pub(in crate::ui) fn init_desktop(&mut self, startup: DesktopStartup) -> bool {
+        match startup.0 {
             Ok(data) => {
                 if self.devices.current.is_none() {
                     self.set_lighting_management(data.manage_lighting);
@@ -572,6 +600,18 @@ impl App {
         if !enabled {
             next.game_lighting = false;
         }
+        self.store_preferences(next)
+    }
+
+    #[cfg(windows)]
+    pub(in crate::ui) fn desktop_composition(&self) -> bool {
+        self.desk.prefs.data.desktop_composition
+    }
+
+    #[cfg(windows)]
+    pub(in crate::ui) fn save_desktop_composition(&mut self, enabled: bool) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.desktop_composition = enabled;
         self.store_preferences(next)
     }
 
@@ -1135,6 +1175,33 @@ impl App {
             }
         });
     }
+    #[cfg(windows)]
+    fn display_settings(&mut self, column: &mut Ui) {
+        card(column, |ui| {
+            heading(ui, tr("Display"));
+            let display = &mut self.devices.presentation;
+            let mut enabled = display.preferred;
+            if ui
+                .checkbox(&mut enabled, tr("Use Windows desktop composition"))
+                .changed()
+            {
+                display.request = Some(enabled);
+            }
+            caption(
+                ui,
+                tr(
+                    "Try this if G-SYNC slows down other windows. Exit from the tray and reopen UnSynapsed to apply changes.",
+                ),
+            );
+            let renderer = if display.active {
+                "DirectX 12"
+            } else {
+                "OpenGL"
+            };
+            caption(ui, trf!("Currently using {0}", renderer));
+        });
+    }
+
     fn shortcut_and_file_settings(&mut self, right: &mut Ui) {
         card(right, |ui| {
             heading(ui, tr("Keyboard navigation"));
@@ -1168,6 +1235,8 @@ impl App {
                 self.go(Screen::Shortcuts);
             }
         });
+        #[cfg(windows)]
+        self.display_settings(right);
         card(right, |ui| {
             heading(ui, tr("Tutorials"));
             caption(
@@ -1604,6 +1673,85 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_composition_card_fits_the_narrow_column_in_every_language() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        app.devices.presentation.preferred = true;
+        for &language in Language::ALL {
+            language.activate();
+            configure_fonts(&ctx);
+            for (scale, active) in [(1., false), (1.5, true), (2., false)] {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420., 480.))),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                app.devices.presentation.active = active;
+                let out = offscreen_frame(&ctx, input, |ui| app.display_settings(ui));
+                let mut labels = Vec::new();
+                for clipped in &out.shapes {
+                    if let Shape::Text(text) = &clipped.shape {
+                        let label = text.galley.text();
+                        assert!(!text.galley.elided, "{language:?} {scale}: {label}");
+                        assert!(
+                            clipped
+                                .clip_rect
+                                .expand(1.)
+                                .contains_rect(text.visual_bounding_rect()),
+                            "{language:?} {scale}: {label}"
+                        );
+                        labels.push(label);
+                    }
+                }
+                assert!(labels.contains(&tr("Use Windows desktop composition")));
+                let renderer = if active { "DirectX 12" } else { "OpenGL" };
+                assert!(labels.iter().any(|label| label.contains(renderer)));
+                assert!(labels.iter().any(|label| label.contains("G-SYNC")));
+            }
+        }
+        Language::English.activate();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_composition_is_opt_in_and_opengl_recovery_preserves_it() -> Result<()> {
+        use eframe::Renderer;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("desktop.json");
+        let state = State {
+            test_file: Some(file.clone()),
+            ..Default::default()
+        };
+        let renderer = |force| DesktopStartup::load(&state).renderer(force);
+        assert_eq!(renderer(false), Renderer::Glow);
+        fs::write(&file, br#"{"start_in_tray":true,"future_flag":42}"#)?;
+        assert_eq!(renderer(false), Renderer::Glow);
+        let old = Preferences::read(&file)?;
+        let next = Preferences {
+            desktop_composition: true,
+            ..old.clone()
+        };
+        next.save(&file, &old)?;
+        assert_eq!(renderer(false), Renderer::Wgpu);
+        assert_eq!(renderer(true), Renderer::Glow);
+        assert!(Preferences::read(&file)? == next);
+        old.save(&file, &next)?;
+        assert_eq!(renderer(false), Renderer::Glow);
+        assert!(Preferences::read(&file)? == old);
+        let invalid = br#"{"schema_version":2,"desktop_composition":true}"#;
+        fs::write(&file, invalid)?;
+        assert_eq!(renderer(false), Renderer::Glow);
+        assert_eq!(fs::read(&file)?, invalid);
+        Ok(())
+    }
 
     #[test]
     fn automatic_playback_round_trips_separately_from_the_library() -> Result<()> {

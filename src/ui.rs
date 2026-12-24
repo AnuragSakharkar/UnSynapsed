@@ -44,6 +44,7 @@ pub(crate) mod product_page;
 mod raptors;
 mod reconnect;
 use navigation::Screen;
+mod firmware;
 mod profiles;
 mod regions;
 mod resume;
@@ -54,14 +55,14 @@ mod style;
 mod switching;
 mod sync;
 mod units;
-pub(crate) use units::Window;
-mod firmware;
 mod updates;
 mod welcome;
 mod window;
 mod wireless;
 pub use art::icon;
+pub(crate) use desktop::DesktopStartup;
 use style::*;
+pub(crate) use units::Window;
 
 /// Run a frame without a renderer. egui requires texture uploads to be
 /// consumed or explicitly discarded, even when only inspecting geometry.
@@ -232,6 +233,7 @@ impl App {
         install: std::sync::mpsc::Sender<crate::update::Staged>,
         rollback: bool,
         restart: bool,
+        desktop: DesktopStartup,
     ) -> Self {
         let ctx = &cc.egui_ctx;
         let mut a = Self::workspace(ctx);
@@ -242,7 +244,7 @@ impl App {
         a.set_library(Library::load(route(a.pid).model));
         a.desk.dock = a.live_profile(Target::Dock);
         a.restore_profiles();
-        if a.start_desktop() {
+        if a.init_desktop(desktop) {
             a.initial_language(Language::detect).activate();
         }
         a.first_macro();

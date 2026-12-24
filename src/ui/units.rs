@@ -41,8 +41,19 @@ pub(super) struct Navigation {
     pub language_request: Option<Language>,
     pub game_lighting: bool,
     pub game_request: Option<bool>,
+    #[cfg(windows)]
+    pub presentation: Presentation,
     next: Option<Destination>,
 }
+
+#[cfg(windows)]
+#[derive(Default)]
+pub(super) struct Presentation {
+    pub preferred: bool,
+    pub active: bool,
+    pub request: Option<bool>,
+}
+
 impl Navigation {
     pub(super) fn returning_home(&self) -> bool {
         self.next == Some(Destination::Primary(None))
@@ -338,7 +349,14 @@ impl eframe::App for Window {
         self.tick(ctx);
     }
     fn ui(&mut self, root: &mut Ui, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        let preferred = self.main.desktop_composition();
         let (next, lighting, games, tabs, language) = self.foreground(|a| {
+            #[cfg(windows)]
+            {
+                a.devices.presentation.preferred = preferred;
+                a.devices.presentation.active = frame.wgpu_render_state().is_some();
+            }
             if let Some((unit, _)) = a.devices.current {
                 root.push_id(unit, |ui| a.ui(ui, frame));
             } else {
@@ -376,6 +394,17 @@ impl eframe::App for Window {
         }
         // All independent device windows share the primary preference. Never
         // write it to a secondary device's isolated desktop settings file.
+        #[cfg(windows)]
+        if let Some(enabled) = self.foreground(|a| a.devices.presentation.request.take()) {
+            if !self
+                .primary
+                .run(|| self.main.save_desktop_composition(enabled))
+                && self.active.is_some()
+            {
+                self.foreground(|app| app.info("Could not save the display preference."));
+            }
+            root.ctx().request_repaint();
+        }
         if let Some(enabled) = lighting {
             if self
                 .primary
@@ -407,6 +436,38 @@ impl eframe::App for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_composition_changes_from_another_editor_stay_window_wide() {
+        use eframe::App as _;
+
+        let ctx = Context::default();
+        configure(&ctx);
+        let main = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let unit = Unit::new(0xc4, b"second", 1);
+        let mut window = Window::create(|| App::workspace(&ctx));
+        window.main.test_desktop(&main);
+        let mut secondary = Box::new(App::with_art(&ctx, window.main.artwork.clone()));
+        secondary.devices.current = Some((unit, 2));
+        secondary.test_desktop(&other);
+        window.peers.insert(unit, secondary);
+        window.focus_workspace(Some(unit));
+        let mut frame = eframe::Frame::_new_kittest();
+        for enabled in [true, false] {
+            window.foreground(|a| a.devices.presentation.request = Some(enabled));
+            offscreen_frame(&ctx, RawInput::default(), |ui| window.ui(ui, &mut frame));
+            assert!(!other.path().join("desktop.json").exists());
+            window.main.test_desktop(&main);
+            assert_eq!(window.main.desktop_composition(), enabled);
+            offscreen_frame(&ctx, RawInput::default(), |ui| window.ui(ui, &mut frame));
+            window.foreground(|a| {
+                assert_eq!(a.devices.presentation.preferred, enabled);
+                assert!(!a.devices.presentation.active);
+            });
+        }
+    }
 
     #[test]
     fn changing_language_from_a_second_device_only_updates_the_main_preferences() {

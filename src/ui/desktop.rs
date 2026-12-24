@@ -6,6 +6,7 @@ use eframe::emath::GuiRounding;
 
 mod language;
 mod preferences;
+pub(crate) use preferences::DesktopStartup;
 mod tabs;
 
 #[derive(Default)]
