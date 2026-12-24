@@ -224,6 +224,10 @@ Open **Customize → Local playback** to see which assignments are on. If a keyb
 
 Shortcuts, mouse actions, media controls, disabled buttons and compatible macros are available according to the input and platform. Pair every press with a release. Fixed delays can be up to 60 seconds and random delays up to 5 seconds. A single wheel step has no held state. Commands and program launches never run from local macros.
 
+**Tartarus Pro and Tartarus V2** · Open **Customize → Local playback → Assign a control…** and choose **Key 01**. Select **Keyboard Function**, choose a key such as **F** and select **Save locally**. Wait for **Local playback · On**. In a text editor, check that Key 01 types just the assigned letter and that the number row on your regular keyboard still works normally.
+
+If Linux reported “This is not a separate keypad switch interface,” the assignment is already saved. A media control on the keypad can report the same arrow codes as its thumbstick. The app now checks for the keypad’s physical keys to distinguish the two. Close any other remapper using the keypad, release its controls and choose **Retry playback** if it remains inactive.
+
 **Thumbsticks** · 4-way can press two cardinal directions together. 8-way gives each diagonal its own action. Selecting a direction replaces the whole stick. Default directions use navigation keys. Uncheck a direction to leave it inactive. On a supported analog keypad, local playback temporarily uses digital output. **Read device mode → Change device mode** is a separate explicit change to the device-wide report mode and the runtime mapping in profile 1. Choose **Analog** there to return to joystick output.
 
 On a compatible Tartarus, choose **Set up WASD… → Save WASD locally** in local playback. This replaces the four Standard directions in the selected profile and keeps your separate 8-way assignments. Hold up-right for W+D, then move to up to release D while keeping W held.
@@ -250,9 +254,9 @@ Synapse can stay closed. Import and back up anything you want to keep before uni
 
 On affected devices, connect by USB or receiver and open **Customize → Local playback → Check Windows support**. This checks the device’s driver information without opening the controls or changing the device. A keypad can have separate results for its keys and wheel. Use **Test replacement** to confirm that the selected controls suppress their original actions.
 
-Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. UnSynapsed looks for **UnSynapsed Controls** on the selected interfaces first. This independent x64 driver is in development. Its package still needs Microsoft signing and physical testing. The app does not install drivers.
+Keyboard wheels, Tartarus V2 and Pro controls, and the side numbers on Naga Hex V2 and Naga Chroma need a filter to suppress their original Windows actions. **UnSynapsed Controls** is a development driver. There is no signed driver download. The app does not install drivers.
 
-If an existing compatible Razer filter is present, UnSynapsed can use it without running Synapse. Removing it before a signed replacement is available leaves those particular remaps unavailable. If neither filter is present, the assignment stays inactive and the app leaves the device in its original mode. **Keep original actions too**, where offered, leaves the native action enabled.
+If **Check Windows support** detects a compatible Razer filter, Synapse can stay closed. If only the keys and thumbstick pass, test them without a wheel assignment. Removing the filter can stop those remaps from working. **No compatible filter found** means the assignment stays saved but inactive and the control keeps its original action. **Keep original actions too**, where offered, lets the native action run alongside the new one.
 
 Locking Windows or switching desktops stops playback. Release the controls and repeat the test after returning to your desktop. If the app shuts down unexpectedly while the wheel is in software mode, reconnect the keyboard to restore its usual wheel behavior.
 

@@ -5214,7 +5214,7 @@
   "No color profiles": "No hay perfiles de color",
   "No comma-separated measurements found.": "No se han encontrado mediciones separadas por comas.",
   "No compatible analogue report. Check the USB connection and device permissions.": "No hay informes analógicos compatibles. Comprueba la conexión USB y los permisos del dispositivo.",
-  "No compatible filter found. Replacing the original action on Windows requires a compatible device filter. UnSynapsed Controls is still in development.": "No se ha encontrado ningún filtro compatible. Para sustituir la acción original en Windows se necesita un filtro de dispositivo compatible. UnSynapsed Controls sigue en desarrollo.",
+  "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.": "No se ha encontrado ningún filtro compatible. Esta reasignación requiere un filtro de Razer instalado. UnSynapsed Controls no está disponible para descargar.",
   "No compatible input reports available. Check the connection, device mode and input permissions.": "No hay informes de entrada compatibles. Comprueba la conexión, el modo del dispositivo y los permisos de entrada.",
   "No compatible keyboard found. Check the receiver and the device type.": "No se ha encontrado ningún teclado compatible. Comprueba el receptor y el tipo de dispositivo.",
   "No compatible layers in this timeline.": "No hay capas compatibles en esta línea de tiempo.",

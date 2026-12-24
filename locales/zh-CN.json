@@ -5214,7 +5214,7 @@
   "No color profiles": "没有颜色配置文件",
   "No comma-separated measurements found.": "未找到以逗号分隔的测量值。",
   "No compatible analogue report. Check the USB connection and device permissions.": "没有兼容的模拟输入报告。请检查 USB 连接和设备权限。",
-  "No compatible filter found. Replacing the original action on Windows requires a compatible device filter. UnSynapsed Controls is still in development.": "未找到兼容的筛选器。在 Windows 上替换原始操作需要兼容的设备筛选器。UnSynapsed Controls 仍在开发中。",
+  "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.": "未找到兼容的筛选器。此映射需要已安装的 Razer 筛选器。UnSynapsed Controls 不提供下载。",
   "No compatible input reports available. Check the connection, device mode and input permissions.": "没有可用的兼容输入报告。请检查连接、设备模式和输入权限。",
   "No compatible keyboard found. Check the receiver and the device type.": "未找到兼容的键盘。请检查接收器和设备类型。",
   "No compatible layers in this timeline.": "此时间轴中没有兼容的图层。",

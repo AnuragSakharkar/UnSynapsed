@@ -5214,7 +5214,7 @@
   "No color profiles": "Нет цветовых профилей",
   "No comma-separated measurements found.": "Не найдены измерения с разделителями-запятыми.",
   "No compatible analogue report. Check the USB connection and device permissions.": "Нет совместимого аналогового отчёта. Проверьте подключение USB и права доступа к устройству.",
-  "No compatible filter found. Replacing the original action on Windows requires a compatible device filter. UnSynapsed Controls is still in development.": "Совместимый фильтр не найден. Для замены исходного действия в Windows требуется совместимый фильтр устройства. UnSynapsed Controls ещё в разработке.",
+  "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.": "Совместимый фильтр не найден. Для этого переназначения нужен установленный фильтр Razer. Драйвер UnSynapsed Controls недоступен для скачивания.",
   "No compatible input reports available. Check the connection, device mode and input permissions.": "Нет совместимых отчётов ввода. Проверьте подключение, режим устройства и права доступа к вводу.",
   "No compatible keyboard found. Check the receiver and the device type.": "Совместимая клавиатура не найдена. Проверьте приёмник и тип устройства.",
   "No compatible layers in this timeline.": "На этой временной шкале нет совместимых слоёв.",

@@ -5214,7 +5214,7 @@
   "No color profiles": "ไม่มีโปรไฟล์สี",
   "No comma-separated measurements found.": "ไม่พบค่าที่วัดได้ซึ่งคั่นด้วยเครื่องหมายจุลภาค",
   "No compatible analogue report. Check the USB connection and device permissions.": "ไม่มีรายงานแอนะล็อกที่เข้ากันได้ ตรวจสอบการเชื่อมต่อ USB และสิทธิ์เข้าถึงอุปกรณ์",
-  "No compatible filter found. Replacing the original action on Windows requires a compatible device filter. UnSynapsed Controls is still in development.": "ไม่พบตัวกรองที่เข้ากันได้ การแทนที่การทำงานเดิมบน Windows ต้องใช้ตัวกรองอุปกรณ์ที่เข้ากันได้ ขณะนี้ UnSynapsed Controls ยังอยู่ระหว่างการพัฒนา",
+  "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.": "ไม่พบตัวกรองที่เข้ากันได้ การกำหนดใหม่นี้ต้องมีตัวกรอง Razer ติดตั้งอยู่ ไม่สามารถดาวน์โหลด UnSynapsed Controls ได้",
   "No compatible input reports available. Check the connection, device mode and input permissions.": "ไม่มีรายงานอินพุตที่เข้ากันได้ ตรวจสอบการเชื่อมต่อ โหมดอุปกรณ์ และสิทธิ์อินพุต",
   "No compatible keyboard found. Check the receiver and the device type.": "ไม่พบแป้นพิมพ์ที่เข้ากันได้ ตรวจสอบตัวรับสัญญาณและประเภทอุปกรณ์",
   "No compatible layers in this timeline.": "ไม่มีเลเยอร์ที่เข้ากันได้ในไทม์ไลน์นี้",

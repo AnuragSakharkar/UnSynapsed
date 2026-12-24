@@ -1070,6 +1070,32 @@ mod tests {
     }
 
     #[test]
+    fn keypad_errors_explain_missing_windows_support_in_the_selected_language() {
+        let missing = "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.";
+        let context = "Could not isolate the selected keypad inputs";
+        for lang in [Language::Japanese, Language::German] {
+            lang.activate();
+            let detail = format!("{}: {}", tr(context), tr(missing));
+            assert_ne!(tr(missing), missing);
+            assert_eq!(
+                notice(format!(
+                    "Tartarus V2 · Assignments saved. Local playback stopped. {context}: {missing}"
+                )),
+                trf!(
+                    "{0} · Assignments saved. Local playback stopped. {1}",
+                    "Tartarus V2",
+                    detail
+                )
+            );
+            assert_eq!(
+                notice(format!("Keypad, wheel and thumbstick\n{missing}")),
+                format!("{}\n{}", tr("Keypad, wheel and thumbstick"), tr(missing))
+            );
+        }
+        Language::English.activate();
+    }
+
+    #[test]
     fn grouped_checks_translate_device_status_and_readback_details() {
         Language::Japanese.activate();
         let body = format!(

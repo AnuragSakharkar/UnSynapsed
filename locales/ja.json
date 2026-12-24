@@ -5214,7 +5214,7 @@
   "No color profiles": "カラープロファイルがありません",
   "No comma-separated measurements found.": "カンマ区切りの測定値が見つかりませんでした。",
   "No compatible analogue report. Check the USB connection and device permissions.": "互換性のあるアナログレポートがありません。USB 接続とデバイスのアクセス権限を確認してください。",
-  "No compatible filter found. Replacing the original action on Windows requires a compatible device filter. UnSynapsed Controls is still in development.": "互換性のあるフィルターが見つかりません。Windows で元のアクションを置き換えるには、互換性のあるデバイスフィルターが必要です。UnSynapsed Controls は現在開発中です。",
+  "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.": "互換性のあるフィルターが見つかりません。この割り当てには Razer のフィルターがインストールされている必要があります。UnSynapsed Controls はダウンロードできません。",
   "No compatible input reports available. Check the connection, device mode and input permissions.": "互換性のある入力レポートがありません。接続、デバイスのモード、入力のアクセス権限を確認してください。",
   "No compatible keyboard found. Check the receiver and the device type.": "対応するキーボードが見つかりませんでした。レシーバーとデバイスの種類を確認してください。",
   "No compatible layers in this timeline.": "このタイムラインに互換性のあるレイヤーがありません。",

@@ -5214,7 +5214,7 @@
   "No color profiles": "Renk profili yok",
   "No comma-separated measurements found.": "Virgülle ayrılmış ölçüm bulunamadı.",
   "No compatible analogue report. Check the USB connection and device permissions.": "Uyumlu analog rapor yok. USB bağlantısını ve cihaz izinlerini kontrol edin.",
-  "No compatible filter found. Replacing the original action on Windows requires a compatible device filter. UnSynapsed Controls is still in development.": "Uyumlu filtre bulunamadı. Windows’ta özgün eylemi değiştirmek için uyumlu bir cihaz filtresi gerekir. UnSynapsed Controls hâlâ geliştirme aşamasında.",
+  "No compatible filter found. This remap needs an installed Razer filter. UnSynapsed Controls is not available for download.": "Uyumlu filtre bulunamadı. Bu atama için bir Razer filtresinin yüklü olması gerekir. UnSynapsed Controls indirilemiyor.",
   "No compatible input reports available. Check the connection, device mode and input permissions.": "Uyumlu giriş raporu yok. Bağlantıyı, cihaz modunu ve giriş izinlerini kontrol edin.",
   "No compatible keyboard found. Check the receiver and the device type.": "Uyumlu klavye bulunamadı. Alıcıyı ve cihaz türünü kontrol edin.",
   "No compatible layers in this timeline.": "Bu zaman çizelgesinde uyumlu katman yok.",
