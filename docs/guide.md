@@ -589,7 +589,7 @@ Use a normal `cargo build` or `cargo run` to launch the app. Building every targ
 
 - **Windows** uses the MSVC toolchain and HIDAPI. The portable executable runs without an installer.
 - **macOS** uses the native IOKit HID interface. Build with Xcode Command Line Tools on the Mac. Device permissions may be required. The optional fullscreen detector reads the frontmost app and window through macOS Accessibility. Grant UnSynapsed access under **System Settings → Privacy & Security → Accessibility** to use it. Without that permission the detector reports that it is unavailable.
-- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler and standard system development tools. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
+- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler, `pkg-config`, Clang (`libclang-dev`), PipeWire development headers (`libpipewire-0.3-dev` on Debian/Ubuntu, `pipewire-devel` on Fedora) and standard system development tools. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
 
 ### macOS device access
 

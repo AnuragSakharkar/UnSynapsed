@@ -1281,4 +1281,21 @@ mod tests {
         assert_eq!(pattern.captures("Other text “Save” (0D/90)!"), None);
         assert!(Pattern::parse("{0}: {1}").is_none());
     }
+
+    #[test]
+    fn wayland_screencast_errors_translate_context_and_cause() {
+        Language::Japanese.activate();
+        let translated =
+            notice("Ambient screen capture failed. This desktop needs the ScreenCast portal");
+        assert!(!translated.contains("Ambient screen capture"));
+        assert!(!translated.contains("needs the ScreenCast portal"));
+        assert_eq!(
+            translated,
+            trf!(
+                "Ambient screen capture failed. {0}",
+                tr("This desktop needs the ScreenCast portal")
+            )
+        );
+        Language::English.activate();
+    }
 }

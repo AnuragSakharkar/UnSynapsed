@@ -130,6 +130,8 @@ struct Preferences {
     stand: shortcuts::stand::Book,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     timelines: BTreeMap<String, crate::studio::Timeline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screencast_token: Option<String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -167,6 +169,7 @@ impl Default for Preferences {
             speaker_pairs: Default::default(),
             stand: Default::default(),
             timelines: Default::default(),
+            screencast_token: None,
         }
     }
 }
@@ -226,6 +229,12 @@ impl Preferences {
         ensure!(
             value.games.len() <= 512 && value.games.iter().all(|(n, g)| g.valid(n)),
             "Invalid game selection"
+        );
+        ensure!(
+            value.screencast_token.as_ref().is_none_or(|t| !t.is_empty()
+                && t.len() <= 256
+                && !t.chars().any(char::is_control)),
+            "Invalid screen capture token"
         );
         Ok(value)
     }
@@ -533,6 +542,10 @@ impl App {
                 if self.devices.current.is_none() {
                     self.set_lighting_management(data.manage_lighting);
                     self.desk.tabs.closed.clone_from(&data.closed_tabs);
+                    unsynapsed_engine::screencast::configure(
+                        data.screencast_token.clone(),
+                        self.wake.clone(),
+                    );
                 }
                 self.desk.hide_notices = data.hide_notices;
                 self.wifi.hue.presets = data.hue.clone();
@@ -942,6 +955,20 @@ impl App {
             self.store_preferences(next);
         }
     }
+    pub(in crate::ui) fn poll_screencast_token(&mut self) {
+        if self.devices.current.is_none()
+            && let Some(token) = unsynapsed_engine::screencast::take_restore_token_update()
+        {
+            let mut next = self.desk.prefs.data.clone();
+            next.screencast_token = token;
+            let status = self.msg.clone();
+            let saved = self.store_preferences(next);
+            if saved {
+                self.msg = status;
+            }
+        }
+    }
+
     fn store_preferences(&mut self, data: Preferences) -> bool {
         if data == self.desk.prefs.data {
             return true;
@@ -2132,5 +2159,28 @@ mod tests {
             });
             assert_eq!(matched, focused);
         }
+    }
+
+    #[test]
+    fn screencast_token_round_trips_and_omits_when_empty() -> Result<()> {
+        let default_json = serde_json::to_string(&Preferences::default())?;
+        assert!(!default_json.contains("screencast_token"));
+
+        let prefs = Preferences {
+            screencast_token: Some("token-1".into()),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_vec(&prefs)?;
+        let decoded = Preferences::decode(Some(&encoded))?;
+        assert_eq!(decoded.screencast_token.as_deref(), Some("token-1"));
+
+        for invalid in [
+            r#"{"screencast_token":""}"#.to_string(),
+            r#"{"screencast_token":"bad\ntoken"}"#.to_string(),
+            format!(r#"{{"screencast_token":"{}"}}"#, "a".repeat(257)),
+        ] {
+            assert!(Preferences::decode(Some(invalid.as_bytes())).is_err());
+        }
+        Ok(())
     }
 }

@@ -30,6 +30,7 @@ pub mod pairing;
 pub mod panels;
 pub mod product;
 pub mod routes;
+pub mod screencast;
 #[cfg(any(test, feature = "test-support"))]
 pub mod simulation;
 pub mod studio;

@@ -131,6 +131,7 @@ impl App {
         self.poll_controls(ctx);
         self.poll_panels(ctx);
         self.poll_playback(ctx);
+        self.poll_screencast_token();
     }
 
     fn secondary(ctx: &Context, artwork: art::Artwork, unit: Unit, number: usize) -> Box<Self> {

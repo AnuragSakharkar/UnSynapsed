@@ -8,11 +8,10 @@ use x11rb::{
     },
 };
 
-pub(super) fn color(area: Area) -> Result<Rgb> {
-    ensure!(
-        !crate::foreground::LINUX_SESSION.wayland,
-        "Ambient requires access to the display. Choose an X11 session to use this effect."
-    );
+pub(super) fn color(area: Area) -> Result<Option<Rgb>> {
+    if crate::foreground::LINUX_SESSION.wayland {
+        return Ok(crate::screencast::sample_mean(area));
+    }
     let display = std::env::var("DISPLAY").unwrap_or_default();
     ensure!(
         display.starts_with(':') || display.starts_with("unix:"),
@@ -85,5 +84,5 @@ pub(super) fn color(area: Area) -> Result<Rgb> {
             masks.map(|m| ((u64::from(value & m) * 255) / u64::from(m)) as u8)
         }))?);
     }
-    mean(sample.into_iter())
+    mean(sample.into_iter()).map(Some)
 }
