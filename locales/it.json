@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "Destinazione dell’illuminazione delle cuffie inattesa",
   "Unexpected headset report, status or transaction": "Report, stato o transazione delle cuffie inattesi",
   "Unexpected headset response": "Risposta delle cuffie inattesa",
-  "Unexpected headset response header": "Intestazione della risposta delle cuffie inattesa",
+  "Unexpected headset response header for {0} command {1}": "Intestazione di risposta imprevista per le cuffie {0}, comando {1}",
   "Unexpected headset status request": "Richiesta di stato delle cuffie inattesa",
   "Unexpected hidraw path": "Percorso hidraw inatteso",
   "Unexpected input device": "Dispositivo di input inatteso",

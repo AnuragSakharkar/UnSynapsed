@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "Неочікувана ціль підсвічування гарнітури",
   "Unexpected headset report, status or transaction": "Неочікуваний звіт, стан або транзакція гарнітури",
   "Unexpected headset response": "Неочікувана відповідь гарнітури",
-  "Unexpected headset response header": "Неочікуваний заголовок відповіді гарнітури",
+  "Unexpected headset response header for {0} command {1}": "Неочікуваний заголовок відповіді гарнітури {0} на команду {1}",
   "Unexpected headset status request": "Неочікуваний запит стану гарнітури",
   "Unexpected hidraw path": "Неочікуваний шлях hidraw",
   "Unexpected input device": "Неочікуваний пристрій вводу",

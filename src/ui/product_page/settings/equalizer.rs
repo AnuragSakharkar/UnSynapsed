@@ -90,6 +90,18 @@ fn use_device(eq: &mut Editor<'_>, live: Value) -> bool {
         _ => false,
     }
 }
+fn preview_device(eq: &mut Editor<'_>, pid: u16, live: Value) -> bool {
+    // A Kraken knob change may update the name but leave the old levels.
+    // Don't turn a named preset into a custom edit just by opening Sound.
+    // "Use device curve" still imports the reported bands explicitly.
+    if let Value::BandEq(bank) = live
+        && bands::host_curves(pid)
+        && bank.name() != "Custom"
+    {
+        return eq.select("", bank.name());
+    }
+    use_device(eq, live)
+}
 fn device_target(eq: &Editor<'_>, pid: u16, old: Value) -> Option<Value> {
     match old {
         Value::NommoEq(v) if eq.group().name == "Standard" => v
@@ -189,7 +201,7 @@ impl App {
                 || matches!(live,Value::MicEq(b) if b.name()==eq.title() && b.gains.is_some() && !eq.changed())
                 || matches!(live,Value::BandEq(b) if b.name()==eq.title() && b.gains.is_some() && !eq.changed())
             {
-                use_device(&mut eq, live);
+                preview_device(&mut eq, p.pid, live);
             }
             if let Value::BandEq(mut bank) = live
                 && let Some(mut on) = bank.enabled
@@ -380,7 +392,9 @@ impl App {
                     };
                     Value::NommoEq(recall)
                 }
-                (Value::BandEq(a), Value::BandEq(b)) if chose_bank && a.index != b.index => {
+                (Value::BandEq(a), Value::BandEq(b))
+                    if chose_bank && a.index != b.index && !bands::host_curves(p.pid) =>
+                {
                     Value::BandEq(b.selection())
                 }
                 (Value::HeadphoneEq(a), Value::HeadphoneEq(b))
@@ -505,6 +519,50 @@ mod tests {
             };
             assert_eq!(write.enabled, original.enabled.map(|_| true));
             assert_eq!(write.gains, Some([2; 10]));
+        }
+    }
+
+    #[test]
+    fn kraken_preview_does_not_turn_stale_levels_into_a_custom_write() {
+        for pid in [0x567, 0x568] {
+            let p = &PRODUCTS[&pid];
+            let panel = panels::for_tab(p.model, "Sound")
+                .iter()
+                .find(|group| group.title == "Audio Equalizer")
+                .unwrap();
+            let mut eq = Editor::open("Sound", panel, |_| None).unwrap();
+            let bank = bands::Bank {
+                index: 8,
+                gains: Some([2; 10]),
+                enabled: Some(true),
+            };
+            let live = Value::BandEq(bank);
+            assert!(preview_device(&mut eq, pid, live));
+            assert_eq!(eq.title(), "Music");
+            assert!(!eq.changed());
+            assert_eq!(
+                device_target(&eq, pid, live),
+                Some(Value::BandEq(bands::Bank {
+                    gains: Some([4, 3, 2, 1, 1, 1, 2, 2, 1, 0]),
+                    ..bank
+                }))
+            );
+            assert!(use_device(&mut eq, live));
+            assert_eq!(eq.gains(), [2; 10]);
+            let cx = Context::default();
+            let mut app = App::workspace(&cx);
+            app.hardware.selected = Some(pid);
+            app.hardware.connected = vec![pid];
+            app.hardware.readings = vec![(Control::PlaybackEq, Ok(live), None)];
+            let mut form = Form::default();
+            let cards = groups(&app, p, "Sound");
+            let card = cards.iter().find(|g| g.name == "Audio Equalizer").unwrap();
+            crate::ui::offscreen_frame(&cx, RawInput::default(), |ui| {
+                ui.set_width(520.);
+                app.render_group(ui, p, "Sound", card, &mut form, true);
+            });
+            assert!(app.pending.is_none());
+            assert!(form.draft.is_empty());
         }
     }
 

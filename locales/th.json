@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "เป้าหมายแสงไฟของชุดหูฟังที่ไม่คาดคิด",
   "Unexpected headset report, status or transaction": "รายงาน สถานะ หรือธุรกรรมของชุดหูฟังที่ไม่คาดคิด",
   "Unexpected headset response": "การตอบกลับจากชุดหูฟังที่ไม่คาดคิด",
-  "Unexpected headset response header": "ส่วนหัวของการตอบกลับจากชุดหูฟังที่ไม่คาดคิด",
+  "Unexpected headset response header for {0} command {1}": "ส่วนหัวการตอบกลับของชุดหูฟัง {0} สำหรับคำสั่ง {1} ไม่ตรงกับที่คาดไว้",
   "Unexpected headset status request": "คำขอสถานะชุดหูฟังที่ไม่คาดคิด",
   "Unexpected hidraw path": "พาธ hidraw ที่ไม่คาดคิด",
   "Unexpected input device": "อุปกรณ์อินพุตที่ไม่คาดคิด",

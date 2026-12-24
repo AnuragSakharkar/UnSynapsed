@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "예상하지 못한 헤드셋 조명 대상",
   "Unexpected headset report, status or transaction": "예상하지 못한 헤드셋 보고서, 상태 또는 트랜잭션",
   "Unexpected headset response": "예상하지 못한 헤드셋 응답",
-  "Unexpected headset response header": "예상하지 못한 헤드셋 응답 헤더",
+  "Unexpected headset response header for {0} command {1}": "헤드셋 {0}의 명령 {1}에 대한 응답 헤더가 예상과 다릅니다",
   "Unexpected headset status request": "예상하지 못한 헤드셋 상태 요청",
   "Unexpected hidraw path": "예상하지 못한 hidraw 경로",
   "Unexpected input device": "예상하지 못한 입력 장치",

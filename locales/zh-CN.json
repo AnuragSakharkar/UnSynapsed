@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "意外的耳机灯光目标",
   "Unexpected headset report, status or transaction": "意外的耳机报告、状态或事务",
   "Unexpected headset response": "意外的耳机响应",
-  "Unexpected headset response header": "意外的耳机响应标头",
+  "Unexpected headset response header for {0} command {1}": "耳机 {0} 对命令 {1} 的响应标头与预期不符",
   "Unexpected headset status request": "意外的耳机状态请求",
   "Unexpected hidraw path": "意外的 hidraw 路径",
   "Unexpected input device": "意外的输入设备",

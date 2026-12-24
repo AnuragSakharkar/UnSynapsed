@@ -1098,6 +1098,14 @@ mod tests {
     #[test]
     fn grouped_checks_translate_device_status_and_readback_details() {
         Language::Japanese.activate();
+        assert_eq!(
+            notice("Unexpected headset response header for 0568 command 2A"),
+            trf!(
+                "Unexpected headset response header for {0} command {1}",
+                "0568",
+                "2A"
+            )
+        );
         let body = format!(
             "{}\n{}",
             tr("Keyboard wheel"),

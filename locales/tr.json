@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "Beklenmeyen kulaklık aydınlatması hedefi",
   "Unexpected headset report, status or transaction": "Beklenmeyen kulaklık raporu, durumu veya işlemi",
   "Unexpected headset response": "Beklenmeyen kulaklık yanıtı",
-  "Unexpected headset response header": "Beklenmeyen kulaklık yanıtı başlığı",
+  "Unexpected headset response header for {0} command {1}": "{0} kulaklığının {1} komutuna verdiği yanıtın başlığı beklenenden farklı",
   "Unexpected headset status request": "Beklenmeyen kulaklık durumu isteği",
   "Unexpected hidraw path": "Beklenmeyen hidraw yolu",
   "Unexpected input device": "Beklenmeyen giriş cihazı",

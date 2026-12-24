@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "予期しないヘッドセットのライティング対象",
   "Unexpected headset report, status or transaction": "予期しないヘッドセットのレポート、状態、またはトランザクション",
   "Unexpected headset response": "予期しないヘッドセットの応答",
-  "Unexpected headset response header": "予期しないヘッドセットの応答ヘッダー",
+  "Unexpected headset response header for {0} command {1}": "ヘッドセット {0} のコマンド {1} に対する応答ヘッダーが想定と異なります",
   "Unexpected headset status request": "予期しないヘッドセットの状態の要求",
   "Unexpected hidraw path": "予期しない hidraw のパス",
   "Unexpected input device": "予期しない入力デバイス",

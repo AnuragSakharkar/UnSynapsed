@@ -9013,7 +9013,7 @@
   "Unexpected headset lighting target": "Nieoczekiwany cel podświetlenia zestawu słuchawkowego",
   "Unexpected headset report, status or transaction": "Nieoczekiwany raport lub stan zestawu słuchawkowego albo nieoczekiwana transakcja",
   "Unexpected headset response": "Nieoczekiwana odpowiedź zestawu słuchawkowego",
-  "Unexpected headset response header": "Nieoczekiwany nagłówek odpowiedzi zestawu słuchawkowego",
+  "Unexpected headset response header for {0} command {1}": "Nieoczekiwany nagłówek odpowiedzi zestawu słuchawkowego {0} na polecenie {1}",
   "Unexpected headset status request": "Nieoczekiwane żądanie stanu zestawu słuchawkowego",
   "Unexpected hidraw path": "Nieoczekiwana ścieżka hidraw",
   "Unexpected input device": "Nieoczekiwane urządzenie wejściowe",
