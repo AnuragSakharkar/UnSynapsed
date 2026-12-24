@@ -1,6 +1,9 @@
 //! Volatile, opt-in screen color sampling. Only the live effect picker can
 //! construct an Area. No screen images are saved, sent or returned to the UI.
-use crate::studio::{Program, Rgb, quick::Area};
+use crate::{
+    screencast::LayoutKey,
+    studio::{Program, Rgb, layout::Layout, quick::Area},
+};
 use anyhow::{Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -12,12 +15,35 @@ mod linux;
 mod mac;
 #[cfg(windows)]
 mod windows;
+
+pub fn available() -> bool {
+    if crate::TEST_SUPPORT {
+        return crate::screencast::test_available();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if crate::foreground::LINUX_SESSION.wayland {
+            crate::screencast::available()
+        } else {
+            std::env::var("DISPLAY").is_ok_and(|d| d.starts_with(':') || d.starts_with("unix:"))
+        }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        true
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    {
+        false
+    }
+}
+
 #[cfg(target_os = "linux")]
-use linux::color as sample;
+use linux::{cells as sample_layout, color as sample};
 #[cfg(target_os = "macos")]
-use mac::color as sample;
+use mac::{cells as sample_layout, color as sample};
 #[cfg(windows)]
-use windows::color as sample;
+use windows::{cells as sample_layout, color as sample};
 
 #[cfg(target_os = "linux")]
 #[derive(Default)]
@@ -38,7 +64,12 @@ pub(super) struct Ambient {
 impl Ambient {
     /// A controller writes all its ports together. Wait for the first complete
     /// sample instead of sending placeholder colors during the consent dialog.
-    pub(super) fn refresh(&mut self, p: &mut Program) -> Result<bool> {
+    pub(super) fn refresh(
+        &mut self,
+        p: &mut Program,
+        layout: Option<(LayoutKey, &Layout)>,
+    ) -> Result<bool> {
+        let interval = p.frame_interval();
         let Program::Layers(t) = p else {
             #[cfg(target_os = "linux")]
             self.interrupt();
@@ -46,19 +77,31 @@ impl Ambient {
         };
         #[cfg(target_os = "linux")]
         if !matches!(self.capture, Capture::Idle) || crate::foreground::LINUX_SESSION.wayland {
-            return self.wayland(t);
+            return self.wayland(t, interval, layout);
         }
-        if self.recent() {
+        if self.recent(interval) {
             return Ok(true);
         }
-        let mut colors = BTreeMap::new();
-        for l in t.layers.iter_mut().filter(|l| l.enabled()) {
-            if let Some(a) = l.quick.and_then(|q| q.screen) {
-                if let std::collections::btree_map::Entry::Vacant(e) = colors.entry(a) {
-                    e.insert(sample(a)?);
+        if let Some((_, map)) = layout {
+            let mut grids = BTreeMap::new();
+            for l in t.layers.iter_mut().filter(|l| l.enabled()) {
+                if let Some(a) = l.quick.and_then(|q| q.screen) {
+                    if let std::collections::btree_map::Entry::Vacant(e) = grids.entry(a) {
+                        e.insert(sample_layout(a, map)?);
+                    }
+                    l.screen_cells = grids[&a].clone();
                 }
-                for value in l.stops.values_mut() {
-                    *value = colors[&a];
+            }
+        } else {
+            let mut colors = BTreeMap::new();
+            for l in t.layers.iter_mut().filter(|l| l.enabled()) {
+                if let Some(a) = l.quick.and_then(|q| q.screen) {
+                    if let std::collections::btree_map::Entry::Vacant(e) = colors.entry(a) {
+                        e.insert(sample(a)?);
+                    }
+                    for value in l.stops.values_mut() {
+                        *value = colors[&a];
+                    }
                 }
             }
         }
@@ -66,13 +109,17 @@ impl Ambient {
         Ok(true)
     }
 
-    fn recent(&self) -> bool {
-        self.sampled
-            .is_some_and(|s| s.elapsed() < Duration::from_millis(150))
+    fn recent(&self, interval: Duration) -> bool {
+        self.sampled.is_some_and(|s| s.elapsed() < interval)
     }
 
     #[cfg(target_os = "linux")]
-    fn wayland(&mut self, t: &mut crate::studio::Timeline) -> Result<bool> {
+    fn wayland(
+        &mut self,
+        t: &mut crate::studio::Timeline,
+        interval: Duration,
+        layout: Option<(LayoutKey, &Layout)>,
+    ) -> Result<bool> {
         let areas: std::collections::BTreeSet<_> = t
             .layers
             .iter()
@@ -85,11 +132,19 @@ impl Ambient {
         }
         match &mut self.capture {
             Capture::Idle => {
-                let user = crate::screencast::Subscription::start(areas)
-                    .map_err(|e| anyhow::anyhow!("Ambient screen capture failed. {e}"))?;
+                let user = match layout {
+                    Some((key, map)) => {
+                        crate::screencast::Subscription::start_layout(areas, key, map)
+                    }
+                    None => crate::screencast::Subscription::start(areas),
+                }
+                .map_err(|e| anyhow::anyhow!("Ambient screen capture failed. {e}"))?;
                 self.capture = Capture::Sharing(user);
             }
-            Capture::Sharing(user) => user.set_areas(areas),
+            Capture::Sharing(user) => match layout {
+                Some((key, map)) => user.set_layout(areas, key, map),
+                None => user.set_areas(areas),
+            },
             Capture::Stopped(_) => {
                 ensure!(
                     self.sampled.is_some(),
@@ -98,30 +153,50 @@ impl Ambient {
                 return Ok(true);
             }
         }
-        if self.recent() {
+        if self.recent(interval) {
             return Ok(true);
         }
         let Capture::Sharing(user) = &self.capture else {
             unreachable!()
         };
-        let colors = match user.read() {
-            Ok(Some(colors)) => colors,
-            Ok(None) => return Ok(false),
-            Err(reason) => {
-                // Once a row has been displayed keep its last measured colors
-                // and other effects live. Another Start Ambient gets a new player.
-                self.capture = Capture::Stopped(Some(reason));
-                ensure!(
-                    self.sampled.is_some(),
-                    "Ambient screen capture failed. {reason}"
-                );
-                return Ok(true);
+        if layout.is_some() {
+            let grids = match user.read_cells() {
+                Ok(Some(grids)) => grids,
+                Ok(None) => return Ok(false),
+                Err(reason) => {
+                    self.capture = Capture::Stopped(Some(reason));
+                    ensure!(
+                        self.sampled.is_some(),
+                        "Ambient screen capture failed. {reason}"
+                    );
+                    return Ok(true);
+                }
+            };
+            for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
+                if let Some(area) = layer.quick.and_then(|q| q.screen) {
+                    layer.screen_cells = grids[&area].clone();
+                }
             }
-        };
-        for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
-            if let Some(area) = layer.quick.and_then(|q| q.screen) {
-                for value in layer.stops.values_mut() {
-                    *value = colors[&area];
+        } else {
+            let colors = match user.read() {
+                Ok(Some(colors)) => colors,
+                Ok(None) => return Ok(false),
+                Err(reason) => {
+                    // Once a row has been displayed keep its last measured colors
+                    // and other effects live. Another Start Ambient gets a new player.
+                    self.capture = Capture::Stopped(Some(reason));
+                    ensure!(
+                        self.sampled.is_some(),
+                        "Ambient screen capture failed. {reason}"
+                    );
+                    return Ok(true);
+                }
+            };
+            for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
+                if let Some(area) = layer.quick.and_then(|q| q.screen) {
+                    for value in layer.stops.values_mut() {
+                        *value = colors[&area];
+                    }
                 }
             }
         }
@@ -193,7 +268,7 @@ mod wayland_tests {
         let area = Area([0, 0, 100, 100]);
         t.layers[0].quick = Some(Live {
             screen: Some(area),
-            random: false,
+            ..Default::default()
         });
         let (user, worker) = Simulated::start(area);
         player.ambient.capture = Capture::Sharing(user);
@@ -307,7 +382,8 @@ mod wayland_tests {
                         unreachable!()
                     };
                     t.layers[0].visible = false;
-                    assert!(player.ambient.wayland(t)?);
+                    let interval = t.frame_interval();
+                    assert!(player.ambient.wayland(t, interval, None)?);
                 }
             }
             assert!(worker.stopped(), "{action}");

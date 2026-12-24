@@ -42,7 +42,7 @@ pub(super) fn label(id: u8) -> &'static str {
     }
 }
 
-fn lights(pid: u16) -> Result<&'static layout::Layout> {
+pub(super) fn lights(pid: u16) -> Result<&'static layout::Layout> {
     let m = layout::find(pid, 0).context("Missing Nommo lighting map")?;
     ensure!(
         supported(pid)

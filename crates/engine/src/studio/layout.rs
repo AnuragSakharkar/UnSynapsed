@@ -15,7 +15,7 @@ pub struct Selection {
     pub cells: BTreeSet<u16>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub id: u16,
     pub region: u8,
@@ -64,7 +64,7 @@ pub const GROUPS: &[&str] = &[
     "Port 6",
 ];
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub frames: bool,
     pub rows: u8,

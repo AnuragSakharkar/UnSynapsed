@@ -14,6 +14,11 @@ impl Panel {
         let saved = t.matrix_layout();
         let reactive = t.reactive();
         if !reactive && saved.is_none() {
+            if t.screen()
+                && let Some((id, true)) = self.lighting_map()
+            {
+                return Ok(Some(id));
+            }
             return Ok(None);
         }
         let product = PRODUCTS.get(&self.pid).context("Unknown lighting target")?;

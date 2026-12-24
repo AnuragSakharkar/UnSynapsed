@@ -5,16 +5,37 @@ use super::*;
 use crate::catalog::{hanbo, presets, speakers::v2, strips};
 use crate::product::Preference;
 use anyhow::{Context, bail};
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Live {
     pub screen: Option<Area>,
+    pub fps: u8,
     pub random: bool,
+}
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            screen: None,
+            fps: DEFAULT_FPS,
+            random: false,
+        }
+    }
 }
 #[derive(Clone, Copy, Default, Debug, PartialOrd, Ord, PartialEq, Eq)]
 pub struct Area(pub [u8; 4]);
 pub const SIZE_KEYS: [&str; 4] = ["Left", "Top", "Right", "Bottom"];
+pub const FPS_KEY: &str = "Frame rate";
+pub const DEFAULT_FPS: u8 = 15;
+pub const FPS_MIN: u8 = 5;
+pub const FPS_MAX: u8 = 30;
+pub const AMBIENT_KEYS: [&str; 5] = ["Left", "Top", "Right", "Bottom", "Frame rate"];
 pub fn handles(pid: u16) -> bool {
     strips::spec(pid).is_some() || pid == hanbo::PID || v2::lighting(pid)
+}
+pub fn supports_ambient(pid: u16) -> bool {
+    handles(pid)
+        || crate::catalog::PRODUCTS.get(&pid).is_some_and(|p| {
+            crate::catalog::scenes::candidate(pid) && layout::variants(p.model).next().is_some()
+        })
 }
 impl Area {
     pub fn rect(self, width: u32, height: u32) -> Result<[u32; 4]> {
@@ -91,10 +112,24 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
     } else {
         None
     };
+    let fps = if ambient {
+        let rate = number(FPS_KEY, i32::from(DEFAULT_FPS));
+        ensure!(
+            (i32::from(FPS_MIN)..=i32::from(FPS_MAX)).contains(&rate),
+            "Invalid lighting frame rate"
+        );
+        rate as u8
+    } else {
+        DEFAULT_FPS
+    };
     let mut layer = Layer::new(kind, DURATION);
     layer.name = effect.into();
     layer.target = Some(target);
-    layer.quick = Some(Live { screen, random });
+    layer.quick = Some(Live {
+        screen,
+        fps,
+        random,
+    });
     if !random && !ambient && matches!(kind, Kind::Static | Kind::Breathing | Kind::Starlight) {
         let a = rgb("Color").context("Choose a color.")?;
         let b = if text("Color Mode") == "Two colors" {
@@ -164,10 +199,30 @@ pub fn make<'a>(
     map: Option<&layout::Layout>,
     get: impl Fn(&str) -> Option<&'a Preference>,
 ) -> Result<Program> {
-    ensure!(handles(pid), "Choose a compatible lighting device.");
+    let model = crate::catalog::PRODUCTS.get(&pid).map_or(pid, |p| p.model);
+    let output = Output::Product(model);
+    if !handles(pid) {
+        ensure!(
+            supports_ambient(pid),
+            "Choose a compatible lighting device."
+        );
+        let is_ambient = matches!(
+            get(&presets::port_key(None, "Quick Effect")),
+            Some(Preference::Choice(name)) if name == "Ambient"
+        );
+        ensure!(is_ambient, "Choose a compatible lighting device.");
+        let l = layer(output, |k| get(&presets::port_key(None, k)))?;
+        let timeline = Timeline {
+            level: 100,
+            length: DURATION,
+            layers: vec![l],
+            ..Default::default()
+        };
+        timeline.validate()?;
+        return Ok(Program::Layers(timeline));
+    }
     let linked =
         get(&presets::port_key(None, presets::LINK_PORTS)) != Some(&Preference::Toggle(false));
-    let output = Output::Product(pid);
     let mut timeline = Timeline {
         level: 100,
         length: DURATION,
@@ -257,6 +312,52 @@ mod tests {
         );
         assert!(Area([75, 25, 75, 100]).rect(3840, 2160).is_err());
         assert!(Area([0, 25, 120, 100]).rect(3840, 2160).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn frame_rate_validates_bounds_and_defaults_to_15() -> Result<()> {
+        let make_ambient = |fps: Option<i32>| -> Result<Program> {
+            let mut prefs = BTreeMap::from([(
+                presets::port_key(None, "Quick Effect"),
+                Preference::Choice("Ambient".into()),
+            )]);
+            if let Some(rate) = fps {
+                prefs.insert(presets::port_key(None, FPS_KEY), Preference::Number(rate));
+            }
+            make(0x0226, &[], None, |k| prefs.get(k))
+        };
+
+        let Program::Layers(mut default_t) = make_ambient(None)? else {
+            unreachable!()
+        };
+        assert_eq!(default_t.layers[0].quick.unwrap().fps, 15);
+        assert_eq!(
+            default_t.frame_interval(),
+            std::time::Duration::from_millis(66)
+        );
+        default_t.layers[0].screen_cells = vec![(1, [10, 20, 30])];
+        let restored: Timeline = serde_json::from_value(serde_json::to_value(&default_t)?)?;
+        assert!(restored.layers[0].quick.is_none());
+        assert!(restored.layers[0].screen_cells.is_empty());
+
+        let Program::Layers(low) = make_ambient(Some(5))? else {
+            unreachable!()
+        };
+        assert_eq!(low.frame_interval(), std::time::Duration::from_millis(200));
+
+        let Program::Layers(high) = make_ambient(Some(30))? else {
+            unreachable!()
+        };
+        assert_eq!(high.frame_interval(), std::time::Duration::from_millis(33));
+
+        for bad in [4, 31] {
+            let err = make_ambient(Some(bad)).unwrap_err().to_string();
+            assert!(
+                err.contains("Invalid lighting frame rate"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
         Ok(())
     }
 }

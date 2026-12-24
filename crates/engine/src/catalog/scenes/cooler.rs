@@ -71,6 +71,7 @@ pub(super) struct Cooler {
     start: Instant,
     verified: Instant,
     meter: Option<meter::Meter>,
+    ambient: ambient::Ambient,
 }
 impl Cooler {
     pub(super) fn probe(&self) -> Result<Panel> {
@@ -118,6 +119,7 @@ impl Cooler {
             start: g.start,
             verified: Instant::now(),
             meter: p.audio().then(meter::open).transpose()?,
+            ambient: Default::default(),
             lights: Lights::open(previous.map(|s| &s.lights))?,
         })
     }
@@ -127,6 +129,8 @@ impl Cooler {
     }
     pub(super) fn frame(&mut self) -> Result<()> {
         if let Some(game) = &self.game {
+            #[cfg(target_os = "linux")]
+            self.ambient.interrupt();
             let mut frame = [0u8; 162];
             for (i, led) in frame.chunks_exact_mut(3).enumerate() {
                 led.copy_from_slice(&game.frame.zone(0, i / 18, 3));
@@ -144,6 +148,12 @@ impl Cooler {
             .map(meter::Meter::peak)
             .transpose()?
             .unwrap_or_default();
+        if !self.ambient.refresh(
+            &mut self.program,
+            layout::find(PID, 0).map(|m| ((PID, 0, m.size), m)),
+        )? {
+            return Ok(());
+        }
         let frame = render(&self.program, self.start.elapsed(), peak)?;
         let refresh = self.verified.elapsed() >= Duration::from_secs(1);
         self.lights.show(self.rows, &frame, refresh)?;
@@ -152,10 +162,18 @@ impl Cooler {
         }
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    pub(super) fn take_warning(&mut self) -> Option<anyhow::Error> {
+        self.ambient.take_warning()
+    }
     pub(super) fn stop(&mut self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        self.ambient.interrupt();
         self.lights.stop()
     }
     pub(super) fn relinquish(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.ambient.interrupt();
         self.lights.relinquish();
     }
 }

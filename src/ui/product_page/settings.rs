@@ -626,7 +626,7 @@ impl Form {
             self.draft.insert(k, v);
         }
     }
-    fn fields(&mut self, ui: &mut Ui, section: &str, group: &Group) {
+    fn fields(&mut self, ui: &mut Ui, pid: u16, section: &str, group: &Group) {
         for f in &group.fields {
             if f.label == "Quick Effect" {
                 continue;
@@ -648,7 +648,7 @@ impl Form {
             });
         }
         if group.fields.iter().any(|f| f.label == "Quick Effect") {
-            self.effect_fields(ui, section, group, None);
+            self.effect_fields(ui, section, group, None, pid);
         }
     }
 }
@@ -1352,7 +1352,7 @@ impl App {
             } else if live {
                 caption(ui, tr("Edits save to this local profile only."));
             }
-            self.local_gesture(ui, p, form, |ui, form| form.fields(ui, section, g));
+            self.local_gesture(ui, p, form, |ui, form| form.fields(ui, p.pid, section, g));
         }
     }
 }

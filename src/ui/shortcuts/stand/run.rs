@@ -34,6 +34,7 @@ fn quick(l: Light) -> Program {
         layer.quick = Some(crate::studio::quick::Live {
             random: l.random,
             screen: None,
+            fps: crate::studio::quick::DEFAULT_FPS,
         });
     }
     Program::Layers(Timeline {

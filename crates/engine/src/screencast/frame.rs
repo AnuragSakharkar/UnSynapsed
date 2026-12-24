@@ -1,8 +1,10 @@
 //! Pure frame geometry, buffer validation and mean-color sampling for screen
 //! capture. Tests use synthetic pixels and require no PipeWire installation.
 
-use crate::studio::{Rgb, quick::Area};
+use crate::studio::{Rgb, layout::Layout, quick::Area};
 use anyhow::{Result, bail, ensure};
+
+pub const MAX_SAMPLE_POINTS: usize = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -98,6 +100,317 @@ impl Rect {
             h: y1 - y0,
         })
     }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.intersect(other).is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceRect {
+    pub x0: i64,
+    pub y0: i64,
+    pub x1: i64,
+    pub y1: i64,
+}
+
+impl DeviceRect {
+    pub fn from_rect(r: Rect) -> Self {
+        Self {
+            x0: i64::from(r.x),
+            y0: i64::from(r.y),
+            x1: i64::from(r.x) + i64::from(r.w),
+            y1: i64::from(r.y) + i64::from(r.h),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellPlan {
+    pub cell_id: u16,
+    pub buffer_rect: Rect,
+    pub start: u16,
+    pub count: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct SamplePlan {
+    width: u32,
+    height: u32,
+    stride: u32,
+    transform: Transform,
+    cells: Vec<CellPlan>,
+    offsets: Vec<usize>,
+}
+
+impl SamplePlan {
+    pub fn build(
+        layout: &Layout,
+        area_rect: Rect,
+        dev: DeviceRect,
+        buf_w: u32,
+        buf_h: u32,
+        stride: u32,
+        transform: Transform,
+    ) -> Self {
+        let mut visible: Vec<_> = layout.visible().collect();
+        visible.sort_by_key(|c| c.id);
+
+        let empty_rect = Rect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+        let [lw, lh] = layout.size;
+        let dw = dev.x1 - dev.x0;
+        let dh = dev.y1 - dev.y0;
+        let valid_geom = buf_w > 0
+            && buf_h > 0
+            && u64::from(stride) >= u64::from(buf_w) * 4
+            && lw > 0
+            && lh > 0
+            && dw > 0
+            && dh > 0;
+
+        if !valid_geom {
+            let cells = visible
+                .into_iter()
+                .map(|c| CellPlan {
+                    cell_id: c.id,
+                    buffer_rect: empty_rect,
+                    start: 0,
+                    count: 0,
+                })
+                .collect();
+            return Self {
+                width: buf_w,
+                height: buf_h,
+                stride,
+                transform,
+                cells,
+                offsets: Vec::new(),
+            };
+        }
+
+        let [fw, fh] = transform.logical_size(buf_w, buf_h);
+        let ax0 = i64::from(area_rect.x);
+        let ay0 = i64::from(area_rect.y);
+        let ax1 = ax0 + i64::from(area_rect.w);
+        let ay1 = ay0 + i64::from(area_rect.h);
+        let fw_i = i64::from(fw);
+        let fh_i = i64::from(fh);
+        let lw_i = i64::from(lw);
+        let lh_i = i64::from(lh);
+
+        let mut mapped_rects: Vec<Option<Rect>> = Vec::with_capacity(visible.len());
+        let mut grids: Vec<u8> = Vec::with_capacity(visible.len());
+        let mut total_points: usize = 0;
+
+        for cell in &visible {
+            let [cx, cy, cw, ch] = cell.bounds;
+            let cx0 = cx.saturating_sub(cw / 2);
+            let cx1 = cx.saturating_add(cw.div_ceil(2)).min(lw);
+            let cy0 = cy.saturating_sub(ch / 2);
+            let cy1 = cy.saturating_add(ch.div_ceil(2)).min(lh);
+            if cx0 >= cx1 || cy0 >= cy1 {
+                mapped_rects.push(None);
+                grids.push(0);
+                continue;
+            }
+            let px0 = dev.x0 + (i64::from(cx0) * dw) / lw_i;
+            let px1 = dev.x0 + (i64::from(cx1) * dw + lw_i - 1) / lw_i;
+            let py0 = dev.y0 + (i64::from(cy0) * dh) / lh_i;
+            let py1 = dev.y0 + (i64::from(cy1) * dh + lh_i - 1) / lh_i;
+
+            let rx0 = px0.max(ax0).max(0);
+            let rx1 = px1.min(ax1).min(fw_i);
+            let ry0 = py0.max(ay0).max(0);
+            let ry1 = py1.min(ay1).min(fh_i);
+            if rx0 >= rx1 || ry0 >= ry1 {
+                mapped_rects.push(None);
+                grids.push(0);
+                continue;
+            }
+            let mapped = Rect {
+                x: rx0 as u32,
+                y: ry0 as u32,
+                w: (rx1 - rx0) as u32,
+                h: (ry1 - ry0) as u32,
+            };
+            let s = mapped.w.min(mapped.h);
+            let g = if s < 3 {
+                1u8
+            } else if s < 12 {
+                3u8
+            } else {
+                5u8
+            };
+            mapped_rects.push(Some(mapped));
+            grids.push(g);
+            total_points += usize::from(g) * usize::from(g);
+        }
+
+        if total_points > MAX_SAMPLE_POINTS {
+            let mut order: Vec<(u64, usize)> = mapped_rects
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| r.map(|m| (u64::from(m.w) * u64::from(m.h), i)))
+                .collect();
+            order.sort_unstable();
+            for &(_, idx) in &order {
+                if total_points <= MAX_SAMPLE_POINTS {
+                    break;
+                }
+                if grids[idx] == 5 {
+                    grids[idx] = 3;
+                    total_points -= 16;
+                }
+            }
+            for &(_, idx) in &order {
+                if total_points <= MAX_SAMPLE_POINTS {
+                    break;
+                }
+                if grids[idx] == 3 {
+                    grids[idx] = 1;
+                    total_points -= 8;
+                }
+            }
+            if total_points > MAX_SAMPLE_POINTS {
+                let mut kept = 0usize;
+                for g in &mut grids {
+                    if *g > 0 {
+                        if kept < MAX_SAMPLE_POINTS {
+                            kept += 1;
+                        } else {
+                            *g = 0;
+                        }
+                    }
+                }
+                total_points = kept;
+            }
+        }
+
+        let mut cells = Vec::with_capacity(visible.len());
+        let mut offsets = Vec::with_capacity(total_points);
+        for ((cell, mapped), g) in visible.into_iter().zip(mapped_rects).zip(grids) {
+            let Some(mapped) = mapped.filter(|_| g > 0) else {
+                cells.push(CellPlan {
+                    cell_id: cell.id,
+                    buffer_rect: empty_rect,
+                    start: 0,
+                    count: 0,
+                });
+                continue;
+            };
+            let start = offsets.len() as u16;
+            let g_u32 = u32::from(g);
+            let mut min_bx = u32::MAX;
+            let mut min_by = u32::MAX;
+            let mut max_bx = 0u32;
+            let mut max_by = 0u32;
+            for iy in 0..g_u32 {
+                let ly = mapped.y
+                    + ((2 * u64::from(iy) + 1) * u64::from(mapped.h) / (2 * u64::from(g_u32)))
+                        as u32;
+                for ix in 0..g_u32 {
+                    let lx = mapped.x
+                        + ((2 * u64::from(ix) + 1) * u64::from(mapped.w) / (2 * u64::from(g_u32)))
+                            as u32;
+                    let [bx, by] = transform.to_buffer(lx, ly, buf_w, buf_h);
+                    let off = (u64::from(by) * u64::from(stride) + u64::from(bx) * 4) as usize;
+                    offsets.push(off);
+                    min_bx = min_bx.min(bx);
+                    min_by = min_by.min(by);
+                    max_bx = max_bx.max(bx);
+                    max_by = max_by.max(by);
+                }
+            }
+            cells.push(CellPlan {
+                cell_id: cell.id,
+                buffer_rect: Rect {
+                    x: min_bx,
+                    y: min_by,
+                    w: max_bx - min_bx + 1,
+                    h: max_by - min_by + 1,
+                },
+                start,
+                count: g * g,
+            });
+        }
+
+        Self {
+            width: buf_w,
+            height: buf_h,
+            stride,
+            transform,
+            cells,
+            offsets,
+        }
+    }
+
+    pub fn total_points(&self) -> usize {
+        self.offsets.len()
+    }
+
+    pub fn cells(&self) -> &[CellPlan] {
+        &self.cells
+    }
+
+    pub fn apply(&self, view: &FrameView<'_>, damage: Option<&[Rect]>, out: &mut Vec<(u16, Rgb)>) {
+        if view.width() != self.width
+            || view.height() != self.height
+            || view.stride() != self.stride
+            || view.transform() != self.transform
+        {
+            return;
+        }
+        let needs_init = out.len() != self.cells.len()
+            || out
+                .iter()
+                .zip(&self.cells)
+                .any(|(&(id, _), c)| id != c.cell_id);
+        let damage = if needs_init {
+            out.clear();
+            out.extend(self.cells.iter().map(|c| (c.cell_id, [0; 3])));
+            None
+        } else {
+            damage
+        };
+        if matches!(damage, Some([])) {
+            return;
+        }
+        let (r_idx, b_idx) = view.format().channels();
+        let bytes = view.data();
+        for (slot, plan) in out.iter_mut().zip(&self.cells) {
+            if plan.count == 0 {
+                slot.1 = [0; 3];
+                continue;
+            }
+            if let Some(rects) = damage
+                && !rects.iter().any(|d| plan.buffer_rect.intersects(*d))
+            {
+                continue;
+            }
+            let start = usize::from(plan.start);
+            let end = start + usize::from(plan.count);
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for &off in &self.offsets[start..end] {
+                if let Some(px) = bytes.get(off..off + 4) {
+                    r += u32::from(px[r_idx]);
+                    g += u32::from(px[1]);
+                    b += u32::from(px[b_idx]);
+                }
+            }
+            let n = u32::from(plan.count);
+            let half = n / 2;
+            slot.1 = [
+                ((r + half) / n) as u8,
+                ((g + half) / n) as u8,
+                ((b + half) / n) as u8,
+            ];
+        }
+    }
 }
 
 pub struct FrameView<'a> {
@@ -144,6 +457,30 @@ impl<'a> FrameView<'a> {
 
     pub fn logical_size(&self) -> [u32; 2] {
         self.transform.logical_size(self.width, self.height)
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn stride(&self) -> u32 {
+        self.stride
+    }
+
+    pub fn format(&self) -> PixelFormat {
+        self.format
+    }
+
+    pub fn transform(&self) -> Transform {
+        self.transform
+    }
+
+    pub fn data(&self) -> &'a [u8] {
+        self.data
     }
 
     pub fn rgb_at(&self, lx: u32, ly: u32) -> Option<Rgb> {
@@ -368,6 +705,265 @@ mod tests {
             );
         }
         assert_eq!(Transform::from_spa(99), Transform::Normal);
+        Ok(())
+    }
+
+    fn test_layout(size: [u16; 2], specs: &[(u16, [u16; 4])]) -> Layout {
+        use crate::studio::layout::Cell;
+        Layout {
+            frames: true,
+            rows: 1,
+            cols: specs.len().min(255) as u8,
+            cells: specs
+                .iter()
+                .map(|&(id, bounds)| Cell {
+                    id,
+                    region: 5,
+                    key: None,
+                    groups: 0,
+                    bounds,
+                    leds: vec![0],
+                })
+                .collect(),
+            size,
+            outline: 0,
+            design_size: size[0],
+        }
+    }
+
+    #[test]
+    fn per_cell_plan_maps_quadrants_and_blacks_out_outside_cells() -> Result<()> {
+        let (w, h) = (100u32, 100u32);
+        let stride = w * 4;
+        let mut buf = vec![0u8; (h * stride) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let rgb = match (x >= 50, y >= 50) {
+                    (false, false) => [255, 0, 0],
+                    (true, false) => [0, 255, 0],
+                    (false, true) => [0, 0, 255],
+                    (true, true) => [255, 255, 255],
+                };
+                let off = (y * stride + x * 4) as usize;
+                buf[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Bgrx, rgb));
+            }
+        }
+        let view = FrameView::new(&buf, w, h, stride, PixelFormat::Bgrx, Transform::Normal)?;
+        let layout = test_layout(
+            [1000, 1000],
+            &[
+                (40, [750, 750, 200, 200]), // bottom-right
+                (10, [250, 250, 200, 200]), // top-left
+                (20, [750, 250, 200, 200]), // top-right
+                (30, [250, 750, 200, 200]), // bottom-left
+                (50, [900, 250, 100, 100]), // top-right edge
+            ],
+        );
+
+        // Full area samples all four quadrants accurately.
+        let full = area_rect(Area([0, 0, 100, 100]), w, h)?;
+        let plan = SamplePlan::build(
+            &layout,
+            full,
+            DeviceRect::from_rect(full),
+            w,
+            h,
+            stride,
+            Transform::Normal,
+        );
+        let mut grid = Vec::new();
+        plan.apply(&view, None, &mut grid);
+        assert_eq!(
+            grid,
+            vec![
+                (10, [255, 0, 0]),
+                (20, [0, 255, 0]),
+                (30, [0, 0, 255]),
+                (40, [255, 255, 255]),
+                (50, [0, 255, 0]),
+            ]
+        );
+
+        // Cropped left-half area with device spanning the full screen:
+        // left cells sample red/blue, right cells outside Area become black [0, 0, 0].
+        let left_half = area_rect(Area([0, 0, 50, 100]), w, h)?;
+        let cropped = SamplePlan::build(
+            &layout,
+            left_half,
+            DeviceRect::from_rect(full),
+            w,
+            h,
+            stride,
+            Transform::Normal,
+        );
+        let mut cropped_grid = Vec::new();
+        cropped.apply(&view, None, &mut cropped_grid);
+        assert_eq!(
+            cropped_grid,
+            vec![
+                (10, [255, 0, 0]),
+                (20, [0, 0, 0]),
+                (30, [0, 0, 255]),
+                (40, [0, 0, 0]),
+                (50, [0, 0, 0]),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cell_mapping_handles_1px_extremes_and_4096_bounds() -> Result<()> {
+        let layout = test_layout(
+            [4097, 4097],
+            &[
+                (1, [0, 0, 1, 1]),
+                (2, [4096, 4096, 1, 1]),
+                (3, [2048, 2048, 4096, 4096]),
+            ],
+        );
+
+        for (bw, bh, expected_span_count) in [(1u32, 1u32, 1u8), (3, 3, 9), (5120, 2160, 25)] {
+            let stride = bw * 4;
+            let min_len = (u64::from(bh - 1) * u64::from(stride) + u64::from(bw) * 4) as usize;
+            for tr in [
+                Transform::Normal,
+                Transform::Rotate90,
+                Transform::Rotate180,
+                Transform::Rotate270,
+            ] {
+                let [lw, lh] = tr.logical_size(bw, bh);
+                let area = area_rect(Area([0, 0, 100, 100]), lw, lh)?;
+                let plan = SamplePlan::build(
+                    &layout,
+                    area,
+                    DeviceRect::from_rect(area),
+                    bw,
+                    bh,
+                    stride,
+                    tr,
+                );
+                assert!(plan.total_points() <= MAX_SAMPLE_POINTS);
+                for &off in &plan.offsets {
+                    assert!(off + 4 <= min_len, "offset {off} out of bounds {min_len}");
+                }
+                let c1 = plan.cells().iter().find(|c| c.cell_id == 1).unwrap();
+                let c2 = plan.cells().iter().find(|c| c.cell_id == 2).unwrap();
+                let c3 = plan.cells().iter().find(|c| c.cell_id == 3).unwrap();
+                assert_eq!(c1.count, 1);
+                assert_eq!(c2.count, 1);
+                assert_eq!(c3.count, expected_span_count);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sample_budget_never_exceeds_2000_points() -> Result<()> {
+        let (bw, bh) = (5120u32, 2160u32);
+        let stride = bw * 4;
+        let area = area_rect(Area([0, 0, 100, 100]), bw, bh)?;
+        let dev = DeviceRect::from_rect(area);
+
+        for model in crate::studio::layout::models() {
+            for (_, layout) in crate::studio::layout::variants(model) {
+                let plan = SamplePlan::build(layout, area, dev, bw, bh, stride, Transform::Normal);
+                assert!(
+                    plan.total_points() <= MAX_SAMPLE_POINTS,
+                    "model {model:04X} exceeded budget: {}",
+                    plan.total_points()
+                );
+                for c in plan.cells() {
+                    assert!(
+                        c.count >= 1,
+                        "model {model:04X} cell {} had 0 points",
+                        c.cell_id
+                    );
+                }
+            }
+        }
+
+        // Synthetic 900-cell (30x30) grid layout
+        let mut specs = Vec::with_capacity(900);
+        for y in 0..30u16 {
+            for x in 0..30u16 {
+                specs.push((y * 30 + x, [x * 100 + 50, y * 100 + 50, 90, 90]));
+            }
+        }
+        let big = test_layout([3000, 3000], &specs);
+        let plan = SamplePlan::build(&big, area, dev, bw, bh, stride, Transform::Normal);
+        assert!(plan.total_points() <= MAX_SAMPLE_POINTS);
+        assert_eq!(plan.cells().len(), 900);
+        assert!(plan.cells().iter().all(|c| c.count >= 1));
+        Ok(())
+    }
+
+    #[test]
+    fn damage_recomputes_only_overlapping_cells() -> Result<()> {
+        let (w, h) = (100u32, 100u32);
+        let stride = w * 4;
+        let mut buf = vec![0u8; (h * stride) as usize];
+        let fill = |buf: &mut [u8], rect: Rect, rgb: Rgb| {
+            for y in rect.y..rect.y + rect.h {
+                for x in rect.x..rect.x + rect.w {
+                    let off = (y * stride + x * 4) as usize;
+                    buf[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Rgbx, rgb));
+                }
+            }
+        };
+
+        fill(&mut buf, Rect { x: 0, y: 0, w, h }, [0, 0, 200]);
+        let layout = test_layout(
+            [1000, 1000],
+            &[
+                (1, [200, 200, 200, 200]), // top-left [10..30, 10..30]
+                (2, [800, 800, 200, 200]), // bottom-right [70..90, 70..90]
+            ],
+        );
+        let area = area_rect(Area([0, 0, 100, 100]), w, h)?;
+        let plan = SamplePlan::build(
+            &layout,
+            area,
+            DeviceRect::from_rect(area),
+            w,
+            h,
+            stride,
+            Transform::Normal,
+        );
+        let mut grid = Vec::new();
+        {
+            let view = FrameView::new(&buf, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+            plan.apply(&view, None, &mut grid);
+        }
+        assert_eq!(grid, vec![(1, [0, 0, 200]), (2, [0, 0, 200])]);
+
+        // Mutate both top-left and bottom-right to red.
+        let top_left = Rect {
+            x: 0,
+            y: 0,
+            w: 40,
+            h: 40,
+        };
+        let bottom_right = Rect {
+            x: 60,
+            y: 60,
+            w: 40,
+            h: 40,
+        };
+        fill(&mut buf, top_left, [220, 0, 0]);
+        fill(&mut buf, bottom_right, [220, 0, 0]);
+
+        let view = FrameView::new(&buf, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+        // Damage only top-left: cell 1 updates, cell 2 stays blue.
+        plan.apply(&view, Some(&[top_left]), &mut grid);
+        assert_eq!(grid, vec![(1, [220, 0, 0]), (2, [0, 0, 200])]);
+
+        // Empty damage: zero cells change.
+        plan.apply(&view, Some(&[]), &mut grid);
+        assert_eq!(grid, vec![(1, [220, 0, 0]), (2, [0, 0, 200])]);
+
+        // Absent damage (None): full recompute updates cell 2 to red.
+        plan.apply(&view, None, &mut grid);
+        assert_eq!(grid, vec![(1, [220, 0, 0]), (2, [220, 0, 0])]);
         Ok(())
     }
 }

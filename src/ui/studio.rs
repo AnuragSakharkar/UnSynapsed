@@ -144,6 +144,10 @@ impl State {
     pub(super) fn retry(&mut self) {
         self.panels.retain(|_, p| p.is_ok());
     }
+    #[cfg(test)]
+    pub(super) fn set_panel(&mut self, pid: u16, result: Result<Panel, String>) {
+        self.panels.insert(pid, result);
+    }
     pub(super) fn has_game_links(&self) -> bool {
         !self.requested.is_empty() || self.current.values().any(|s| s.game)
     }
@@ -175,6 +179,25 @@ impl State {
     }
 }
 impl App {
+    fn ambient_selected(&self, pid: u16) -> bool {
+        if !crate::studio::quick::supports_ambient(pid) {
+            return false;
+        }
+        let Some(product) = PRODUCTS.get(&pid) else {
+            return false;
+        };
+        let Some(profiles) = self.library.products.get(&product.model) else {
+            return false;
+        };
+        let key = crate::product::preference_key("Lighting", "Effects", "Quick Effect");
+        profiles
+            .preferences
+            .get(&profiles.selected)
+            .and_then(|prefs| prefs.get(&key))
+            .is_some_and(
+                |v| matches!(v, crate::product::Preference::Choice(name) if name == "Ambient"),
+            )
+    }
     pub(super) fn poll_panels(&mut self, ctx: &Context) {
         if self.closing
             || self.stopped
@@ -201,7 +224,9 @@ impl App {
             let output = Output::Product(PRODUCTS[&pid].model);
             let accessory = self.page == Screen::Product
                 && self.product.opened(pid)
-                && (crate::studio::quick::handles(pid) || scenes::dock::supported(pid));
+                && (crate::studio::quick::handles(pid)
+                    || scenes::dock::supported(pid)
+                    || self.ambient_selected(pid));
             if !editing
                 && !accessory
                 && !self.game_links().values().any(|r| {
@@ -270,6 +295,16 @@ impl App {
             .as_ref()
             .ok()
             .filter(|_| self.hardware.allows_lighting(pid))
+    }
+    pub(super) fn panel_error(&self, model: u16) -> Option<(u16, &str)> {
+        let pid = self.hardware.profile_connection(model)?;
+        self.hardware.allows_lighting(pid).then_some(())?;
+        self.studio
+            .panels
+            .get(&pid)?
+            .as_ref()
+            .err()
+            .map(|reason| (pid, reason.as_str()))
     }
     pub(super) fn studio_zones(&self) -> BTreeMap<Output, Vec<(u8, &'static str)>> {
         let mut zones = BTreeMap::new();

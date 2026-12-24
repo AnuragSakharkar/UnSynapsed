@@ -7,8 +7,8 @@ use crate::{
         strips,
     },
     studio::{
-        Output, Program,
-        quick::{self, SIZE_KEYS},
+        Output,
+        quick::{self, AMBIENT_KEYS, DEFAULT_FPS, FPS_KEY, FPS_MAX, FPS_MIN, SIZE_KEYS},
     },
     ui::preset::Editor,
 };
@@ -56,6 +56,65 @@ fn screen_region_icon(ui: &mut Ui, selected: bool, label: &str, region: [i32; 4]
     response.clicked()
 }
 
+pub(super) fn ambient_controls(ui: &mut Ui, edit: &mut Editor) {
+    ui.label(tr("Screen region"));
+    let mut rect = std::array::from_fn::<_, 4, _>(|i| {
+        value(edit, SIZE_KEYS[i], if i < 2 { 0 } else { 100 }).clamp(0, 100)
+    });
+    let before = rect;
+    ui.horizontal_wrapped(|ui| {
+        for (label, region) in [
+            ("Full screen", [0, 0, 100, 100]),
+            ("Left half", [0, 0, 50, 100]),
+            ("Top half", [0, 0, 100, 50]),
+            ("Right half", [50, 0, 100, 100]),
+            ("Bottom half", [0, 50, 100, 100]),
+            ("Center", [25, 25, 75, 75]),
+        ] {
+            if screen_region_icon(ui, rect == region, tr(label), region) {
+                rect = region;
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (i, label) in SIZE_KEYS.iter().enumerate() {
+            ui.label(tr(label));
+            let range = if i < 2 {
+                0..=(rect[i + 2] - 1).max(0)
+            } else {
+                (rect[i - 2] + 1).min(100)..=100
+            };
+            ui.add(DragValue::new(&mut rect[i]).range(range).suffix("%"));
+        }
+    });
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(208.), 112.), Sense::hover());
+    ui.painter().rect_filled(r, 3., Color32::from_gray(47));
+    let pos =
+        |i: usize| r.left_top() + r.size() * vec2(rect[i] as f32 * 0.01, rect[i + 1] as f32 * 0.01);
+    let area = Rect::from_two_pos(pos(0), pos(2));
+    ui.painter()
+        .rect_filled(area, 2., GREEN.gamma_multiply(0.22));
+    ui.painter()
+        .rect_stroke(area, 2., Stroke::new(1., GREEN), StrokeKind::Inside);
+    if rect != before {
+        for (k, v) in SIZE_KEYS.into_iter().zip(rect) {
+            edit.0.insert(k, Preference::Number(v));
+        }
+    }
+    let mut fps =
+        value(edit, FPS_KEY, i32::from(DEFAULT_FPS)).clamp(i32::from(FPS_MIN), i32::from(FPS_MAX));
+    if ui
+        .add(
+            Slider::new(&mut fps, i32::from(FPS_MIN)..=i32::from(FPS_MAX))
+                .text(tr(FPS_KEY))
+                .suffix(" fps"),
+        )
+        .changed()
+    {
+        edit.0.insert(FPS_KEY, Preference::Number(fps));
+    }
+}
+
 fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
     match edit.name() {
         "Tidal" => {
@@ -80,54 +139,7 @@ fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
                 edit.0.insert("Color boost", Preference::Number(gain));
             }
         }
-        "Ambient" => {
-            ui.label(tr("Screen region"));
-            let mut rect = std::array::from_fn::<_, 4, _>(|i| {
-                value(edit, SIZE_KEYS[i], if i < 2 { 0 } else { 100 }).clamp(0, 100)
-            });
-            let before = rect;
-            ui.horizontal_wrapped(|ui| {
-                for (label, region) in [
-                    ("Full screen", [0, 0, 100, 100]),
-                    ("Left half", [0, 0, 50, 100]),
-                    ("Top half", [0, 0, 100, 50]),
-                    ("Right half", [50, 0, 100, 100]),
-                    ("Bottom half", [0, 50, 100, 100]),
-                    ("Center", [25, 25, 75, 75]),
-                ] {
-                    if screen_region_icon(ui, rect == region, tr(label), region) {
-                        rect = region;
-                    }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                for (i, label) in SIZE_KEYS.iter().enumerate() {
-                    ui.label(tr(label));
-                    let range = if i < 2 {
-                        0..=(rect[i + 2] - 1).max(0)
-                    } else {
-                        (rect[i - 2] + 1).min(100)..=100
-                    };
-                    ui.add(DragValue::new(&mut rect[i]).range(range).suffix("%"));
-                }
-            });
-            let (r, _) =
-                ui.allocate_exact_size(vec2(ui.available_width().min(208.), 112.), Sense::hover());
-            ui.painter().rect_filled(r, 3., Color32::from_gray(47));
-            let pos = |i: usize| {
-                r.left_top() + r.size() * vec2(rect[i] as f32 * 0.01, rect[i + 1] as f32 * 0.01)
-            };
-            let area = Rect::from_two_pos(pos(0), pos(2));
-            ui.painter()
-                .rect_filled(area, 2., GREEN.gamma_multiply(0.22));
-            ui.painter()
-                .rect_stroke(area, 2., Stroke::new(1., GREEN), StrokeKind::Inside);
-            if rect != before {
-                for (k, v) in SIZE_KEYS.into_iter().zip(rect) {
-                    edit.0.insert(k, Preference::Number(v));
-                }
-            }
-        }
+        "Ambient" => ambient_controls(ui, edit),
         _ => {}
     }
 }
@@ -167,7 +179,7 @@ fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
     let source = zone.filter(|_| form.get(&port_key(zone, "Quick Effect")).is_some());
     let get = |k: &str| form.get(&port_key(source, k));
     let mut ed = Editor::read(get);
-    for k in SIZE_KEYS.into_iter().chain(["Color boost"]) {
+    for k in AMBIENT_KEYS.into_iter().chain(["Color boost"]) {
         if let Some(v) = get(k) {
             ed.0.insert(k, v.clone());
         }
@@ -176,7 +188,9 @@ fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
     ui.push_id(zone, |ui| {
         ed.show_port(ui, presets::quick_field(p.pid));
         let fill = old.name() != ed.name();
-        if presets::quick_field(p.pid).is_some_and(|f| f.options.iter().any(|v| v == ed.name())) {
+        if ed.name() == "Ambient"
+            || presets::quick_field(p.pid).is_some_and(|f| f.options.iter().any(|v| v == ed.name()))
+        {
             additional(ui, &mut ed, fill);
         }
     });
@@ -237,6 +251,14 @@ fn ambient_notice(wayland: bool) -> &'static str {
     }
 }
 
+pub(super) fn ambient_caption() -> &'static str {
+    #[cfg(target_os = "linux")]
+    let wayland = crate::foreground::LINUX_SESSION.wayland;
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    ambient_notice(wayland)
+}
+
 impl App {
     pub(super) fn edit_port_effects(&mut self, ui: &mut Ui, p: &Product, form: &mut Form) {
         let target = Output::Product(p.model);
@@ -265,13 +287,9 @@ impl App {
                 return;
             }
         };
-        let ambient = matches!(&program,Program::Layers(t)if t.layers.iter().any(|l|l.quick.is_some_and(|v|v.screen.is_some())));
+        let ambient = program.screen();
         if ambient {
-            #[cfg(target_os = "linux")]
-            let wayland = crate::foreground::LINUX_SESSION.wayland;
-            #[cfg(not(target_os = "linux"))]
-            let wayland = false;
-            caption(ui, ambient_notice(wayland));
+            caption(ui, ambient_caption());
         } else if v2::lighting(p.pid) {
             caption(
                 ui,
@@ -304,6 +322,11 @@ impl App {
         if !self.scene_supported(&program, target) {
             if program.audio() && !crate::meter::AVAILABLE {
                 caption(ui, tr("Audio Meter needs a compatible system audio meter."));
+            } else if program.screen() && !crate::catalog::scenes::ambient_available() {
+                caption(
+                    ui,
+                    tr("Ambient needs a compatible desktop screen capture service."),
+                );
             } else {
                 caption(
                     ui,

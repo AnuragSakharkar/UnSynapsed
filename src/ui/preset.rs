@@ -23,6 +23,14 @@ const NAMES: &[(u16, &str)] = &[
     (12, "Wheel"),
 ];
 
+#[derive(Clone, Copy, Default)]
+struct Mode {
+    zone: bool,
+    fast: bool,
+    port: bool,
+    ambient: bool,
+}
+
 #[derive(Default, PartialEq, Clone)]
 pub(super) struct Editor(pub BTreeMap<&'static str, Preference>);
 impl Editor {
@@ -148,27 +156,42 @@ impl Editor {
             }
         });
     }
-    pub fn show(
+    pub fn show_quick(
         &mut self,
         ui: &mut Ui,
         field: Option<&Field>,
         mask: Option<u16>,
-        zone: bool,
+        ambient: bool,
     ) -> bool {
-        self.edit(ui, field, mask, zone, false, false)
+        self.edit(
+            ui,
+            field,
+            mask,
+            Mode {
+                ambient,
+                ..Default::default()
+            },
+        )
     }
     pub(super) fn show_port(&mut self, ui: &mut Ui, field: Option<&Field>) -> bool {
-        self.edit(ui, field, None, false, false, true)
+        self.edit(
+            ui,
+            field,
+            None,
+            Mode {
+                port: true,
+                ambient: true,
+                ..Default::default()
+            },
+        )
     }
-    fn edit(
-        &mut self,
-        ui: &mut Ui,
-        field: Option<&Field>,
-        mask: Option<u16>,
-        zone: bool,
-        fast: bool,
-        port: bool,
-    ) -> bool {
+    fn edit(&mut self, ui: &mut Ui, field: Option<&Field>, mask: Option<u16>, mode: Mode) -> bool {
+        let Mode {
+            zone,
+            fast,
+            port,
+            ambient,
+        } = mode;
         let choices = field
             .filter(|_| !zone)
             .map_or(&[][..], |f| f.options.as_slice());
@@ -183,6 +206,9 @@ impl Editor {
                     options.push(name);
                 }
             }
+        }
+        if !zone && ambient && !options.contains(&"Ambient") {
+            options.push("Ambient");
         }
         if options.is_empty() {
             caption(ui, tr("No supported quick effects available."));
@@ -412,8 +438,16 @@ pub(super) fn effect_editor(ui: &mut Ui, pid: u16, mask: u16, value: &mut Value,
     presets::show_effect(*value, &[], |k, v| {
         edit.0.insert(k, v);
     });
-    if edit.edit(ui, field, Some(mask), true, fast, false)
-        && let Ok(Some(new)) = presets::from_preferences(|key| edit.0.get(key))
+    if edit.edit(
+        ui,
+        field,
+        Some(mask),
+        Mode {
+            zone: true,
+            fast,
+            ..Default::default()
+        },
+    ) && let Ok(Some(new)) = presets::from_preferences(|key| edit.0.get(key))
         && presets::supported_on(pid, mask, new, Some(*value))
     {
         *value = new;

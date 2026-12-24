@@ -1349,6 +1349,11 @@ mod tests {
                     "{language:?}"
                 );
             }
+            let rate_err = notice("Invalid lighting frame rate");
+            assert_eq!(rate_err, tr("Invalid lighting frame rate"));
+            if language != Language::English {
+                assert_ne!(rate_err, "Invalid lighting frame rate", "{language:?}");
+            }
         }
         previous.activate();
     }

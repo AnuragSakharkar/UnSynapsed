@@ -1,4 +1,7 @@
 use super::*;
+use crate::screencast::frame::{
+    DeviceRect, FrameView, PixelFormat, Rect as FrameRect, SamplePlan, Transform,
+};
 use std::ffi::c_void;
 type Ref = *mut c_void;
 #[repr(C)]
@@ -29,9 +32,11 @@ unsafe extern "C" {
     fn CGImageRelease(i: Ref);
     fn CGContextRelease(ctx: Ref);
 }
-pub(super) fn color(area: Area) -> Result<Rgb> {
-    const W: usize = 40;
-    const H: usize = 24;
+
+const W: usize = 40;
+const H: usize = 24;
+
+fn grab_rgba(area: Area) -> Result<[[u8; 4]; W * H]> {
     unsafe {
         ensure!(
             CGPreflightScreenCaptureAccess(),
@@ -71,6 +76,38 @@ pub(super) fn color(area: Area) -> Result<Rgb> {
             !ctx.is_null(),
             "Unable to read RGB values from this display."
         );
-        mean(rgba.iter().map(|p| [p[0], p[1], p[2]]))
+        Ok(rgba)
     }
+}
+
+pub(super) fn color(area: Area) -> Result<Rgb> {
+    let rgba = grab_rgba(area)?;
+    mean(rgba.iter().map(|p| [p[0], p[1], p[2]]))
+}
+
+pub(super) fn cells(area: Area, layout: &Layout) -> Result<Vec<(u16, Rgb)>> {
+    let rgba = grab_rgba(area)?;
+    let (w, h) = (W as u32, H as u32);
+    let stride = w * 4;
+    let view = FrameView::new(
+        rgba.as_flattened(),
+        w,
+        h,
+        stride,
+        PixelFormat::Rgbx,
+        Transform::Normal,
+    )?;
+    let full = FrameRect { x: 0, y: 0, w, h };
+    let plan = SamplePlan::build(
+        layout,
+        full,
+        DeviceRect::from_rect(full),
+        w,
+        h,
+        stride,
+        Transform::Normal,
+    );
+    let mut out = Vec::new();
+    plan.apply(&view, None, &mut out);
+    Ok(out)
 }

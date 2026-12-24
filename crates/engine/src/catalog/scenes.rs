@@ -3,6 +3,7 @@
 //! devices with a known layout and release sequence have dedicated players.
 pub mod adaptive;
 mod ambient;
+pub use ambient::available as ambient_available;
 mod cooler;
 pub mod dock;
 mod game;
@@ -202,7 +203,10 @@ impl Panel {
                     && self.zones.values().all(|r| r.mask & (1 << l.effect) != 0)
             }
             Program::Layers(t) => {
-                if t.validate().is_err() || (program.audio() && !meter::AVAILABLE) {
+                if t.validate().is_err()
+                    || (program.audio() && !meter::AVAILABLE)
+                    || (program.screen() && !ambient::available())
+                {
                     return false;
                 }
                 let Ok(layout) = self.stream_layout(t) else {
@@ -500,7 +504,20 @@ impl Player {
         if self.scale == 0 {
             self.ambient.interrupt();
         }
-        if !self.ambient.refresh(&mut self.program)? {
+        let refreshed = if let Some(stream) = &self.stream {
+            let key = stream.layout_key(self.link.pid);
+            self.ambient
+                .refresh(&mut self.program, Some((key, stream.layout())))?
+        } else if self.nommo.is_some() {
+            let map = nommo::lights(self.link.pid).ok();
+            self.ambient.refresh(
+                &mut self.program,
+                map.map(|m| ((self.link.pid, 0, m.size), m)),
+            )?
+        } else {
+            self.ambient.refresh(&mut self.program, None)?
+        };
+        if !refreshed {
             return Ok(());
         }
         if let Some(s) = &mut self.nommo {
@@ -639,6 +656,33 @@ impl Bank {
                     || p.stream.is_some()
                     || matches!(&p.program, Program::Layers(t) if !t.reactive())
             })
+    }
+    pub fn frame_interval(&self) -> Duration {
+        let cooler = self.1.as_ref().map(|c| {
+            if c.game.is_some() {
+                crate::live_effects::FRAME
+            } else {
+                c.program.frame_interval()
+            }
+        });
+        let players = self.0.values().filter_map(|p| {
+            let animated = p.game.is_some()
+                || p.nommo.is_some()
+                || p.stream.is_some()
+                || matches!(&p.program, Program::Layers(t) if !t.reactive());
+            animated.then(|| {
+                if p.game.is_some() {
+                    crate::live_effects::FRAME
+                } else {
+                    p.program.frame_interval()
+                }
+            })
+        });
+        cooler
+            .into_iter()
+            .chain(players)
+            .min()
+            .unwrap_or(crate::live_effects::FRAME)
     }
     pub fn retain(&mut self, ids: &[u16]) {
         self.0.retain(|_, p| ids.contains(&p.link.pid));
@@ -780,12 +824,21 @@ impl Bank {
     pub fn tick(&mut self) -> Result<()> {
         let mut error = None;
         let mut restore_failure = None;
-        if let Some(l) = self.1.as_mut()
-            && let Err(e) = l.frame()
-        {
-            error = Some(e.context("Stopped cooler lighting"));
-            restore_failure = l.stop().err();
-            self.1 = None;
+        if let Some(l) = self.1.as_mut() {
+            match l.frame() {
+                Ok(()) =>
+                {
+                    #[cfg(target_os = "linux")]
+                    if error.is_none() {
+                        error = l.take_warning();
+                    }
+                }
+                Err(e) => {
+                    error = Some(e.context("Stopped cooler lighting"));
+                    restore_failure = l.stop().err();
+                    self.1 = None;
+                }
+            }
         }
         for (_, p) in self.0.extract_if(.., |t, p| match p.frame() {
             Ok(()) => {
@@ -915,5 +968,83 @@ mod tests {
         let text = serde_json::to_string(&example).unwrap();
         assert_eq!(text, r#"{"Mouse":"a","Dock":"b","Product-0F2C":"c"}"#);
         assert_eq!(example, serde_json::from_str(&text).unwrap());
+    }
+
+    #[test]
+    fn supports_gates_screen_programs_and_streams_matrix_devices() -> Result<()> {
+        use crate::studio::{Layer, quick};
+
+        let mut layer = Layer::new(Kind::Static, 120_000);
+        layer.target = Some(Output::Product(0x0226));
+        layer.quick = Some(quick::Live {
+            screen: Some(quick::Area([0, 0, 100, 100])),
+            ..Default::default()
+        });
+        let timeline = Timeline {
+            level: 100,
+            length: 120_000,
+            layers: vec![layer],
+            ..Default::default()
+        };
+        let keyboard = Panel {
+            pid: 0x0226,
+            receiver: None,
+            wiring: None,
+            map: Some(matrix::Map {
+                id: 1,
+                frames: true,
+                ports: None,
+            }),
+            zones: BTreeMap::from([(
+                5,
+                Region {
+                    tx: 0x1f,
+                    id: 5,
+                    mask: 2 | (1 << 8),
+                },
+            )]),
+        };
+        let mouse = Panel {
+            pid: 0x0078,
+            receiver: None,
+            wiring: None,
+            map: Some(matrix::Map {
+                id: 0,
+                frames: false,
+                ports: None,
+            }),
+            zones: BTreeMap::from([(
+                4,
+                Region {
+                    tx: 0x1f,
+                    id: 4,
+                    mask: 2,
+                },
+            )]),
+        };
+
+        assert_eq!(keyboard.stream_layout(&timeline)?, Some(1));
+        assert_eq!(mouse.stream_layout(&timeline)?, None);
+
+        let program = Program::Layers(timeline.clone());
+        {
+            let _guard = crate::screencast::TestAvailableGuard::new(false);
+            assert!(!program.supports(false));
+            assert!(!keyboard.supports(&program));
+
+            // Hidden/disabled screen layer alongside a visible non-screen layer stays supported.
+            let mut hidden = timeline.clone();
+            hidden.layers[0].visible = false;
+            hidden.layers.push(Layer::new(Kind::Static, 120_000));
+            let hidden_prog = Program::Layers(hidden);
+            assert!(hidden_prog.supports(false));
+            assert!(keyboard.supports(&hidden_prog));
+        }
+        {
+            let _guard = crate::screencast::TestAvailableGuard::new(true);
+            assert!(program.supports(false));
+            assert!(keyboard.supports(&program));
+        }
+        Ok(())
     }
 }

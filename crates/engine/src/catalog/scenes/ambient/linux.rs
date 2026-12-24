@@ -1,4 +1,5 @@
 use super::*;
+use crate::screencast::frame::{DeviceRect, FrameView, PixelFormat, Rect, SamplePlan, Transform};
 use anyhow::Context;
 use x11rb::{
     connection::Connection,
@@ -8,7 +9,7 @@ use x11rb::{
     },
 };
 
-pub(super) fn color(area: Area) -> Result<Rgb> {
+fn grab_x11_rgbx(area: Area) -> Result<(u32, u32, Vec<u8>)> {
     ensure!(
         !crate::foreground::LINUX_SESSION.wayland,
         "Ambient requires access to the display. Choose an X11 session to use this effect."
@@ -68,22 +69,47 @@ pub(super) fn color(area: Area) -> Result<Rgb> {
         )?);
     }
     c.flush()?;
-    let mut sample = Vec::with_capacity(rows as usize);
+    let mut rgbx = Vec::with_capacity((rows as usize) * (w as usize) * 4);
     for req in requests {
         let r = req.reply()?;
         ensure!(
             r.depth == root.root_depth && r.data.len() == w as usize * 4,
             "Display changed while sampling"
         );
-        sample.push(mean(r.data.chunks_exact(4).map(|p| {
+        for p in r.data.chunks_exact(4) {
             let b = [p[0], p[1], p[2], p[3]];
             let value = if setup.image_byte_order == ImageOrder::LSB_FIRST {
                 u32::from_le_bytes(b)
             } else {
                 u32::from_be_bytes(b)
             };
-            masks.map(|m| ((u64::from(value & m) * 255) / u64::from(m)) as u8)
-        }))?);
+            let [rc, gc, bc] = masks.map(|m| ((u64::from(value & m) * 255) / u64::from(m)) as u8);
+            rgbx.extend_from_slice(&[rc, gc, bc, 0xff]);
+        }
     }
-    mean(sample.into_iter())
+    Ok((w, rows, rgbx))
+}
+
+pub(super) fn color(area: Area) -> Result<Rgb> {
+    let (_, _, rgbx) = grab_x11_rgbx(area)?;
+    mean(rgbx.chunks_exact(4).map(|p| [p[0], p[1], p[2]]))
+}
+
+pub(super) fn cells(area: Area, layout: &Layout) -> Result<Vec<(u16, Rgb)>> {
+    let (w, h, rgbx) = grab_x11_rgbx(area)?;
+    let stride = w * 4;
+    let view = FrameView::new(&rgbx, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+    let full = Rect { x: 0, y: 0, w, h };
+    let plan = SamplePlan::build(
+        layout,
+        full,
+        DeviceRect::from_rect(full),
+        w,
+        h,
+        stride,
+        Transform::Normal,
+    );
+    let mut out = Vec::new();
+    plan.apply(&view, None, &mut out);
+    Ok(out)
 }

@@ -2,10 +2,11 @@
 //! worker so cancelling its future drops the stream, core, context and FD there.
 //! Each buffer is returned by RAII before the next poll. Only RGB means escape.
 use super::{
-    FRAME_TIMEOUT, Shared,
-    frame::{FrameView, PixelFormat, Transform},
+    FRAME_TIMEOUT, LayoutKey, PlanGeom, Shared,
+    frame::{FrameView, PixelFormat, Rect, SamplePlan, Transform},
     portal::StreamTarget,
 };
+use crate::studio::quick::Area;
 use anyhow::{Context as _, Result, bail, ensure};
 use kodecs_pipewire as pw;
 use pw::{
@@ -14,7 +15,7 @@ use pw::{
     properties::properties,
     spa::{
         buffer::{ChunkFlags, DataType},
-        meta::MetaType,
+        meta::{MetaType, MetaVideoCrop, video_damage},
         param::{
             ParamBuffers, ParamMeta, ParamType,
             format::{FormatProperties as Key, MediaSubtype, MediaType},
@@ -27,7 +28,8 @@ use pw::{
     stream::{StreamFlags, StreamRc, StreamState},
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     os::fd::{BorrowedFd, OwnedFd},
     rc::Rc,
     time::Instant,
@@ -131,11 +133,68 @@ fn transform_pod() -> Result<PodBuf> {
     )))?)
 }
 
+fn damage_pod() -> Result<PodBuf> {
+    Ok(PodBuf::new(&Value::Object(object!(
+        SpaTypes::ObjectParamMeta,
+        ParamType::Meta,
+        property!(ParamMeta::Type, Id, MetaType::VideoDamage),
+        property!(
+            ParamMeta::Size,
+            Int,
+            (16 * size_of::<MetaVideoCrop>()) as i32
+        ),
+    )))?)
+}
+
 #[derive(Clone, Copy)]
 struct VideoSpec {
     width: u32,
     height: u32,
     format: PixelFormat,
+}
+
+#[derive(Default)]
+struct StreamData {
+    video: Option<VideoSpec>,
+    pending_damage: Vec<Rect>,
+    pending_full_damage: bool,
+    plans: BTreeMap<(Area, LayoutKey), (PlanGeom, SamplePlan)>,
+}
+
+impl StreamData {
+    fn accumulate_damage(&mut self, buffer: &Buffer<'_>) {
+        let Some(bytes) = buffer.metadata(MetaType::VideoDamage) else {
+            self.pending_full_damage = true;
+            self.pending_damage.clear();
+            return;
+        };
+        if self.pending_full_damage {
+            return;
+        }
+        for meta in video_damage(bytes) {
+            let region = meta.region;
+            let x0 = region.position.x.max(0) as u32;
+            let y0 = region.position.y.max(0) as u32;
+            let x1 = (i64::from(region.position.x) + i64::from(region.size.width))
+                .clamp(0, i64::from(u32::MAX)) as u32;
+            let y1 = (i64::from(region.position.y) + i64::from(region.size.height))
+                .clamp(0, i64::from(u32::MAX)) as u32;
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            self.pending_damage.push(Rect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            });
+            if self.pending_damage.len() > 32 {
+                self.pending_full_damage = true;
+                self.pending_damage.clear();
+                break;
+            }
+        }
+    }
 }
 
 impl VideoSpec {
@@ -194,7 +253,13 @@ impl VideoSpec {
         )
     }
 
-    fn sample(self, buffer: &Buffer<'_>, shared: &Shared) -> Result<bool> {
+    fn sample(
+        self,
+        buffer: &Buffer<'_>,
+        damage: Option<&[Rect]>,
+        plans: &mut BTreeMap<(Area, LayoutKey), (PlanGeom, SamplePlan)>,
+        shared: &Shared,
+    ) -> Result<bool> {
         let [plane] = buffer.datas() else {
             bail!("Expected one video plane")
         };
@@ -220,7 +285,7 @@ impl VideoSpec {
         shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .sample(&view)?;
+            .sample_with_plans(&view, damage, plans)?;
         Ok(true)
     }
 }
@@ -289,9 +354,10 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
     let format = format_pod()?;
     let buffers = buffers_pod()?;
     let transform = transform_pod()?;
+    let damage = damage_pod()?;
     let progress = Rc::new(FrameProgress::default());
     let _listener = stream
-        .add_local_listener_with_user_data(Cell::new(None::<VideoSpec>))
+        .add_local_listener_with_user_data(RefCell::new(StreamData::default()))
         .state_changed({
             let failed = failed.clone();
             move |_, _, old, new| {
@@ -304,11 +370,12 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
         })
         .param_changed({
             let failed = failed.clone();
-            move |stream, spec, id, param| {
+            move |stream, data, id, param| {
                 if id != ParamType::Format.as_raw() {
                     return;
                 }
-                let previous = spec.take();
+                let mut data = data.borrow_mut();
+                let previous = data.video.take();
                 let Some(param) = param else {
                     if previous.is_some() {
                         failed.set(true);
@@ -319,8 +386,13 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
                     failed.set(true);
                     return;
                 };
-                spec.set(Some(video));
-                if stream.update_params(&mut [&buffers, &transform]).is_err() {
+                data.video = Some(video);
+                data.pending_full_damage = true;
+                data.pending_damage.clear();
+                if stream
+                    .update_params(&mut [&buffers, &transform, &damage])
+                    .is_err()
+                {
                     failed.set(true);
                 }
             }
@@ -328,20 +400,26 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
         .process({
             let failed = failed.clone();
             let progress = progress.clone();
-            move |stream, spec| {
+            move |stream, data| {
                 let Some(buffer) = stream.dequeue_buffer() else {
                     return;
                 };
-                let Some(video) = spec.get() else { return };
+                let mut data = data.borrow_mut();
+                let Some(video) = data.video else { return };
+                data.accumulate_damage(&buffer);
                 if failed.get() || !shared.lock().is_ok_and(|s| s.requested) {
                     return;
                 }
-                if video
-                    .sample(&buffer, &shared)
+                let damage_full = data.pending_full_damage;
+                let damage_rects = std::mem::take(&mut data.pending_damage);
+                data.pending_full_damage = false;
+                let damage = (!damage_full).then_some(damage_rects.as_slice());
+                match video
+                    .sample(&buffer, damage, &mut data.plans, &shared)
                     .and_then(|usable| progress.observe(usable, Instant::now()))
-                    .is_err()
                 {
-                    failed.set(true);
+                    Ok(()) => (),
+                    Err(_) => failed.set(true),
                 }
             }
         })
@@ -451,6 +529,15 @@ mod tests {
                 .unwrap()
                 .value()?,
             Value::Id(Id(MetaType::VideoTransform.as_raw()))
+        );
+        let damage = damage_pod()?;
+        assert_eq!(
+            damage
+                .as_object()?
+                .find_prop(Id(ParamMeta::Type.as_raw()))
+                .unwrap()
+                .value()?,
+            Value::Id(Id(MetaType::VideoDamage.as_raw()))
         );
         for (format, expected) in [
             (VideoFormat::BGRx, Some(PixelFormat::Bgrx)),

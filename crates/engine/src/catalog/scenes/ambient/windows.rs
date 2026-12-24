@@ -1,13 +1,15 @@
 use super::*;
+use crate::screencast::frame::{DeviceRect, FrameView, PixelFormat, Rect, SamplePlan, Transform};
 use std::ptr::null_mut;
 use windows_sys::Win32::{
     Graphics::Gdi::*,
     UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
 };
 
-pub(super) fn color(a: Area) -> Result<Rgb> {
-    const W: i32 = 40;
-    const H: i32 = 24;
+const W: i32 = 40;
+const H: i32 = 24;
+
+fn grab_bgrx(a: Area) -> Result<Vec<u8>> {
     // The source DC belongs to this thread. Downscale straight into a tiny
     // 32-bit DIB and finish all GDI work before touching its memory.
     unsafe {
@@ -53,8 +55,8 @@ pub(super) fn color(a: Area) -> Result<Rgb> {
                 ready,
                 "Ambient couldn’t read this screen. Try again on your normal desktop."
             );
-            let pixels = std::slice::from_raw_parts(data.cast::<[u8; 4]>(), (W * H) as usize);
-            mean(pixels.iter().map(|p| [p[2], p[1], p[0]]))
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (W * H * 4) as usize);
+            Ok(bytes.to_vec())
         })();
         if !dc.is_null() {
             DeleteDC(dc);
@@ -65,4 +67,29 @@ pub(super) fn color(a: Area) -> Result<Rgb> {
         ReleaseDC(null_mut(), display);
         result
     }
+}
+
+pub(super) fn color(a: Area) -> Result<Rgb> {
+    let bytes = grab_bgrx(a)?;
+    mean(bytes.chunks_exact(4).map(|p| [p[2], p[1], p[0]]))
+}
+
+pub(super) fn cells(a: Area, layout: &Layout) -> Result<Vec<(u16, Rgb)>> {
+    let bytes = grab_bgrx(a)?;
+    let (w, h) = (W as u32, H as u32);
+    let stride = w * 4;
+    let view = FrameView::new(&bytes, w, h, stride, PixelFormat::Bgrx, Transform::Normal)?;
+    let full = Rect { x: 0, y: 0, w, h };
+    let plan = SamplePlan::build(
+        layout,
+        full,
+        DeviceRect::from_rect(full),
+        w,
+        h,
+        stride,
+        Transform::Normal,
+    );
+    let mut out = Vec::new();
+    plan.apply(&view, None, &mut out);
+    Ok(out)
 }

@@ -14,6 +14,10 @@ fn battery_effect(pid: u16, choice: Option<&Preference>) -> bool {
     dock::supported(pid)
         && matches!(choice, Some(Preference::Choice(name)) if name == "Battery Level")
 }
+fn ambient_effect(pid: u16, choice: Option<&Preference>) -> bool {
+    crate::studio::quick::supports_ambient(pid)
+        && matches!(choice, Some(Preference::Choice(name)) if name == "Ambient")
+}
 fn brightness(label: &str) -> String {
     key("Lighting", "Brightness", label)
 }
@@ -38,7 +42,10 @@ impl SavedLighting {
     pub(super) fn include(&mut self, values: &Preferences) {
         self.brightness |= values.contains_key(&brightness("Brightness"))
             || values.contains_key(&brightness("Enabled"));
-        self.effects |= values.contains_key(&effects("Quick Effect"));
+        self.effects |= values.contains_key(&effects("Quick Effect"))
+            || crate::studio::quick::AMBIENT_KEYS
+                .iter()
+                .any(|k| values.contains_key(&effects(k)));
     }
     fn any(self) -> bool {
         self.brightness || self.effects
@@ -122,8 +129,10 @@ pub(super) fn merge_edits(
     let effect = linked(false)
         && presets::FIELDS
             .iter()
+            .chain(crate::studio::quick::AMBIENT_KEYS.iter())
             .any(|k| edits.contains_key(&effects(k)))
         && (battery_effect(p.pid, prefs.get(&effects("Quick Effect")))
+            || ambient_effect(p.pid, prefs.get(&effects("Quick Effect")))
             || presets::from_preferences(|k| prefs.get(&effects(k))).is_ok_and(|e| e.is_some()));
     if !level && !effect {
         return;
@@ -253,11 +262,25 @@ impl Form {
         section: &str,
         g: &Group,
         mask: Option<u16>,
+        pid: u16,
     ) {
         let field = g.fields.iter().copied().find(|f| f.label == "Quick Effect");
         let get_key = |label: &str| key(section, g.name, label);
         let mut editor = Editor::read(|name| self.get(&get_key(name)));
-        if editor.show(ui, field, mask, false) {
+        let ambient = crate::studio::quick::supports_ambient(pid);
+        if ambient {
+            for k in crate::studio::quick::AMBIENT_KEYS {
+                if let Some(v) = self.get(&get_key(k)) {
+                    editor.0.insert(k, v.clone());
+                }
+            }
+        }
+        let before = editor.clone();
+        editor.show_quick(ui, field, mask, ambient);
+        if ambient && editor.name() == "Ambient" {
+            port_effects::ambient_controls(ui, &mut editor);
+        }
+        if editor != before {
             for (k, v) in editor.0 {
                 self.draft.insert(get_key(k), v);
             }
@@ -492,7 +515,7 @@ impl App {
             if level {
                 form.level_fields(ui);
             } else {
-                form.effect_fields(ui, "Lighting", g, mask);
+                form.effect_fields(ui, "Lighting", g, mask, p.pid);
                 if battery_effect(p.pid, form.get(&effects("Quick Effect"))) {
                     caption(
                         ui,
@@ -500,6 +523,10 @@ impl App {
                             "Live effects run while UnSynapsed is open. Stop to restore the previous lighting.",
                         ),
                     );
+                    return;
+                }
+                if ambient_effect(p.pid, form.get(&effects("Quick Effect"))) {
+                    caption(ui, port_effects::ambient_caption());
                     return;
                 }
                 match form.preset() {
@@ -543,7 +570,11 @@ impl App {
         let keys = if level {
             vec![brightness("Enabled"), brightness("Brightness")]
         } else {
-            presets::FIELDS.map(effects).to_vec()
+            presets::FIELDS
+                .into_iter()
+                .chain(crate::studio::quick::AMBIENT_KEYS)
+                .map(effects)
+                .collect()
         };
         let changed = form.completed(&keys);
         if changed.is_empty() || !self.save_completed_preferences(p, form, &keys) {
@@ -559,6 +590,9 @@ impl App {
                 if level { form.live_level() } else { None },
                 true,
             );
+            return;
+        }
+        if !level && ambient_effect(p.pid, form.get(&effects("Quick Effect"))) {
             return;
         }
         let (raw, effect) = if level {
@@ -578,7 +612,7 @@ impl App {
         };
         if raw.is_none() && effect.is_none() {
             if !level
-                && self.playing_dock_battery(p.pid)
+                && (self.playing_dock_battery(p.pid) || self.playing_on(Output::Product(p.model)))
                 && form.preset().is_ok_and(|v| v.is_some())
             {
                 self.stop_playing_on(Output::Product(p.model));
@@ -627,6 +661,79 @@ impl App {
             primary(ui, tr("Play effect"), ready)
         };
         if start {
+            self.run_port_lighting(target, program);
+        }
+    }
+    fn ambient_action(&mut self, ui: &mut Ui, pid: u16, form: &Form) {
+        if self.hardware.lighting_disabled || self.catalog_preview(pid) {
+            return;
+        }
+        let model = PRODUCTS.get(&pid).map_or(pid, |p| p.model);
+        let target = Output::Product(model);
+        let ready = self.scene_ready();
+        if self.playing_on(target) {
+            if primary(ui, tr("Stop live effect"), ready) {
+                self.stop_playing_on(target);
+            }
+            return;
+        }
+        let program = match crate::studio::quick::make(pid, &[], None, |k| form.get(k)) {
+            Ok(prog) => prog,
+            Err(err) => {
+                caption(ui, notice(err.to_string()));
+                return;
+            }
+        };
+        let can_play = self.can_play_target(target) && !self.catalog_preview(pid);
+        if !can_play {
+            if let Some((panel_pid, reason)) = self.panel_error(model) {
+                let reason = notice(reason);
+                let mut retry = false;
+                ui.horizontal_wrapped(|ui| {
+                    caption(ui, reason);
+                    retry = command(ui, tr("Check lighting again")).clicked();
+                });
+                if retry {
+                    self.studio.refresh_panel(panel_pid);
+                }
+            } else if self.hardware.allows_lighting(pid)
+                && self.live_rows(pid).iter().any(|(c, v)| {
+                    matches!(c, Control::Effect { .. }) && matches!(v, Value::Effect(8, _))
+                })
+            {
+                caption(
+                    ui,
+                    notice("Stop the other lighting controller before using Studio"),
+                );
+            } else {
+                caption(
+                    ui,
+                    tr("Connect the device and refresh its lighting controls to start playback."),
+                );
+            }
+            return;
+        }
+        if !self.scene_supported(&program, target) {
+            if !crate::catalog::scenes::ambient_available() {
+                caption(
+                    ui,
+                    tr("Ambient needs a compatible desktop screen capture service."),
+                );
+            } else {
+                caption(
+                    ui,
+                    tr(
+                        "The current device layout can’t play this effect. Refresh and check the connected ports.",
+                    ),
+                );
+            }
+            return;
+        }
+        let unsaved = form
+            .draft
+            .keys()
+            .any(|k| k.starts_with("Lighting\u{1f}Effects\u{1f}"));
+        if primary(ui, tr("Start Ambient"), ready && !unsaved) {
             self.run_port_lighting(target, program);
         }
     }
@@ -696,6 +803,9 @@ impl App {
             .filter(|_| form.linked(product.model, true))
             .and_then(|v| v.changed_level(form.live_level()));
         let effect = if !crate::studio::quick::handles(pid) && form.linked(product.model, false) {
+            if ambient_effect(pid, form.get(&effects("Quick Effect"))) {
+                return true;
+            }
             form.preset()
         } else {
             Ok(None)
@@ -752,10 +862,13 @@ impl App {
             .filter(|_| levels)
             .and_then(|v| v.changed_level(form.live_level()));
         let battery = linked_effects && battery_effect(pid, form.get(&effects("Quick Effect")));
+        let ambient = linked_effects && ambient_effect(pid, form.get(&effects("Quick Effect")));
         if battery {
             self.dock_effect(ui, pid, None, false);
+        } else if ambient {
+            self.ambient_action(ui, pid, form);
         }
-        let effect = if linked_effects && !battery {
+        let effect = if linked_effects && !battery && !ambient {
             form.preset()
         } else {
             Ok(None)
@@ -1273,5 +1386,136 @@ mod tests {
         assert!(Live::read(0xf2c, &rows).unwrap().effect.is_none());
         rows[0].0 = Control::Zone { tx: 0xff, zone: 26 };
         assert!(Live::read(0xf2c, &rows).is_none());
+    }
+
+    #[test]
+    fn ambient_quick_effect_renders_controls_on_keyboards_without_auto_writing() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let pid = 0x0226;
+        let p = &crate::catalog::PRODUCTS[&pid];
+        app.open_product(pid);
+        app.hardware.connected = vec![pid];
+        let rows = zones([128, 128])
+            .into_iter()
+            .map(|(c, v)| (c, Ok(v)))
+            .collect();
+        app.hardware.received(pid, Ok(rows));
+        let cards = groups(&app, p, "Lighting");
+        let group = cards.iter().find(|g| g.name == "Effects").unwrap();
+        let before = app.library.clone();
+        let mut form = Form {
+            saved: Preferences::from([(
+                effects("Quick Effect"),
+                Preference::Choice("Ambient".into()),
+            )]),
+            ..Default::default()
+        };
+        app.product.saved_lighting.effects = true;
+        let output = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(390.);
+            let available = app.prepare_quick_lighting(pid, &mut form);
+            app.render_group(ui, p, "Lighting", group, &mut form, true);
+            assert!(app.quick_lighting_controls_visible(pid, &form, available));
+            app.quick_lighting_apply(ui, pid, &mut form, available);
+        });
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Frame rate")),
+            "expected Frame rate slider in {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Screen region")),
+            "expected Screen region label in {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("has no hardware preset")),
+            "unexpected hardware preset error in {texts:?}"
+        );
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+        assert_eq!(before, app.library);
+    }
+
+    #[test]
+    fn ambient_action_reports_other_lighting_controller_instead_of_connect_caption() {
+        let ctx = Context::default();
+        let pid = 0x0226;
+        let render = |app: &mut App| -> Vec<String> {
+            let form = Form {
+                saved: Preferences::from([(
+                    effects("Quick Effect"),
+                    Preference::Choice("Ambient".into()),
+                )]),
+                ..Default::default()
+            };
+            let output = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(390.);
+                app.ambient_action(ui, pid, &form);
+            });
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let controller_msg = "Stop the other lighting controller before using Studio";
+        let connect_msg = "Connect the device and refresh its lighting controls to start playback.";
+
+        // Disconnected device keeps the generic connect/refresh caption.
+        let mut app = App::workspace(&ctx);
+        app.open_product(pid);
+        let texts = render(&mut app);
+        assert!(texts.iter().any(|t| t == connect_msg), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == controller_msg), "{texts:?}");
+
+        // Connected device reporting foreign custom mode (Value::Effect(8, _))
+        // before panel probing finishes reports the other lighting controller.
+        app.hardware.connected = vec![pid];
+        let custom_rows = zones([128, 128])
+            .into_iter()
+            .map(|(c, v)| {
+                (
+                    c,
+                    Ok(if matches!(c, Control::Effect { .. }) {
+                        Value::Effect(8, [0; 3])
+                    } else {
+                        v
+                    }),
+                )
+            })
+            .collect();
+        app.hardware.received(pid, Ok(custom_rows));
+        let texts = render(&mut app);
+        assert!(texts.iter().any(|t| t == controller_msg), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == connect_msg), "{texts:?}");
+
+        // Connected device with cached Studio panel probe error shows the probe
+        // error and retry action (same mechanism as Studio's panel_status).
+        app.studio.set_panel(pid, Err(controller_msg.into()));
+        let texts = render(&mut app);
+        assert!(texts.iter().any(|t| t == controller_msg), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t == "Check lighting again"),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == connect_msg), "{texts:?}");
+
+        // Disconnecting the device reverts to the generic connect caption even
+        // if a stale panel error remained.
+        app.hardware.connected.clear();
+        let texts = render(&mut app);
+        assert!(texts.iter().any(|t| t == connect_msg), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == controller_msg), "{texts:?}");
     }
 }

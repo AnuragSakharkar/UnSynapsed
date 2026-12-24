@@ -110,6 +110,12 @@ impl Levels {
     }
 }
 impl Stream {
+    pub(super) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+    pub(super) fn layout_key(&self, pid: u16) -> (u16, u8, [u16; 2]) {
+        (pid, self.id, self.layout.size)
+    }
     pub(super) fn create(panel: &Panel, program: &Program) -> Result<Option<Self>> {
         let Program::Layers(t) = program else {
             return Ok(None);

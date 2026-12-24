@@ -1061,7 +1061,9 @@ impl Worker {
                                 state.games.interrupted(&state.live, &state.panels);
                                 send(Reply::Error(format!("{e:#}")));
                             }
-                            colors = next_frame(now, Instant::now(), Duration::from_millis(80));
+                            let interval = state.panels.frame_interval();
+                            let quiet = Duration::from_millis(80).min(interval * 4 / 5);
+                            colors = next_frame(now, Instant::now(), interval, quiet);
                         }
                         if now >= frame || !state.live.animated() {
                             state.manage_lighting(
@@ -1087,7 +1089,7 @@ impl Worker {
                                     Err(e) => send(Reply::Error(format!("{e:#}"))),
                                 }
                             }
-                            frame = next_frame(now, Instant::now(), quiet);
+                            frame = next_frame(now, Instant::now(), FRAME, quiet);
                         }
                         if Instant::now() < tick {
                             continue;
@@ -2910,13 +2912,41 @@ mod delivery_tests {
         let start = Instant::now();
         let quiet = Duration::from_millis(80);
         assert_eq!(
-            next_frame(start, start + Duration::from_millis(12), quiet),
+            next_frame(start, start + Duration::from_millis(12), FRAME, quiet),
             start + FRAME
         );
         let loaded = start + Duration::from_millis(72);
-        assert_eq!(next_frame(start, loaded, quiet), loaded + quiet);
+        assert_eq!(next_frame(start, loaded, FRAME, quiet), loaded + quiet);
         let overrun = start + Duration::from_millis(281);
-        assert_eq!(next_frame(start, overrun, quiet), overrun + quiet);
+        assert_eq!(next_frame(start, overrun, FRAME, quiet), overrun + quiet);
+
+        // 30 fps (33 ms interval, quiet = 26.4 ms)
+        let fast = Duration::from_millis(33);
+        let fast_quiet = Duration::from_millis(80).min(fast * 4 / 5);
+        assert_eq!(fast_quiet, Duration::from_micros(26_400));
+        assert_eq!(
+            next_frame(start, start + Duration::from_millis(5), fast, fast_quiet),
+            start + fast
+        );
+        let fast_overrun = start + Duration::from_millis(40);
+        assert_eq!(
+            next_frame(start, fast_overrun, fast, fast_quiet),
+            fast_overrun + fast_quiet
+        );
+
+        // 5 fps (200 ms interval, quiet = 80 ms)
+        let slow = Duration::from_millis(200);
+        let slow_quiet = Duration::from_millis(80).min(slow * 4 / 5);
+        assert_eq!(slow_quiet, Duration::from_millis(80));
+        assert_eq!(
+            next_frame(start, start + Duration::from_millis(50), slow, slow_quiet),
+            start + slow
+        );
+        let slow_overrun = start + Duration::from_millis(250);
+        assert_eq!(
+            next_frame(start, slow_overrun, slow, slow_quiet),
+            slow_overrun + slow_quiet
+        );
     }
 }
 

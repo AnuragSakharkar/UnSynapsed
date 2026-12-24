@@ -127,6 +127,9 @@ pub struct Layer {
     /// Temporary device effects are constructed by an explicit gesture, never deserialized.
     #[serde(skip)]
     pub quick: Option<quick::Live>,
+    /// Runtime per-cell screen samples sorted by `cell.id`. Never serialized.
+    #[serde(skip)]
+    pub screen_cells: Vec<(u16, Rgb)>,
     pub visible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<Folder>,
@@ -155,6 +158,7 @@ impl Layer {
             name: kind.label().into(),
             kind,
             quick: None,
+            screen_cells: Vec::new(),
             visible: true,
             folder: None,
             target: None,
@@ -196,6 +200,14 @@ impl Layer {
     }
     pub fn contains(&self, zone: u8) -> bool {
         self.enabled() && (self.mask.is_empty() || self.mask.contains(&zone))
+    }
+    pub fn screen_pixel(&self, cell_id: u16) -> Rgb {
+        if self.screen_cells.is_empty() {
+            return self.gradient(0);
+        }
+        self.screen_cells
+            .binary_search_by_key(&cell_id, |&(id, _)| id)
+            .map_or([0; 3], |ix| self.screen_cells[ix].1)
     }
     pub fn gradient(&self, t: u16) -> Rgb {
         let (&x, &a) = self.stops.range(..=t).next_back().unwrap_or((&0, &[0; 3]));
@@ -367,6 +379,23 @@ impl Timeline {
             .filter(|l| l.enabled())
             .find_map(|l| l.pixels.as_ref().map(|p| p.layout))
     }
+    pub fn screen(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|l| l.enabled() && l.quick.is_some_and(|q| q.screen.is_some()))
+    }
+    pub fn frame_interval(&self) -> std::time::Duration {
+        self.layers
+            .iter()
+            .filter(|l| l.enabled())
+            .filter_map(|l| l.quick.filter(|q| q.screen.is_some()))
+            .map(|q| {
+                let fps = q.fps.clamp(quick::FPS_MIN, quick::FPS_MAX);
+                std::time::Duration::from_millis(1000 / u64::from(fps))
+            })
+            .min()
+            .unwrap_or(crate::live_effects::FRAME)
+    }
     /// Identical compositing for the editor and device. The normal zone
     /// layers form the backdrop for layers painted onto individual keys.
     pub fn pixel(
@@ -410,53 +439,57 @@ impl Timeline {
             let Some(elapsed) = l.progress(now) else {
                 continue;
             };
-            let phase = self.phase(l, elapsed);
-            let p = if l.reverse { 1. - phase } else { phase };
-            let [cx, cy] = l.motion.center;
-            let x = (x as f32 - layout.size[0] as f32 * cx as f32 / 1000.) / 4096.;
-            let y = (y as f32 - layout.size[1] as f32 * cy as f32 / 1000.) / 4096.;
-            let next = match l.kind {
-                Kind::Wheel => l.spectrum(p - y.atan2(x) / std::f32::consts::TAU),
-                Kind::Wave | Kind::Tidal => {
-                    let (s, c) = (l.angle as f32).to_radians().sin_cos();
-                    let offset = (p - l.spread(x * c + y * s)).rem_euclid(1.);
-                    if l.kind == Kind::Wave {
-                        l.spectrum(offset)
-                    } else {
-                        lerp(
-                            l.gradient(0),
-                            l.gradient(500),
-                            0.5 - 0.5 * (offset * std::f32::consts::TAU).cos(),
-                        )
+            let next = if l.quick.is_some_and(|q| q.screen.is_some()) {
+                l.screen_pixel(cell.id)
+            } else {
+                let phase = self.phase(l, elapsed);
+                let p = if l.reverse { 1. - phase } else { phase };
+                let [cx, cy] = l.motion.center;
+                let x = (x as f32 - layout.size[0] as f32 * cx as f32 / 1000.) / 4096.;
+                let y = (y as f32 - layout.size[1] as f32 * cy as f32 / 1000.) / 4096.;
+                match l.kind {
+                    Kind::Wheel => l.spectrum(p - y.atan2(x) / std::f32::consts::TAU),
+                    Kind::Wave | Kind::Tidal => {
+                        let (s, c) = (l.angle as f32).to_radians().sin_cos();
+                        let offset = (p - l.spread(x * c + y * s)).rem_euclid(1.);
+                        if l.kind == Kind::Wave {
+                            l.spectrum(offset)
+                        } else {
+                            lerp(
+                                l.gradient(0),
+                                l.gradient(500),
+                                0.5 - 0.5 * (offset * std::f32::consts::TAU).cos(),
+                            )
+                        }
                     }
-                }
-                Kind::Ripple => lerp(
-                    [0; 3],
-                    l.gradient((p * 1000.).round() as u16),
-                    ((p - 1.7 * l.spread(x.hypot(y))) * std::f32::consts::TAU)
-                        .cos()
-                        .max(0.)
-                        .powi(3),
-                ),
-                Kind::Audio => {
-                    if l.audio_level(peak)
-                        < 1. - cell.bounds[1] as f32 / layout.size[1].max(1) as f32
-                    {
-                        [0; 3]
-                    } else {
-                        l.sample(phase, 0, None, peak)?
+                    Kind::Ripple => lerp(
+                        [0; 3],
+                        l.gradient((p * 1000.).round() as u16),
+                        ((p - 1.7 * l.spread(x.hypot(y))) * std::f32::consts::TAU)
+                            .cos()
+                            .max(0.)
+                            .powi(3),
+                    ),
+                    Kind::Audio => {
+                        if l.audio_level(peak)
+                            < 1. - cell.bounds[1] as f32 / layout.size[1].max(1) as f32
+                        {
+                            [0; 3]
+                        } else {
+                            l.sample(phase, 0, None, peak)?
+                        }
                     }
+                    Kind::Fire => {
+                        let (s, c) = (l.angle as f32).to_radians().sin_cos();
+                        l.sample(
+                            (phase + (x * c + y * s) * 1.7 + (y * c - x * s) * 0.4).rem_euclid(1.),
+                            0,
+                            None,
+                            peak,
+                        )?
+                    }
+                    _ => l.sample(phase, cell.id as usize, None, peak)?,
                 }
-                Kind::Fire => {
-                    let (s, c) = (l.angle as f32).to_radians().sin_cos();
-                    l.sample(
-                        (phase + (x * c + y * s) * 1.7 + (y * c - x * s) * 0.4).rem_euclid(1.),
-                        0,
-                        None,
-                        peak,
-                    )?
-                }
-                _ => l.sample(phase, cell.id as usize, None, peak)?,
             };
             rgb = l.blend.composite(rgb, next, l.opacity);
         }
@@ -524,6 +557,15 @@ impl Program {
                 .any(|l| l.enabled() && l.kind == Kind::Audio),
         }
     }
+    pub fn screen(&self) -> bool {
+        matches!(self, Self::Layers(t) if t.screen())
+    }
+    pub fn frame_interval(&self) -> std::time::Duration {
+        match self {
+            Self::Layers(t) => t.frame_interval(),
+            _ => crate::live_effects::FRAME,
+        }
+    }
     pub fn supports(&self, dock: bool) -> bool {
         match self {
             Self::Catalog(_) => false,
@@ -543,6 +585,7 @@ impl Program {
             Self::Layers(t) => {
                 t.validate().is_ok()
                     && (!self.audio() || crate::meter::AVAILABLE)
+                    && (!self.screen() || crate::catalog::scenes::ambient_available())
                     && (!t.reactive() || (!dock && t.native_reactive().is_some()))
             }
         }
@@ -720,5 +763,57 @@ mod tests {
         t.length = 5000;
         t.layers[0].stops.insert(1001, [0; 3]);
         assert!(t.validate().is_err());
+    }
+
+    #[test]
+    fn screen_layer_composites_per_cell_with_blend_and_opacity() -> Result<()> {
+        let mut screen = Layer::new(Kind::Static, 4000);
+        screen.quick = Some(quick::Live {
+            screen: Some(quick::Area([0, 0, 100, 100])),
+            ..Default::default()
+        });
+        screen.screen_cells = vec![(10, [200, 0, 0]), (500, [0, 200, 0])];
+        screen.opacity = 50;
+        screen.blend = Blend::Add;
+
+        let mut base = Layer::new(Kind::Static, 4000);
+        base.stops = BTreeMap::from([(0, [0, 0, 100]), (1000, [0, 0, 100])]);
+
+        let timeline = Timeline {
+            length: 4000,
+            level: 100,
+            layers: vec![screen, base],
+            ..Default::default()
+        };
+        let cell = |id| layout::Cell {
+            id,
+            region: 5,
+            key: None,
+            groups: 0,
+            bounds: [100, 100, 100, 100],
+            leds: vec![0],
+        };
+        let map = layout::Layout {
+            frames: true,
+            rows: 1,
+            cols: 3,
+            cells: vec![cell(10), cell(500), cell(999)],
+            size: [1000, 1000],
+            outline: 0,
+            design_size: 1000,
+        };
+        assert_eq!(
+            timeline.pixel_with_press(0, 5, &map, &map.cells[0], 0., None)?,
+            [100, 0, 100]
+        );
+        assert_eq!(
+            timeline.pixel_with_press(0, 5, &map, &map.cells[1], 0., None)?,
+            [0, 100, 100]
+        );
+        assert_eq!(
+            timeline.pixel_with_press(0, 5, &map, &map.cells[2], 0., None)?,
+            [0, 0, 100]
+        );
+        Ok(())
     }
 }
