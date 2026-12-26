@@ -564,7 +564,7 @@ impl Editor {
             }
         });
         effect::motion(ui, l, &mut self.canvas.center);
-        self.colors.show(ui, l, self.position);
+        self.colors.show(ui, l, self.position, self.selected);
     }
     fn draw(&mut self, ui: &mut Ui, zones: &Zones, maps: &canvas::Maps, battery: Option<u8>) {
         if let Some((since, at)) = self.animation {

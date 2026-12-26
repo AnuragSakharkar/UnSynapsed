@@ -24,10 +24,32 @@ enum Action {
     Leave,
     Drop(Entry, bool),
 }
+// Synapse's ADD EFFECT order first, then the remaining effect kinds.
+const PALETTE: [Kind; 13] = [
+    Kind::Audio,
+    Kind::Breathing,
+    Kind::Fire,
+    Kind::Reactive,
+    Kind::Ripple,
+    Kind::Spectrum,
+    Kind::Starlight,
+    Kind::Static,
+    Kind::Wave,
+    Kind::Wheel,
+    Kind::Gradient,
+    Kind::Tidal,
+    Kind::Battery,
+];
 fn choices() -> impl Iterator<Item = Kind> {
-    Kind::ALL
+    PALETTE
         .into_iter()
         .filter(|&k| k != Kind::Audio || crate::meter::AVAILABLE)
+}
+fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Spectrum => "Spectrum Cycling",
+        _ => kind.label(),
+    }
 }
 fn badge(ui: &Ui, center: Pos2, kind: Kind) {
     let p = ui.painter();
@@ -232,7 +254,7 @@ fn row(
             ui.menu_button(tr("Change effect"), |ui| {
                 for kind in choices() {
                     if ui
-                        .selectable_label(kind == layer.kind, tr(kind.label()))
+                        .selectable_label(kind == layer.kind, tr(label(kind)))
                         .clicked()
                     {
                         action = Some(Action::Change(kind));
@@ -490,12 +512,12 @@ impl Editor {
                         ui,
                         Rect::from_min_max(r.min + vec2(22., 0.), r.max),
                         Align::LEFT,
-                        tr(kind.label()),
+                        tr(label(kind)),
                         13.,
                         INK,
                     );
                     if response
-                        .on_hover_text(trf!("Add {0}", tr(kind.label())))
+                        .on_hover_text(trf!("Add {0}", tr(label(kind))))
                         .clicked()
                     {
                         let mut l = Layer::new(kind, self.draft.length);
@@ -518,6 +540,31 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn add_effect_tiles_follow_synapse_order_and_labels() {
+        let labels: Vec<_> = PALETTE.into_iter().map(label).collect();
+        assert_eq!(
+            &labels[..10],
+            [
+                "Audio Meter",
+                "Breathing",
+                "Fire",
+                "Reactive",
+                "Ripple",
+                "Spectrum Cycling",
+                "Starlight",
+                "Static",
+                "Wave",
+                "Wheel",
+            ]
+        );
+        assert_eq!(&labels[10..], ["Gradient", "Tidal", "Battery Level"]);
+        let mut expected: Vec<_> = Kind::ALL.into_iter().map(Kind::label).collect();
+        let mut actual: Vec<_> = PALETTE.into_iter().map(Kind::label).collect();
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
     #[test]
     fn group_operations_keep_selected_layer_and_valid_timing() {
         let mut e = Editor::default();

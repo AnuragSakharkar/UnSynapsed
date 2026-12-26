@@ -55,6 +55,43 @@ fn label(f: &FullOutput, name: &str) -> Pos2 {
         })
         .unwrap_or_else(|| panic!("Missing key {name}"))
 }
+fn label_last(f: &FullOutput, name: &str) -> Pos2 {
+    f.shapes
+        .iter()
+        .rev()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == name => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing key {name}"))
+}
+fn right_pointer(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+fn right_click(ctx: &Context, e: &mut Editor, p: Pos2) {
+    let m = Modifiers::NONE;
+    run(
+        ctx,
+        e,
+        vec![Event::PointerMoved(p), right_pointer(p, true)],
+        m,
+    );
+    run(ctx, e, vec![right_pointer(p, false)], m);
+}
+fn menu_action(ctx: &Context, e: &mut Editor, name: &str) {
+    let m = Modifiers::NONE;
+    let frame = run(ctx, e, vec![], m);
+    let w = label(&frame, "W");
+    right_click(ctx, e, w);
+    let frame = run(ctx, e, vec![], m);
+    let item = label_last(&frame, name);
+    click(ctx, e, item, m);
+}
 fn click(ctx: &Context, e: &mut Editor, p: Pos2, m: Modifiers) {
     run(ctx, e, vec![Event::PointerMoved(p), pointer(p, true, m)], m);
     run(ctx, e, vec![pointer(p, false, m)], m);
@@ -315,4 +352,214 @@ fn arrangement_is_scoped_and_survives_saving_a_timeline() {
     let color = |out| round.selected(out).sample(750, 1, 0, None, 0.).unwrap();
     assert_ne!(color(Output::Mouse), color(Output::Dock));
     assert_eq!(color(Output::Mouse), color(Output::Product(619)));
+}
+
+#[test]
+fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    for name in [
+        "Selector",
+        "Pen",
+        "Paint Bucket",
+        "Move",
+        "Clear Selection",
+        "Fit all",
+    ] {
+        let _ = label(&frame, name);
+    }
+    let w = label(&frame, "W");
+    click(&ctx, &mut e, w, plain);
+    assert_eq!(selected(&e), [26]);
+    run(&ctx, &mut e, vec![key(Key::C, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Clear);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let w = label(&frame, "W");
+    click(&ctx, &mut e, w, plain);
+    let layer = &e.draft.layers[e.selected];
+    assert!(layer.pixels.is_none());
+    assert_eq!(layer.mask, BTreeSet::from([CLEARED_ZONE]));
+    assert!(!layer.contains(5));
+    e.draft.validate().unwrap();
+    // The existing Selector shortcut still works.
+    run(&ctx, &mut e, vec![key(Key::S, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Select);
+}
+
+#[test]
+fn canvas_shortcuts_icon_shows_shortcuts_on_hover() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.);
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let icon = label(&frame, "?");
+    run(&ctx, &mut e, vec![Event::PointerMoved(icon)], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let _ = label(&frame, "Canvas shortcuts");
+    for row in SHORTCUTS {
+        let _ = label(&frame, row);
+    }
+}
+
+#[test]
+fn shade_slider_changes_the_active_color_live() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    e.draft.layers[0].kind = Kind::Static;
+    let base = e.draft.layers[0].gradient(0);
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let shade = label(&frame, "Shade");
+    let pos = pos2(shade.x + 70., shade.y);
+    run(
+        &ctx,
+        &mut e,
+        vec![Event::PointerMoved(pos), pointer(pos, true, plain)],
+        plain,
+    );
+    run(&ctx, &mut e, vec![pointer(pos, false, plain)], plain);
+    let shaded_color = e.draft.layers[e.selected].gradient(0);
+    assert_ne!(shaded_color, base);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let shade = label(&frame, "Shade");
+    let left = frame
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == "Shade" => Some(t.visual_bounding_rect().right()),
+            _ => None,
+        })
+        .unwrap();
+    let far_left = pos2(left + 10., shade.y);
+    run(
+        &ctx,
+        &mut e,
+        vec![
+            Event::PointerMoved(far_left),
+            pointer(far_left, true, plain),
+        ],
+        plain,
+    );
+    run(&ctx, &mut e, vec![pointer(far_left, false, plain)], plain);
+    let darker = e.draft.layers[e.selected].gradient(0);
+    assert!(
+        darker.iter().zip(shaded_color).all(|(&d, l)| d < l),
+        "{darker:?} {shaded_color:?}"
+    );
+    e.draft.validate().unwrap();
+}
+
+#[test]
+fn fit_all_dropdown_restores_the_fitted_view() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    e.canvas.zoom = 2.;
+    e.canvas.pan = vec2(40., -25.);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let button = label(&frame, "Fit all");
+    click(&ctx, &mut e, button, plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let item = label_last(&frame, "Fit all");
+    click(&ctx, &mut e, item, plain);
+    assert_eq!(e.canvas.zoom, 0.);
+    assert_eq!(e.canvas.pan, Vec2::ZERO);
+    assert!(e.canvas.fit > 0.);
+}
+
+#[test]
+fn right_click_canvas_opens_synapse_menu_and_move_mode_exits_on_escape() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let w = label(&frame, "W");
+    right_click(&ctx, &mut e, w);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    for name in [
+        "Copy Selected Effect",
+        "Paste",
+        "Move",
+        "Reset to Default",
+        "Clear Selection",
+        "Refresh",
+    ] {
+        let _ = label(&frame, name);
+    }
+    let item = label_last(&frame, "Move");
+    click(&ctx, &mut e, item, plain);
+    assert_eq!(e.canvas.tool, Tool::Move);
+    run(&ctx, &mut e, vec![key(Key::Escape, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Select);
+}
+
+#[test]
+fn context_menu_actions_copy_paste_reset_clear_and_refresh() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+
+    e.draft.layers[0].kind = Kind::Wave;
+    menu_action(&ctx, &mut e, "Copy Selected Effect");
+    assert_eq!(e.canvas.clipboard.len(), 1);
+    assert_eq!(e.canvas.clipboard[0].kind, Kind::Wave);
+    assert_eq!(e.canvas.notice, "Copied effect");
+
+    e.draft.layers[0].kind = Kind::Static;
+    menu_action(&ctx, &mut e, "Paste");
+    assert_eq!(e.draft.layers[0].kind, Kind::Wave);
+    assert_eq!(e.draft.layers[0].target, Some(Output::Product(619)));
+    assert_eq!(e.canvas.notice, "Pasted onto selection");
+
+    e.draft.layers[0].opacity = 40;
+    e.draft.layers[0].angle = 30;
+    e.draft.layers[0].motion.period = Some(500);
+    menu_action(&ctx, &mut e, "Reset to Default");
+    assert_eq!(e.draft.layers[0].opacity, 100);
+    assert_eq!(e.draft.layers[0].angle, 0);
+    assert_eq!(e.draft.layers[0].motion.period, None);
+    assert_eq!(e.canvas.notice, "Reset effect");
+
+    menu_action(&ctx, &mut e, "Clear Selection");
+    let layer = &e.draft.layers[e.selected];
+    assert!(layer.pixels.is_none());
+    assert_eq!(layer.mask, BTreeSet::from([CLEARED_ZONE]));
+    e.draft.validate().unwrap();
+
+    menu_action(&ctx, &mut e, "Refresh");
+    assert_eq!(e.canvas.retry_lighting, Some(619));
+}
+
+#[test]
+fn right_click_menu_does_not_swallow_drag_select_or_paint_strokes() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let (w, a, d) = (label(&frame, "W"), label(&frame, "A"), label(&frame, "D"));
+    let before = e.draft.clone();
+    right_click(&ctx, &mut e, w);
+    assert_eq!(e.draft, before);
+    run(&ctx, &mut e, vec![key(Key::Escape, plain)], plain);
+    run(&ctx, &mut e, vec![], plain);
+    // Drag-select from W to A still works after the menu closes.
+    run(&ctx, &mut e, vec![Event::PointerMoved(w)], plain);
+    run(&ctx, &mut e, vec![pointer(w, true, plain)], plain);
+    run(&ctx, &mut e, vec![Event::PointerMoved(a)], plain);
+    run(&ctx, &mut e, vec![pointer(a, false, plain)], plain);
+    assert!(selected(&e).contains(&26));
+    // A paint stroke from A to D still adds lights.
+    run(&ctx, &mut e, vec![key(Key::P, plain)], plain);
+    run(&ctx, &mut e, vec![Event::PointerMoved(a)], plain);
+    run(&ctx, &mut e, vec![pointer(a, true, plain)], plain);
+    run(&ctx, &mut e, vec![Event::PointerMoved(d)], plain);
+    run(&ctx, &mut e, vec![pointer(d, false, plain)], plain);
+    assert!(selected(&e).contains(&7));
 }
