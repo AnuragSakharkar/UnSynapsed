@@ -19,7 +19,13 @@ impl Panel {
         let product = PRODUCTS.get(&self.pid).context("Unknown lighting target")?;
         // Keep the exact connected edition for the stream's periodic hardware checks.
         let live = self.lighting_map().filter(|&(id, frames)| {
-            frames && saved.is_none_or(|s| layout::same_frame_map(product.model, s, id))
+            frames
+                // Layout IDs repeat across models. Guard the stream itself as
+                // well as its caller, including offline-only preview layers.
+                && t.layers.iter().all(|l| {
+                    l.target.is_none_or(|out| out == Output::Product(product.model))
+                })
+                && saved.is_none_or(|s| layout::same_frame_map(product.model, s, id))
         });
         if !reactive {
             let (id, _) = live.context("Check the lighting layout and live frame support")?;

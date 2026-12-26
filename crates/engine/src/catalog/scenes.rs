@@ -19,6 +19,7 @@ pub(crate) use management::require_management;
 pub use management::{MANAGEMENT_DISABLED, with_management};
 mod matrix;
 pub use matrix::FrameIssue;
+pub(crate) use matrix::supports_edition;
 pub(super) mod nommo;
 mod port;
 mod profile;
@@ -350,11 +351,6 @@ impl Panel {
                                         .filter_map(|l| l.pixels.as_ref())
                                         .all(|s| s.cells.is_subset(&present))
                                 }))
-                            && t.layers.iter().all(|l| {
-                                l.target.is_none_or(|out| {
-                                    out == Output::Product(PRODUCTS[&self.pid].model)
-                                })
-                            })
                     } else if t.reactive() {
                         // stream_layout already checked the hardware preset on
                         // every selected region. Static is not required.

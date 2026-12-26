@@ -159,9 +159,9 @@ impl Canvas {
         });
         self.placement = Some(focus);
         let count = origins.len();
-        let extent = |target| {
+        let extent = |target, t: &Timeline| {
             default_extent(
-                self.arrangement_map(target, maps)
+                self.arrangement_map(target, maps, t)
                     .map_or([1, 1], |m| m.size),
                 count,
             )
@@ -172,7 +172,7 @@ impl Canvas {
                 .extents
                 .get(&focus)
                 .copied()
-                .unwrap_or_else(|| extent(focus)),
+                .unwrap_or_else(|| extent(focus, t)),
         };
         ui.horizontal_wrapped(|ui| {
             let mut adjust = false;
@@ -215,7 +215,7 @@ impl Canvas {
             available,
             origins.iter().map(|(&id, &center)| Placement {
                 center,
-                extent: t.extents.get(&id).copied().unwrap_or_else(|| extent(id)),
+                extent: t.extents.get(&id).copied().unwrap_or_else(|| extent(id, t)),
             }),
         );
         for i in 0..=10 {
@@ -236,7 +236,7 @@ impl Canvas {
         for id in order {
             let place = Placement {
                 center: origins[&id],
-                extent: t.extents.get(&id).copied().unwrap_or_else(|| extent(id)),
+                extent: t.extents.get(&id).copied().unwrap_or_else(|| extent(id, t)),
             };
             let rect = bounds(board, place);
             // Very thin strips and older scenes with an edge at the canvas
@@ -291,7 +291,7 @@ impl Canvas {
             let edge = if on { GREEN } else { SOFT };
             painter.rect_filled(rect, 3., Color32::from_gray(if on { 37 } else { 26 }));
             if let Some(layout) = self
-                .arrangement_map(id, maps)
+                .arrangement_map(id, maps, t)
                 .filter(|l| !l.size.contains(&0))
             {
                 let scale =

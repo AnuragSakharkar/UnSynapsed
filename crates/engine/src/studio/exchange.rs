@@ -9,6 +9,8 @@ use std::{
 };
 mod chroma;
 const LIMIT: u64 = 16 * 1024 * 1024;
+const PREVIEW: &str = " supports offline preview only in Studio.";
+const SPLIT: &str = "This scene is split into separate timelines of up to 32 layers.";
 const EXT: &str = "unsynapsed-lighting";
 
 pub fn accepts(path: &Path) -> bool {
@@ -28,6 +30,20 @@ pub struct Entry {
     pub selected: bool,
 }
 impl Entry {
+    /// Show the scope of an import before any effect-specific warnings.
+    pub fn review_notes(&self) -> impl Iterator<Item = &str> {
+        self.notes
+            .get(SPLIT)
+            .into_iter()
+            .chain(self.notes.iter().filter(|s| s.ends_with(PREVIEW)))
+            .chain(
+                self.notes
+                    .iter()
+                    .filter(|s| *s != SPLIT && !s.ends_with(PREVIEW)),
+            )
+            .map(String::as_str)
+    }
+
     fn new(title: &str) -> Self {
         Self {
             title: title
@@ -48,6 +64,19 @@ impl Entry {
             Ok(t)
         }) {
             Ok(t) => {
+                // Native backups can target an offline-only model even when
+                // "All zones" was saved without a set of individual pixels.
+                for layer in &t.layers {
+                    if let Some(out @ Output::Product(id)) = layer.target
+                        && layout::design::preview_only(id)
+                    {
+                        self.notes.insert(format!("{}{PREVIEW}", out.name()));
+                    }
+                    if layer.enabled() && layer.kind == Kind::Audio && !crate::meter::AVAILABLE {
+                        self.notes
+                            .insert("Audio Meter requires Windows audio output metering".into());
+                    }
+                }
                 self.data = Some(t);
                 self.selected = self.notes.is_empty();
             }

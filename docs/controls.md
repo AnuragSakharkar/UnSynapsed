@@ -57,7 +57,7 @@ For RGB effects sent directly by compatible games, enable [game lighting](guide.
 3. Use **Play preview** to check the result. **Save** keeps the timeline locally. **Save as copy** preserves the original.
 4. For hardware playback, choose the supported destination and start playback. Use **Stop** before handing lighting to another controller. You can also play a saved timeline from a compatible device’s **Lighting** page or [start it when UnSynapsed opens](guide.md#lighting-at-startup). Previewing a layout alone does not establish hardware support.
 
-Use **Import** to review a supported `.ChromaEffects` file or a local `.unsynapsed-lighting` backup. **Export** makes a local backup. [Wi-Fi lights and Hue](guide.md#add-wifi-device) use a separate local network connection.
+Use **Import** to [review a Synapse 3 or 4 `.ChromaEffects` export](guide.md#import-studio-lighting) or a local `.unsynapsed-lighting` backup. **Export** makes a local backup. [Wi-Fi lights and Hue](guide.md#add-wifi-device) use a separate local network connection.
 
 Gamer Room can play a saved key selection on another regional edition of the same model when both use the exact same LED map. If **Preview only** shows two different layouts, use **+ New** to select keys on the connected layout. If individual LED control could not be verified, close other lighting controllers and use **Check lighting again**. The original effect stays intact.
 

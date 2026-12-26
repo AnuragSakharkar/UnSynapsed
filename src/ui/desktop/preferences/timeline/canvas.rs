@@ -104,6 +104,64 @@ fn model(t: Output) -> u16 {
         Output::Dock => crate::model::DOCK,
     }
 }
+fn saved_layout(t: &Timeline, target: Output) -> Option<u8> {
+    t.layers
+        .iter()
+        .filter(|l| l.target == Some(target))
+        .find_map(|l| l.pixels.as_ref().map(|p| p.layout))
+}
+
+// A zone-only timeline has no saved regional layout ID. Offer a drawing
+// only when every variant shares the same geometry. The separate swatches
+// below need only the same zone IDs, even if the key shapes differ.
+fn offline_zone_layout(pid: u16) -> Option<u8> {
+    let mut variants = layout::design::variants(pid);
+    let (id, first) = variants.next()?;
+    (!first.individual_lights() && variants.all(|(_, m)| std::ptr::eq(first, m))).then_some(id)
+}
+pub(super) fn offline_zones(target: Output) -> Option<Vec<(u8, &'static str)>> {
+    let pid = match target {
+        Output::Mouse => {
+            return Some(
+                crate::model::route(crate::model::WIRED)
+                    .model
+                    .zones
+                    .to_vec(),
+            );
+        }
+        Output::Dock => return Some(vec![(crate::model::DOCK_ZONE, "Dock")]),
+        Output::Product(id) => id,
+    };
+    let mut variants = layout::design::variants(pid);
+    let (_, first) = variants.next()?;
+    if first.individual_lights() {
+        return None;
+    }
+    let regions = |layout: &Layout| layout.visible().map(|c| c.region).collect::<BTreeSet<_>>();
+    let ids = regions(first);
+    if variants
+        .any(|(_, m)| m.individual_lights() || (!std::ptr::eq(m, first) && regions(m) != ids))
+    {
+        return None;
+    }
+    Some(
+        ids.into_iter()
+            .map(|id| {
+                let name = match id {
+                    0 => "All zones",
+                    1 => "Wheel",
+                    4 => "Logo",
+                    5 => "Backlight",
+                    10 => "Underglow",
+                    16 => "Right",
+                    17 => "Left",
+                    _ => "Zone",
+                };
+                (id, name)
+            })
+            .collect(),
+    )
+}
 fn locale(id: u8) -> &'static str {
     match id {
         1 => "US",
@@ -285,14 +343,15 @@ impl Canvas {
                         .desired_width(250.),
                 );
                 let filter = self.search.trim().to_lowercase();
-                let mut models = layout::models()
+                let mut models = layout::design::models()
                     .map(Output::model)
                     .filter(|t| {
                         !zones.contains_key(t)
                             && (output_name(*t).to_lowercase().contains(&filter)
                                 || t.name().to_lowercase().contains(&filter))
                             && (matches!(t, Output::Mouse | Output::Dock)
-                                || layout::variants(model(*t)).any(|(_, m)| m.frames))
+                                || layout::design::variants(model(*t))
+                                    .any(|(_, m)| m.individual_lights()))
                     })
                     .collect::<Vec<_>>();
                 models.sort_by_key(|t| output_name(*t));
@@ -440,6 +499,7 @@ impl Board<'_> {
     }
     fn set(&self, l: &mut Layer, cells: Set) {
         if self.pixels
+            && !self.layout.preview_only()
             && l.kind == Kind::Reactive
             && !cells.is_empty()
             && cells == self.layout.all()
@@ -516,12 +576,14 @@ impl Board<'_> {
     ) -> Option<Rgb> {
         let z = zone(cell, self.zones);
         let rank = self.zones.iter().position(|(id, _)| *id == z).unwrap_or(0);
+        let peak = preview_level(ms, t.length);
         if t.reactive() {
-            t.pixel_with_press(ms, z, self.layout, cell, 0., press).ok()
-        } else if t.matrix_layout().is_some() {
-            t.pixel(ms, z, self.layout, cell, 0.).ok()
+            t.pixel_with_press(ms, z, self.layout, cell, peak, press)
+                .ok()
+        } else if t.matrix_layout().is_some() || self.layout.preview_only() {
+            t.pixel(ms, z, self.layout, cell, peak).ok()
         } else {
-            t.sample(ms, z, rank, battery, 0.).ok()
+            t.sample(ms, z, rank, battery, peak).ok()
         }
     }
 }
@@ -543,15 +605,25 @@ impl Canvas {
         ids.extend(self.current);
         crate::studio::ambient::origins(&ids, &t.positions)
     }
-    fn arrangement_map<'a>(&self, target: Output, maps: &'a Maps) -> Option<&'a Layout> {
+    fn arrangement_map<'a>(
+        &self,
+        target: Output,
+        maps: &'a Maps,
+        t: &Timeline,
+    ) -> Option<&'a Layout> {
         let pid = model(target);
         if let Some(live) = maps.get(&target) {
             return live.ports.as_ref().or_else(|| layout::find(pid, live.id?));
         }
-        self.variants
-            .get(&target)
-            .and_then(|&id| layout::find(pid, id))
-            .or_else(|| layout::variants(pid).next().map(|(_, map)| map))
+        saved_layout(t, target)
+            .or_else(|| self.variants.get(&target).copied())
+            .or_else(|| {
+                layout::design::variants(pid)
+                    .find(|(_, map)| map.individual_lights())
+                    .map(|(id, _)| id)
+            })
+            .or_else(|| offline_zone_layout(pid))
+            .and_then(|id| layout::design::find(pid, id))
     }
     fn view(
         &mut self,
@@ -923,16 +995,16 @@ impl Editor {
         let Some(target) = target else { return };
         let dedicated = matches!(target, Output::Mouse | Output::Dock);
         let pid = model(target);
-        let saved = self
-            .draft
-            .layers
-            .iter()
-            .find(|l| l.target == Some(target) && l.pixels.is_some())
-            .and_then(|l| l.pixels.as_ref().map(|p| p.layout));
+        let saved = saved_layout(&self.draft, target);
         let connected = maps.get(&target);
+        let offline = if connected.is_none() && !zones.contains_key(&target) {
+            offline_zones(target)
+        } else {
+            None
+        };
         let live = connected.and_then(|m| m.id.map(|id| (id, m.frames.is_ok())));
-        let available = layout::variants(pid)
-            .filter(|(_, m)| m.frames)
+        let available = layout::design::variants(pid)
+            .filter(|(_, m)| m.individual_lights())
             .map(|p| p.0)
             .collect::<Vec<_>>();
         let Some(mut id) = saved
@@ -940,7 +1012,11 @@ impl Editor {
             .or_else(|| c.variants.get(&target).copied())
             .or_else(|| available.first().copied())
             .or_else(|| dedicated.then_some(0))
+            .or_else(|| offline.as_ref().and_then(|_| offline_zone_layout(pid)))
         else {
+            if offline.is_some() {
+                ui.weak(tr("Offline preview"));
+            }
             return;
         };
         if live.is_none() && !dedicated {
@@ -964,13 +1040,19 @@ impl Editor {
         }
         let Some(map) = connected
             .and_then(|m| m.ports.as_ref().filter(|_| m.id == Some(id)))
-            .or_else(|| layout::find(pid, id))
+            .or_else(|| layout::design::find(pid, id))
         else {
             return;
         };
         let playable =
             live.is_none_or(|(edition, frames)| frames && layout::same_frame_map(pid, id, edition));
-        let per_led = map.frames && !dedicated;
+        let per_led = map.individual_lights() && !dedicated;
+        if map.preview_only() {
+            ui.weak(trf!(
+                "{0} supports offline preview only in Studio.",
+                output_name(target)
+            ));
+        }
         if per_led && let Some(issue) = connected.and_then(|m| m.frames.err()) {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(frame_issue(issue));
@@ -998,6 +1080,7 @@ impl Editor {
         let items = zones
             .get(&target)
             .map(|x| x.as_slice())
+            .or(offline.as_deref())
             .unwrap_or_else(|| match target {
                 Output::Mouse => crate::model::route(pid).model.zones,
                 Output::Dock => &[(crate::model::DOCK_ZONE, "Dock")],

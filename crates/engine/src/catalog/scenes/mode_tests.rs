@@ -1127,6 +1127,58 @@ fn ambient_samples_verified_keyboard_leds_and_restores_without_changing_brightne
 }
 
 #[test]
+fn a_preview_only_selection_never_streams_to_a_keyboard_with_the_same_layout_id() -> Result<()> {
+    use crate::studio::{Layer, Timeline, layout};
+
+    let offline = 0x0221;
+    let pid = 0x026c;
+    let preview = layout::design::find(offline, 1).unwrap();
+    let active = layout::find(pid, 1).unwrap();
+    let common = *preview.all().intersection(&active.all()).next().unwrap();
+    let mut layer = Layer::new(Kind::Static, 4000);
+    layer.target = Some(Output::Product(offline));
+    layer.pixels = Some(layout::Selection {
+        layout: 1,
+        cells: [common].into(),
+    });
+    let timeline = Timeline {
+        layers: vec![layer],
+        ..Default::default()
+    };
+    timeline.validate()?;
+    assert!(timeline.selected(Output::Product(pid)).layers.is_empty());
+    let (mut link, state) = device(pid, &[3]);
+    let (panel, ..) = Panel::capture(&mut link, &Default::default())?;
+    assert_eq!(panel.lighting_map(), Some((1, true)));
+    let program = Program::Layers(timeline.clone());
+    assert!(!panel.supports(&program));
+    assert!(matrix::Stream::create(&panel, &program).is_err());
+
+    // A mixed scene may contain a compatible target. Its output should get
+    // only its own color, even under a higher preview layer on the same key.
+    let mut mixed = timeline;
+    let mut local = mixed.layers[0].clone();
+    local.target = Some(Output::Product(pid));
+    local.stops.insert(0, [31, 63, 127]);
+    mixed.layers.push(local);
+    mixed.validate()?;
+    assert!(panel.stream_layout(&mixed).is_err());
+    let selected = mixed.selected(Output::Product(pid)).into_owned();
+    assert_eq!(selected.layers.len(), 1);
+    let routed = Program::Layers(selected.clone());
+    assert!(panel.supports(&routed));
+    let mut stream = matrix::Stream::create(&panel, &routed)?.unwrap();
+    let frame = stream.render(&selected, 0, 0.)?;
+    let cell = active.visible().find(|c| c.id == common).unwrap();
+    for &led in &cell.leds {
+        let offset = usize::from(led / 32 * u16::from(active.cols) + led % 32) * 3;
+        assert_eq!(frame[offset..offset + 3], [31, 63, 127]);
+    }
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
 fn huntsman_studio_uses_the_connected_edition_only_for_identical_led_maps() -> Result<()> {
     use crate::studio::{Layer, Timeline, layout};
 
