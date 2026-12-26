@@ -79,10 +79,10 @@ impl App {
                     });
                 };
                 // Render sequentially so both columns can edit the same Light.
-                let mut right = |ui: &mut Ui, light: &mut Light| {
+                let mut right = |app: &mut App, ui: &mut Ui, light: &mut Light| {
                     card(ui, |ui| {
                         heading(ui, tr("EFFECTS"));
-                        let mut advanced = usize::from(self.desk.advanced);
+                        let mut advanced = usize::from(app.desk.advanced);
                         let (r, _) = ui.allocate_exact_size(
                             vec2(ui.available_width().min(272.), 36.),
                             Sense::hover(),
@@ -94,11 +94,16 @@ impl App {
                             &[tr("Quick Effects"), tr("Advanced Effects")],
                             &mut advanced,
                         );
-                        self.desk.advanced = advanced == 1;
-                        if self.desk.advanced {
+                        app.desk.advanced = advanced == 1;
+                        if app.desk.advanced {
                             caption(
                                 ui,
                                 tr("Create custom lighting effects in UnSynapsed Studio."),
+                            );
+                            app.device_scene_controls(
+                                ui,
+                                crate::studio::Output::Dock,
+                                route(app.pid).pid,
                             );
                             studio = command(ui, tr("Open Studio")).clicked();
                         } else {
@@ -192,11 +197,11 @@ impl App {
                 if width >= 760. {
                     ui.columns(2, |cols| {
                         left(&mut cols[0], &mut light, &mut self.p.options);
-                        right(&mut cols[1], &mut light);
+                        right(self, &mut cols[1], &mut light);
                     });
                 } else {
                     left(ui, &mut light, &mut self.p.options);
-                    right(ui, &mut light);
+                    right(self, ui, &mut light);
                 }
                 if saved.is_none() {
                     card(ui, |ui| {

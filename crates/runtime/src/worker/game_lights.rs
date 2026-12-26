@@ -24,6 +24,9 @@ impl Games {
     pub fn active(&self) -> bool {
         !self.current.is_empty() || !self.yielded.is_empty()
     }
+    pub(super) fn owns(&self, out: Output) -> bool {
+        self.current.contains_key(&out)
+    }
 
     pub(super) fn begin(&mut self, out: Output, pid: u16, owner: u64) -> bool {
         let next = Claim {

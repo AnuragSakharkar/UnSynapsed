@@ -432,6 +432,9 @@ fn keypad_link(
 #[derive(Default)]
 pub struct Modes(BTreeMap<u16, (Temporary, Health)>);
 impl Modes {
+    pub fn active(&self, pid: u16) -> bool {
+        self.0.contains_key(&pid)
+    }
     pub fn tick(&mut self) {
         for (lease, health) in self.0.values_mut() {
             if health.lock().unwrap_or_else(|e| e.into_inner()).is_err() {
