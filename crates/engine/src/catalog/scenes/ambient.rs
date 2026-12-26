@@ -3,7 +3,7 @@
 mod plan;
 use crate::studio::{
     Layer, Program, Rgb, Timeline,
-    ambient::{Grid, HEIGHT, TILES, WIDTH},
+    ambient::{Grid, HEIGHT, TILES, WIDTH, mix},
     quick::Area,
 };
 use anyhow::{Result, ensure};
@@ -75,6 +75,19 @@ fn paint(layer: &mut Layer, grid: &Grid) {
         for stop in layer.stops.values_mut() {
             *stop = average;
         }
+    }
+}
+
+fn paint_mean(layer: &mut Layer, sample: Rgb, first: bool) {
+    let blend = if first {
+        0
+    } else {
+        layer.quick.map_or(0, |q| q.blend)
+    };
+    let previous = layer.stops.values().next().copied();
+    let mixed = mix(previous, sample, blend);
+    for value in layer.stops.values_mut() {
+        *value = mixed;
     }
 }
 
@@ -151,6 +164,7 @@ impl Ambient {
         if recent {
             return Ok(true);
         }
+        let first = self.sampled.is_none();
         let mut colors = BTreeMap::new();
         for l in t.layers.iter_mut().filter(|l| l.enabled()) {
             if let Some(a) = l.quick.and_then(|q| q.screen) {
@@ -165,9 +179,7 @@ impl Ambient {
                     );
                     e.insert(sample(a, None)?);
                 }
-                for value in l.stops.values_mut() {
-                    *value = colors[&a];
-                }
+                paint_mean(l, colors[&a], first);
             }
         }
         self.sampled = Some(if projection.is_some() {
@@ -221,6 +233,7 @@ impl Ambient {
             .layers
             .iter_mut()
             .find(|l| l.enabled() && l.projection.is_some());
+        let first = self.sampled.is_none();
         let result = if let Some(layer) = projected {
             let area = layer
                 .quick
@@ -236,9 +249,7 @@ impl Ambient {
                 sample.map(|colors| {
                     for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
                         if let Some(area) = layer.quick.and_then(|q| q.screen) {
-                            for value in layer.stops.values_mut() {
-                                *value = colors[&area];
-                            }
+                            paint_mean(layer, colors[&area], first);
                         }
                     }
                 })
@@ -304,10 +315,11 @@ fn spatial_sample(area: Area, rate: crate::studio::ambient::Rate) -> Program {
     t.layers[0].quick = Some(Live {
         screen: Some(area),
         fps: rate.fps() as u8,
+        blend: 0,
         random: false,
     });
     let map = layout::find(0x78, 0).unwrap();
-    t.layers[0].projection = Some(Projection::new(View::WHOLE, map, false, rate));
+    t.layers[0].projection = Some(Projection::new(View::WHOLE, map, false, rate, 0));
     Program::Layers(t)
 }
 
@@ -497,6 +509,29 @@ mod wayland_tests {
         let (user, worker) = Simulated::start(area);
         player.ambient.capture = Capture::Sharing(user);
         Ok((panel, player, worker))
+    }
+
+    #[test]
+    fn quick_ambient_blend_mixes_new_samples_with_the_previous_color() -> Result<()> {
+        let (_, mut player, worker) = playing()?;
+        let Program::Layers(t) = &mut player.program else {
+            unreachable!()
+        };
+        t.layers[0].quick.as_mut().unwrap().blend = 50;
+        worker.frame([100, 200, 0]);
+        player.frame()?;
+        let Program::Layers(t) = &player.program else {
+            unreachable!()
+        };
+        assert!(t.layers[0].stops.values().all(|&c| c == [100, 200, 0]));
+        player.ambient.sampled = Some(Instant::now() - Duration::from_secs(1));
+        worker.frame([0, 0, 100]);
+        player.frame()?;
+        let Program::Layers(t) = &player.program else {
+            unreachable!()
+        };
+        assert!(t.layers[0].stops.values().all(|&c| c == [50, 100, 50]));
+        Ok(())
     }
 
     #[test]

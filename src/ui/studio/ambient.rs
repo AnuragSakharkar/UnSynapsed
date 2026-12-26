@@ -109,6 +109,7 @@ pub(super) struct Controls {
     area: [i32; 4],
     spatial: bool,
     rate: Rate,
+    blend: u8,
 }
 impl Default for Controls {
     fn default() -> Self {
@@ -117,6 +118,7 @@ impl Default for Controls {
             area: [0, 0, 100, 100],
             spatial: true,
             rate: Rate::default(),
+            blend: 0,
         }
     }
 }
@@ -177,21 +179,7 @@ impl Controls {
         screen_region(ui, &mut self.area);
         let mut fps = self.rate.fps() as u8;
         let label = tr("Refresh Rate");
-        let font = TextStyle::Body.resolve(ui.style());
-        let text_width = |ui: &Ui, text: &str| {
-            ui.painter()
-                .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
-                .size()
-                .x
-        };
-        let spacing = ui.spacing().item_spacing.x;
-        let padding = ui.spacing().button_padding.x * 2.;
-        let reserve = text_width(ui, label)
-            + text_width(ui, &format!("{} fps", FPS_MAX))
-            + padding
-            + spacing * 2.
-            + 2.;
-        let rail = (ui.available_width() - reserve).clamp(24., ui.spacing().slider_width);
+        let rail = slider_rail(ui, label, &format!("{} fps", FPS_MAX));
         let changed = ui
             .scope(|ui| {
                 ui.spacing_mut().slider_width = rail;
@@ -206,9 +194,35 @@ impl Controls {
         if changed {
             self.rate = Rate::new(fps);
         }
+        let blend_label = tr("Blend");
+        let rail = slider_rail(ui, blend_label, "100%");
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = rail;
+            ui.add(
+                Slider::new(&mut self.blend, 0..=100)
+                    .text(blend_label)
+                    .suffix("%"),
+            )
+        })
+        .inner
+        .on_hover_text(tr("Adjust how accurate the averaged color will be."));
         caption(ui, ambient_notice(wayland));
         primary(ui, tr("Start Ambient"), ready && !self.checked.is_empty())
     }
+}
+
+fn slider_rail(ui: &Ui, label: &str, value: &str) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let text_width = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let spacing = ui.spacing().item_spacing.x;
+    let padding = ui.spacing().button_padding.x * 2.;
+    let reserve = text_width(label) + text_width(value) + padding + spacing * 2. + 2.;
+    (ui.available_width() - reserve).clamp(24., ui.spacing().slider_width)
 }
 
 impl App {
@@ -256,7 +270,13 @@ impl App {
             }
             targets.retain(|t, _| controls.checked.contains_key(t));
             let area = Area(controls.area.map(|n| n as u8));
-            match scenes::ambient_plan(&targets, area, controls.rate, controls.spatial) {
+            match scenes::ambient_plan(
+                &targets,
+                area,
+                controls.rate,
+                controls.spatial,
+                controls.blend,
+            ) {
                 Ok(programs) => self.start_scene(tr("Ambient").into(), programs, false),
                 Err(e) => self.info(format!("{e:#}")),
             }
@@ -290,6 +310,7 @@ mod tests {
         let replacement = Unit::new(pid, b"test", 2);
         let mut controls = Controls::default();
         assert_eq!(controls.rate.fps(), 15);
+        assert_eq!(controls.blend, 0);
         let draw = |state: &mut Controls, unit, ready, events| {
             let mut start = false;
             let choices = [(target, (unit, 104))].into();
@@ -303,6 +324,25 @@ mod tests {
                 |ui| start |= state.draw(ui, &choices, ready, false),
             );
             (frame, start)
+        };
+        let slider_point = |frame: &FullOutput, label: &str| {
+            let y = point(frame, label).y;
+            let rail = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Rect(r)
+                        if r.rect.width() >= 24.
+                            && r.rect.height() <= 10.
+                            && (r.rect.center().y - y).abs() < 12. =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .max_by(|a, b| a.width().total_cmp(&b.width()))
+                .unwrap_or_else(|| panic!("Missing {label} slider track"));
+            pos2(rail.max.x - 1., rail.center().y)
         };
         let pointer = |pos, pressed| Event::PointerButton {
             pos,
@@ -329,16 +369,7 @@ mod tests {
         assert!(!click(&mut controls, current, true, output_name(target)));
         assert_eq!(controls.checked.get(&target), Some(&current));
         let frame = draw(&mut controls, current, true, vec![]).0;
-        let rail = frame
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                Shape::Rect(r) if r.rect.width() >= 24. && r.rect.height() <= 10. => Some(r.rect),
-                _ => None,
-            })
-            .max_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("Missing Refresh Rate slider track");
-        let pos = pos2(rail.max.x - 1., rail.center().y);
+        let pos = slider_point(&frame, tr("Refresh Rate"));
         assert!(
             !draw(
                 &mut controls,
@@ -350,6 +381,19 @@ mod tests {
         );
         assert!(!draw(&mut controls, current, true, vec![pointer(pos, false)]).1);
         assert_eq!(controls.rate, Rate::new(FPS_MAX));
+        let frame = draw(&mut controls, current, true, vec![]).0;
+        let pos = slider_point(&frame, tr("Blend"));
+        assert!(
+            !draw(
+                &mut controls,
+                current,
+                true,
+                vec![Event::PointerMoved(pos), pointer(pos, true)]
+            )
+            .1
+        );
+        assert!(!draw(&mut controls, current, true, vec![pointer(pos, false)]).1);
+        assert_eq!(controls.blend, 100);
         assert!(!click(&mut controls, current, true, "One color"));
         assert!(!controls.spatial);
         let frame = draw(&mut controls, current, true, vec![]).0;
@@ -473,6 +517,7 @@ mod tests {
                 for label in [
                     ambient_notice(wayland),
                     tr("Refresh Rate"),
+                    tr("Blend"),
                     tr("Map colors to LEDs"),
                     tr("Start Ambient"),
                     tr("Use Move to arrange the devices. Devices limited to zones show one color."),

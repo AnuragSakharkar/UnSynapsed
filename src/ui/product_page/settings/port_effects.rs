@@ -10,7 +10,7 @@ use crate::{
     studio::{
         Output, Program,
         ambient::{FPS_DEFAULT, FPS_MAX, FPS_MIN},
-        quick::{self, FPS_KEY, SIZE_KEYS},
+        quick::{self, BLEND_KEY, FPS_KEY, SIZE_KEYS},
     },
     ui::preset::Editor,
 };
@@ -62,6 +62,19 @@ fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
             {
                 edit.0.insert(FPS_KEY, Preference::Number(i32::from(fps)));
             }
+            let mut blend = value(edit, BLEND_KEY, 0).clamp(0, 100) as u8;
+            if ui
+                .add(
+                    Slider::new(&mut blend, 0..=100)
+                        .text(tr(BLEND_KEY))
+                        .suffix("%"),
+                )
+                .on_hover_text(tr("Adjust how accurate the averaged color will be."))
+                .changed()
+            {
+                edit.0
+                    .insert(BLEND_KEY, Preference::Number(i32::from(blend)));
+            }
         }
         _ => {}
     }
@@ -102,7 +115,10 @@ fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
     let source = zone.filter(|_| form.get(&port_key(zone, "Quick Effect")).is_some());
     let get = |k: &str| form.get(&port_key(source, k));
     let mut ed = Editor::read(get);
-    for k in SIZE_KEYS.into_iter().chain([FPS_KEY, "Color boost"]) {
+    for k in SIZE_KEYS
+        .into_iter()
+        .chain([FPS_KEY, BLEND_KEY, "Color boost"])
+    {
         if let Some(v) = get(k) {
             ed.0.insert(k, v.clone());
         }
@@ -391,16 +407,35 @@ fn ambient_frame_rate_slider_defaults_to_15_and_writes_the_selection() {
             .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "15"))
     );
     assert!(!edit.0.contains_key(FPS_KEY));
-    let rail = frame
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            Shape::Rect(r) if r.rect.width() >= 24. && r.rect.height() <= 10. => Some(r.rect),
-            _ => None,
-        })
-        .max_by(|a, b| a.width().total_cmp(&b.width()))
-        .expect("Missing Frame rate slider track");
-    let pos = pos2(rail.max.x - 1., rail.center().y);
+    let rail_point = |frame: &FullOutput, label: &str| {
+        let y = frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center().y)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label} label"));
+        let rail = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r)
+                    if r.rect.width() >= 24.
+                        && r.rect.height() <= 10.
+                        && (r.rect.center().y - y).abs() < 12. =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.width().total_cmp(&b.width()))
+            .unwrap_or_else(|| panic!("Missing {label} slider track"));
+        pos2(rail.max.x - 1., rail.center().y)
+    };
+    let pos = rail_point(&frame, tr(FPS_KEY));
     let pointer = |pos, pressed| Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -413,4 +448,73 @@ fn ambient_frame_rate_slider_defaults_to_15_and_writes_the_selection() {
     );
     draw(&mut edit, vec![pointer(pos, false)]);
     assert_eq!(edit.0.get(FPS_KEY), Some(&Preference::Number(30)));
+}
+
+#[test]
+fn ambient_blend_slider_defaults_to_0_and_writes_the_selection() {
+    let ctx = Context::default();
+    let mut edit = Editor(BTreeMap::from([(
+        "Quick Effect",
+        Preference::Choice("Ambient".into()),
+    )]));
+    let draw = |edit: &mut Editor, events| {
+        crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 900.))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(360.);
+                additional(ui, edit, false);
+            },
+        )
+    };
+    let frame = draw(&mut edit, vec![]);
+    let label_y = frame
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == tr(BLEND_KEY) => {
+                Some(t.visual_bounding_rect().center().y)
+            }
+            _ => None,
+        })
+        .expect("Missing Blend label");
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "0"))
+    );
+    assert!(!edit.0.contains_key(BLEND_KEY));
+    let rail = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r)
+                if r.rect.width() >= 24.
+                    && r.rect.height() <= 10.
+                    && (r.rect.center().y - label_y).abs() < 12. =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("Missing Blend slider track");
+    let pos = pos2(rail.max.x - 1., rail.center().y);
+    let pointer = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    draw(
+        &mut edit,
+        vec![Event::PointerMoved(pos), pointer(pos, true)],
+    );
+    draw(&mut edit, vec![pointer(pos, false)]);
+    assert_eq!(edit.0.get(BLEND_KEY), Some(&Preference::Number(100)));
 }

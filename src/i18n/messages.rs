@@ -1487,6 +1487,21 @@ mod tests {
     }
 
     #[test]
+    fn ambient_blend_labels_are_translated_in_every_language() {
+        let previous = Language::current();
+        for &language in Language::ALL {
+            language.activate();
+            for key in ["Blend", "Adjust how accurate the averaged color will be."] {
+                assert!(!tr(key).is_empty());
+                if language != Language::English {
+                    assert_ne!(tr(key), key, "{language:?}");
+                }
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
     fn wayland_screencast_errors_translate_context_and_cause() {
         let previous = Language::current();
         for &language in Language::ALL {

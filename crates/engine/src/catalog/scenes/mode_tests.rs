@@ -824,6 +824,7 @@ fn ambient_samples_verified_keyboard_leds_and_restores_without_changing_brightne
         area,
         Rate::new(30),
         true,
+        0,
     )?;
     let group = Group {
         pid: 0,

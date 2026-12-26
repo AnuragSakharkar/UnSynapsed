@@ -160,38 +160,59 @@ impl View {
     }
 }
 
+/// Mix the previous output with a new sample. Zero blend uses the sample
+/// directly; 100 % keeps the previous colour. A missing previous colour
+/// passes the first sample through unchanged.
+pub(crate) fn mix(previous: Option<Rgb>, sample: Rgb, blend: u8) -> Rgb {
+    let weight = f32::from(blend.min(100)) / 100.;
+    match previous {
+        Some(prev) if weight > 0. => std::array::from_fn(|i| {
+            (f32::from(prev[i]) * weight + f32::from(sample[i]) * (1. - weight)).round() as u8
+        }),
+        _ => sample,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Projection {
     pub(crate) rate: Rate,
+    pub(crate) blend: u8,
     device: Tile,
-    cells: BTreeMap<u16, (Tile, Rgb)>,
+    device_color: Option<Rgb>,
+    cells: BTreeMap<u16, (Tile, Option<Rgb>)>,
 }
 impl Projection {
-    pub(crate) fn new(view: View, layout: &Layout, frames: bool, rate: Rate) -> Self {
+    pub(crate) fn new(view: View, layout: &Layout, frames: bool, rate: Rate, blend: u8) -> Self {
         let cells = if frames {
             layout
                 .visible()
-                .map(|c| (c.id, (view.tile(layout.size, Some(c.bounds)), [0; 3])))
+                .map(|c| (c.id, (view.tile(layout.size, Some(c.bounds)), None)))
                 .collect()
         } else {
             BTreeMap::new()
         };
         Self {
             rate,
+            blend: blend.min(100),
             device: view.tile(layout.size, None),
+            device_color: None,
             cells,
         }
     }
 
     pub(crate) fn apply(&mut self, grid: &Grid) -> Rgb {
         for (tile, color) in self.cells.values_mut() {
-            *color = tile.color(grid);
+            let sample = tile.color(grid);
+            *color = Some(mix(*color, sample, self.blend));
         }
-        self.device.color(grid)
+        let sample = self.device.color(grid);
+        let blended = mix(self.device_color, sample, self.blend);
+        self.device_color = Some(blended);
+        blended
     }
 
     pub(super) fn color(&self, cell: u16) -> Option<Rgb> {
-        self.cells.get(&cell).map(|p| p.1)
+        self.cells.get(&cell).and_then(|p| p.1)
     }
 }
 
@@ -216,11 +237,11 @@ mod tests {
             }
         }));
         for (out, color) in [(a, [0, 0, 255]), (b, [255, 0, 0])] {
-            let mut p = Projection::new(views.remove(&out).unwrap(), map, true, Rate::new(15));
+            let mut p = Projection::new(views.remove(&out).unwrap(), map, true, Rate::new(15), 0);
             assert_eq!(p.apply(&grid), color);
             assert!(map.visible().all(|c| p.color(c.id) == Some(color)));
         }
-        let mut single = Projection::new(View::WHOLE, map, true, Rate::new(30));
+        let mut single = Projection::new(View::WHOLE, map, true, Rate::new(30), 0);
         assert_eq!(single.apply(&grid), [128, 0, 128]);
         for (key, rgb) in [(4, [255, 0, 0]), (89, [0, 0, 255])] {
             let cell = map.visible().find(|c| c.key == Some(key)).unwrap();
@@ -256,6 +277,45 @@ mod tests {
             keyboard.tile([400, 100], Some([0, 0, 1, 1])),
             Tile([0, 0, 1, 1])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn blend_tracks_smooths_and_clamps_without_touching_the_first_sample() -> Result<()> {
+        let map = layout::find(0x26c, 1).unwrap();
+        let whole = |left, right| {
+            Grid(std::array::from_fn(|i| {
+                if i % WIDTH < WIDTH / 2 { left } else { right }
+            }))
+        };
+        let first = whole([255, 0, 0], [0, 0, 255]);
+        let second = whole([0, 0, 0], [255, 255, 255]);
+        let left = map.visible().find(|c| c.key == Some(4)).unwrap();
+        let right = map.visible().find(|c| c.key == Some(89)).unwrap();
+
+        let mut tracking = Projection::new(View::WHOLE, map, true, Rate::new(15), 0);
+        assert_eq!(tracking.apply(&first), [128, 0, 128]);
+        assert_eq!(tracking.apply(&second), [128, 128, 128]);
+        assert_eq!(tracking.color(left.id), Some([0, 0, 0]));
+        assert_eq!(tracking.color(right.id), Some([255, 255, 255]));
+
+        let mut frozen = Projection::new(View::WHOLE, map, true, Rate::new(15), 100);
+        assert_eq!(frozen.apply(&first), [128, 0, 128]);
+        assert_eq!(frozen.apply(&second), [128, 0, 128]);
+        assert_eq!(frozen.color(left.id), Some([255, 0, 0]));
+        assert_eq!(frozen.color(right.id), Some([0, 0, 255]));
+
+        let mut middle = Projection::new(View::WHOLE, map, true, Rate::new(15), 50);
+        assert_eq!(middle.apply(&first), [128, 0, 128]);
+        assert_eq!(middle.blend, 50);
+        assert_eq!(middle.apply(&second), [128, 64, 128]);
+        assert_eq!(middle.color(left.id), Some([128, 0, 0]));
+        assert_eq!(middle.color(right.id), Some([128, 128, 255]));
+
+        let mut clamped = Projection::new(View::WHOLE, map, true, Rate::new(15), 250);
+        assert_eq!(clamped.blend, 100);
+        assert_eq!(clamped.apply(&first), [128, 0, 128]);
+        assert_eq!(clamped.apply(&second), [128, 0, 128]);
         Ok(())
     }
 

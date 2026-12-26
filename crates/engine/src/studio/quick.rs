@@ -9,6 +9,7 @@ use anyhow::{Context, bail};
 pub struct Live {
     pub screen: Option<Area>,
     pub fps: u8,
+    pub blend: u8,
     pub random: bool,
 }
 impl Default for Live {
@@ -16,6 +17,7 @@ impl Default for Live {
         Self {
             screen: None,
             fps: super::ambient::FPS_DEFAULT,
+            blend: 0,
             random: false,
         }
     }
@@ -24,6 +26,7 @@ impl Default for Live {
 pub struct Area(pub [u8; 4]);
 pub const SIZE_KEYS: [&str; 4] = ["Left", "Top", "Right", "Bottom"];
 pub const FPS_KEY: &str = "Frame rate";
+pub const BLEND_KEY: &str = "Blend";
 pub fn handles(pid: u16) -> bool {
     strips::spec(pid).is_some() || separate_brightness(pid)
 }
@@ -114,12 +117,14 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
         i32::from(super::ambient::FPS_MIN),
         i32::from(super::ambient::FPS_MAX),
     ) as u8;
+    let blend = number(BLEND_KEY, 0).clamp(0, 100) as u8;
     let mut layer = Layer::new(kind, DURATION);
     layer.name = effect.into();
     layer.target = Some(target);
     layer.quick = Some(Live {
         screen,
         fps,
+        blend,
         random,
     });
     if !random && !ambient && matches!(kind, Kind::Static | Kind::Breathing | Kind::Starlight) {
@@ -309,6 +314,33 @@ mod tests {
                 unreachable!()
             };
             assert_eq!(t.layers[0].quick.unwrap().fps, expected, "{value}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn ambient_blend_defaults_to_0_and_clamps_to_100() -> Result<()> {
+        let make_ambient = |blend: Option<i32>| -> Result<Program> {
+            let mut prefs = BTreeMap::from([(
+                presets::port_key(None, "Quick Effect"),
+                Preference::Choice("Ambient".into()),
+            )]);
+            if let Some(value) = blend {
+                prefs.insert(
+                    presets::port_key(None, BLEND_KEY),
+                    Preference::Number(value),
+                );
+            }
+            make(strips::WIRELESS, &[26], None, |k| prefs.get(k))
+        };
+        let Program::Layers(default) = make_ambient(None)? else {
+            unreachable!()
+        };
+        assert_eq!(default.layers[0].quick.unwrap().blend, 0);
+        for (value, expected) in [(0, 0), (50, 50), (100, 100), (-5, 0), (150, 100)] {
+            let Program::Layers(t) = make_ambient(Some(value))? else {
+                unreachable!()
+            };
+            assert_eq!(t.layers[0].quick.unwrap().blend, expected, "{value}");
         }
         Ok(())
     }

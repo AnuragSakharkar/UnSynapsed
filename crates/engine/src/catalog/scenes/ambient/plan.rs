@@ -65,6 +65,7 @@ pub fn plan(
     area: Area,
     rate: Rate,
     spatial: bool,
+    blend: u8,
 ) -> Result<BTreeMap<Output, Program>> {
     area.rect(100, 100)?;
     let mut items = BTreeMap::new();
@@ -94,6 +95,7 @@ pub fn plan(
         layer.quick = Some(Live {
             screen: Some(area),
             fps: rate.fps() as u8,
+            blend: blend.min(100),
             random: false,
         });
         if frames {
@@ -103,7 +105,13 @@ pub fn plan(
             });
         }
         let view = if spatial { views[&output] } else { View::WHOLE };
-        layer.projection = Some(Projection::new(view, &layout, frames && spatial, rate));
+        layer.projection = Some(Projection::new(
+            view,
+            &layout,
+            frames && spatial,
+            rate,
+            blend,
+        ));
         timeline.layers[0] = layer;
         let program = Program::Layers(timeline);
         ensure!(
@@ -154,7 +162,7 @@ mod tests {
         assert!(keys.ambient_lights().unwrap() > 90);
         assert_eq!(logo.ambient_lights(), Some(0));
         let targets = [(keyboard, (keys, [-500, 0])), (mouse, (logo, [500, 0]))].into();
-        let programs = plan(&targets, monitor, Rate::new(15), true)?;
+        let programs = plan(&targets, monitor, Rate::new(15), true, 0)?;
         let grid = Grid(std::array::from_fn(|i| {
             if i % WIDTH < WIDTH / 2 {
                 [255, 0, 0]
@@ -180,7 +188,7 @@ mod tests {
             let reloaded: Timeline = serde_json::from_slice(&serde_json::to_vec(&timeline)?)?;
             assert!(reloaded.layers[0].quick.is_none() && reloaded.layers[0].projection.is_none());
         }
-        let mut mono = plan(&targets, monitor, Rate::new(5), false)?;
+        let mut mono = plan(&targets, monitor, Rate::new(5), false, 0)?;
         for program in mono.values_mut() {
             let Program::Layers(t) = program else {
                 unreachable!()
@@ -206,7 +214,7 @@ mod tests {
             assert_eq!(device.ambient_lights(), Some(leds), "{pid:04X}");
             targets.insert(Output::Product(pid), (device, [x, 0]));
         }
-        let plans = plan(&targets, Area([0, 0, 100, 100]), Rate::new(30), true)?;
+        let plans = plan(&targets, Area([0, 0, 100, 100]), Rate::new(30), true, 0)?;
         let grid = Grid(std::array::from_fn(|i| {
             let x = i % WIDTH;
             [(x / (WIDTH / 4)) as u8, 120, 240]
@@ -253,12 +261,33 @@ mod tests {
                 }
                 let output = Output::Product(product.model);
                 let targets = [(output, (device, [0, 0]))].into();
-                let result = plan(&targets, Area([0, 0, 100, 100]), Rate::new(15), true);
+                let result = plan(&targets, Area([0, 0, 100, 100]), Rate::new(15), true, 0);
                 assert!(result.is_ok(), "{:04X}.{id}", product.pid);
                 modes[usize::from(layout.frames)] += 1;
             }
         }
         assert!(modes[0] > 0 && modes[1] > 0);
+    }
+
+    #[test]
+    fn blend_is_carried_into_projection_and_quick_settings() -> Result<()> {
+        let keyboard = Output::Product(0x26c);
+        let keys = panel(0x26c, 1, true, 5);
+        let targets = [(keyboard, (keys, [0, 0]))].into();
+        let programs = plan(&targets, Area([0, 0, 100, 100]), Rate::new(15), true, 60)?;
+        let Program::Layers(mut timeline) = programs.into_values().next().unwrap() else {
+            unreachable!()
+        };
+        let layer = &mut timeline.layers[0];
+        assert_eq!(layer.quick.unwrap().blend, 60);
+        let projection = layer.projection.as_mut().unwrap();
+        assert_eq!(projection.blend, 60);
+        assert_eq!(
+            projection.apply(&Grid([[100, 100, 100]; TILES])),
+            [100, 100, 100]
+        );
+        assert_eq!(projection.apply(&Grid([[0, 0, 0]; TILES])), [60, 60, 60]);
+        Ok(())
     }
 
     #[test]
@@ -271,6 +300,7 @@ mod tests {
                 Area([0, 0, 100, 100]),
                 Rate::new(15),
                 true,
+                0,
             )
         };
         assert!(run(Output::Product(0x228), panel.clone()).is_err());
@@ -281,6 +311,15 @@ mod tests {
         assert!(run(key, panel.clone()).is_err());
         panel.map = None;
         assert!(run(key, panel).is_err());
-        assert!(plan(&BTreeMap::new(), Area([5, 1, 5, 70]), Rate::new(15), true).is_err());
+        assert!(
+            plan(
+                &BTreeMap::new(),
+                Area([5, 1, 5, 70]),
+                Rate::new(15),
+                true,
+                0
+            )
+            .is_err()
+        );
     }
 }
