@@ -2504,8 +2504,10 @@ mod tests {
             !json.contains("color_swatches"),
             "the empty swatch book stays out of default files"
         );
-        let mut prefs = Preferences::default();
-        prefs.color_swatches = vec![[1, 2, 3], [250, 128, 0]];
+        let mut prefs = Preferences {
+            color_swatches: vec![[1, 2, 3], [250, 128, 0]],
+            ..Default::default()
+        };
         let encoded = serde_json::to_vec(&prefs).unwrap();
         let decoded = Preferences::decode(Some(&encoded)).unwrap();
         assert_eq!(decoded.color_swatches, prefs.color_swatches);
