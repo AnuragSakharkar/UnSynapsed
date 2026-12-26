@@ -14,6 +14,28 @@ mod tests;
 /// Zone 0 is not a device zone. A mask containing only this value means the
 /// layer is not applied to any light: an empty mask selects every zone.
 const CLEARED_ZONE: u8 = 0;
+/// Canvas shortcut rows, listed on hover over the toolbar's shortcuts icon.
+const SHORTCUTS: [&str; 11] = [
+    "Undo — Ctrl+Z · Redo — Ctrl+Shift+Z or Ctrl+Y",
+    "Copy — Ctrl+C · Copy all layers — Ctrl+Shift+C",
+    "Paste — Ctrl+V · Paste all layers — Ctrl+Shift+V",
+    "Duplicate layer — Ctrl+D · Delete layer — Delete",
+    "Save — Ctrl+S or Enter · Rename layer — Ctrl+E",
+    "Selector S · Pen P · Paint Bucket B · Move M · Clear Selection C",
+    "Exit Move — Esc · Fit all — Ctrl+Shift+F · Actual size — Ctrl+F",
+    "Device names — Ctrl+L · Pan — Space + drag · Zoom — Ctrl + wheel",
+    "Select lights — drag or Ctrl-click · Shift-drag adds · Alt-drag removes",
+    "Select all or invert — All and Invert above the canvas",
+    "Move device — drag the handle",
+];
+fn shortcuts_panel(ui: &mut Ui) {
+    ui.set_max_width(380.);
+    ui.label(RichText::new(tr("Canvas shortcuts")).strong());
+    ui.separator();
+    for row in SHORTCUTS {
+        ui.label(tr(row));
+    }
+}
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Tool {
     #[default]
@@ -469,6 +491,8 @@ impl Canvas {
                 ui.toggle_value(&mut self.hand, tr("Pan"))
                     .on_hover_text(tr("Space + drag to pan · Ctrl + wheel to zoom"));
             }
+            ui.separator();
+            small(ui, "?").on_hover_ui(shortcuts_panel);
             if !self.notice.is_empty() && ui.small_button(notice(&self.notice)).clicked() {
                 self.notice.clear();
             }

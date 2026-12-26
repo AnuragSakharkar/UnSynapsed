@@ -567,6 +567,23 @@ fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
 }
 
 #[test]
+fn canvas_shortcuts_icon_shows_shortcuts_on_hover() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.);
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let icon = label(&frame, "?");
+    run(&ctx, &mut e, vec![Event::PointerMoved(icon)], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let _ = label(&frame, "Canvas shortcuts");
+    for row in SHORTCUTS {
+        let _ = label(&frame, row);
+    }
+}
+
+#[test]
 fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instruction() {
     let ctx = Context::default();
     let mut e = keyboard();
