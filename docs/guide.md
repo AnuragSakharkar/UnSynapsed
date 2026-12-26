@@ -59,7 +59,13 @@ If the slot you need is occupied, **Unpair…** asks you to confirm removal. Hav
 
 The Mouse Dock V2 Pro and HyperFlux V2 can each host a compatible mouse and keyboard together. If they’re already paired, wake both and choose **Check receiver**. You can leave both pairings in place.
 
-For the original **Mouse Dock Pro** (00A4), open **Customize → Check connection**. If the dock lists your Naga V2 Pro, it’s already paired. Disconnect any other connection shown for that model, such as the USB cable (00A7) or original receiver (00A8). Switch the mouse to 2.4 GHz, wake it and choose **Rescan USB**. If the paired devices could not be read, choose **Check receiver** again before changing a pairing.
+**Compatible receivers** on a model’s **Overview** page lists pairing options even when the device is offline. Once the app verifies a connection, it shows the radio ID and the receiver carrying it. For example, a Naga V2 Pro can use radio 00A8 through the original [Mouse Dock Pro](https://www.razer.com/gaming-mice-accessories/razer-mouse-dock-pro) (USB 00A4).
+
+On the original dock, open **Customize → Check connection**. This reads saved pairings. Charging the mouse alone doesn’t pair it.
+
+- **No paired devices** means the dock reported an empty list. Unplug the Naga’s cable and original dongle, take it off the dock and switch to 2.4 GHz. If the pointer already moves through the dock, leave the pairing alone and check the receiver again. Otherwise, choose **Scan for mouse** and press a mouse button near the dock. Choose **Pair device** only if you recognize the scan result.
+- If the dock lists your Naga, it’s already paired. Disconnect any other connection for that model, such as the cable (00A7) or original receiver (00A8). Wake the mouse in 2.4 GHz mode and choose **Rescan USB**.
+- If the list is unreadable or the pairing is unknown, choose **Check receiver** again before changing anything.
 
 Adding or removing a device on a Mouse Dock V2 Pro changes the available polling rates. After confirmation, UnSynapsed tries to return temporary lighting and polling to their previous values on the affected awake devices. If it can't verify the change, check the receiver and the active profile before trying again. Restart any previews you still want to use.
 

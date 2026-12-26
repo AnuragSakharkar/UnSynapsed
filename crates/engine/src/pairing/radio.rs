@@ -87,14 +87,9 @@ pub fn diagnostic(pid: u16, receiver: u16) -> Result<(Link, String)> {
 
 fn diagnostic_on(pid: u16, mut receiver: Link) -> Result<(Link, String)> {
     receiver.io = Box::new(crate::link::ReadOnly(receiver.io));
-    let slots = Inventory::read(&mut receiver)?;
-    ensure!(
-        slots.status(pid) == Status::Awake,
-        "Wake the paired device and refresh."
-    );
-    let firmware = crate::catalog::firmware::diagnostic_versions(&mut receiver)
-        .device
-        .map_or_else(|| "unavailable".into(), |v| v.to_string());
+    let id = receiver.pid;
+    let slots = Inventory::read(&mut receiver)
+        .with_context(|| format!("Could not read paired devices on receiver {id:04X}"))?;
     let devices = slots
         .devices()
         .map(|d| {
@@ -103,6 +98,25 @@ fn diagnostic_on(pid: u16, mut receiver: Link) -> Result<(Link, String)> {
         })
         .collect::<Vec<_>>()
         .join(", ");
+    ensure!(
+        slots.known(),
+        "Receiver {id:04X} reported an unknown or ambiguous pairing ({devices})"
+    );
+    match slots.status(pid) {
+        Status::Awake => (),
+        Status::Asleep => {
+            bail!("Receiver {id:04X} reported {devices}. Wake {pid:04X} and try again.")
+        }
+        Status::Empty if devices.is_empty() => {
+            bail!("Receiver {id:04X} reported no paired devices.")
+        }
+        Status::Empty | Status::Occupied => {
+            bail!("Receiver {id:04X} did not list {pid:04X}. It reported {devices}.")
+        }
+    }
+    let firmware = crate::catalog::firmware::diagnostic_versions(&mut receiver)
+        .device
+        .map_or_else(|| "unavailable".into(), |v| v.to_string());
     ensure!(
         slots == Inventory::read(&mut receiver)?,
         "Receiver pairing changed during read."
@@ -428,6 +442,34 @@ mod tests {
         }
         fn recv(&mut self) -> Result<[u8; 90]> {
             Ok(self.1)
+        }
+    }
+
+    #[test]
+    fn diagnostic_distinguishes_empty_asleep_and_unverified_before_any_child_request() {
+        for (receiver, slots, expected) in [
+            (DOCK_PRO, [1, 0, 255, 255, 0, 0, 0], "no paired devices"),
+            (DOCK_PRO, [1, 0, 0, 0xa8, 0, 0, 0], "00A8 asleep"),
+            (DOCK_PRO, [1, 1, 0, 0xab, 0, 0, 0], "00AB awake"),
+            (DOCK, [2, 0, 255, 255, 0, 2, 0x90], "0290 asleep"),
+            (DOCK, [2, 1, 0, 0xa8, 1, 0, 0xab], "unknown or ambiguous"),
+            (DOCK_PRO, [1, 0, 0, 0x42, 0, 0, 0], "unknown or ambiguous"),
+            (DOCK_PRO, [1, 1, 255, 255, 0, 0, 0], "Invalid receiver slot"),
+        ] {
+            let device = Rc::new(RefCell::new(Device {
+                slots,
+                ..Default::default()
+            }));
+            let result = diagnostic_on(
+                0xa8,
+                Link {
+                    pid: receiver,
+                    io: Box::new(Fake(device.clone(), [0; 90])),
+                },
+            );
+            let error = format!("{:#}", result.err().expect("no awake Naga route"));
+            assert!(error.contains(expected), "{error}");
+            assert!(device.borrow().forwarded.is_empty());
         }
     }
 

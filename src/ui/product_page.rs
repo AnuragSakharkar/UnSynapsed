@@ -960,7 +960,7 @@ impl App {
         } else {
             trf!(
                 "Device information · {0}\nRefresh checks live settings. A click or slider release updates the active device.",
-                notice(p.connection_id())
+                self.hardware.connection_info(p)
             )
         };
         if info.on_hover_text(tip).clicked() {
@@ -1083,7 +1083,7 @@ impl App {
                         product_heading(ui, p.name);
                         caption(
                             ui,
-                            format!("{}  ·  {}", tr(p.family), notice(p.connection_id())),
+                            format!("{}  ·  {}", tr(p.family), self.hardware.connection_info(p)),
                         );
                         if compact {
                             ui.add_space(6.);
@@ -1100,15 +1100,7 @@ impl App {
                                 if ui
                                     .selectable_label(
                                         q.pid == p.pid,
-                                        format!(
-                                            "{} {:04X}",
-                                            if q.bluetooth {
-                                                "Bluetooth"
-                                            } else {
-                                                tr(q.variant)
-                                            },
-                                            q.pid
-                                        ),
+                                        self.hardware.connection_choice(q, "Main"),
                                     )
                                     .clicked()
                                 {
@@ -1116,6 +1108,7 @@ impl App {
                                 }
                             }
                         });
+                        wireless::compatible_receivers(ui, p.model);
                         if command(ui, tr("Devices & Modules")).clicked() {
                             self.go(Screen::Devices);
                         }
