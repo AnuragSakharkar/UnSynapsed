@@ -139,6 +139,10 @@ impl State {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    pub(in crate::ui) fn ambient_preview_open(&self) -> bool {
+        self.ambient.preview_open()
+    }
+
     /// A click may replace or stop only the playback that was visible
     /// when the pointer went down. Keep sliders on their stable IDs.
     pub(in crate::ui) fn playback_scope(&self) -> Id {

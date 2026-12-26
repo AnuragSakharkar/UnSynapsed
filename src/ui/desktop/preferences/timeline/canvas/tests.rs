@@ -43,7 +43,7 @@ fn run(ctx: &Context, editor: &mut Editor, events: Vec<Event>, modifiers: Modifi
             },
         )]
         .into();
-        editor.draw(ui, &zones, &maps, None);
+        editor.draw(ui, &zones, &maps, None, &mut Vec::new(), false);
     })
 }
 fn label(f: &FullOutput, name: &str) -> Pos2 {
@@ -68,7 +68,16 @@ fn disconnected_frame(editor: &mut Editor) -> FullOutput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 1200.))),
             ..Default::default()
         },
-        |ui| editor.draw(ui, &Zones::new(), &Maps::new(), None),
+        |ui| {
+            editor.draw(
+                ui,
+                &Zones::new(),
+                &Maps::new(),
+                None,
+                &mut Vec::new(),
+                false,
+            )
+        },
     )
 }
 fn selected(e: &Editor) -> Vec<u8> {

@@ -261,6 +261,13 @@ pub(in crate::ui) fn ambient_rate(
 }
 
 impl Controls {
+    /// An opened preview with a delivered frame that the eyedropper can sample.
+    pub(in crate::ui) fn preview_open(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|p| !p.failed() && !p.stale() && p.has_frame())
+    }
+
     fn restore(&mut self, preset: Option<Preset>) {
         self.keep = preset.is_some();
         if let Some(value) = preset {
@@ -349,7 +356,12 @@ impl Controls {
     /// Explicit, in-memory preview of the selected display. Capture runs
     /// only while the pane is open and closes when the preview is stopped,
     /// the display changes or the editor has not drawn for a moment.
-    fn screen_preview(&mut self, ui: &mut Ui, wayland: bool) {
+    fn screen_preview(
+        &mut self,
+        ui: &mut Ui,
+        wayland: bool,
+        armed: bool,
+    ) -> Option<crate::studio::Rgb> {
         if self.preview.as_ref().is_some_and(preview_pane::Pane::stale) {
             self.preview = None;
         }
@@ -375,22 +387,24 @@ impl Controls {
                     tr("Screen preview is unavailable. Drag to choose the region instead."),
                 );
             }
-            return;
+            return None;
         };
         // A different display is a different capture. Close the old one
         // rather than showing it under the new display's name.
         if !wayland && pane.display() != self.displays.selected() {
             self.preview = None;
-            return;
+            return None;
         }
         pane.touch();
-        pane.show(ui, self.area);
+        let picked = pane.show(ui, self.area, armed);
         if pane.failed() {
             self.preview = None;
             self.preview_notice = true;
         }
+        picked
     }
 
+    #[cfg(test)]
     fn draw(
         &mut self,
         ui: &mut Ui,
@@ -400,6 +414,21 @@ impl Controls {
         scope: Id,
         runs: &BTreeMap<u64, Run>,
     ) -> bool {
+        self.draw_picking(ui, choices, ready, wayland, scope, runs, false)
+            .0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_picking(
+        &mut self,
+        ui: &mut Ui,
+        choices: &BTreeMap<Output, (Unit, usize)>,
+        ready: bool,
+        wayland: bool,
+        scope: Id,
+        runs: &BTreeMap<u64, Run>,
+        armed: bool,
+    ) -> (bool, Option<crate::studio::Rgb>) {
         self.checked.retain(|target, unit| {
             choices
                 .get(target)
@@ -449,7 +478,7 @@ impl Controls {
             self.displays.selected(),
             found.then(|| (runs, self.displays.choice(wayland))),
         );
-        self.screen_preview(ui, wayland);
+        let picked = self.screen_preview(ui, wayland, armed);
         if let Some(rate) = ambient_rate(ui, "Refresh Rate", Some(self.rate)) {
             self.rate = rate;
         }
@@ -472,14 +501,16 @@ impl Controls {
             self.overlay.then_some((self.blend, self.opacity)),
             self.displays.choice(wayland),
         );
-        ui.push_id(request, |ui| {
-            primary(
-                ui,
-                tr("Start Ambient"),
-                found && ready && !self.checked.is_empty(),
-            )
-        })
-        .inner
+        let start = ui
+            .push_id(request, |ui| {
+                primary(
+                    ui,
+                    tr("Start Ambient"),
+                    found && ready && !self.checked.is_empty(),
+                )
+            })
+            .inner;
+        (start, picked)
     }
 }
 
@@ -516,7 +547,8 @@ impl App {
         ui: &mut Ui,
         positions: &BTreeMap<Output, [i16; 2]>,
         add_layer: bool,
-    ) {
+        armed: bool,
+    ) -> Option<crate::studio::Rgb> {
         let stored = self.ambient_draft().ambient;
         self.studio.ambient.restore(stored);
         if add_layer {
@@ -526,12 +558,18 @@ impl App {
         let expand = add_layer || self.studio.ambient.focus.is_some();
         let response = CollapsingHeader::new(tr("Ambient"))
             .open(expand.then_some(true))
-            .show(ui, |ui| self.ambient_controls(ui, positions));
+            .show(ui, |ui| self.ambient_controls(ui, positions, armed));
         if expand {
             response.header_response.scroll_to_me(Some(Align::Min));
         }
+        response.body_returned.flatten()
     }
-    fn ambient_controls(&mut self, ui: &mut Ui, positions: &BTreeMap<Output, [i16; 2]>) {
+    fn ambient_controls(
+        &mut self,
+        ui: &mut Ui,
+        positions: &BTreeMap<Output, [i16; 2]>,
+        armed: bool,
+    ) -> Option<crate::studio::Rgb> {
         let mut choices = BTreeMap::new();
         let mut targets = BTreeMap::new();
         let mut dedicated = BTreeMap::new();
@@ -578,12 +616,20 @@ impl App {
         ));
         let controls = &mut self.studio.ambient;
         controls.focus_device(&choices);
-        let start = controls.draw(ui, &choices, ready, wayland, scope, &self.studio.current);
+        let (start, picked) = controls.draw_picking(
+            ui,
+            &choices,
+            ready,
+            wayland,
+            scope,
+            &self.studio.current,
+            armed,
+        );
         let preset = controls.preset();
         self.edit_ambient_preset(preset, ui.input(|i| i.pointer.primary_down()));
         if !start {
             self.studio.ambient_preview(ui);
-            return;
+            return picked;
         }
         let controls = &self.studio.ambient;
         targets.retain(|t, _| controls.checked.contains_key(t));
@@ -610,6 +656,7 @@ impl App {
             Ok(programs) => self.start_scene(tr("Ambient").into(), programs, false),
             Err(e) => self.info(format!("{e:#}")),
         }
+        picked
     }
 }
 
@@ -1141,7 +1188,9 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(920., 1650.))),
                     ..Default::default()
                 },
-                |ui| app.studio_ambient(ui, &BTreeMap::new(), add_layer),
+                |ui| {
+                    let _ = app.studio_ambient(ui, &BTreeMap::new(), add_layer, false);
+                },
             )
         };
         draw(false);

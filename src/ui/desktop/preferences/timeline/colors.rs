@@ -2,6 +2,22 @@
 use super::*;
 
 const NEUTRAL_SHADE: u8 = 50;
+pub(super) const MAX_SWATCHES: usize = 8;
+pub(super) fn add_swatch(swatches: &mut Vec<Rgb>, rgb: Rgb) -> bool {
+    if swatches.contains(&rgb) {
+        return false;
+    }
+    if swatches.len() >= MAX_SWATCHES {
+        swatches.remove(0);
+    }
+    swatches.push(rgb);
+    true
+}
+pub(super) fn remove_swatch(swatches: &mut Vec<Rgb>, index: usize) {
+    if index < swatches.len() {
+        swatches.remove(index);
+    }
+}
 fn shaded(base: Rgb, value: u8) -> Rgb {
     let t = f32::from(value.abs_diff(NEUTRAL_SHADE)) / 50.;
     let target = if value < NEUTRAL_SHADE { 0. } else { 255. };
@@ -21,8 +37,137 @@ pub(super) struct Stops {
     dragging: bool,
     layer: Option<usize>,
     shades: BTreeMap<u16, Shade>,
+    eyedropper: bool,
 }
 impl Stops {
+    pub(super) fn eyedropper_armed(&self) -> bool {
+        self.eyedropper
+    }
+    fn color_key(&self, l: &Layer) -> Option<u16> {
+        match l.kind {
+            Kind::Battery => None,
+            Kind::Reactive | Kind::Static if l.kind == Kind::Reactive && l.motion.random_color => {
+                None
+            }
+            Kind::Reactive | Kind::Static => Some(0),
+            Kind::Fire | Kind::Tidal | Kind::Audio if !l.motion.palette => Some(0),
+            _ if l.kind.has_gradient() && !l.motion.palette => None,
+            _ => Some(self.selected),
+        }
+    }
+    pub(super) fn active_color(&self, l: &Layer) -> Option<Rgb> {
+        let key = self.color_key(l)?;
+        if l.kind == Kind::Reactive {
+            Some(l.gradient(0))
+        } else {
+            l.stops.get(&key).copied()
+        }
+    }
+    /// Set the active palette entry, exactly as editing the colour field does.
+    pub(super) fn apply_picked(&mut self, l: &mut Layer, rgb: Rgb) -> bool {
+        if self.color_key(l).is_none() {
+            return false;
+        }
+        if l.kind == Kind::Reactive {
+            self.shades.remove(&0);
+            let changed = l.stops.get(&0) != Some(&rgb) || l.stops.get(&1000) != Some(&rgb);
+            if changed {
+                l.stops = BTreeMap::from([(0, rgb), (1000, rgb)]);
+            }
+            return changed;
+        }
+        let key = if l.kind == Kind::Static
+            || matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette
+        {
+            0
+        } else {
+            if !l.stops.contains_key(&self.selected) {
+                self.selected = 0;
+            }
+            self.selected
+        };
+        self.shades.remove(&key);
+        let changed = l.stops.get(&key) != Some(&rgb);
+        if changed {
+            l.stops.insert(key, rgb);
+        }
+        changed
+    }
+    fn eyedropper_row(&mut self, ui: &mut Ui, preview_open: bool) {
+        if !preview_open {
+            self.eyedropper = false;
+        }
+        ui.horizontal_wrapped(|ui| {
+            let response = ui.add_enabled(
+                preview_open,
+                Button::new(tr("Eyedropper")).selected(self.eyedropper),
+            );
+            let response = if preview_open {
+                response.on_hover_text(tr("Click the preview to pick a color."))
+            } else {
+                response
+                    .on_disabled_hover_text(tr("Open the Ambient preview to use the eyedropper."))
+            };
+            if preview_open && response.clicked() {
+                self.eyedropper = !self.eyedropper;
+            }
+        });
+        if !preview_open {
+            caption(ui, tr("Open the Ambient preview to use the eyedropper."));
+        } else if self.eyedropper {
+            caption(ui, tr("Click the preview to pick a color."));
+        }
+    }
+    fn swatch_row(&mut self, ui: &mut Ui, l: &mut Layer, swatches: &mut Vec<Rgb>) {
+        let active = self.active_color(l);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.label(tr("Swatches"));
+            if ui
+                .add_enabled(active.is_some(), Button::new("+").small())
+                .on_hover_text(tr("Save the active color as a swatch."))
+                .clicked()
+                && let Some(rgb) = active
+            {
+                add_swatch(swatches, rgb);
+            }
+            let mut remove = None;
+            let mut select = None;
+            for (i, &rgb) in swatches.iter().enumerate() {
+                let (rect, response) = ui.allocate_exact_size(vec2(20., 20.), Sense::click());
+                let selected = active == Some(rgb);
+                let painter = ui.painter();
+                painter.circle_filled(rect.center(), 8., swatch(rgb));
+                painter.circle_stroke(
+                    rect.center(),
+                    8.,
+                    Stroke::new(
+                        if selected { 2. } else { 1. },
+                        if selected {
+                            GREEN
+                        } else if response.hovered() {
+                            INK
+                        } else {
+                            SOFT
+                        },
+                    ),
+                );
+                let response = response.on_hover_text(tr(
+                    "Click a swatch to use its color. Right-click to remove it.",
+                ));
+                if response.secondary_clicked() {
+                    remove = Some(i);
+                } else if response.clicked() {
+                    select = Some(rgb);
+                }
+            }
+            if let Some(i) = remove {
+                remove_swatch(swatches, i);
+            } else if let Some(rgb) = select {
+                self.apply_picked(l, rgb);
+            }
+        });
+    }
     fn sync_shade(&mut self, key: u16, rgb: Rgb) -> u8 {
         let state = self.shades.entry(key).or_insert(Shade {
             base: rgb,
@@ -145,7 +290,15 @@ impl Stops {
             ));
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, l: &mut Layer, position: u32, layer: usize) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        l: &mut Layer,
+        position: u32,
+        layer: usize,
+        swatches: &mut Vec<Rgb>,
+        preview_open: bool,
+    ) {
         if self.layer != Some(layer) {
             self.layer = Some(layer);
             self.shades.clear();
@@ -165,6 +318,8 @@ impl Stops {
                 if picked || self.shade_slider(ui, 0, &mut color) {
                     l.stops = BTreeMap::from([(0, color), (1000, color)]);
                 }
+                self.eyedropper_row(ui, preview_open);
+                self.swatch_row(ui, l, swatches);
             });
             return;
         }
@@ -202,6 +357,8 @@ impl Stops {
                     l.stops.insert(500, alt);
                 }
             }
+            self.eyedropper_row(ui, preview_open);
+            self.swatch_row(ui, l, swatches);
             return;
         }
         if !l.stops.contains_key(&self.selected) {
@@ -243,6 +400,8 @@ impl Stops {
         if let Some(c) = l.stops.get_mut(&key) {
             self.shade_slider(ui, key, c);
         }
+        self.eyedropper_row(ui, preview_open);
+        self.swatch_row(ui, l, swatches);
         let t = ((position.saturating_sub(l.start) as u64 * 1000) / (l.end - l.start) as u64)
             .min(1000) as u16;
         if ui
@@ -259,6 +418,255 @@ impl Stops {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn draw_panel(
+        ctx: &Context,
+        stops: &mut Stops,
+        layer: &mut Layer,
+        swatches: &mut Vec<Rgb>,
+        preview_open: bool,
+        events: Vec<Event>,
+    ) -> FullOutput {
+        crate::ui::offscreen_frame(
+            ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 700.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(300.);
+                stops.show(ui, layer, 0, 0, swatches, preview_open);
+            },
+        )
+    }
+    fn pointer(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+    fn text_pos(frame: &FullOutput, text: &str) -> Pos2 {
+        frame
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing label {text:?}"))
+    }
+    fn has_text(frame: &FullOutput, text: &str) -> bool {
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn click(
+        ctx: &Context,
+        stops: &mut Stops,
+        layer: &mut Layer,
+        swatches: &mut Vec<Rgb>,
+        preview_open: bool,
+        pos: Pos2,
+        button: PointerButton,
+    ) {
+        draw_panel(
+            ctx,
+            stops,
+            layer,
+            swatches,
+            preview_open,
+            vec![Event::PointerMoved(pos), pointer(pos, button, true)],
+        );
+        draw_panel(
+            ctx,
+            stops,
+            layer,
+            swatches,
+            preview_open,
+            vec![pointer(pos, button, false)],
+        );
+    }
+    fn swatch_center(frame: &FullOutput, rgb: Rgb) -> Pos2 {
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Circle(c) if c.fill == swatch(rgb) => Some(c.center),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing swatch {rgb:?}"))
+    }
+
+    #[test]
+    fn swatch_book_dedupes_caps_and_removes() {
+        let mut sw: Vec<Rgb> = Vec::new();
+        assert!(add_swatch(&mut sw, [1, 2, 3]));
+        assert!(add_swatch(&mut sw, [4, 5, 6]));
+        assert!(!add_swatch(&mut sw, [1, 2, 3]), "duplicate is ignored");
+        assert_eq!(sw, vec![[1, 2, 3], [4, 5, 6]]);
+        for i in 10..(10 + MAX_SWATCHES as u8 + 2) {
+            assert!(add_swatch(&mut sw, [i, i, i]));
+        }
+        assert_eq!(sw.len(), MAX_SWATCHES);
+        assert_eq!(sw[0], [12, 12, 12], "oldest swatches are dropped");
+        assert_eq!(sw[MAX_SWATCHES - 1], [19, 19, 19]);
+        remove_swatch(&mut sw, 0);
+        assert_eq!(sw.len(), MAX_SWATCHES - 1);
+        assert_eq!(sw[0], [13, 13, 13]);
+        remove_swatch(&mut sw, 99);
+        assert_eq!(sw.len(), MAX_SWATCHES - 1);
+    }
+
+    #[test]
+    fn swatch_row_adds_uses_and_removes_swatches() {
+        let ctx = Context::default();
+        let mut stops = Stops::default();
+        let mut layer = Layer::new(Kind::Static, 4000);
+        layer.stops = BTreeMap::from([(0, [10, 20, 30]), (1000, [10, 20, 30])]);
+        let mut swatches: Vec<Rgb> = Vec::new();
+        let frame = draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        let plus = text_pos(&frame, "+");
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            plus,
+            PointerButton::Primary,
+        );
+        assert_eq!(swatches, vec![[10, 20, 30]]);
+        // Adding the same colour again does not duplicate it.
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            plus,
+            PointerButton::Primary,
+        );
+        assert_eq!(swatches, vec![[10, 20, 30]]);
+        // Selecting the swatch restores the active colour.
+        layer.stops.insert(0, [200, 100, 50]);
+        let frame = draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        let chip = swatch_center(&frame, [10, 20, 30]);
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            chip,
+            PointerButton::Primary,
+        );
+        assert_eq!(layer.stops[&0], [10, 20, 30]);
+        // Secondary-click removes the swatch.
+        let frame = draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        let chip = swatch_center(&frame, [10, 20, 30]);
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            chip,
+            PointerButton::Secondary,
+        );
+        assert!(swatches.is_empty());
+    }
+
+    #[test]
+    fn eyedropper_disables_without_preview_and_toggles_when_open() {
+        let ctx = Context::default();
+        let mut stops = Stops::default();
+        let mut layer = Layer::new(Kind::Static, 4000);
+        let mut swatches: Vec<Rgb> = Vec::new();
+        let frame = draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        assert!(has_text(
+            &frame,
+            tr("Open the Ambient preview to use the eyedropper.")
+        ));
+        let button = text_pos(&frame, tr("Eyedropper"));
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            button,
+            PointerButton::Primary,
+        );
+        assert!(!stops.eyedropper_armed(), "disabled without a preview");
+        draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, true, vec![]);
+        let frame = draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, true, vec![]);
+        let button = text_pos(&frame, tr("Eyedropper"));
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            true,
+            button,
+            PointerButton::Primary,
+        );
+        assert!(stops.eyedropper_armed());
+        let frame = draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, true, vec![]);
+        assert!(has_text(&frame, tr("Click the preview to pick a color.")));
+        let button = text_pos(&frame, tr("Eyedropper"));
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            true,
+            button,
+            PointerButton::Primary,
+        );
+        assert!(!stops.eyedropper_armed());
+        click(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            true,
+            button,
+            PointerButton::Primary,
+        );
+        assert!(stops.eyedropper_armed());
+        draw_panel(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        assert!(
+            !stops.eyedropper_armed(),
+            "closing the preview disarms the eyedropper"
+        );
+    }
+
+    #[test]
+    fn picked_colors_apply_to_the_active_stop_for_each_color_kind() {
+        let mut stops = Stops::default();
+        let mut reactive = Layer::new(Kind::Reactive, 4000);
+        assert!(stops.apply_picked(&mut reactive, [7, 8, 9]));
+        assert_eq!(reactive.stops[&0], [7, 8, 9]);
+        assert_eq!(reactive.stops[&1000], [7, 8, 9]);
+        let mut static_layer = Layer::new(Kind::Static, 4000);
+        assert!(stops.apply_picked(&mut static_layer, [4, 5, 6]));
+        assert_eq!(static_layer.stops[&0], [4, 5, 6]);
+        let mut wave = Layer::new(Kind::Wave, 4000);
+        assert!(!stops.apply_picked(&mut wave, [1, 2, 3]), "no colour UI");
+        wave.motion.palette = true;
+        stops.selected = 500;
+        assert!(stops.apply_picked(&mut wave, [1, 2, 3]));
+        assert_eq!(wave.stops[&500], [1, 2, 3]);
+        assert_eq!(wave.stops[&0], [68, 240, 30]);
+    }
+
     #[test]
     fn shade_darkens_and_lightens_from_the_selected_color() {
         let base = [68, 240, 30];

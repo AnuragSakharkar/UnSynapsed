@@ -11,6 +11,7 @@ mod rack;
 use crate::studio::{Blend, Kind, Layer, Output, Program, Rgb, Timeline};
 use std::time::Instant;
 type Zones = BTreeMap<Output, Vec<(u8, &'static str)>>;
+pub(super) const MAX_SWATCHES: usize = colors::MAX_SWATCHES;
 
 use crate::ui::studio::output_name;
 
@@ -448,7 +449,13 @@ impl Editor {
             self.moving = None;
         }
     }
-    fn properties(&mut self, ui: &mut Ui, zones: &Zones) {
+    fn properties(
+        &mut self,
+        ui: &mut Ui,
+        zones: &Zones,
+        swatches: &mut Vec<Rgb>,
+        preview_open: bool,
+    ) {
         let l = &mut self.draft.layers[self.selected];
         overline(ui, &crate::i18n::uppercase(tr(l.kind.label())));
         ui.add_space(7.);
@@ -571,7 +578,16 @@ impl Editor {
             }
         });
         effect::motion(ui, l, &mut self.canvas.center);
-        self.colors.show(ui, l, self.position, self.selected);
+        self.colors
+            .show(ui, l, self.position, self.selected, swatches, preview_open);
+    }
+    /// Apply a color sampled from the Ambient preview to the selected layer.
+    pub(super) fn pick_color(&mut self, rgb: Rgb) {
+        let old = self.draft.clone();
+        let l = &mut self.draft.layers[self.selected];
+        if self.colors.apply_picked(l, rgb) {
+            self.remember(old);
+        }
     }
     fn zone_preview(&self, ui: &mut Ui, target: Output, items: &[(u8, &str)], battery: Option<u8>) {
         let selected = self.draft.selected(target);
@@ -590,7 +606,15 @@ impl Editor {
             }
         });
     }
-    fn draw(&mut self, ui: &mut Ui, zones: &Zones, maps: &canvas::Maps, battery: Option<u8>) {
+    pub(super) fn draw(
+        &mut self,
+        ui: &mut Ui,
+        zones: &Zones,
+        maps: &canvas::Maps,
+        battery: Option<u8>,
+        swatches: &mut Vec<Rgb>,
+        preview_open: bool,
+    ) {
         if let Some((since, at)) = self.animation {
             self.position = ((u128::from(at) + since.elapsed().as_millis())
                 % u128::from(self.draft.length)) as u32;
@@ -665,7 +689,7 @@ impl Editor {
                 });
                 ui.add_space(gap);
                 panel(ui, side, height, |ui| {
-                    self.properties(ui, zones);
+                    self.properties(ui, zones, swatches, preview_open);
                 });
             });
         });
@@ -777,5 +801,15 @@ mod tests {
         assert_eq!(s.draft.layers[1].start, 99);
         s.remember(old);
         assert_eq!(s.history.len(), 1);
+    }
+    #[test]
+    fn picked_color_applies_to_the_selected_layer_and_is_undoable() {
+        let mut s = Editor::default();
+        s.draft.layers[0].kind = Kind::Static;
+        let before = s.draft.clone();
+        s.pick_color([12, 34, 56]);
+        assert_eq!(s.draft.layers[0].gradient(0), [12, 34, 56]);
+        assert_eq!(s.history, vec![before]);
+        assert!(s.draft.validate().is_ok());
     }
 }

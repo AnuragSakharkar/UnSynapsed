@@ -327,13 +327,23 @@ impl App {
             .filter_map(|&t| self.studio_map(t).map(|layout| (t, layout)))
             .collect();
         self.studio.panel_status(ui);
+        let preview_open = self.studio.ambient_preview_open();
         let prefs = &mut self.desk.prefs;
+        let mut swatches = prefs.data.color_swatches.clone();
+        let before = swatches.clone();
         let mut request = None;
         let mut save = false;
         let state = &mut prefs.studio;
         card(ui, |ui| {
             (save, request) = state.header(ui, &prefs.data);
-            state.draw(ui, &zones, &maps, self.snap.battery);
+            state.draw(
+                ui,
+                &zones,
+                &maps,
+                self.snap.battery,
+                &mut swatches,
+                preview_open,
+            );
             save |= state.canvas.save && state.changed(&prefs.data);
             if state.changed(&prefs.data)
                 && let Err(error) = state.validate(&prefs.data)
@@ -353,6 +363,11 @@ impl App {
         if save {
             self.store_timeline();
         }
+        if swatches != before {
+            let mut next = self.desk.prefs.data.clone();
+            next.color_swatches = swatches;
+            self.store_preferences(next);
+        }
         if let Some(action) = request {
             self.studio_request(action);
         }
@@ -360,6 +375,7 @@ impl App {
         let layer = std::mem::take(&mut self.desk.prefs.studio.rack.open_ambient);
         let state = &self.desk.prefs.studio;
         let positions = state.canvas.origins(&state.draft, &zones);
+        let armed = state.colors.eyedropper_armed();
         if state.draft.validate().is_ok() {
             let name = if state.name.is_empty() {
                 tr("Timeline").to_owned()
@@ -372,7 +388,9 @@ impl App {
             self.scene_play_controls(ui, &name, &program);
             self.startup_lighting_controls(ui, saved.as_deref(), &program);
         }
-        self.studio_ambient(ui, &positions, layer);
+        if let Some(rgb) = self.studio_ambient(ui, &positions, layer, armed) {
+            self.desk.prefs.studio.pick_color(rgb);
+        }
     }
 }
 
