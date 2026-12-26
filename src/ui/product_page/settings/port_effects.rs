@@ -12,10 +12,10 @@ use crate::{
         ambient::{FPS_DEFAULT, FPS_MAX, FPS_MIN},
         quick::{self, BLEND_KEY, FPS_KEY, SIZE_KEYS},
     },
-    ui::preset::Editor,
+    ui::{ambient_picker::AmbientPicker, preset::Editor},
 };
 
-fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
+fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool, picker: &mut AmbientPicker) {
     match edit.name() {
         "Tidal" => {
             ui.horizontal_wrapped(|ui| {
@@ -41,13 +41,13 @@ fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
         }
         "Ambient" => {
             let mut rect = std::array::from_fn::<_, 4, _>(|i| {
-                value(edit, SIZE_KEYS[i], if i < 2 { 0 } else { 100 }).clamp(0, 100)
+                value(edit, SIZE_KEYS[i], if i < 2 { 0 } else { 100 }).clamp(0, 100) as u8
             });
             let before = rect;
-            crate::ui::studio::screen_region(ui, &mut rect);
+            picker.show(ui, &mut rect);
             if rect != before {
                 for (k, v) in SIZE_KEYS.into_iter().zip(rect) {
-                    edit.0.insert(k, Preference::Number(v));
+                    edit.0.insert(k, Preference::Number(i32::from(v)));
                 }
             }
             let mut fps = value(edit, FPS_KEY, i32::from(FPS_DEFAULT))
@@ -86,7 +86,13 @@ fn value(ed: &Editor, k: &str, default: i32) -> i32 {
         default
     }
 }
-fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
+fn fields(
+    ui: &mut Ui,
+    p: &Product,
+    form: &mut Form,
+    ids: &[(u8, String)],
+    picker: &mut AmbientPicker,
+) {
     let k = port_key(None, LINK_PORTS);
     let mut global = p.pid == oled::RECEIVER || form.get(&k) != Some(&Preference::Toggle(false));
     let link_label = if v2::lighting(p.pid) {
@@ -128,7 +134,7 @@ fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
         ed.show_port(ui, presets::quick_field(p.pid));
         let fill = old.name() != ed.name();
         if presets::quick_field(p.pid).is_some_and(|f| f.options.iter().any(|v| v == ed.name())) {
-            additional(ui, &mut ed, fill);
+            additional(ui, &mut ed, fill, picker);
         }
     });
     if old != ed {
@@ -191,7 +197,11 @@ impl App {
             return;
         }
         let before = form.saved.clone();
-        self.local_gesture(ui, p, form, |ui, form| fields(ui, p, form, &items));
+        let mut picker = std::mem::take(&mut self.product.ambient_picker);
+        self.local_gesture(ui, p, form, |ui, form| {
+            fields(ui, p, form, &items, &mut picker)
+        });
+        self.product.ambient_picker = picker;
         let started = self.playing_on(target);
         let ready = self.scene_ready();
         let can_play = self.can_play_target(target) && !self.catalog_preview(p.pid);
@@ -379,7 +389,8 @@ fn ambient_frame_rate_slider_defaults_to_15_and_writes_the_selection() {
         "Quick Effect",
         Preference::Choice("Ambient".into()),
     )]));
-    let draw = |edit: &mut Editor, events| {
+    let mut picker = AmbientPicker::default();
+    let draw = |picker: &mut AmbientPicker, edit: &mut Editor, events| {
         crate::ui::offscreen_frame(
             &ctx,
             RawInput {
@@ -389,11 +400,11 @@ fn ambient_frame_rate_slider_defaults_to_15_and_writes_the_selection() {
             },
             |ui| {
                 ui.set_width(360.);
-                additional(ui, edit, false);
+                additional(ui, edit, false, picker);
             },
         )
     };
-    let frame = draw(&mut edit, vec![]);
+    let frame = draw(&mut picker, &mut edit, vec![]);
     assert!(
         frame
             .shapes
@@ -443,10 +454,11 @@ fn ambient_frame_rate_slider_defaults_to_15_and_writes_the_selection() {
         modifiers: Modifiers::NONE,
     };
     draw(
+        &mut picker,
         &mut edit,
         vec![Event::PointerMoved(pos), pointer(pos, true)],
     );
-    draw(&mut edit, vec![pointer(pos, false)]);
+    draw(&mut picker, &mut edit, vec![pointer(pos, false)]);
     assert_eq!(edit.0.get(FPS_KEY), Some(&Preference::Number(30)));
 }
 
@@ -457,7 +469,8 @@ fn ambient_blend_slider_defaults_to_0_and_writes_the_selection() {
         "Quick Effect",
         Preference::Choice("Ambient".into()),
     )]));
-    let draw = |edit: &mut Editor, events| {
+    let mut picker = AmbientPicker::default();
+    let draw = |picker: &mut AmbientPicker, edit: &mut Editor, events| {
         crate::ui::offscreen_frame(
             &ctx,
             RawInput {
@@ -467,11 +480,11 @@ fn ambient_blend_slider_defaults_to_0_and_writes_the_selection() {
             },
             |ui| {
                 ui.set_width(360.);
-                additional(ui, edit, false);
+                additional(ui, edit, false, picker);
             },
         )
     };
-    let frame = draw(&mut edit, vec![]);
+    let frame = draw(&mut picker, &mut edit, vec![]);
     let label_y = frame
         .shapes
         .iter()
@@ -512,9 +525,72 @@ fn ambient_blend_slider_defaults_to_0_and_writes_the_selection() {
         modifiers: Modifiers::NONE,
     };
     draw(
+        &mut picker,
         &mut edit,
         vec![Event::PointerMoved(pos), pointer(pos, true)],
     );
-    draw(&mut edit, vec![pointer(pos, false)]);
+    draw(&mut picker, &mut edit, vec![pointer(pos, false)]);
     assert_eq!(edit.0.get(BLEND_KEY), Some(&Preference::Number(100)));
+}
+
+#[test]
+fn ambient_quick_effect_picker_preset_writes_the_region_percentages() {
+    let ctx = Context::default();
+    let mut edit = Editor(BTreeMap::from([(
+        "Quick Effect",
+        Preference::Choice("Ambient".into()),
+    )]));
+    let mut picker = AmbientPicker::default();
+    let draw = |picker: &mut AmbientPicker, edit: &mut Editor, events| {
+        crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 900.))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(360.);
+                additional(ui, edit, false, picker);
+            },
+        )
+    };
+    let frame = draw(&mut picker, &mut edit, vec![]);
+    let mut icons: Vec<Rect> = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r)
+                if (r.rect.width() - 30.).abs() < 0.5 && (r.rect.height() - 20.).abs() < 0.5 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    icons.sort_by(|a, b| {
+        (a.center().y.round() as i32, a.center().x.round() as i32)
+            .cmp(&(b.center().y.round() as i32, b.center().x.round() as i32))
+    });
+    assert_eq!(icons.len(), 6, "six preset icons");
+    let pos = icons[1].center(); // Left half
+    let pointer = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    draw(
+        &mut picker,
+        &mut edit,
+        vec![Event::PointerMoved(pos), pointer(pos, true)],
+    );
+    draw(&mut picker, &mut edit, vec![pointer(pos, false)]);
+    for (key, expected) in SIZE_KEYS.into_iter().zip([0, 0, 50, 100]) {
+        assert_eq!(
+            edit.0.get(key),
+            Some(&Preference::Number(expected)),
+            "{key}"
+        );
+    }
 }

@@ -9,6 +9,7 @@ use crate::{
 use eframe::egui::*;
 use product_page::input_location;
 use std::time::Duration;
+mod ambient_picker;
 mod art;
 mod assignment;
 mod automatic;
@@ -2122,6 +2123,8 @@ impl eframe::App for App {
             tray.begin_keys();
         }
         self.draw_window(root);
+        self.product.ambient_picker.end_frame();
+        self.studio.end_ambient_picker();
         #[cfg(windows)]
         if let Some(tray) = &self.tray {
             tray.finish_keys(

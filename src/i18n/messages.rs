@@ -1502,6 +1502,44 @@ mod tests {
     }
 
     #[test]
+    fn ambient_picker_labels_are_translated_in_every_language() {
+        let previous = Language::current();
+        let new = [
+            "Edit region",
+            "Screen preview is unavailable. Drag to choose the region instead.",
+            "Waiting for screen preview…",
+            "Drag to draw a region, drag handles to resize, or drag inside to move.",
+        ];
+        let existing = [
+            "Screen region",
+            "Preview",
+            "Stop preview",
+            "Done",
+            "Custom",
+            "Full screen",
+            "Left half",
+            "Top half",
+            "Right half",
+            "Bottom half",
+            "Center",
+            "Left",
+            "Top",
+            "Right",
+            "Bottom",
+        ];
+        for &language in Language::ALL {
+            language.activate();
+            for key in new.into_iter().chain(existing) {
+                assert!(!tr(key).is_empty(), "{language:?} {key}");
+                if language != Language::English {
+                    assert_ne!(tr(key), key, "{language:?} {key}");
+                }
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
     fn wayland_screencast_errors_translate_context_and_cause() {
         let previous = Language::current();
         for &language in Language::ALL {

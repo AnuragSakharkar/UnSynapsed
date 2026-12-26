@@ -1,115 +1,20 @@
 //! User-started screen effects only. The editor holds percentages and
-//! physical output selections, never a screen image, permission or frame.
+//! physical output selections; a preview image exists only while the user
+//! keeps the explicit preview or Edit region dialog open.
 use super::*;
 use crate::studio::{
     ambient::{FPS_MAX, FPS_MIN, Rate},
-    quick::{Area, SIZE_KEYS},
+    quick::Area,
 };
-
-// Paint the monitor and its sampled area instead of relying on font glyphs.
-fn screen_region_icon(ui: &mut Ui, selected: bool, label: &str, region: [i32; 4]) -> bool {
-    let (bounds, response) = ui.allocate_exact_size(vec2(42., 34.), Sense::click());
-    let response = response.on_hover_text(tr(label));
-    let painter = ui.painter();
-    let fg = if selected {
-        GREEN
-    } else {
-        ui.visuals().text_color()
-    };
-    if selected || response.hovered() || response.has_focus() {
-        painter.rect_filled(
-            bounds,
-            3.,
-            if selected {
-                GREEN.gamma_multiply(0.18)
-            } else {
-                Color32::from_gray(55)
-            },
-        );
-        painter.rect_stroke(
-            bounds,
-            3.,
-            Stroke::new(1., if selected { GREEN } else { fg }),
-            StrokeKind::Inside,
-        );
-    }
-    let screen = Rect::from_center_size(bounds.center() - vec2(0., 2.), vec2(30., 20.));
-    painter.rect_stroke(screen, 1., Stroke::new(1., fg), StrokeKind::Inside);
-    let inner = screen.shrink(3.);
-    let point = |i: usize| {
-        inner.left_top() + inner.size() * vec2(region[i] as f32 / 100., region[i + 1] as f32 / 100.)
-    };
-    painter.rect_filled(Rect::from_two_pos(point(0), point(2)), 0., fg);
-    let foot = screen.center_bottom();
-    painter.line_segment([foot, foot + vec2(0., 4.)], Stroke::new(1., fg));
-    painter.line_segment(
-        [foot + vec2(-5., 4.), foot + vec2(5., 4.)],
-        Stroke::new(1., fg),
-    );
-    response.clicked()
-}
-
-pub(in crate::ui) fn screen_region(ui: &mut Ui, selection: &mut [i32; 4]) {
-    ui.label(tr("Screen region"));
-    let mut rect = *selection;
-    ui.horizontal_wrapped(|ui| {
-        for (label, region) in [
-            ("Full screen", [0, 0, 100, 100]),
-            ("Left half", [0, 0, 50, 100]),
-            ("Top half", [0, 0, 100, 50]),
-            ("Right half", [50, 0, 100, 100]),
-            ("Bottom half", [0, 50, 100, 100]),
-            ("Center", [25, 25, 75, 75]),
-        ] {
-            if screen_region_icon(ui, rect == region, label, region) {
-                rect = region;
-            }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        for (i, label) in SIZE_KEYS.iter().enumerate() {
-            ui.label(tr(label));
-            let range = if i < 2 {
-                0..=(rect[i + 2] - 1).max(0)
-            } else {
-                (rect[i - 2] + 1).min(100)..=100
-            };
-            ui.add(DragValue::new(&mut rect[i]).range(range).suffix("%"));
-        }
-    });
-    let (r, response) =
-        ui.allocate_exact_size(vec2(ui.available_width().min(208.), 112.), Sense::drag());
-    let response = response.on_hover_cursor(CursorIcon::Crosshair);
-    ui.painter().rect_filled(r, 3., Color32::from_gray(47));
-    if response.dragged()
-        && let Some(start) = ui.input(|i| i.pointer.press_origin())
-        && let Some(end) = response.interact_pointer_pos()
-    {
-        let relative = |p| ((r.clamp(p) - r.min) / r.size()) * 100.;
-        let (a, b) = (relative(start), relative(end));
-        let lower = a.min(b).min(Vec2::splat(99.));
-        let upper = a.max(b);
-        for i in 0..2 {
-            rect[i] = lower[i].floor() as i32;
-            rect[i + 2] = (upper[i].ceil() as i32).clamp(rect[i] + 1, 100);
-        }
-    }
-    let pos =
-        |i: usize| r.left_top() + r.size() * vec2(rect[i] as f32 * 0.01, rect[i + 1] as f32 * 0.01);
-    let area = Rect::from_two_pos(pos(0), pos(2));
-    ui.painter()
-        .rect_filled(area, 2., GREEN.gamma_multiply(0.22));
-    ui.painter()
-        .rect_stroke(area, 2., Stroke::new(1., GREEN), StrokeKind::Inside);
-    *selection = rect;
-}
+use crate::ui::ambient_picker::AmbientPicker;
 
 pub(super) struct Controls {
     checked: BTreeMap<Output, Unit>,
-    area: [i32; 4],
+    area: [u8; 4],
     spatial: bool,
     rate: Rate,
     blend: u8,
+    picker: AmbientPicker,
 }
 impl Default for Controls {
     fn default() -> Self {
@@ -119,6 +24,7 @@ impl Default for Controls {
             spatial: true,
             rate: Rate::default(),
             blend: 0,
+            picker: AmbientPicker::default(),
         }
     }
 }
@@ -176,7 +82,7 @@ impl Controls {
                 tr("Use Move to arrange the devices. Devices limited to zones show one color."),
             );
         }
-        screen_region(ui, &mut self.area);
+        self.picker.show(ui, &mut self.area);
         let mut fps = self.rate.fps() as u8;
         let label = tr("Refresh Rate");
         let rail = slider_rail(ui, label, &format!("{} fps", FPS_MAX));
@@ -208,6 +114,10 @@ impl Controls {
         .on_hover_text(tr("Adjust how accurate the averaged color will be."));
         caption(ui, ambient_notice(wayland));
         primary(ui, tr("Start Ambient"), ready && !self.checked.is_empty())
+    }
+
+    pub(super) fn end_frame(&mut self) {
+        self.picker.end_frame();
     }
 }
 
@@ -269,7 +179,7 @@ impl App {
                 return;
             }
             targets.retain(|t, _| controls.checked.contains_key(t));
-            let area = Area(controls.area.map(|n| n as u8));
+            let area = Area(controls.area);
             match scenes::ambient_plan(
                 &targets,
                 area,

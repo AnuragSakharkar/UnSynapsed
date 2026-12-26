@@ -189,6 +189,7 @@ pub(super) struct Page {
     wheels: wheel::Editor,
     #[cfg(any(windows, target_os = "linux"))]
     video: video::Video,
+    pub(super) ambient_picker: crate::ui::ambient_picker::AmbientPicker,
     pub(super) switches: actuation::Switches,
     pairs: actuation::pairs::Capture,
     saved_lighting: SavedLighting,
@@ -407,6 +408,7 @@ impl Page {
     }
     pub(super) fn stop_previews(&mut self) {
         self.input_test = Default::default();
+        self.ambient_picker.stop();
         #[cfg(any(windows, target_os = "linux"))]
         {
             self.video = Default::default();

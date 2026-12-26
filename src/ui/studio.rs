@@ -3,7 +3,7 @@ use super::*;
 mod ambient;
 mod battery;
 mod devices;
-pub(super) use ambient::{ambient_notice, screen_region};
+pub(super) use ambient::ambient_notice;
 mod selection;
 mod startup;
 use crate::catalog::{
@@ -90,6 +90,11 @@ impl State {
     pub(super) fn timelines_changed(&mut self) {
         self.picker = None;
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Drop the Ambient preview when its panel was not drawn this frame.
+    pub(super) fn end_ambient_picker(&mut self) {
+        self.ambient.end_frame();
     }
 
     fn running(&self, t: Output) -> Option<(u64, &Run)> {
