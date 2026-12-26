@@ -18,6 +18,7 @@ struct State {
     bad_layer: bool,
     via: Option<u16>,
     allow_live: bool,
+    v2_ids: Vec<u8>,
 }
 
 struct Device {
@@ -60,7 +61,12 @@ impl Transport for Device {
             match self.pid {
                 TRINITY => self.reply[8..14].copy_from_slice(&[5, 1, 11, 12, 52, 53]),
                 0x8f | 0x90 | 0x99 => self.reply[8..13].copy_from_slice(&[4, 1, 3, 9, 10]),
-                MOUSE_PID | 0xa8 => self.reply[8..12].copy_from_slice(&[3, 1, 64, 65]),
+                MOUSE_PID | 0xa8 => {
+                    let mut ids = vec![1, 64, 65];
+                    ids.extend_from_slice(&state.v2_ids);
+                    self.reply[8] = ids.len() as u8;
+                    self.reply[9..9 + ids.len()].copy_from_slice(&ids);
+                }
                 _ => panic!("Unexpected button inventory"),
             }
         } else if cmd[6] == 2 {
@@ -876,4 +882,160 @@ fn v2_review_rejects_two_changes_that_would_erase_all_layer_evidence() -> Result
     review_stored(&mut link, 0x1f, 1, &changes)?;
     assert!(state.borrow().writes.is_empty());
     Ok(())
+}
+
+#[test]
+fn v2_rechecks_a_late_sibling_but_never_trusts_a_third_action_or_a_changing_echo() -> Result<()> {
+    use crate::catalog::buttons::Target;
+    const NORMAL: [u8; 7] = [1, 1, 4, 0, 0, 0, 0];
+    const SHIFTED: [u8; 7] = [2, 2, 0, 5, 0, 0, 0];
+    let next = [1, 1, 5, 0, 0, 0, 0];
+    fn delayed(i: usize, reply: &mut [u8; 90]) {
+        zero_mode(i, reply);
+        if i == 7 {
+            reply[11..18].copy_from_slice(&SHIFTED);
+        }
+    }
+    // GET 7 is the Standard recheck after the three fixed-mode HyperShift
+    // replies and one reverse confirmation. Only GETs 8–13 can repair it.
+    let cases: [(AlterRead, bool); 6] = [
+        (delayed, true),
+        (
+            |i, b| {
+                zero_mode(i, b);
+                if i == 7 {
+                    b[12] = 2;
+                }
+            },
+            true,
+        ),
+        (
+            |i, b| {
+                zero_mode(i, b);
+                if i == 7 {
+                    b[13] = 9;
+                }
+            },
+            false,
+        ),
+        (
+            |i, b| {
+                zero_mode(i, b);
+                if i == 7 {
+                    b[10] = 1;
+                }
+            },
+            false,
+        ),
+        (
+            |i, b| {
+                delayed(i, b);
+                if i == 8 {
+                    b[11..18].copy_from_slice(&SHIFTED);
+                }
+            },
+            false,
+        ),
+        (
+            |i, b| {
+                delayed(i, b);
+                if i == 10 {
+                    b[13] ^= 1;
+                }
+            },
+            false,
+        ),
+    ];
+    for (pid, via) in [(0xa7, None), (0xa8, None), (0xa8, Some(0xa4))] {
+        for (alter, safe) in cases {
+            let (mut link, state) = device(pid);
+            {
+                let mut st = state.borrow_mut();
+                st.via = via;
+                st.v2_ids = vec![4];
+                st.allow_live = true;
+                st.alter_read = Some(alter);
+                st.actions.insert([0, 4, 0], NORMAL);
+                st.actions.insert([0, 4, 1], SHIFTED);
+            }
+            let target = Target {
+                pid,
+                id: 4,
+                shift: false,
+            };
+            let before = target.live_read(&mut link);
+            assert!(state.borrow().writes.is_empty());
+            if safe {
+                let before = before?;
+                assert_eq!(state.borrow().reads.len(), 13);
+                assert_eq!(before.other, Some(SHIFTED));
+                assert_eq!(target.put(&mut link, before, next)?, next);
+                assert_eq!(state.borrow().actions[&[0, 4, 1]], SHIFTED);
+                assert_eq!(state.borrow().writes.len(), 1);
+            } else {
+                assert!(before.is_err());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_searches_past_other_echo_modes_without_using_them_as_evidence() -> Result<()> {
+    use crate::catalog::buttons::Target;
+    let (mut link, state) = device(0xa7);
+    let normal = [1, 1, 4, 0, 0, 0, 0];
+    let shifted = [1, 1, 5, 0, 0, 0, 0];
+    {
+        let mut st = state.borrow_mut();
+        st.v2_ids = vec![4, 5];
+        st.actions.insert([0, 4, 0], normal);
+        st.actions.insert([0, 4, 1], shifted);
+        st.actions.insert([0, 64, 0], normal);
+        st.actions.insert([0, 64, 1], shifted);
+        st.actions.insert([0, 5, 0], normal);
+        st.actions.insert([0, 5, 1], normal);
+        st.alter_read = Some(|_, reply| match reply[9] {
+            4 => reply[10] = 1,
+            64 => (),
+            _ => reply[10] = 0,
+        });
+    }
+    let target = Target {
+        pid: 0xa7,
+        id: 65,
+        shift: true,
+    };
+    assert!(target.live_read(&mut link).is_err());
+    state.borrow_mut().actions.insert([0, 5, 1], shifted);
+    assert_eq!(target.live_read(&mut link)?.other, Some([0; 7]));
+    assert!(state.borrow().writes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn v2_diagnostic_identifies_the_replayed_layer_without_printing_keys() {
+    let (link, state) = device(MOUSE_PID);
+    {
+        let mut st = state.borrow_mut();
+        st.v2_ids = vec![4];
+        st.alter_read = Some(|i, b| {
+            zero_mode(i, b);
+            if i == 7 {
+                b[11..18].copy_from_slice(&[2, 2, 0, 117, 0, 0, 0]);
+            }
+        });
+        st.actions.insert([0, 4, 0], [1, 1, 4, 0, 0, 0, 0]);
+        st.actions.insert([0, 4, 1], [2, 2, 0, 117, 0, 0, 0]);
+    }
+    let summary = crate::catalog::Session(Some((link, vec![])), None, Some(1))
+        .button_layer_diagnostic()
+        .unwrap();
+    let line = summary
+        .lines()
+        .find(|l| l.contains("02/8C [0, 4, 0]"))
+        .unwrap();
+    assert!(line.contains("verified pair (fixed mode)") && line.contains("other layer repeated"));
+    assert!(!summary.contains("117"));
+    assert!(state.borrow().writes.is_empty());
 }

@@ -938,7 +938,9 @@ The [native checks](../CONTRIBUTING.md#checks-and-test-builds) run formatting, C
 
 **The Naga V2 Pro uses experimental catalog controls.** Windows checks read DPI, polling, charge status, battery threshold, standard tracking distance and two live zones on a wired V2. A separate wired check changed, read back and restored one button on the unattached six-button plate without changing either saved slot. The physical press and the new layer checks through a receiver still need testing.
 
-Some V2 firmware reports Standard for both layers. When that happens, UnSynapsed checks the replies in both orders. If both actions match, another button in that same live or saved profile must demonstrate that the layers work independently before an edit. A fixed layer reply still blocks new onboard macro allocation.
+Some V2 firmware reports Standard for both layers. UnSynapsed checks the replies in both orders. If both actions match, another button with the same fixed mode in that profile must demonstrate that the layers work independently before an edit. A fixed layer reply still blocks new onboard macro allocation.
+
+If the reverse check repeats the other layer’s action or only the reported length changes, UnSynapsed requests fresh readings of both layers. It never retries a write to resolve that mismatch. If you still see **Unstable layer replies**, exit from the tray and run `UnSynapsed --read-controls 00A7` over USB or `UnSynapsed --read-controls 00A8` with the original receiver. For the original Mouse Dock Pro, use `UnSynapsed --read-controls 00A8 --via 00A4`. Slot 0 is the live mapping. The two `02/8C` lines for the affected slot and input show which replies changed without revealing your keys.
 
 The V3 and dock share a connection. A dash means the battery level is unknown. The dock Pairing tab checks existing pairing and opens the pairing utility. Cloud modules, system notifications and account services are unavailable.
 
