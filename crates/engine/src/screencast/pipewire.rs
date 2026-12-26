@@ -2,7 +2,7 @@
 //! worker so cancelling its future drops the stream, core, context and FD there.
 //! Each buffer is returned by RAII before the next poll. Only RGB means escape.
 use super::{
-    Shared,
+    FRAME_TIMEOUT, Shared,
     frame::{FrameView, PixelFormat, Transform},
     portal::StreamTarget,
 };
@@ -26,8 +26,43 @@ use pw::{
     },
     stream::{StreamFlags, StreamRc, StreamState},
 };
-use std::{cell::Cell, os::fd::OwnedFd, rc::Rc};
+use std::{
+    cell::Cell,
+    os::fd::{BorrowedFd, OwnedFd},
+    rc::Rc,
+    time::Instant,
+};
 use tokio::io::unix::AsyncFd;
+
+const DISPATCH_BUDGET: usize = 8;
+
+fn poll_events(fd: BorrowedFd<'_>) -> Result<AsyncFd<BorrowedFd<'_>>> {
+    // SAFETY: the borrow keeps the descriptor valid throughout registration.
+    // We only poll it and never replace or close it through AsyncFd.
+    Ok(unsafe {
+        AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)
+            .map_err(std::io::Error::from)?
+    })
+}
+
+// AsyncFd can report cached readiness immediately. A busy producer must still
+// let the outer stop, lock and portal-close futures run on this same thread.
+async fn dispatch_ready(
+    events: &AsyncFd<BorrowedFd<'_>>,
+    mut iterate: impl FnMut() -> Result<usize, pw::Error>,
+) -> Result<()> {
+    let mut guard = events.readable().await?;
+    for _ in 0..DISPATCH_BUDGET {
+        if iterate()? == 0 {
+            guard.clear_ready();
+            return Ok(());
+        }
+    }
+    // Keep edge-triggered readiness until the loop is actually drained.
+    guard.retain_ready();
+    tokio::task::yield_now().await;
+    Ok(())
+}
 
 fn format_pod() -> Result<PodBuf> {
     Ok(PodBuf::new(&Value::Object(object!(
@@ -190,6 +225,36 @@ impl VideoSpec {
     }
 }
 
+#[derive(Default)]
+struct FrameProgress {
+    received: Cell<bool>,
+    // Start and most recent arrival in a run of empty or corrupt buffers.
+    unusable: Cell<Option<(Instant, Instant)>>,
+}
+
+impl FrameProgress {
+    fn observe(&self, usable: bool, now: Instant) -> Result<()> {
+        if usable {
+            self.received.set(true);
+            self.unusable.set(None);
+            return Ok(());
+        }
+        // Static monitors can be silent indefinitely. Only fail on continued
+        // bad deliveries, never on silence or an isolated bad frame after it.
+        let start = self
+            .unusable
+            .get()
+            .filter(|&(_, last)| now.duration_since(last) < FRAME_TIMEOUT)
+            .map_or(now, |(start, _)| start);
+        self.unusable.set(Some((start, now)));
+        ensure!(
+            now.duration_since(start) < FRAME_TIMEOUT,
+            "No usable PipeWire video frames"
+        );
+        Ok(())
+    }
+}
+
 pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) -> Result<()> {
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
@@ -224,7 +289,7 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
     let format = format_pod()?;
     let buffers = buffers_pod()?;
     let transform = transform_pod()?;
-    let received = Rc::new(Cell::new(false));
+    let progress = Rc::new(FrameProgress::default());
     let _listener = stream
         .add_local_listener_with_user_data(Cell::new(None::<VideoSpec>))
         .state_changed({
@@ -262,7 +327,7 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
         })
         .process({
             let failed = failed.clone();
-            let received = received.clone();
+            let progress = progress.clone();
             move |stream, spec| {
                 let Some(buffer) = stream.dequeue_buffer() else {
                     return;
@@ -271,10 +336,12 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
                 if failed.get() || !shared.lock().is_ok_and(|s| s.requested) {
                     return;
                 }
-                match video.sample(&buffer, &shared) {
-                    Ok(true) => received.set(true),
-                    Ok(false) => (),
-                    Err(_) => failed.set(true),
+                if video
+                    .sample(&buffer, &shared)
+                    .and_then(|usable| progress.observe(usable, Instant::now()))
+                    .is_err()
+                {
+                    failed.set(true);
                 }
             }
         })
@@ -287,26 +354,14 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
         &mut [&format],
     )?;
 
-    // SAFETY: This BorrowedFd is the loop's stable poll descriptor. The loop
-    // outlives this registration and never closes or replaces the descriptor.
-    let events = unsafe {
-        AsyncFd::register_with_interest(mainloop.loop_().fd(), tokio::io::Interest::READABLE)
-            .map_err(std::io::Error::from)?
-    };
-    let first_frame = tokio::time::sleep(super::FRAME_TIMEOUT);
+    let events = poll_events(mainloop.loop_().fd())?;
+    let first_frame = tokio::time::sleep(FRAME_TIMEOUT);
     tokio::pin!(first_frame);
     while !failed.get() {
         tokio::select! {
             biased;
-            _ = &mut first_frame, if !received.get() => bail!("No PipeWire video frame"),
-            ready = events.readable() => {
-                let mut guard = ready?;
-                // Drain ready events without blocking the cancellation and
-                // desktop watchers, then re-arm edge-triggered readiness.
-                if mainloop.loop_().iterate(Timeout::None)? == 0 {
-                    guard.clear_ready();
-                }
-            }
+            _ = &mut first_frame, if !progress.received.get() => bail!("No PipeWire video frame"),
+            step = dispatch_ready(&events, || mainloop.loop_().iterate(Timeout::None)) => step?,
         }
     }
     bail!("PipeWire stream ended")
@@ -316,6 +371,63 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
 mod tests {
     use super::*;
     use pw::spa::utils::Id;
+
+    #[test]
+    fn sustained_bad_buffers_end_sharing_but_quiet_desktops_and_recovery_do_not() -> Result<()> {
+        let frames = FrameProgress::default();
+        let start = Instant::now();
+        let step = FRAME_TIMEOUT / 2;
+        frames.observe(true, start)?;
+        assert!(frames.received.get());
+        frames.observe(false, start + step)?;
+        let resumed = start + 10 * FRAME_TIMEOUT;
+        frames.observe(false, resumed)?;
+        frames.observe(false, resumed + step)?;
+        frames.observe(true, resumed + 2 * step)?;
+        frames.observe(false, resumed + 3 * step)?;
+        frames.observe(false, resumed + 4 * step)?;
+        assert!(frames.observe(false, resumed + 5 * step).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn busy_loop_yields_to_stop_without_losing_the_readiness_edge() -> Result<()> {
+        use std::{
+            io::{Read, Write},
+            os::fd::AsFd,
+            os::unix::net::UnixStream,
+        };
+
+        let (reader, mut writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        let events = poll_events(reader.as_fd())?;
+        writer.write_all(&[1])?;
+        // Consume the only real edge. The fake loop keeps reporting work.
+        events.readable().await?.retain_ready();
+        (&reader).read_exact(&mut [0])?;
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut stop = Some(stop);
+        let mut calls = 0;
+        tokio::select! {
+            biased;
+            result = dispatch_ready(&events, || {
+                calls += 1;
+                assert!(calls <= DISPATCH_BUDGET);
+                drop(stop.take());
+                Ok(1)
+            }) => panic!("busy dispatch returned before yielding: {result:?}"),
+            _ = stopped => (),
+        }
+        assert_eq!(calls, DISPATCH_BUDGET);
+        let drained = futures_lite::future::poll_once(dispatch_ready(&events, || Ok(0))).await;
+        drained.expect("cached readiness was cleared too soon")?;
+        assert!(
+            futures_lite::future::poll_once(events.readable())
+                .await
+                .is_none()
+        );
+        Ok(())
+    }
 
     #[test]
     fn format_negotiation_accepts_only_raw_packed_video() -> Result<()> {
