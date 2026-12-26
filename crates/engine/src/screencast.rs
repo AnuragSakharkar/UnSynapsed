@@ -33,6 +33,9 @@ struct Region {
     need_color: bool,
     spatial: usize,
     grid: Option<Arc<Grid>>,
+    grid_gen: u64,
+    grid_rect: Option<frame::Rect>,
+    damage: frame::PendingDamage,
     need_grid: bool,
     preview_users: usize,
     preview: Option<(u64, Arc<frame::PreviewFrame>)>,
@@ -56,6 +59,8 @@ impl Region {
         }
         if self.spatial == 0 {
             self.grid = None;
+            self.grid_rect = None;
+            self.damage.clear();
             self.need_grid = false;
         }
         if self.preview_users == 0 {
@@ -115,9 +120,14 @@ impl Samples {
         }
     }
 
-    fn sample(&mut self, view: &frame::FrameView<'_>) -> Result<()> {
+    fn sample(&mut self, view: &frame::FrameView<'_>, damage: &frame::Damage) -> Result<()> {
         if !self.requested || self.failure.is_some() {
             return Ok(());
+        }
+        // Every region remembers damage until its own grid consumes it, so a
+        // slower consumer never misses a change that arrived between polls.
+        for region in self.areas.values_mut() {
+            region.damage.accumulate(damage);
         }
         let [w, h] = view.logical_size();
         for (&area, region) in &mut self.areas {
@@ -136,7 +146,7 @@ impl Samples {
                 region.color = Some(view.mean_rect(rect)?);
             }
             if region.need_grid && region.spatial > 0 {
-                region.grid = Some(Arc::new(view.grid(rect)?));
+                refresh_grid(region, view, rect)?;
             }
             region.need_color = false;
             region.need_grid = false;
@@ -146,6 +156,32 @@ impl Samples {
         self.requested = false;
         Ok(())
     }
+}
+
+/// Refresh a region's tile grid using the damage accumulated since the last
+/// grid was produced. No damage keeps the cached grid and its generation;
+/// partial damage resamples only the intersecting tiles; full damage, a first
+/// sample or a changed area rectangle resamples every tile.
+fn refresh_grid(region: &mut Region, view: &frame::FrameView<'_>, rect: frame::Rect) -> Result<()> {
+    let full = region.grid.is_none() || region.grid_rect != Some(rect) || region.damage.is_full();
+    if full {
+        region.grid = Some(Arc::new(view.grid(rect)?));
+        region.grid_rect = Some(rect);
+        region.grid_gen = region.grid_gen.wrapping_add(1).max(1);
+        region.damage.clear();
+        return Ok(());
+    }
+    if region.damage.rects().is_empty() {
+        return Ok(());
+    }
+    let cached = region.grid.as_ref().expect("checked above");
+    let mut grid = Grid(cached.0);
+    if view.update_grid(rect, Some(region.damage.rects()), &mut grid)? {
+        region.grid = Some(Arc::new(grid));
+        region.grid_gen = region.grid_gen.wrapping_add(1).max(1);
+    }
+    region.damage.clear();
+    Ok(())
 }
 
 /// Player handles own the session. Preview handles attach to it but never
@@ -219,6 +255,7 @@ pub(crate) struct Subscription {
     spatial: bool,
     preview: bool,
     last_preview_gen: u64,
+    last_grid_gen: u64,
 }
 
 impl Subscription {
@@ -265,6 +302,7 @@ impl Subscription {
             spatial: false,
             preview: false,
             last_preview_gen: 0,
+            last_grid_gen: 0,
         };
         user.session.attach(false);
         user.set_areas(areas);
@@ -298,6 +336,7 @@ impl Subscription {
             spatial: false,
             preview: true,
             last_preview_gen: 0,
+            last_grid_gen: 0,
         };
         user.session.attach(true);
         {
@@ -344,24 +383,48 @@ impl Subscription {
 
     /// The Studio group covers just one explicitly selected area. Keep
     /// tile averages only while at least one spatial consumer needs them.
+    /// A cached grid with no new damage since it was produced is a cache hit
+    /// and returns `None`, so the runtime sees no new sample.
     pub(crate) fn grid(&mut self) -> Outcome<Option<Arc<Grid>>> {
         if self.areas.len() != 1 {
             return Err(REGION);
         }
+        let area = *self.areas.first().ok_or(REGION)?;
         if !self.spatial {
             let mut samples = self.session.samples.lock().unwrap();
             if let Some(reason) = samples.failure {
                 return Err(reason);
             }
-            let area = self.areas.first().ok_or(REGION)?;
-            let region = samples.areas.get_mut(area).ok_or(REGION)?;
+            let region = samples.areas.get_mut(&area).ok_or(REGION)?;
             region.spatial += 1;
             region.discard_unused();
             self.spatial = true;
             self.changed = Instant::now();
         }
-        self.latest(|r| r.grid.clone())
-            .map(|m| m.and_then(|g| g.into_values().next()))
+        let mut samples = self.session.samples.lock().unwrap();
+        if self.session.closed() {
+            samples.fail(CLOSED);
+        }
+        if let Some(reason) = samples.failure {
+            return Err(reason);
+        }
+        samples.last_poll = Instant::now();
+        samples.requested = true;
+        let received = samples.received;
+        let region = samples.areas.get_mut(&area).ok_or(REGION)?;
+        region.request(true);
+        if let Some(grid) = &region.grid
+            && region.grid_gen != self.last_grid_gen
+        {
+            self.last_grid_gen = region.grid_gen;
+            return Ok(Some(Arc::clone(grid)));
+        }
+        // Static desktops can stop producing frames. If a new region can't
+        // be sampled, end only this request. Keep existing grids usable.
+        if region.grid.is_none() && received && self.changed.elapsed() >= FRAME_TIMEOUT {
+            return Err(REGION);
+        }
+        Ok(None)
     }
 
     /// Latest preview frame for this subscription's area, once per generated
@@ -519,6 +582,10 @@ impl Simulated {
         (user, worker.unwrap())
     }
 
+    fn observe(&self, view: &frame::FrameView<'_>, damage: &frame::Damage) {
+        self.samples.lock().unwrap().sample(view, damage).unwrap();
+    }
+
     pub(crate) fn frame(&self, rgb: Rgb) {
         let data = [rgb[0], rgb[1], rgb[2], 255];
         let frame = frame::FrameView::new(
@@ -530,7 +597,9 @@ impl Simulated {
             frame::Transform::Normal,
         )
         .unwrap();
-        self.samples.lock().unwrap().sample(&frame).unwrap();
+        // A simulated frame carries no damage metadata, so it means a full
+        // update just like a real buffer without `VideoDamage`.
+        self.observe(&frame, &frame::Damage::Full);
     }
 
     pub(crate) fn preview(area: Area) -> (Subscription, Self) {
@@ -597,7 +666,11 @@ mod tests {
             frame::PixelFormat::Rgbx,
             frame::Transform::Normal,
         )?;
-        worker.samples.lock().unwrap().sample(&frame)?;
+        worker
+            .samples
+            .lock()
+            .unwrap()
+            .sample(&frame, &frame::Damage::Full)?;
         assert_eq!(plain.read().unwrap().unwrap()[&FULL], [50, 50, 50]);
         let grid = spatial.grid().unwrap().unwrap();
         assert!(Arc::ptr_eq(&grid, &other.grid().unwrap().unwrap()));
@@ -656,7 +729,11 @@ mod tests {
             frame::PixelFormat::Rgbx,
             frame::Transform::Normal,
         )?;
-        worker.samples.lock().unwrap().sample(&frame)?;
+        worker
+            .samples
+            .lock()
+            .unwrap()
+            .sample(&frame, &frame::Damage::Full)?;
         let colors = first.read().unwrap().unwrap();
         assert_eq!(colors, [(FULL, [42, 45, 48]), (LEFT, [4, 5, 6])].into());
         assert_eq!(second.read().unwrap().unwrap()[&RIGHT], [80, 85, 90]);
@@ -829,7 +906,11 @@ mod tests {
             frame::PixelFormat::Rgbx,
             frame::Transform::Normal,
         )?;
-        worker.samples.lock().unwrap().sample(&frame)?;
+        worker
+            .samples
+            .lock()
+            .unwrap()
+            .sample(&frame, &frame::Damage::Full)?;
         let grid = spatial.grid().unwrap().unwrap();
         assert_eq!(grid.0[0], [5, 10, 15]);
         assert_eq!(grid.0.last(), Some(&[95, 90, 85]));
@@ -837,15 +918,284 @@ mod tests {
         assert_eq!((full.width, full.height), (2, 1));
         assert_eq!(full.rgb, vec![5, 10, 15, 95, 90, 85]);
         assert_eq!(left.take_preview().unwrap().rgb, vec![5, 10, 15]);
-        let again = spatial.grid().unwrap().unwrap();
-        assert!(Arc::ptr_eq(&grid, &again));
-        assert_eq!(again.0[0], [5, 10, 15]);
-        assert_eq!(again.0.last(), Some(&[95, 90, 85]));
+        // No new frame has arrived, so the grid generation is unchanged.
+        assert!(spatial.grid().unwrap().is_none());
+        {
+            let samples = worker.samples.lock().unwrap();
+            let again = samples.areas[&FULL].grid.as_ref().unwrap();
+            assert!(Arc::ptr_eq(&grid, again));
+        }
         drop(preview);
         drop(left);
         assert!(!worker.stopped());
         worker.frame([70, 80, 90]);
         assert_eq!(spatial.grid().unwrap().unwrap().0[0], [70, 80, 90]);
+        Ok(())
+    }
+
+    fn solid(width: u32, height: u32, rgb: Rgb) -> Vec<u8> {
+        let mut buf = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..width * height {
+            buf.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+        buf
+    }
+
+    fn paint(buf: &mut [u8], stride: u32, x: u32, y: u32, rgb: Rgb) {
+        let off = (y * stride + x * 4) as usize;
+        buf[off..off + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+
+    #[test]
+    fn no_damage_frame_reuses_the_cached_grid_without_a_new_generation() -> Result<()> {
+        let (w, h) = (
+            crate::studio::ambient::WIDTH as u32,
+            crate::studio::ambient::HEIGHT as u32,
+        );
+        let stride = w * 4;
+        let (mut spatial, worker) = Simulated::start(FULL);
+        let mut buf = solid(w, h, [0, 0, 200]);
+        assert!(spatial.grid().unwrap().is_none());
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Full);
+        let first = spatial.grid().unwrap().expect("first grid");
+        assert!(first.0.iter().all(|&c| c == [0, 0, 200]));
+        let generation = worker.samples.lock().unwrap().areas[&FULL].grid_gen;
+
+        // The pixels changed, but the metadata reports no damage at all.
+        paint(&mut buf, stride, 0, 0, [220, 0, 0]);
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Partial(Vec::new()));
+        assert!(
+            spatial.grid().unwrap().is_none(),
+            "a cache hit is not a new sample"
+        );
+        let samples = worker.samples.lock().unwrap();
+        let region = &samples.areas[&FULL];
+        assert_eq!(region.grid_gen, generation);
+        let cached = region.grid.as_ref().unwrap();
+        assert!(Arc::ptr_eq(cached, &first));
+        assert!(cached.0.iter().all(|&c| c == [0, 0, 200]));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_damage_resamples_only_overlapping_tiles() -> Result<()> {
+        let (w, h) = (
+            crate::studio::ambient::WIDTH as u32,
+            crate::studio::ambient::HEIGHT as u32,
+        );
+        let stride = w * 4;
+        let (mut spatial, worker) = Simulated::start(FULL);
+        let mut buf = solid(w, h, [0, 0, 200]);
+        assert!(spatial.grid().unwrap().is_none());
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Full);
+        let first = spatial.grid().unwrap().expect("first grid");
+        let generation = worker.samples.lock().unwrap().areas[&FULL].grid_gen;
+
+        paint(&mut buf, stride, 0, 0, [220, 0, 0]);
+        paint(&mut buf, stride, 1, 0, [0, 220, 0]);
+        let missed = 5 * crate::studio::ambient::WIDTH + 7;
+        paint(&mut buf, stride, 7, 5, [255, 255, 0]);
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        let damage = frame::Rect {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 1,
+        };
+        worker.observe(&view, &frame::Damage::Partial(vec![damage]));
+        let second = spatial
+            .grid()
+            .unwrap()
+            .expect("partial update is a new sample");
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(second.0[0], [220, 0, 0]);
+        assert_eq!(second.0[1], [0, 220, 0]);
+        assert_eq!(
+            second.0[missed],
+            [0, 0, 200],
+            "tile outside damage keeps its old color"
+        );
+        for (i, &color) in second.0.iter().enumerate() {
+            if i != 0 && i != 1 {
+                assert_eq!(color, [0, 0, 200], "tile {i}");
+            }
+        }
+        assert_eq!(
+            worker.samples.lock().unwrap().areas[&FULL].grid_gen,
+            generation + 1
+        );
+
+        // Damage outside the area resamples nothing and is not a new sample.
+        let outside = frame::Rect {
+            x: w + 1,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Partial(vec![outside]));
+        assert!(spatial.grid().unwrap().is_none());
+        assert_eq!(
+            worker.samples.lock().unwrap().areas[&FULL].grid_gen,
+            generation + 1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn full_damage_recomputes_every_tile() -> Result<()> {
+        let (w, h) = (
+            crate::studio::ambient::WIDTH as u32,
+            crate::studio::ambient::HEIGHT as u32,
+        );
+        let stride = w * 4;
+        let (mut spatial, worker) = Simulated::start(FULL);
+        let mut buf = solid(w, h, [0, 0, 200]);
+        assert!(spatial.grid().unwrap().is_none());
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Full);
+        let first = spatial.grid().unwrap().expect("first grid");
+
+        let target = 5 * crate::studio::ambient::WIDTH + 7;
+        paint(&mut buf, stride, 7, 5, [255, 255, 0]);
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Full);
+        let second = spatial.grid().unwrap().expect("full update");
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(second.0[target], [255, 255, 0]);
+        assert!(
+            second
+                .0
+                .iter()
+                .enumerate()
+                .all(|(i, &c)| i == target || c == [0, 0, 200])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn damage_is_kept_for_a_region_until_that_region_polls() -> Result<()> {
+        let (w, h) = (
+            crate::studio::ambient::WIDTH as u32,
+            crate::studio::ambient::HEIGHT as u32,
+        );
+        let stride = w * 4;
+        let (mut slow, worker) = Simulated::start(LEFT);
+        let current = Mutex::new(Arc::downgrade(&slow.session));
+        let mut fast =
+            Subscription::subscribe(&current, [RIGHT].into(), |_, _| panic!("second portal"))?;
+        assert!(slow.grid().unwrap().is_none() && fast.grid().unwrap().is_none());
+        let mut buf = solid(w, h, [0, 0, 200]);
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Full);
+        let _ = slow.grid().unwrap().expect("left first");
+        let _ = fast.grid().unwrap().expect("right first");
+
+        // No damage: both pending grid requests clear without resampling.
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Partial(Vec::new()));
+
+        // Only the fast (RIGHT) consumer polls. The changed pixel is inside
+        // LEFT, so RIGHT resamples nothing and LEFT keeps the damage.
+        paint(&mut buf, stride, 1, 1, [220, 0, 0]);
+        assert!(fast.grid().unwrap().is_none());
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        let damage = frame::Rect {
+            x: 1,
+            y: 1,
+            w: 1,
+            h: 1,
+        };
+        worker.observe(&view, &frame::Damage::Partial(vec![damage]));
+        assert!(fast.grid().unwrap().is_none());
+        assert!(slow.grid().unwrap().is_none());
+
+        // A frame with no new damage refreshes LEFT from its kept damage.
+        let view = frame::FrameView::new(
+            &buf,
+            w,
+            h,
+            stride,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.observe(&view, &frame::Damage::Partial(Vec::new()));
+        let left = slow.grid().unwrap().expect("left picks up the kept damage");
+        assert_eq!(left.0[crate::studio::ambient::WIDTH + 2], [220, 0, 0]);
+        assert!(fast.grid().unwrap().is_none());
         Ok(())
     }
 

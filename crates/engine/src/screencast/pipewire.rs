@@ -3,7 +3,7 @@
 //! Each buffer is returned by RAII before the next poll. Only RGB means escape.
 use super::{
     FRAME_TIMEOUT, Shared,
-    frame::{FrameView, PixelFormat, Transform},
+    frame::{Damage, FrameView, MAX_DAMAGE_RECTS, PendingDamage, PixelFormat, Rect, Transform},
     portal::StreamTarget,
 };
 use anyhow::{Context as _, Result, bail, ensure};
@@ -14,7 +14,7 @@ use pw::{
     properties::properties,
     spa::{
         buffer::{ChunkFlags, DataType},
-        meta::MetaType,
+        meta::{MetaType, MetaVideoCrop, video_damage},
         param::{
             ParamBuffers, ParamMeta, ParamType,
             format::{FormatProperties as Key, MediaSubtype, MediaType},
@@ -27,7 +27,7 @@ use pw::{
     stream::{StreamFlags, StreamRc, StreamState},
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     os::fd::{BorrowedFd, OwnedFd},
     rc::Rc,
     time::Instant,
@@ -131,11 +131,86 @@ fn transform_pod() -> Result<PodBuf> {
     )))?)
 }
 
+fn damage_pod() -> Result<PodBuf> {
+    Ok(PodBuf::new(&Value::Object(object!(
+        SpaTypes::ObjectParamMeta,
+        ParamType::Meta,
+        property!(ParamMeta::Type, Id, MetaType::VideoDamage),
+        property!(
+            ParamMeta::Size,
+            Int,
+            (16 * size_of::<MetaVideoCrop>()) as i32
+        ),
+    )))?)
+}
+
+/// Read the buffer's transform metadata, defaulting to `Normal` when absent.
+fn parse_transform(meta: Option<&[u8]>) -> Result<Transform> {
+    match meta {
+        Some(bytes) => {
+            let raw = u32::from_ne_bytes(*bytes.first_chunk().context("Short transform metadata")?);
+            ensure!(raw <= 7, "Unknown video transform");
+            Ok(Transform::from_spa(raw))
+        }
+        None => Ok(Transform::Normal),
+    }
+}
+
+/// Convert a buffer's `VideoDamage` metadata into logical screen rects.
+/// Absent, malformed, out-of-bounds or crowded metadata widens to full
+/// damage so no changed tile is missed.
+fn buffer_damage(meta: Option<&[u8]>, width: u32, height: u32, transform: Transform) -> Damage {
+    let Some(bytes) = meta else {
+        return Damage::Full;
+    };
+    let entry = size_of::<MetaVideoCrop>();
+    if bytes.is_empty() || bytes.len() % entry != 0 {
+        return Damage::Full;
+    }
+    let mut rects = Vec::new();
+    for meta in video_damage(bytes) {
+        let region = meta.region;
+        let x0 = i64::from(region.position.x);
+        let y0 = i64::from(region.position.y);
+        let x1 = x0 + i64::from(region.size.width);
+        let y1 = y0 + i64::from(region.size.height);
+        if x0 < 0 || y0 < 0 || x1 > i64::from(width) || y1 > i64::from(height) {
+            return Damage::Full;
+        }
+        let (Ok(x), Ok(y)) = (u32::try_from(x0), u32::try_from(y0)) else {
+            return Damage::Full;
+        };
+        let Some(logical) = transform.buffer_rect(
+            Rect {
+                x,
+                y,
+                w: region.size.width,
+                h: region.size.height,
+            },
+            width,
+            height,
+        ) else {
+            return Damage::Full;
+        };
+        rects.push(logical);
+        if rects.len() > MAX_DAMAGE_RECTS {
+            return Damage::Full;
+        }
+    }
+    Damage::Partial(rects)
+}
+
 #[derive(Clone, Copy)]
 struct VideoSpec {
     width: u32,
     height: u32,
     format: PixelFormat,
+}
+
+#[derive(Default)]
+struct StreamData {
+    video: Option<VideoSpec>,
+    damage: PendingDamage,
 }
 
 impl VideoSpec {
@@ -175,15 +250,7 @@ impl VideoSpec {
             .get(offset as usize..)
             .and_then(|tail| tail.get(..size as usize))
             .context("Invalid PipeWire chunk")?;
-        let transform = match meta {
-            Some(bytes) => {
-                let raw =
-                    u32::from_ne_bytes(*bytes.first_chunk().context("Short transform metadata")?);
-                ensure!(raw <= 7, "Unknown video transform");
-                Transform::from_spa(raw)
-            }
-            None => Transform::Normal,
-        };
+        let transform = parse_transform(meta)?;
         FrameView::new(
             bytes,
             self.width,
@@ -194,7 +261,9 @@ impl VideoSpec {
         )
     }
 
-    fn sample(self, buffer: &Buffer<'_>, shared: &Shared) -> Result<bool> {
+    /// Borrow this buffer's pixels, or `None` when the chunk is empty or
+    /// corrupted. Structural problems are errors.
+    fn frame<'a>(&self, buffer: &'a Buffer<'_>) -> Result<Option<FrameView<'a>>> {
         let [plane] = buffer.datas() else {
             bail!("Expected one video plane")
         };
@@ -204,24 +273,19 @@ impl VideoSpec {
                 .flags()
                 .intersects(ChunkFlags::EMPTY | ChunkFlags::CORRUPTED)
         {
-            return Ok(false);
+            return Ok(None);
         }
         ensure!(
             matches!(plane.type_(), DataType::MemFd | DataType::MemPtr),
             "Unmapped video"
         );
-        let view = self.view(
+        Ok(Some(self.view(
             plane.data().context("Missing pixel data")?,
             chunk.offset(),
             chunk.size(),
             chunk.stride(),
             buffer.metadata(MetaType::VideoTransform),
-        )?;
-        shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .sample(&view)?;
-        Ok(true)
+        )?))
     }
 }
 
@@ -289,9 +353,10 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
     let format = format_pod()?;
     let buffers = buffers_pod()?;
     let transform = transform_pod()?;
+    let damage = damage_pod()?;
     let progress = Rc::new(FrameProgress::default());
     let _listener = stream
-        .add_local_listener_with_user_data(Cell::new(None::<VideoSpec>))
+        .add_local_listener_with_user_data(RefCell::new(StreamData::default()))
         .state_changed({
             let failed = failed.clone();
             move |_, _, old, new| {
@@ -304,11 +369,12 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
         })
         .param_changed({
             let failed = failed.clone();
-            move |stream, spec, id, param| {
+            move |stream, data, id, param| {
                 if id != ParamType::Format.as_raw() {
                     return;
                 }
-                let previous = spec.take();
+                let mut data = data.borrow_mut();
+                let previous = data.video.take();
                 let Some(param) = param else {
                     if previous.is_some() {
                         failed.set(true);
@@ -319,8 +385,12 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
                     failed.set(true);
                     return;
                 };
-                spec.set(Some(video));
-                if stream.update_params(&mut [&buffers, &transform]).is_err() {
+                data.video = Some(video);
+                data.damage.widen();
+                if stream
+                    .update_params(&mut [&buffers, &transform, &damage])
+                    .is_err()
+                {
                     failed.set(true);
                 }
             }
@@ -328,19 +398,54 @@ pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) ->
         .process({
             let failed = failed.clone();
             let progress = progress.clone();
-            move |stream, spec| {
+            move |stream, data| {
                 let Some(buffer) = stream.dequeue_buffer() else {
                     return;
                 };
-                let Some(video) = spec.get() else { return };
-                if failed.get() || !shared.lock().is_ok_and(|s| s.requested) {
+                let mut data = data.borrow_mut();
+                let Some(video) = data.video else { return };
+                if failed.get() {
                     return;
                 }
-                if video
-                    .sample(&buffer, &shared)
-                    .and_then(|usable| progress.observe(usable, Instant::now()))
-                    .is_err()
-                {
+                let requested = shared.lock().is_ok_and(|s| s.requested);
+                let view = match video.frame(&buffer) {
+                    Ok(Some(view)) => view,
+                    Ok(None) => {
+                        // An unusable buffer may hide a change.
+                        data.damage.widen();
+                        if requested && progress.observe(false, Instant::now()).is_err() {
+                            failed.set(true);
+                        }
+                        return;
+                    }
+                    Err(_) if requested => {
+                        failed.set(true);
+                        return;
+                    }
+                    Err(_) => {
+                        data.damage.widen();
+                        return;
+                    }
+                };
+                let damage = buffer_damage(
+                    buffer.metadata(MetaType::VideoDamage),
+                    video.width,
+                    video.height,
+                    view.transform(),
+                );
+                // Accumulate damage even while no consumer polls so the next
+                // sample refreshes every area that changed in between.
+                data.damage.accumulate(&damage);
+                if !requested {
+                    return;
+                }
+                let damage = data.damage.take();
+                let result = shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .sample(&view, &damage)
+                    .and_then(|()| progress.observe(true, Instant::now()));
+                if result.is_err() {
                     failed.set(true);
                 }
             }
@@ -452,6 +557,15 @@ mod tests {
                 .value()?,
             Value::Id(Id(MetaType::VideoTransform.as_raw()))
         );
+        let damage = damage_pod()?;
+        assert_eq!(
+            damage
+                .as_object()?
+                .find_prop(Id(ParamMeta::Type.as_raw()))
+                .unwrap()
+                .value()?,
+            Value::Id(Id(MetaType::VideoDamage.as_raw()))
+        );
         for (format, expected) in [
             (VideoFormat::BGRx, Some(PixelFormat::Bgrx)),
             (VideoFormat::BGRA, Some(PixelFormat::Bgrx)),
@@ -505,6 +619,110 @@ mod tests {
         assert!(
             spec.view(&data, 2, 8, 8, Some(&8u32.to_ne_bytes()))
                 .is_err()
+        );
+        Ok(())
+    }
+
+    fn encode_damage(rects: &[(i32, i32, u32, u32)]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(rects.len() * size_of::<MetaVideoCrop>());
+        for &(x, y, w, h) in rects {
+            bytes.extend_from_slice(&x.to_ne_bytes());
+            bytes.extend_from_slice(&y.to_ne_bytes());
+            bytes.extend_from_slice(&w.to_ne_bytes());
+            bytes.extend_from_slice(&h.to_ne_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn damage_metadata_maps_to_logical_rects_under_every_transform() -> Result<()> {
+        let (width, height) = (5u32, 3u32);
+        let (x, y, w, h) = (2i32, 1i32, 3u32, 2u32);
+        let bytes = encode_damage(&[(x, y, w, h)]);
+        // The encoded layout must match the decoder.
+        let decoded = video_damage(&bytes).next().unwrap().region;
+        assert_eq!(
+            (
+                decoded.position.x,
+                decoded.position.y,
+                decoded.size.width,
+                decoded.size.height
+            ),
+            (x, y, w, h)
+        );
+        for raw in 0..=7u32 {
+            let transform = Transform::from_spa(raw);
+            let damage = buffer_damage(Some(&bytes), width, height, transform);
+            let mut min = [u32::MAX; 2];
+            let mut max = [0u32; 2];
+            for by in y as u32..y as u32 + h {
+                for bx in x as u32..x as u32 + w {
+                    let [lx, ly] = transform.to_logical(bx, by, width, height);
+                    min = [min[0].min(lx), min[1].min(ly)];
+                    max = [max[0].max(lx), max[1].max(ly)];
+                }
+            }
+            let expected = Rect {
+                x: min[0],
+                y: min[1],
+                w: max[0] - min[0] + 1,
+                h: max[1] - min[1] + 1,
+            };
+            assert_eq!(damage, Damage::Partial(vec![expected]), "raw={raw}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn absent_malformed_or_crowded_damage_metadata_falls_back_to_full() -> Result<()> {
+        let (width, height) = (10u32, 10u32);
+        let transform = Transform::Normal;
+        assert_eq!(buffer_damage(None, width, height, transform), Damage::Full);
+        assert_eq!(
+            buffer_damage(Some(&[]), width, height, transform),
+            Damage::Full
+        );
+        assert_eq!(
+            buffer_damage(Some(&[0u8; 15]), width, height, transform),
+            Damage::Full
+        );
+        assert_eq!(
+            buffer_damage(Some(&[0u8; 17]), width, height, transform),
+            Damage::Full
+        );
+        // A zero-sized region terminates the list and reports no damage.
+        let empty = encode_damage(&[(0, 0, 0, 0)]);
+        assert_eq!(
+            buffer_damage(Some(&empty), width, height, transform),
+            Damage::Partial(Vec::new())
+        );
+        // Out-of-bounds or negative regions cannot be trusted.
+        for rect in [(-1, 0, 2, 2), (0, -1, 2, 2), (9, 0, 2, 2), (0, 9, 2, 2)] {
+            let bytes = encode_damage(&[rect]);
+            assert_eq!(
+                buffer_damage(Some(&bytes), width, height, transform),
+                Damage::Full,
+                "{rect:?}"
+            );
+        }
+        // More than 32 rects widens to full damage.
+        let few = vec![(0, 0, 1, 1); MAX_DAMAGE_RECTS];
+        assert_eq!(
+            buffer_damage(Some(&encode_damage(&few)), width, height, transform),
+            Damage::Partial(vec![
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1,
+                    h: 1
+                };
+                MAX_DAMAGE_RECTS
+            ])
+        );
+        let many = vec![(0, 0, 1, 1); MAX_DAMAGE_RECTS + 1];
+        assert_eq!(
+            buffer_damage(Some(&encode_damage(&many)), width, height, transform),
+            Damage::Full
         );
         Ok(())
     }

@@ -105,6 +105,119 @@ impl Rect {
     }
 }
 
+/// More damage rects than this make a full grid resample cheaper.
+pub(super) const MAX_DAMAGE_RECTS: usize = 32;
+
+/// Screen areas changed since a grid was produced, in logical coordinates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum Damage {
+    #[default]
+    Full,
+    Partial(Vec<Rect>),
+}
+
+/// Accumulates damage across frames until a grid update consumes it.
+/// Full updates and too many rects widen to [`Damage::Full`].
+#[derive(Default)]
+pub(super) struct PendingDamage {
+    full: bool,
+    rects: Vec<Rect>,
+}
+
+impl PendingDamage {
+    pub(super) fn accumulate(&mut self, damage: &Damage) {
+        if self.full {
+            return;
+        }
+        match damage {
+            Damage::Full => self.widen(),
+            Damage::Partial(rects) => {
+                self.rects.extend_from_slice(rects);
+                if self.rects.len() > MAX_DAMAGE_RECTS {
+                    self.widen();
+                }
+            }
+        }
+    }
+
+    pub(super) fn widen(&mut self) {
+        self.full = true;
+        self.rects.clear();
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.full = false;
+        self.rects.clear();
+    }
+
+    pub(super) fn is_full(&self) -> bool {
+        self.full
+    }
+
+    pub(super) fn rects(&self) -> &[Rect] {
+        &self.rects
+    }
+
+    /// Return the accumulated damage and reset the accumulator.
+    pub(super) fn take(&mut self) -> Damage {
+        let damage = if self.full {
+            Damage::Full
+        } else {
+            Damage::Partial(std::mem::take(&mut self.rects))
+        };
+        self.full = false;
+        damage
+    }
+}
+
+impl Transform {
+    /// Map a buffer-space point back into logical display coordinates.
+    /// Inverse of [`Transform::to_buffer`].
+    pub const fn to_logical(self, bx: u32, by: u32, buf_w: u32, buf_h: u32) -> [u32; 2] {
+        match self {
+            Self::Normal => [bx, by],
+            Self::Rotate90 => [buf_h - 1 - by, bx],
+            Self::Rotate180 => [buf_w - 1 - bx, buf_h - 1 - by],
+            Self::Rotate270 => [by, buf_w - 1 - bx],
+            Self::Flipped => [buf_w - 1 - bx, by],
+            Self::Flipped90 => [by, bx],
+            Self::Flipped180 => [bx, buf_h - 1 - by],
+            Self::Flipped270 => [buf_h - 1 - by, buf_w - 1 - bx],
+        }
+    }
+
+    /// Map a non-empty buffer-space rectangle into its logical bounding
+    /// rectangle, or `None` when it leaves the buffer.
+    pub fn buffer_rect(self, rect: Rect, buf_w: u32, buf_h: u32) -> Option<Rect> {
+        if rect.w == 0
+            || rect.h == 0
+            || rect.x.checked_add(rect.w)? > buf_w
+            || rect.y.checked_add(rect.h)? > buf_h
+        {
+            return None;
+        }
+        let corners = [
+            (rect.x, rect.y),
+            (rect.x + rect.w - 1, rect.y),
+            (rect.x, rect.y + rect.h - 1),
+            (rect.x + rect.w - 1, rect.y + rect.h - 1),
+        ];
+        let mut min = [u32::MAX; 2];
+        let mut max = [0u32; 2];
+        for (bx, by) in corners {
+            let [lx, ly] = self.to_logical(bx, by, buf_w, buf_h);
+            min = [min[0].min(lx), min[1].min(ly)];
+            max = [max[0].max(lx), max[1].max(ly)];
+        }
+        Some(Rect {
+            x: min[0],
+            y: min[1],
+            w: max[0] - min[0] + 1,
+            h: max[1] - min[1] + 1,
+        })
+    }
+}
+
 pub struct FrameView<'a> {
     data: &'a [u8],
     width: u32,
@@ -151,6 +264,10 @@ impl<'a> FrameView<'a> {
         self.transform.logical_size(self.width, self.height)
     }
 
+    pub(super) fn transform(&self) -> Transform {
+        self.transform
+    }
+
     pub fn rgb_at(&self, lx: u32, ly: u32) -> Option<Rgb> {
         let [lw, lh] = self.logical_size();
         if lx >= lw || ly >= lh {
@@ -172,6 +289,20 @@ impl<'a> FrameView<'a> {
     /// Use logical coordinates so rotation, mirroring and stride stay
     /// identical to the original single-color sampling path.
     pub(super) fn grid(&self, rect: Rect) -> Result<Grid> {
+        let mut grid = Grid([[0; 3]; TILES]);
+        self.update_grid(rect, None, &mut grid)?;
+        Ok(grid)
+    }
+
+    /// Resample the tiles of `rect` whose logical rectangle intersects a
+    /// damage rect and leave the rest of `grid` untouched. `None` damage
+    /// resamples every tile. Returns whether any tile was resampled.
+    pub(super) fn update_grid(
+        &self,
+        rect: Rect,
+        damage: Option<&[Rect]>,
+        grid: &mut Grid,
+    ) -> Result<bool> {
         let [w, h] = self.logical_size();
         ensure!(
             rect.w > 0
@@ -180,26 +311,30 @@ impl<'a> FrameView<'a> {
                 && rect.y.saturating_add(rect.h) <= h,
             "Could not read the selected screen region."
         );
-        let mut grid = Grid([[0; 3]; TILES]);
         let span = |i: usize, n: usize, size: u32| {
             let start = i as u64 * u64::from(size) / n as u64;
             let end = ((i as u64 + 1) * u64::from(size)).div_ceil(n as u64);
             (start as u32, (end - start) as u32)
         };
+        let mut updated = false;
         for (i, tile) in grid.0.iter_mut().enumerate() {
-            let (x, w) = span(i % WIDTH, WIDTH, rect.w);
-            let (y, h) = span(i / WIDTH, HEIGHT, rect.h);
-            *tile = self.sample(
-                Rect {
-                    x: rect.x + x,
-                    y: rect.y + y,
-                    w,
-                    h,
-                },
-                2,
-            )?;
+            let (x, tw) = span(i % WIDTH, WIDTH, rect.w);
+            let (y, th) = span(i / WIDTH, HEIGHT, rect.h);
+            let tile_rect = Rect {
+                x: rect.x + x,
+                y: rect.y + y,
+                w: tw,
+                h: th,
+            };
+            if let Some(rects) = damage
+                && !rects.iter().any(|d| d.intersect(tile_rect).is_some())
+            {
+                continue;
+            }
+            *tile = self.sample(tile_rect, 2)?;
+            updated = true;
         }
-        Ok(grid)
+        Ok(updated)
     }
 
     /// Downscale `rect` (logical coordinates) into a bounded RGB preview.
@@ -661,6 +796,191 @@ mod tests {
             assert_eq!((one.width, one.height), (1, 1));
             assert_eq!(one.rgb, vec![100, 100, 100]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pending_damage_merges_rects_and_widens_when_exhausted() {
+        let one = Rect {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        let other = Rect {
+            x: 2,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        let mut pending = PendingDamage::default();
+        pending.accumulate(&Damage::Partial(vec![]));
+        assert_eq!(pending.take(), Damage::Partial(vec![]));
+        pending.accumulate(&Damage::Partial(vec![one]));
+        pending.accumulate(&Damage::Partial(vec![other]));
+        assert_eq!(pending.rects(), &[one, other]);
+        assert_eq!(pending.take(), Damage::Partial(vec![one, other]));
+        assert!(pending.rects().is_empty());
+        for _ in 0..=MAX_DAMAGE_RECTS {
+            pending.accumulate(&Damage::Partial(vec![one]));
+        }
+        assert!(pending.is_full());
+        assert_eq!(pending.take(), Damage::Full);
+        assert!(!pending.is_full());
+        pending.accumulate(&Damage::Full);
+        assert!(pending.is_full());
+        pending.clear();
+        assert!(!pending.is_full() && pending.rects().is_empty());
+    }
+
+    #[test]
+    fn buffer_damage_rects_map_back_through_every_transform() {
+        let (buf_w, buf_h) = (5u32, 3u32);
+        for raw in 0..=7u32 {
+            let tr = Transform::from_spa(raw);
+            let [lw, lh] = tr.logical_size(buf_w, buf_h);
+            // Every buffer pixel walks to a unique in-bounds logical pixel.
+            let mut seen = std::collections::BTreeSet::new();
+            for by in 0..buf_h {
+                for bx in 0..buf_w {
+                    let [lx, ly] = tr.to_logical(bx, by, buf_w, buf_h);
+                    assert!(lx < lw && ly < lh);
+                    assert_eq!(tr.to_buffer(lx, ly, buf_w, buf_h), [bx, by]);
+                    assert!(seen.insert((lx, ly)));
+                }
+            }
+            // A buffer rectangle maps to the bounding box of its logical image.
+            for rect in [
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 1,
+                    h: 1,
+                },
+                Rect {
+                    x: 1,
+                    y: 0,
+                    w: 3,
+                    h: 1,
+                },
+                Rect {
+                    x: 0,
+                    y: 1,
+                    w: 2,
+                    h: 2,
+                },
+                Rect {
+                    x: 2,
+                    y: 1,
+                    w: 3,
+                    h: 2,
+                },
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: buf_w,
+                    h: buf_h,
+                },
+            ] {
+                let mut min = [u32::MAX; 2];
+                let mut max = [0u32; 2];
+                for by in rect.y..rect.y + rect.h {
+                    for bx in rect.x..rect.x + rect.w {
+                        let [lx, ly] = tr.to_logical(bx, by, buf_w, buf_h);
+                        min = [min[0].min(lx), min[1].min(ly)];
+                        max = [max[0].max(lx), max[1].max(ly)];
+                    }
+                }
+                let expected = Rect {
+                    x: min[0],
+                    y: min[1],
+                    w: max[0] - min[0] + 1,
+                    h: max[1] - min[1] + 1,
+                };
+                assert_eq!(tr.buffer_rect(rect, buf_w, buf_h), Some(expected));
+            }
+            // Empty and out-of-bounds rectangles are rejected.
+            for rect in [
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 1,
+                },
+                Rect {
+                    x: buf_w,
+                    y: 0,
+                    w: 1,
+                    h: 1,
+                },
+                Rect {
+                    x: 0,
+                    y: buf_h,
+                    w: 1,
+                    h: 1,
+                },
+                Rect {
+                    x: u32::MAX,
+                    y: 0,
+                    w: 1,
+                    h: 1,
+                },
+            ] {
+                assert_eq!(tr.buffer_rect(rect, buf_w, buf_h), None);
+            }
+        }
+    }
+
+    #[test]
+    fn damage_resamples_only_tiles_intersecting_a_rect() -> Result<()> {
+        // Use one buffer pixel per tile so each tile color is a pixel.
+        let (w, h) = (WIDTH as u32, HEIGHT as u32);
+        let stride = w * 4;
+        let mut buf = vec![0u8; (h * stride) as usize];
+        let paint = |buf: &mut [u8], x: u32, y: u32, rgb: Rgb| {
+            let off = (y * stride + x * 4) as usize;
+            buf[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Rgbx, rgb));
+        };
+        for y in 0..h {
+            for x in 0..w {
+                paint(&mut buf, x, y, [10, 20, 30]);
+            }
+        }
+        let area = Rect { x: 0, y: 0, w, h };
+        let view = FrameView::new(&buf, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+        let mut grid = view.grid(area)?;
+        assert!(grid.0.iter().all(|&c| c == [10, 20, 30]));
+
+        paint(&mut buf, 1, 0, [200, 0, 0]);
+        let missed = 2 * WIDTH + 3;
+        paint(&mut buf, 3, 2, [0, 200, 0]);
+        let view = FrameView::new(&buf, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
+        let damage = Rect {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 1,
+        };
+        assert!(view.update_grid(area, Some(&[damage]), &mut grid)?);
+        assert_eq!(grid.0[0], [10, 20, 30]);
+        assert_eq!(grid.0[1], [200, 0, 0]);
+        assert_eq!(
+            grid.0[missed],
+            [10, 20, 30],
+            "tile outside damage unchanged"
+        );
+
+        // A damage rect outside the area resamples nothing.
+        let outside = Rect {
+            x: w + 1,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        assert!(!view.update_grid(area, Some(&[outside]), &mut grid)?);
+        // `None` damage refreshes every tile, including the missed one.
+        assert!(view.update_grid(area, None, &mut grid)?);
+        assert_eq!(grid.0[missed], [0, 200, 0]);
         Ok(())
     }
 

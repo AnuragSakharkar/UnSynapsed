@@ -621,7 +621,7 @@ Sampling continues in the tray. On Windows, macOS and X11 it uses the primary di
 
 ### Ambient on Wayland
 
-Start Ambient in Studio or open **Lighting** on a supported Chroma ARGB controller, choose **Ambient**, select a screen region, a frame rate from 5 to 30 frames per second and a Blend percentage, and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor, including while the app is in the tray. UnSynapsed keeps only average colors in memory. It saves no images or permission tokens.
+Start Ambient in Studio or open **Lighting** on a supported Chroma ARGB controller, choose **Ambient**, select a screen region, a frame rate from 5 to 30 frames per second and a Blend percentage, and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor, including while the app is in the tray. Only parts of the screen that changed are sampled again; unchanged areas keep their previous values. UnSynapsed keeps only average colors in memory. It saves no images or permission tokens.
 
 Choose **Stop** in Studio or **Stop live effect** on the last controller to end sharing or cancel an open dialog. Sharing also ends when you turn off **Manage device lighting** or the desktop reports a lock or suspend event. If the desktop stops sharing during playback, the last colors can remain visible while other effects continue. Choose **Start Ambient** again to request a new session.
 
