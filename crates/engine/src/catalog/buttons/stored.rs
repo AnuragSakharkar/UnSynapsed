@@ -260,6 +260,9 @@ impl Route {
                     ))?,
                     "Unstable layer replies for input {id} in slot {slot}"
                 );
+                // The fresh pass already ended with HyperShift then Standard.
+                // A second Standard read would have no preceding sibling.
+                break;
             }
         }
         Ok(records)

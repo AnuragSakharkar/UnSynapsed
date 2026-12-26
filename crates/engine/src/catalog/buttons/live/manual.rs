@@ -147,6 +147,7 @@ impl Applied {
             })
             .collect::<Vec<_>>();
         let mut live = Active {
+            route: super::LiveRoute::capture(&link),
             link,
             slot,
             key: key.clone(),

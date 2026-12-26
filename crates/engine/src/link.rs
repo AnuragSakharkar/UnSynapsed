@@ -211,7 +211,17 @@ impl Link {
         Ok(())
     }
     pub fn request(&mut self, tx: u8, class: u8, op: u8, len: u8, args: &[u8]) -> Result<Vec<u8>> {
-        self.exchange(tx, class, op, len, args, false)
+        self.exchange(tx, (class, op), len, args, false, None)
+    }
+    /// Track a live button SET only when the transport can forward it.
+    /// A lost reply and a receiver declining the write need different recovery.
+    pub(crate) fn set_live_button(
+        &mut self,
+        args: &[u8; 10],
+        written: &std::cell::Cell<bool>,
+    ) -> Result<()> {
+        self.exchange(MOUSE, (2, 12), 10, args, false, Some(written))?;
+        Ok(())
     }
     /// A single, fixed seat haptics preview. Like Chroma rows, stream
     /// frames are sent without polling for an acknowledgement or retrying.
@@ -254,16 +264,16 @@ impl Link {
         Ok(())
     }
     pub(super) fn assignment_sample(&mut self, address: &[u8; 3], strict: bool) -> Result<Vec<u8>> {
-        self.exchange(MOUSE, 2, 0x8c, 10, address, !strict)
+        self.exchange(MOUSE, (2, 0x8c), 10, address, !strict, None)
     }
     fn exchange(
         &mut self,
         tx: u8,
-        class: u8,
-        op: u8,
+        (class, op): (u8, u8),
         len: u8,
         args: &[u8],
         allow_empty: bool,
+        written: Option<&std::cell::Cell<bool>>,
     ) -> Result<Vec<u8>> {
         let cmd = packet(tx, class, op, len, args)?;
         // On the V3 dock, after assigning the top button the unused second
@@ -293,7 +303,11 @@ impl Link {
             if op < 128 {
                 crate::catalog::scenes::require_management()?;
             }
-            self.io.send(&cmd)?;
+            if let Some(written) = written {
+                self.io.send_observed(&cmd, written)?;
+            } else {
+                self.io.send(&cmd)?;
+            }
             // Button SETs through the dock need time to reach the mouse.
             // Poll for its reply without sending the assignment a second time.
             let assignment = class == 2 && op == 12 && len == 10;

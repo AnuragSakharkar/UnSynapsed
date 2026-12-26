@@ -755,17 +755,23 @@ fn v2_fixed_mode_requires_a_different_switch_in_this_bank() -> Result<()> {
         let before = target.live_read(&mut link)?;
         assert_eq!(before.action, normal);
         assert_eq!(before.other, Some(normal));
-        assert_eq!(target.put(&mut link, before, next)?, next);
+        assert_eq!(
+            target.prepare(&mut link, before, next)?.send(&mut link)?,
+            next
+        );
         assert_eq!(state.borrow().actions[&[0, 65, 0]], normal);
         // Restoring the same assignment on both layers is safe only if
         // another independent difference remains on this mouse.
         state.borrow_mut().actions.insert([0, 64, 1], normal);
         let before = target.live_read(&mut link)?;
-        assert!(target.put(&mut link, before, normal).is_err());
+        assert!(target.prepare(&mut link, before, normal).is_err());
         assert_eq!(state.borrow().writes.len(), 1);
         state.borrow_mut().actions.insert([0, 64, 1], shift);
         let before = target.live_read(&mut link)?;
-        assert_eq!(target.put(&mut link, before, normal)?, normal);
+        assert_eq!(
+            target.prepare(&mut link, before, normal)?.send(&mut link)?,
+            normal
+        );
         let state = state.borrow();
         assert_eq!(state.writes.len(), 2);
         assert!(state.writes.iter().all(|row| row[..3] == [0, 65, 1]));
@@ -969,13 +975,64 @@ fn v2_rechecks_a_late_sibling_but_never_trusts_a_third_action_or_a_changing_echo
                 let before = before?;
                 assert_eq!(state.borrow().reads.len(), 13);
                 assert_eq!(before.other, Some(SHIFTED));
-                assert_eq!(target.put(&mut link, before, next)?, next);
+                assert_eq!(
+                    target.prepare(&mut link, before, next)?.send(&mut link)?,
+                    next
+                );
                 assert_eq!(state.borrow().actions[&[0, 4, 1]], SHIFTED);
                 assert_eq!(state.borrow().writes.len(), 1);
             } else {
                 assert!(before.is_err());
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_reverse_length_recovery_already_finishes_the_reverse_pass() -> Result<()> {
+    for (pid, via) in [
+        (0xa7, None),
+        (0xa8, None),
+        (0xa8, Some(0xa4)),
+        (0xa8, Some(0xcf)),
+        (0xa8, Some(0xf1)),
+    ] {
+        let (mut link, state) = device(pid);
+        let normal = [1, 1, 4, 0, 0, 0, 0];
+        let shifted = [2, 2, 0, 5, 0, 0, 0];
+        {
+            let mut st = state.borrow_mut();
+            st.via = via;
+            st.actions.insert([0, 4, 0], normal);
+            st.actions.insert([0, 4, 1], shifted);
+            st.alter_read = Some(|i, b| {
+                zero_mode(i, b);
+                if i == 6 {
+                    b[12] = 1;
+                }
+            });
+        }
+        let target = crate::catalog::buttons::Target {
+            pid,
+            id: 4,
+            shift: true,
+        };
+        let pair = target.live_read(&mut link)?;
+        assert_eq!((pair.action, pair.other), (shifted, Some(normal)));
+        let layers = state
+            .borrow()
+            .reads
+            .iter()
+            .map(|(_, a)| a[2])
+            .collect::<Vec<_>>();
+        assert_eq!(layers, [0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0]);
+        assert!(state.borrow().writes.is_empty());
+        // A change on that final Standard GET must still reject the whole read.
+        state.borrow_mut().reads.clear();
+        state.borrow_mut().corrupt_at = Some(12);
+        assert!(target.live_read(&mut link).is_err());
+        assert!(state.borrow().writes.is_empty());
     }
     Ok(())
 }
