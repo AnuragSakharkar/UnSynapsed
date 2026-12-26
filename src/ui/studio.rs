@@ -44,6 +44,7 @@ struct Link {
 }
 #[derive(Clone)]
 struct Run {
+    startup: Option<Box<Startup>>,
     title: String,
     targets: BTreeMap<Output, Program>,
     // A model may be visible through multiple connections. A suspended
@@ -68,7 +69,7 @@ impl Run {
 }
 enum Pending {
     Start(u64, Run),
-    Stop(u64, Option<Output>),
+    Stop(u64, Option<Output>, Option<Box<Run>>),
 }
 #[derive(Default)]
 pub(super) struct State {
@@ -458,6 +459,7 @@ impl App {
         game: bool,
     ) {
         self.play_scene(Run {
+            startup: None,
             title,
             targets,
             routes: BTreeMap::new(),
@@ -472,10 +474,7 @@ impl App {
         };
         Some((pid, self.hardware.arrival(pid)?))
     }
-    fn play_scene(&mut self, run: Run) {
-        self.queue_scene(run, None);
-    }
-    fn queue_scene(&mut self, mut run: Run, startup: Option<&Startup>) {
+    fn play_scene(&mut self, mut run: Run) {
         if !self.scene_ready() || run.targets.is_empty() {
             return;
         }
@@ -515,7 +514,7 @@ impl App {
             start: run.start,
         };
         let arrivals = run.routes.values().copied().collect();
-        let job = if let Some(approval) = startup {
+        let job = if let Some(approval) = run.startup.as_deref() {
             if !group.replacing.is_empty() || group.targets.len() != 1 {
                 return;
             }
@@ -540,7 +539,7 @@ impl App {
         self.stop_battery_resume(id, only);
         self.send(Job::StopScene(id, only));
         if self.pending.is_some() {
-            self.studio.pending = Some(Pending::Stop(id, only));
+            self.studio.pending = Some(Pending::Stop(id, only, None));
         }
     }
     pub(super) fn scene_result(&mut self, result: Result<(), String>) {
@@ -576,8 +575,19 @@ impl App {
             }
             // A failed preflight can leave the player running. Keep Stop
             // available until success or a confirmed change of worker tokens.
-            Pending::Stop(token, only) if result.is_ok() => {
+            Pending::Stop(token, only, resume) if result.is_ok() => {
                 self.studio.stopped(token, only);
+                if let (Some(target), Some(previous)) = (only, resume)
+                    && previous
+                        .routes
+                        .get(&target)
+                        .copied()
+                        .is_some_and(|route| self.scene_route(target) == Some(route))
+                    && let Some(approval) = previous.startup.as_deref()
+                    && self.startup_lighting().get(&target) == Some(approval)
+                {
+                    self.studio.startup.insert(target);
+                }
                 self.msg = "Stopped live lighting.".into();
             }
             _ => {}
@@ -643,6 +653,17 @@ impl App {
         self.studio.requested.retain(|t, _| wanted.contains_key(t));
         if let Some((target, id)) = self.studio.retiring(&wanted) {
             if let Some(previous) = self.studio.paused.remove(&target) {
+                // A startup grant never authorizes replacing another session. Stop
+                // the game first, then run all the startup checks again.
+                if previous.startup.is_some() {
+                    self.stop_scene(id, Some(target));
+                    if !wanted.contains_key(&target)
+                        && let Some(Pending::Stop(_, _, resume)) = &mut self.studio.pending
+                    {
+                        *resume = Some(Box::new(previous));
+                    }
+                    return;
+                }
                 self.play_scene(previous);
             }
             // If resuming isn't possible, or a queued resume failed on
@@ -742,17 +763,21 @@ impl App {
         }
     }
     pub(super) fn toggle_shortcut_scene(&mut self, target: Output, name: String) {
+        let Some(program) = self.room_scenes().remove(&name) else {
+            return;
+        };
         if let Some((id, run)) = self.studio.running(target)
             && run.title == name
+            && run.targets.get(&target) == Some(&program)
+            && run
+                .routes
+                .get(&target)
+                .copied()
+                .is_some_and(|route| self.scene_route(target) == Some(route))
         {
             self.stop_scene(id, Some(target));
-        } else if self.can_play_target(target)
-            && let Some(p) = self
-                .room_scenes()
-                .remove(&name)
-                .filter(|p| self.scene_supported(p, target))
-        {
-            self.start_scene(name, BTreeMap::from([(target, p)]), false);
+        } else if self.can_play_target(target) && self.scene_supported(&program, target) {
+            self.start_scene(name, BTreeMap::from([(target, program)]), false);
         }
     }
     pub(super) fn scene_stop_controls(&mut self, ui: &mut Ui) {
@@ -1133,6 +1158,7 @@ mod tests {
     }
     fn run(name: &str, targets: &[Output], game: bool) -> Run {
         Run {
+            startup: None,
             title: name.into(),
             routes: BTreeMap::new(),
             targets: targets

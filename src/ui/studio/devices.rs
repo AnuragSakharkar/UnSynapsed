@@ -147,16 +147,18 @@ impl App {
             .get(&target)
             .filter(|s| s.scope.endpoint == unit.endpoint(pid).folder())
             .map(|s| s.name.clone());
+        let current = self.studio.running(target).and_then(|(_, run)| {
+            let Program::Layers(timeline) = run.targets.get(&target)? else {
+                return None;
+            };
+            (self.timelines().get(&run.title) == Some(timeline)).then(|| run.title.clone())
+        });
         let names = self.compatible_timelines(target);
         let id = ui.make_persistent_id("device-scene");
         let Some(mut name) = ui
             .data(|d| d.get_temp::<String>(id))
             .filter(|name| names.contains_key(name))
-            .or_else(|| {
-                playing
-                    .map(|(_, name)| name)
-                    .filter(|name| names.contains_key(name))
-            })
+            .or_else(|| current.filter(|name| names.contains_key(name)))
             .or_else(|| saved.filter(|name| names.contains_key(name)))
             .or_else(|| names.keys().next().cloned())
         else {

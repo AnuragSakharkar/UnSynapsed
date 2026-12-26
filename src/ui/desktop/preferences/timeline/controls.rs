@@ -145,6 +145,9 @@ impl Editor {
     }
 }
 impl App {
+    pub(in crate::ui) fn confirming_studio_exit(&self) -> bool {
+        matches!(self.desk.prefs.studio.pending, Some(Intent::Exit))
+    }
     pub(in crate::ui) fn studio_modal_open(&self) -> bool {
         let studio = &self.desk.prefs.studio;
         studio.pending.is_some() || studio.files.is_some()
@@ -593,7 +596,26 @@ mod tests {
         ));
         assert_eq!(app.desk.prefs.studio.draft.level, 88);
         app.request_exit(&ctx);
-        assert!(matches!(app.desk.prefs.studio.pending, Some(Intent::Exit)));
+        assert!(app.confirming_studio_exit());
         assert!(!app.closing);
+        let escape = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [vec![], vec![], vec![escape]] {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.studio_dialog(ui.ctx()),
+            );
+        }
+        assert!(!app.confirming_studio_exit());
+        assert!(!app.closing && app.studio_dirty());
     }
 }

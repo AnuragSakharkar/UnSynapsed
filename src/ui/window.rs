@@ -216,6 +216,12 @@ impl App {
             return;
         }
         self.exit_after_io = false;
+        if self.finishing_exit {
+            // We already resolved every draft. Only the lighting shutdown
+            // was deferred, so don't ask about the same discard a second time.
+            self.finish_exit(ctx);
+            return;
+        }
         self.updates.cancel();
         self.request_exit(ctx);
         #[cfg(windows)]
@@ -260,6 +266,7 @@ impl App {
         self.shortcuts.suspend();
         let room = self.wifi.stop_room();
         if self.wifi.hue.stop() || room || self.wifi.busy() {
+            self.finishing_exit = true;
             self.exit_after_io = true;
             ctx.request_repaint_after(Duration::from_millis(90));
             return;

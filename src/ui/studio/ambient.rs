@@ -357,6 +357,7 @@ mod tests {
             app.studio.started(
                 token,
                 Run {
+                    startup: None,
                     title: tr("Ambient").into(),
                     targets,
                     routes: BTreeMap::new(),
@@ -365,7 +366,7 @@ mod tests {
                 },
             );
         }
-        app.studio.pending = Some(Pending::Stop(1, None));
+        app.studio.pending = Some(Pending::Stop(1, None, None));
         app.scene_result(Err("Check live brightness before continuing".into()));
         let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
             app.scene_stop_controls(ui);
@@ -389,6 +390,7 @@ mod tests {
             state.started(
                 token,
                 Run {
+                    startup: None,
                     title: String::new(),
                     targets: [(target, program)].into(),
                     routes: BTreeMap::new(),

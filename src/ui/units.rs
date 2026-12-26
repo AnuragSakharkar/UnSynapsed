@@ -141,7 +141,7 @@ impl App {
         self.devices.next = Some(dest);
     }
 
-    pub(super) fn run_devices(&mut self, ctx: &Context) {
+    pub(super) fn run_devices(&mut self, ctx: &Context, allow_startup: bool) {
         self.poll_games(ctx);
         self.poll_game_keys(ctx);
         self.sync_turns();
@@ -151,8 +151,10 @@ impl App {
         self.poll_restores(ctx);
         self.flush_polling_edits(ctx);
         self.poll_controls(ctx);
-        self.poll_panels(ctx);
-        self.poll_startup_lighting(ctx);
+        if allow_startup {
+            self.poll_panels(ctx);
+            self.poll_startup_lighting(ctx);
+        }
         self.poll_playback(ctx);
     }
 
@@ -169,9 +171,9 @@ impl App {
         a.detect_devices();
         a
     }
-    fn background(&mut self, ctx: &Context) {
+    fn background(&mut self, ctx: &Context, allow_startup: bool) {
         self.replies();
-        self.run_devices(ctx);
+        self.run_devices(ctx, allow_startup);
     }
     fn swap_window(&mut self, other: &mut App) {
         std::mem::swap(&mut self.tray, &mut other.tray);
@@ -257,7 +259,7 @@ impl Window {
             self.foreground(|app| app.info(preference.failure()));
         }
     }
-    fn synchronize(&mut self, ctx: &Context) {
+    fn synchronize(&mut self, ctx: &Context, allow_startup: bool) {
         #[cfg(target_os = "macos")]
         {
             let enabled = self.main.menu_temperatures();
@@ -307,7 +309,7 @@ impl Window {
             app.devices.game_lighting = game_lighting;
             app.devices.lighting_retry = self.main.devices.lighting_retry;
             if Some(unit) != active {
-                Scope::Device(unit).run(|| app.background(ctx));
+                Scope::Device(unit).run(|| app.background(ctx, allow_startup));
             }
             let mut pids = desktop::device_pids(&app.hardware);
             if pids.is_empty() && PRODUCTS[&unit.pid].variant != "Shared" {
@@ -519,19 +521,20 @@ impl Window {
             ctx.request_repaint();
             return self.main.closing;
         }
-        let (closing, waiting) = self.foreground(|a| {
+        let (closing, waiting, allow_startup) = self.foreground(|a| {
             a.tick(ctx);
-            (a.closing, a.exit_after_io)
+            (a.closing, a.exit_after_io, !a.confirming_studio_exit())
         });
         if !closing && !waiting {
             if self.active.is_some() {
-                self.primary.run(|| self.main.background(ctx));
+                self.primary
+                    .run(|| self.main.background(ctx, allow_startup));
             }
             if !self.sync_desktop_access() {
                 ctx.request_repaint();
                 return closing;
             }
-            self.synchronize(ctx);
+            self.synchronize(ctx, allow_startup);
             self.tray_choices();
         }
         closing
@@ -641,7 +644,7 @@ mod tests {
             window.main.hardware.units.push(unit);
             window.active = Some(unit);
             window.change_lighting(Games, true);
-            window.synchronize(&ctx);
+            window.synchronize(&ctx, true);
             assert!(window.peers[&unit].devices.game_lighting);
             let previous = std::fs::read(&file).unwrap();
             let lock = crate::storage::lock(&file).unwrap();
@@ -658,7 +661,7 @@ mod tests {
                     assert_eq!(app.devices.lighting_retry, Some(preference));
                 }
                 assert!(!window.main.game_lighting_enabled());
-                window.synchronize(&ctx);
+                window.synchronize(&ctx, true);
             }
             // Even when the cache still says "on", a failed save cannot
             // authorize another listener or undo the runtime opt-out.
@@ -670,7 +673,7 @@ mod tests {
             // The retry repeats the opt-out. No permission is re-enabled.
             let retry = window.peers[&unit].devices.lighting_retry.unwrap();
             window.change_lighting(retry, false);
-            window.synchronize(&ctx);
+            window.synchronize(&ctx, true);
             for app in [&window.main, &window.peers[&unit]] {
                 assert_eq!(app.hardware.lighting_disabled, preference == Management);
                 assert!(!app.devices.game_lighting && app.devices.lighting_retry.is_none());
@@ -888,10 +891,10 @@ mod tests {
         }
         window.main.hardware.units = vec![first, second];
         window.main.set_lighting_management(false);
-        window.synchronize(&ctx);
+        window.synchronize(&ctx, true);
         assert!(window.peers.values().all(|a| a.hardware.lighting_disabled));
         window.main.set_lighting_management(true);
-        window.synchronize(&ctx);
+        window.synchronize(&ctx, true);
         assert!(window.peers.values().all(|a| !a.hardware.lighting_disabled));
         assert_eq!(window.main.devices.cards.len(), 2);
         for (unit, profile) in [
@@ -907,7 +910,7 @@ mod tests {
             });
         }
         window.main.hardware.units.pop();
-        window.synchronize(&ctx);
+        window.synchronize(&ctx, true);
         window.navigate(Destination::Device(second, pid));
         assert_eq!(window.active, Some(first));
         window.navigate(Destination::Primary(None));

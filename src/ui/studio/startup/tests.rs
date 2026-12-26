@@ -293,3 +293,106 @@ fn a_paired_child_requires_a_unique_verified_receiver() {
     app.reconnect.inventory(&scan);
     assert_eq!(app.scene_unit(0x290), None);
 }
+
+#[test]
+fn a_game_must_release_the_original_route_and_revalidate_startup() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        None,
+        ReplacedSlot,
+        Reconnected,
+        Disabled,
+        StopFailed,
+    }
+    for change in [
+        Change::None,
+        Change::ReplacedSlot,
+        Change::Reconnected,
+        Change::Disabled,
+        Change::StopFailed,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut app = armed(&ctx, &dir, false);
+        let unit = Unit::new(PID, b"keyboard", 7);
+        keyboard(&mut app, unit, key(1));
+        app.poll_startup_lighting(&ctx);
+        app.pending = None;
+        app.scene_result(Ok(()));
+        let scene = Program::Layers(app.timelines()["Stars"].clone());
+        app.start_scene("Game".into(), [(KEYBOARD, scene)].into(), true);
+        app.pending = None;
+        app.scene_result(Ok(()));
+        assert!(app.studio.paused[&KEYBOARD].startup.is_some());
+        app.linked_lighting(&[]);
+        assert!(matches!(
+            app.studio.pending,
+            Some(Pending::Stop(_, Some(KEYBOARD), Some(_)))
+        ));
+        assert!(app.studio.startup.is_empty());
+        match change {
+            Change::ReplacedSlot => keyboard(&mut app, unit, key(2)),
+            Change::Reconnected => keyboard(&mut app, Unit::new(PID, b"keyboard", 8), key(1)),
+            Change::Disabled => assert!(app.save_startup_lighting(KEYBOARD, None)),
+            _ => {}
+        }
+        app.pending = None;
+        app.scene_result(if change == Change::StopFailed {
+            Err("busy".into())
+        } else {
+            Ok(())
+        });
+        app.desk.message = None;
+        app.poll_startup_lighting(&ctx);
+        assert!(app.studio.startup.is_empty());
+        if change == Change::None {
+            assert!(matches!(
+                &app.studio.pending,
+                Some(Pending::Start(_, run)) if run.startup.is_some() && !run.game
+            ));
+        } else {
+            assert!(app.studio.pending.is_none(), "{change:?}");
+        }
+    }
+}
+
+#[test]
+fn a_shortcut_with_the_same_name_as_an_unrelated_preview_does_not_stop_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut app = armed(&ctx, &dir, false);
+    let unit = Unit::new(PID, b"keyboard", 5);
+    keyboard(&mut app, unit, key(1));
+    let mut preview = app.timelines()["Stars"].clone();
+    preview.level = 43;
+    app.start_scene(
+        "Stars".into(),
+        [(KEYBOARD, Program::Layers(preview))].into(),
+        false,
+    );
+    app.pending = None;
+    app.scene_result(Ok(()));
+    assert!(app.playing_on(KEYBOARD));
+    app.toggle_shortcut_scene(KEYBOARD, "Stars".into());
+    assert!(matches!(app.studio.pending, Some(Pending::Start(..))));
+    app.pending = None;
+    app.scene_result(Ok(()));
+    app.toggle_shortcut_scene(KEYBOARD, "Stars".into());
+    assert!(matches!(
+        app.studio.pending,
+        Some(Pending::Stop(_, Some(KEYBOARD), None))
+    ));
+}
+
+#[test]
+fn a_background_device_defers_startup_while_exit_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut app = armed(&ctx, &dir, false);
+    keyboard(&mut app, Unit::new(PID, b"keyboard", 7), key(1));
+    app.run_devices(&ctx, false);
+    assert!(app.studio.startup.contains(&KEYBOARD));
+    assert!(app.studio.pending.is_none());
+    app.run_devices(&ctx, true);
+    assert!(matches!(app.studio.pending, Some(Pending::Start(..))));
+}

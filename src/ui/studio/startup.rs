@@ -297,16 +297,14 @@ impl App {
         {
             return;
         }
-        self.queue_scene(
-            Run {
-                title: approval.name.clone(),
-                targets: [(target, program)].into(),
-                routes: BTreeMap::new(),
-                game: false,
-                start: Instant::now(),
-            },
-            Some(&approval),
-        );
+        self.play_scene(Run {
+            title: approval.name.clone(),
+            startup: Some(Box::new(approval)),
+            targets: [(target, program)].into(),
+            routes: BTreeMap::new(),
+            game: false,
+            start: Instant::now(),
+        });
     }
 
     pub(in crate::ui) fn startup_lighting_controls(

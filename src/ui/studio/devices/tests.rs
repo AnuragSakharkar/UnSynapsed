@@ -87,7 +87,9 @@ fn a_device_button_plays_only_its_compatible_timeline_and_stop_remains_available
     // The Stop action doesn't depend on continued membership in the library.
     app.test_desktop(&tempfile::tempdir().unwrap());
     click(&mut app, &ctx, tr("Stop"));
-    assert!(matches!(app.studio.pending, Some(Pending::Stop(id, Some(KEYBOARD))) if id == token));
+    assert!(
+        matches!(app.studio.pending, Some(Pending::Stop(id, Some(KEYBOARD), None)) if id == token)
+    );
     assert!(app.library == original);
     assert!(app.startup_lighting().is_empty());
 }

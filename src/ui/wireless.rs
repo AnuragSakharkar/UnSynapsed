@@ -748,3 +748,20 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn an_accepted_exit_waits_for_wireless_teardown_without_reopening_draft_prompts() {
+    let ctx = Context::default();
+    let mut app = App::workspace(&ctx);
+    app.seq.steps.push(Step::Delay(100));
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.wifi.pending = Some(rx);
+    let _ = ctx.run_logic(&RawInput::default(), |ctx| app.finish_exit(ctx));
+    assert!(!app.closing && app.exit_after_io);
+    let _ = ctx.run_logic(&RawInput::default(), |ctx| app.poll_tray(ctx));
+    assert!(!app.closing && app.exit_after_io);
+    app.wifi.pending = None;
+    let _ = ctx.run_logic(&RawInput::default(), |ctx| app.poll_tray(ctx));
+    assert!(app.closing && !app.exit_after_io);
+}
