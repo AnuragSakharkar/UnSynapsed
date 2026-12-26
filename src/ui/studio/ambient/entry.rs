@@ -76,6 +76,9 @@ impl App {
             self.stop_scene(id, Some(entry.target));
             return;
         }
+        if self.defer_assignment(assignment::Leave::Ambient(entry)) {
+            return;
+        }
         self.go(Screen::GamerRoom);
         if self.page == Screen::GamerRoom {
             self.studio.ambient.focus = Some(entry);

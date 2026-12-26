@@ -1,7 +1,7 @@
 //! Live scene ownership for the room, device pages and linked games.
 use super::*;
 mod ambient;
-pub(super) use ambient::requested_regions;
+pub(super) use ambient::{AmbientEntry, requested_regions};
 mod battery;
 mod devices;
 #[cfg(test)]

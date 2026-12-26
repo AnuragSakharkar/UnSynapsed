@@ -7,6 +7,7 @@ use crate::studio::{
     ambient::{Preset, Rate, Tuning},
     quick::Area,
 };
+pub(in crate::ui) use entry::Entry as AmbientEntry;
 
 mod region;
 pub(in crate::ui) use region::screen_region;

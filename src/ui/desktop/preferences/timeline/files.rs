@@ -282,7 +282,16 @@ impl Editor {
 
 impl App {
     pub(in crate::ui) fn drop_lighting(&mut self, files: &[PathBuf]) {
-        if self.studio_writing() {
+        if self.studio_modal_open() {
+            return;
+        }
+        // Keep the path, not a running import, until Save or Discard.
+        // More than one file opens the ordinary single-file warning.
+        let file = match files {
+            [path] => Some(path.clone()),
+            _ => None,
+        };
+        if self.defer_assignment(assignment::Leave::LightingFile(file)) {
             return;
         }
         self.go(Screen::GamerRoom);
