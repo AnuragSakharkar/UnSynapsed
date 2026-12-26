@@ -1,6 +1,7 @@
 //! PipeWire video negotiation. Keep CPU-readable 8-bit formats preferred.
 //! The packed 10-bit fallback is restricted to declared full-range sRGB.
-use super::{Rate, frame::PixelFormat};
+use super::frame::PixelFormat;
+use crate::studio::ambient::FPS_MAX;
 use anyhow::{Result, bail, ensure};
 use kodecs_pipewire::spa::{
     param::{
@@ -56,7 +57,7 @@ pub(super) fn offer(depth: Depth, capped: bool) -> Result<PodBuf> {
             VideoFormat::BGRA_102LE,
         ),
     };
-    let fps = Rate::Ten.fps();
+    let fps = u32::from(FPS_MAX);
     let mut format = object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
@@ -289,7 +290,7 @@ mod tests {
                     };
                     assert_eq!(
                         (default, min, max),
-                        (rate(10), rate(0), rate(if capped { 10 } else { 240 }))
+                        (rate(30), rate(0), rate(if capped { 30 } else { 240 }))
                     );
                 }
             }

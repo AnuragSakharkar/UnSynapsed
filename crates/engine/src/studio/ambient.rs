@@ -43,34 +43,103 @@ impl Preset {
     }
 }
 
-/// Upper bounds. The lighting worker can skip a sample or run more slowly
+/// Picker limits. The lighting worker can skip a sample or run more slowly
 /// when profile checks and USB transfers need the time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Rate {
-    Two,
-    #[default]
-    Five,
-    Ten,
+pub const FPS_MIN: u8 = 5;
+pub const FPS_MAX: u8 = 30;
+pub const FPS_DEFAULT: u8 = 15;
+
+/// A maximum sampling rate in frames per second. The picker offers 5-30 fps.
+/// Timelines saved with the earlier named presets keep their 2, 5 or 10 fps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Rate(u8);
+impl Default for Rate {
+    fn default() -> Self {
+        Self(FPS_DEFAULT)
+    }
 }
 impl Rate {
-    pub const ALL: [Self; 3] = [Self::Two, Self::Five, Self::Ten];
+    /// The slowest rate an earlier build could save.
+    pub const TWO: Self = Self(2);
+    pub const FIVE: Self = Self(5);
+    pub const TEN: Self = Self(10);
+    /// Every rate the picker offers, from 5 to 30.
+    pub const ALL: [Self; 26] = {
+        let mut all = [Self(0); 26];
+        let mut i = 0;
+        while i < all.len() {
+            all[i] = Self(FPS_MIN + i as u8);
+            i += 1;
+        }
+        all
+    };
+    /// One sampler slot per picker rate plus the legacy 2 fps.
+    pub(crate) const SLOTS: usize = 27;
+
+    /// Clamp a chosen rate into the range the picker offers.
+    pub fn new(fps: u8) -> Self {
+        Self(fps.clamp(FPS_MIN, FPS_MAX))
+    }
 
     pub fn from_fps(fps: i32) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|r| r.fps() as i32 == fps)
-            .ok_or_else(|| anyhow::anyhow!("Invalid lighting frame rate"))
+        ensure!(
+            fps == i32::from(Self::TWO.0)
+                || (i32::from(FPS_MIN)..=i32::from(FPS_MAX)).contains(&fps),
+            "Invalid lighting frame rate"
+        );
+        Ok(Self(fps as u8))
     }
 
     pub fn fps(self) -> u32 {
-        match self {
-            Self::Two => 2,
-            Self::Five => 5,
-            Self::Ten => 10,
+        u32::from(self.0)
+    }
+    pub fn interval(self) -> Duration {
+        Duration::from_millis(u64::from(1000 / self.fps()))
+    }
+    pub(crate) fn slot(self) -> usize {
+        if self.0 == Self::TWO.0 {
+            0
+        } else {
+            usize::from(self.0 - FPS_MIN) + 1
         }
     }
-    pub(crate) fn interval(self) -> Duration {
-        Duration::from_millis(u64::from(1000 / self.fps()))
+}
+impl serde::Serialize for Rate {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_u32(self.fps())
+    }
+}
+impl<'de> serde::Deserialize<'de> for Rate {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(RateVisitor)
+    }
+}
+struct RateVisitor;
+impl<'de> serde::de::Visitor<'de> for RateVisitor {
+    type Value = Rate;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a lighting frame rate from 5 to 30")
+    }
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Rate, E> {
+        let fps = i32::try_from(value).map_err(|_| E::custom("Invalid lighting frame rate"))?;
+        Rate::from_fps(fps).map_err(E::custom)
+    }
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> std::result::Result<Rate, E> {
+        let fps = i32::try_from(value).map_err(|_| E::custom("Invalid lighting frame rate"))?;
+        Rate::from_fps(fps).map_err(E::custom)
+    }
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<Rate, E> {
+        match value {
+            "Two" => Ok(Rate::TWO),
+            "Five" => Ok(Rate::FIVE),
+            "Ten" => Ok(Rate::TEN),
+            _ => Err(E::custom("Invalid lighting frame rate")),
+        }
     }
 }
 
@@ -371,6 +440,7 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::Timeline;
     use crate::studio::layout;
 
     #[test]
@@ -389,11 +459,11 @@ mod tests {
             }
         }));
         for (out, color) in [(a, [0, 0, 255]), (b, [255, 0, 0])] {
-            let mut p = Projection::new(views.remove(&out).unwrap(), map, true, Rate::Five);
+            let mut p = Projection::new(views.remove(&out).unwrap(), map, true, Rate::FIVE);
             assert_eq!(p.apply(&grid), color);
             assert!(map.visible().all(|c| p.color(c.id) == Some(color)));
         }
-        let mut single = Projection::new(View::WHOLE, map, true, Rate::Ten);
+        let mut single = Projection::new(View::WHOLE, map, true, Rate::TEN);
         assert_eq!(single.apply(&grid), [128, 0, 128]);
         for (key, rgb) in [(4, [255, 0, 0]), (89, [0, 0, 255])] {
             let cell = map.visible().find(|c| c.key == Some(key)).unwrap();
@@ -409,8 +479,8 @@ mod tests {
         let items = [(a, ([-750, 0], keys.size)), (b, ([250, 0], [30, 30]))].into();
         let sizes = [(a, [500, 750]), (b, [1500, 750])].into();
         let views = View::arrange_sized(&items, &sizes, 4)?;
-        let mut left = Projection::new(views[&a], keys, true, Rate::Five);
-        let mut right = Projection::new(views[&b], keys, false, Rate::Five);
+        let mut left = Projection::new(views[&a], keys, true, Rate::FIVE);
+        let mut right = Projection::new(views[&b], keys, false, Rate::FIVE);
         let grid = Grid(std::array::from_fn(|i| {
             if i % WIDTH < WIDTH / 4 {
                 [250, 0, 0]
@@ -427,7 +497,7 @@ mod tests {
         assert!(View::arrange_sized(&items, &[(a, [501, 0])].into(), 4).is_err());
         assert!(View::arrange_sized(&items, &[(Output::Dock, [2, 2])].into(), 4).is_err());
 
-        let mut whole = Projection::new(View::WHOLE, keys, true, Rate::Ten);
+        let mut whole = Projection::new(View::WHOLE, keys, true, Rate::TEN);
         whole.tune(Tuning {
             linear: true,
             smoothing_ms: 100,
@@ -506,8 +576,85 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            [Rate::Two, Rate::Five, Rate::Ten].map(|rate| rate.interval().as_millis()),
+            [Rate::TWO, Rate::FIVE, Rate::TEN].map(|rate| rate.interval().as_millis()),
             [500, 200, 100]
         );
+        assert_eq!(
+            [5, 15, 30].map(|fps| Rate::new(fps).interval().as_millis()),
+            [200, 66, 33]
+        );
+    }
+
+    #[test]
+    fn rate_clamps_to_the_picker_range_and_keeps_every_picker_value() -> Result<()> {
+        assert_eq!(Rate::default().fps(), 15);
+        assert_eq!(Rate::new(0), Rate::new(5));
+        assert_eq!(Rate::new(4), Rate::new(5));
+        assert_eq!(Rate::new(31), Rate::new(30));
+        assert_eq!(Rate::new(u8::MAX), Rate::new(30));
+        let fps: Vec<u32> = Rate::ALL.iter().map(|rate| rate.fps()).collect();
+        assert_eq!(fps, (5..=30).collect::<Vec<_>>());
+        let mut slots: Vec<usize> = Rate::ALL
+            .iter()
+            .map(|rate| rate.slot())
+            .chain([Rate::TWO.slot()])
+            .collect();
+        slots.sort_unstable();
+        assert_eq!(slots, (0..Rate::SLOTS).collect::<Vec<_>>());
+        assert_eq!(Rate::from_fps(2)?, Rate::TWO);
+        assert_eq!(Rate::from_fps(15)?, Rate::new(15));
+        assert_eq!(Rate::from_fps(30)?, Rate::new(30));
+        for bad in [-1, 0, 1, 3, 4, 31, i32::MAX] {
+            assert!(Rate::from_fps(bad).is_err(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn saved_timelines_round_trip_and_load_the_legacy_named_rates() -> Result<()> {
+        let preset = |rate| Preset {
+            region: [0, 0, 100, 100],
+            spatial: true,
+            rate,
+            tuning: Tuning::default(),
+            overlay: None,
+        };
+        let timeline = Timeline {
+            ambient: Some(preset(Rate::new(15))),
+            ..Timeline::default()
+        };
+        let saved = serde_json::to_value(&timeline)?;
+        assert_eq!(saved["ambient"]["rate"], serde_json::json!(15));
+        for (name, fps) in [("Two", 2), ("Five", 5), ("Ten", 10)] {
+            let mut legacy = saved.clone();
+            legacy["ambient"]["rate"] = serde_json::Value::String(name.into());
+            let loaded: Timeline = serde_json::from_value(legacy)?;
+            let rate = loaded
+                .ambient
+                .ok_or_else(|| anyhow::anyhow!("missing preset"))?
+                .rate;
+            assert_eq!(rate.fps(), fps, "{name}");
+            let again: Timeline = serde_json::from_value(serde_json::to_value(&loaded)?)?;
+            assert_eq!(again.ambient.map(|p| p.rate), Some(rate));
+        }
+        for rate in Rate::ALL.into_iter().chain([Rate::TWO]) {
+            let text = serde_json::to_string(&rate)?;
+            assert_eq!(serde_json::from_str::<Rate>(&text)?, rate, "{text}");
+        }
+        for bad in [
+            serde_json::json!("Seven"),
+            serde_json::json!(3),
+            serde_json::json!(31),
+            serde_json::json!(-2),
+            serde_json::json!(true),
+        ] {
+            let mut rejected = saved.clone();
+            rejected["ambient"]["rate"] = bad.clone();
+            assert!(
+                serde_json::from_value::<Timeline>(rejected).is_err(),
+                "{bad}"
+            );
+        }
+        Ok(())
     }
 }

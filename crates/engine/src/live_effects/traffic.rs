@@ -97,7 +97,7 @@ fn check_budget(pid: u16, mouse_zones: usize, dock: bool) {
         // Check both cases independently. Changes elsewhere can invalidate
         // the cache before every frame.
         for (count, quiet) in [cold, warm] {
-            let interval = next_frame(start, start + delay * count, quiet) - start;
+            let interval = next_frame(start, start + delay * count, FRAME, quiet) - start;
             assert!(interval * previous >= old_frame * count);
             assert!(interval < old_frame);
         }

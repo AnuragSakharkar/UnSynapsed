@@ -5,7 +5,7 @@ use crate::{
     link::Transport,
     studio::{
         Output,
-        ambient::{Grid, TILES, WIDTH},
+        ambient::{Grid, Rate, TILES, WIDTH},
         quick::Area,
     },
 };
@@ -72,7 +72,7 @@ fn a_mouse_and_dock_wait_for_their_shared_sample_until_interrupted() -> Result<(
     let start = Instant::now();
     live.preview_in(&mut l, req, None, &mut sample([21; 3]))?;
     let next = live.frame_deadline(start).at;
-    assert!(next >= start + Duration::from_millis(200));
+    assert!(next >= start + Rate::default().interval());
     let busy = next + Duration::from_millis(1);
     assert_eq!(live.frame_deadline(busy).at, busy);
     live.interrupt_ambient(Some(TOKEN), Some(Target::Mouse));
@@ -284,7 +284,7 @@ mod wayland {
         live.preview_in(l, req.clone(), None, &mut batch)?;
         let mut first = None;
         for (&target, (_, scene)) in &mut live.previews {
-            let (player, worker) = batch.pending(AREA, Rate::Five)?;
+            let (player, worker) = batch.pending(AREA, Rate::FIVE)?;
             assert_eq!(first.is_none(), worker.is_some());
             first = first.or(worker);
             scene.program = Some(req.targets[&target].clone());

@@ -123,7 +123,7 @@ impl Samples {
         // Give every supported lighting rate one interval. A reply to our
         // own hint cannot start another round of requests.
         self.refresh = if outstanding && !matches!(self.refresh, Refresh::Requested) {
-            Refresh::Waiting(now + Rate::Two.interval())
+            Refresh::Waiting(now + Rate::FIVE.interval())
         } else {
             Refresh::Idle
         };
@@ -502,7 +502,7 @@ impl Subscription {
                 }
                 samples.requested = samples.areas.values().filter_map(Region::deadline).min();
                 if samples.received && samples.areas.values().any(Region::pending) {
-                    samples.refresh = Refresh::Waiting(now + Rate::Two.interval());
+                    samples.refresh = Refresh::Waiting(now + Rate::FIVE.interval());
                     samples.changed.notify_one();
                 }
             }
@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn spatial_and_average_consumers_share_the_portal_and_release_tiles_separately() -> Result<()> {
-        let (spatial, mut worker) = Simulated::start_with(FULL, Some(Rate::Five));
+        let (spatial, mut worker) = Simulated::start_with(FULL, Some(Rate::FIVE));
         let current = Mutex::new(Arc::downgrade(&spatial.session));
         let plain = Subscription::subscribe(&current, [FULL].into(), None, PRIVATE, |_, _| {
             panic!("second portal")
@@ -764,7 +764,7 @@ mod tests {
         let other = Subscription::subscribe(
             &current,
             [FULL].into(),
-            Some(Rate::Five),
+            Some(Rate::FIVE),
             PRIVATE,
             |_, _| panic!("second portal"),
         )?;
@@ -797,12 +797,12 @@ mod tests {
 
     #[test]
     fn faster_readers_do_not_refresh_unrequested_areas_or_grids() -> Result<()> {
-        let (slow, worker) = Simulated::start_with(LEFT, Some(Rate::Two));
+        let (slow, worker) = Simulated::start_with(LEFT, Some(Rate::TWO));
         let current = Mutex::new(Arc::downgrade(&slow.session));
         let fast = Subscription::subscribe(
             &current,
             [RIGHT].into(),
-            Some(Rate::Ten),
+            Some(Rate::TEN),
             PRIVATE,
             |_, _| panic!("second portal"),
         )?;
@@ -924,7 +924,7 @@ mod tests {
         // No more compositor deliveries. Only a registration wakeup can
         // arm the hint timer. Repeated lighting polls must not rearm it.
         assert!(poll_once(changed.notified()).await.is_some());
-        let at = Instant::now() + Rate::Two.interval();
+        let at = Instant::now() + Rate::FIVE.interval();
         assert!(old.samples.lock().unwrap().hint_due(at));
         assert_eq!(second.read(), Ok(None));
         assert!(poll_once(changed.notified()).await.is_none());
@@ -979,7 +979,7 @@ mod tests {
         worker.samples.lock().unwrap().last_poll = old;
         user.set_areas([FULL].into(), None);
         assert_eq!(worker.samples.lock().unwrap().last_poll, old);
-        user.set_areas([LEFT].into(), Some(Rate::Two));
+        user.set_areas([LEFT].into(), Some(Rate::TWO));
         assert!(
             futures_lite::future::poll_once(abandoned(&worker.samples))
                 .await
@@ -996,8 +996,8 @@ mod tests {
 
     #[test]
     fn invalid_spatial_edits_release_old_pixels_without_registering_a_wider_area() {
-        let (mut user, mut worker) = Simulated::start_with(LEFT, Some(Rate::Two));
-        user.set_areas([LEFT, FULL].into(), Some(Rate::Two));
+        let (mut user, mut worker) = Simulated::start_with(LEFT, Some(Rate::TWO));
+        user.set_areas([LEFT, FULL].into(), Some(Rate::TWO));
         assert!(matches!(user.grid(), Err(REGION)));
         assert!(worker.samples.lock().unwrap().areas.is_empty());
         assert!(worker.stopped());
@@ -1086,7 +1086,7 @@ mod tests {
 
     #[test]
     fn worker_can_deliver_its_only_frame_before_subscribe_returns() -> Result<()> {
-        for rate in [None, Some(Rate::Five)] {
+        for rate in [None, Some(Rate::FIVE)] {
             let current = Mutex::new(Weak::new());
             let mut live = None;
             let user = Subscription::subscribe(

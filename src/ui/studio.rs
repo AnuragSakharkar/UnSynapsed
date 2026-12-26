@@ -972,7 +972,7 @@ mod tests {
         t.ambient = Some(ambient::Preset {
             region: [25, 0, 75, 100],
             spatial: true,
-            rate: ambient::Rate::Ten,
+            rate: ambient::Rate::TEN,
             tuning: Default::default(),
             overlay: None,
         });

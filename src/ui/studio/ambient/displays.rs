@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(d.selected(), Some(trio[1]));
         let mut layer = Layer::new(Kind::Static, 4000);
         layer.quick = Some(Live {
-            rate: Rate::Ten,
+            rate: Rate::TEN,
             screen: Some(Area([0, 0, 100, 100])),
             ..Default::default()
         });

@@ -15,8 +15,10 @@ use std::{
 pub const FRAME: Duration = Duration::from_millis(100);
 /// Keep both the maximum frame rate and the quiet period after transfers.
 /// A slow frame never causes a burst of catch-up requests.
-pub fn next_frame(start: Instant, end: Instant, quiet: Duration) -> Instant {
-    (start + FRAME).max(end + quiet)
+/// Deadline for the next tick. `frame` is the shortest interval an active
+/// program asks for; effects without a rate of their own keep `FRAME`.
+pub fn next_frame(start: Instant, end: Instant, frame: Duration, quiet: Duration) -> Instant {
+    (start + frame).max(end + quiet)
 }
 
 /// Wake on the earliest sample after USB is quiet. The two lighting
@@ -406,6 +408,19 @@ impl LiveEffects {
         // A physical profile switch need not generate a host event. Keep this
         // inexpensive check every frame, once across both lighting targets.
         Ok((l.slot()?, verify))
+    }
+    /// Shortest interval any active live program needs between frames.
+    /// Ambient asks for its selected rate. A game overlay or a profile program
+    /// keeps the default interval.
+    pub fn frame_interval(&self) -> Duration {
+        if !self.games.is_empty() || !self.scenes.is_empty() {
+            return FRAME;
+        }
+        self.previews
+            .values()
+            .filter_map(|(_, scene)| scene.program.as_ref().map(Program::frame_interval))
+            .min()
+            .unwrap_or(FRAME)
     }
     /// Previewed targets suppress their previous scene. Other live scenes
     /// and game effects must keep their own cadence.

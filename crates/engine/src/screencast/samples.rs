@@ -23,7 +23,7 @@ struct Interest {
 /// including a slow port that shares its rectangle with a faster one.
 #[derive(Default)]
 struct Audience {
-    slots: [Interest; Rate::ALL.len()],
+    slots: [Interest; Rate::SLOTS],
     measured: Option<Instant>,
 }
 
@@ -34,11 +34,11 @@ impl Audience {
 
     fn request(&mut self, rate: Rate, now: Instant) -> Instant {
         let at = self.measured.map_or(now, |t| t + rate.interval());
-        *self.slots[rate as usize].requested.get_or_insert(at)
+        *self.slots[rate.slot()].requested.get_or_insert(at)
     }
 
     fn release(&mut self, rate: Rate) {
-        let i = &mut self.slots[rate as usize];
+        let i = &mut self.slots[rate.slot()];
         i.users -= 1;
         if i.users == 0 {
             i.requested = None;
@@ -104,11 +104,11 @@ impl Region {
     pub(super) fn register(&mut self, feed: Feed, tiles: &[Tile], now: Instant) {
         match feed {
             Feed::Mean(rate) => {
-                self.mean.slots[rate as usize].users += 1;
+                self.mean.slots[rate.slot()].users += 1;
                 self.color_dirty |= self.color.is_none();
             }
             Feed::Grid(rate) => {
-                self.grids.slots[rate as usize].users += 1;
+                self.grids.slots[rate.slot()].users += 1;
                 self.detail.add(tiles);
                 if self.grid.is_none() {
                     self.grid_dirty = Damage::Full;
@@ -260,7 +260,7 @@ mod tests {
                 })
                 .collect()
         };
-        user.set_plan(means(&[(LEFT, Rate::Two), (RIGHT, Rate::Ten)]));
+        user.set_plan(means(&[(LEFT, Rate::TWO), (RIGHT, Rate::TEN)]));
         let start = Instant::now() + Duration::from_secs(1);
         let mut at = start;
         for n in 0..=5u8 {
@@ -273,12 +273,12 @@ mod tests {
             assert_eq!(right, [20 + n; 3]);
             assert_eq!(left, [if n == 5 { 15 } else { 10 }; 3]);
         }
-        user.set_plan(means(&[(LEFT, Rate::Ten), (LEFT, Rate::Two)]));
+        user.set_plan(means(&[(LEFT, Rate::TEN), (LEFT, Rate::TWO)]));
         assert_eq!(worker.samples.lock().unwrap().measurements(), 1);
         at += Duration::from_millis(100);
         deliver(&worker, at, Damage::Full, 55, 99)?;
         assert_eq!(user.means::<2>().unwrap().unwrap(), [[55; 3]; 2]);
-        user.set_plan(means(&[(LEFT, Rate::Two)]));
+        user.set_plan(means(&[(LEFT, Rate::TWO)]));
         skip(&worker, at + Duration::from_millis(499), Damage::Full)?;
         deliver(
             &worker,
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn only_delivery_before_first_poll_already_has_the_requested_mode() -> Result<()> {
-        let (spatial, worker) = Simulated::start_with(FULL, Some(Rate::Five));
+        let (spatial, worker) = Simulated::start_with(FULL, Some(Rate::FIVE));
         let first = Instant::now();
         deliver(&worker, first, Damage::Still, 8, 72)?;
         let grid = spatial.grid().unwrap().unwrap();
@@ -305,14 +305,14 @@ mod tests {
             panic!("second portal")
         })?;
         assert!(plain.read().unwrap().is_none());
-        let due = Instant::now() + Rate::Two.interval();
+        let due = Instant::now() + Rate::TWO.interval();
         assert!(worker.samples.lock().unwrap().hint_due(due));
         assert!(
             !worker
                 .samples
                 .lock()
                 .unwrap()
-                .hint_due(due + Rate::Two.interval())
+                .hint_due(due + Rate::TWO.interval())
         );
         deliver(&worker, due, Damage::Still, 8, 72)?;
         assert_eq!(plain.read().unwrap().unwrap()[&FULL], [40; 3]);
@@ -322,21 +322,21 @@ mod tests {
 
     #[test]
     fn the_last_fast_reader_releases_its_deadline_and_preserves_the_slow_one() -> Result<()> {
-        let (slow, worker) = Simulated::start_with(FULL, Some(Rate::Two));
+        let (slow, worker) = Simulated::start_with(FULL, Some(Rate::TWO));
         let current = Mutex::new(Arc::downgrade(&slow.session));
         let first = Instant::now() + Duration::from_secs(20);
         deliver(&worker, first, Damage::Full, 3, 3)?;
         assert!(slow.grid().unwrap().is_some());
         let fast =
-            Subscription::subscribe(&current, [FULL].into(), Some(Rate::Ten), PRIVATE, |_, _| {
+            Subscription::subscribe(&current, [FULL].into(), Some(Rate::TEN), PRIVATE, |_, _| {
                 panic!("second portal")
             })?;
         assert_eq!(
             worker.samples.lock().unwrap().requested,
-            Some(first + Rate::Ten.interval())
+            Some(first + Rate::TEN.interval())
         );
         drop(fast);
-        let due = first + Rate::Two.interval();
+        let due = first + Rate::TWO.interval();
         assert_eq!(worker.samples.lock().unwrap().requested, Some(due));
         skip(&worker, due - Duration::from_millis(1), Damage::Full)?;
         deliver(&worker, due, Damage::Still, 42, 55)?;
@@ -349,10 +349,10 @@ mod tests {
     #[test]
     fn stable_budget_counts_unique_modes_across_readers_damage_and_rate_changes() -> Result<()> {
         use std::cell::Cell;
-        let (slow, worker) = Simulated::start_with(FULL, Some(Rate::Two));
+        let (slow, worker) = Simulated::start_with(FULL, Some(Rate::TWO));
         let current = Mutex::new(Arc::downgrade(&slow.session));
         let fast =
-            Subscription::subscribe(&current, [FULL].into(), Some(Rate::Ten), PRIVATE, |_, _| {
+            Subscription::subscribe(&current, [FULL].into(), Some(Rate::TEN), PRIVATE, |_, _| {
                 panic!("second portal")
             })?;
         let pixels: Vec<u8> = (0..160 * 120)
@@ -393,7 +393,7 @@ mod tests {
         let other = Subscription::subscribe(
             &current,
             [RIGHT].into(),
-            Some(Rate::Five),
+            Some(Rate::FIVE),
             PRIVATE,
             |_, _| panic!("second portal"),
         )?;
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn over_capacity_registration_never_samples_another_area_or_removes_a_reader() -> Result<()> {
-        let (first, worker) = Simulated::start_with(FULL, Some(Rate::Five));
+        let (first, worker) = Simulated::start_with(FULL, Some(Rate::FIVE));
         worker.frame([7; 3]);
         let initial = first.grid().unwrap().unwrap();
         let current = Mutex::new(Arc::downgrade(&first.session));
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn delayed_first_frame_never_bursts_even_at_165_hz() -> Result<()> {
-        for rate in [None, Some(Rate::Two), Some(Rate::Five), Some(Rate::Ten)] {
+        for rate in [None, Some(Rate::TWO), Some(Rate::FIVE), Some(Rate::TEN)] {
             let (user, worker) = Simulated::start_with(FULL, rate);
             let start = Instant::now() + Duration::from_secs(19);
             let interval = rate.unwrap_or_default().interval();
@@ -474,12 +474,12 @@ mod tests {
 
     #[test]
     fn skipped_damage_reaches_the_slower_area_without_replacing_a_clean_grid() -> Result<()> {
-        let (slow, worker) = Simulated::start_with(LEFT, Some(Rate::Two));
+        let (slow, worker) = Simulated::start_with(LEFT, Some(Rate::TWO));
         let current = Mutex::new(Arc::downgrade(&slow.session));
         let fast = Subscription::subscribe(
             &current,
             [RIGHT].into(),
-            Some(Rate::Ten),
+            Some(Rate::TEN),
             PRIVATE,
             |_, _| panic!("second portal"),
         )?;
@@ -494,10 +494,10 @@ mod tests {
             h: 1,
         });
         skip(&worker, first + Duration::from_millis(5), changed)?;
-        deliver(&worker, first + Rate::Ten.interval(), Damage::Still, 33, 44)?;
+        deliver(&worker, first + Rate::TEN.interval(), Damage::Still, 33, 44)?;
         assert!(Arc::ptr_eq(&right, &fast.grid().unwrap().unwrap()));
         assert!(Arc::ptr_eq(&left, &slow.grid().unwrap().unwrap()));
-        deliver(&worker, first + Rate::Two.interval(), Damage::Still, 55, 66)?;
+        deliver(&worker, first + Rate::TWO.interval(), Damage::Still, 55, 66)?;
         assert_eq!(slow.grid().unwrap().unwrap().0[0], [55; 3]);
         assert!(Arc::ptr_eq(&right, &fast.grid().unwrap().unwrap()));
         Ok(())
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn static_colors_survive_an_ignored_hint_without_retries_or_retained_buffers() -> Result<()> {
-        let (mut user, mut worker) = Simulated::start_with(FULL, Some(Rate::Ten));
+        let (mut user, mut worker) = Simulated::start_with(FULL, Some(Rate::TEN));
         let first = Instant::now();
         deliver(&worker, first, Damage::Full, 15, 30)?;
         let snapshot = user.grid().unwrap().unwrap();
@@ -546,7 +546,7 @@ mod tests {
     fn a_final_skipped_update_waits_for_demand_and_only_suggests_one_cycle() -> Result<()> {
         let (user, worker) = Simulated::start(FULL);
         let first = Instant::now();
-        let quiet = Rate::Two.interval();
+        let quiet = Rate::TWO.interval();
         deliver(&worker, first, Damage::Full, 1, 1)?;
         skip(&worker, first + Duration::from_millis(1), Damage::Full)?;
         skip(&worker, first + Duration::from_millis(12), Damage::Still)?;

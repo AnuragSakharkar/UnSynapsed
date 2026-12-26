@@ -1194,11 +1194,13 @@ impl Worker {
                                 state.games.interrupted(&state.live, &state.panels);
                                 send(Reply::Error(format!("{e:#}")));
                             }
-                            colors_floor =
-                                next_frame(start, Instant::now(), Duration::from_millis(80));
+                            let interval = state.panels.frame_interval();
+                            let quiet = Duration::from_millis(80).min(interval * 4 / 5);
+                            colors_floor = next_frame(start, Instant::now(), interval, quiet);
                         }
                         if now >= frame || !state.live.animated() {
                             let start = Instant::now();
+                            let interval = state.live.frame_interval();
                             let mut quiet = FRAME;
                             if let Some(result) = state.managed_lighting(|s| {
                                 let Some(link) = s.link.as_mut() else {
@@ -1228,7 +1230,12 @@ impl Worker {
                                     Err(e) => send(Reply::Error(format!("{e:#}"))),
                                 }
                             }
-                            frame_floor = next_frame(start, Instant::now(), quiet);
+                            let quiet = if interval < FRAME {
+                                quiet.min(interval * 4 / 5)
+                            } else {
+                                quiet
+                            };
+                            frame_floor = next_frame(start, Instant::now(), interval, quiet);
                         }
                         if Instant::now() < tick {
                             continue;
@@ -3498,13 +3505,45 @@ mod delivery_tests {
         let start = Instant::now();
         let quiet = Duration::from_millis(80);
         assert_eq!(
-            next_frame(start, start + Duration::from_millis(12), quiet),
+            next_frame(start, start + Duration::from_millis(12), FRAME, quiet),
             start + FRAME
         );
         let loaded = start + Duration::from_millis(72);
-        assert_eq!(next_frame(start, loaded, quiet), loaded + quiet);
+        assert_eq!(next_frame(start, loaded, FRAME, quiet), loaded + quiet);
         let overrun = start + Duration::from_millis(281);
-        assert_eq!(next_frame(start, overrun, quiet), overrun + quiet);
+        assert_eq!(next_frame(start, overrun, FRAME, quiet), overrun + quiet);
+    }
+    #[test]
+    fn selected_frame_rate_paces_ticks_above_and_below_the_default() {
+        use crate::studio::ambient::Rate;
+        let start = Instant::now();
+        let wake = |fps: u8| {
+            let interval = Rate::new(fps).interval();
+            let quiet = FRAME.min(interval * 4 / 5);
+            // Without a transfer the selected interval is the deadline.
+            let idle = next_frame(start, start, interval, quiet) - start;
+            // A loaded host waits for its quiet period after the last transfer.
+            let loaded = start + Duration::from_millis(50);
+            let late = next_frame(start, loaded, interval, quiet) - loaded;
+            (idle, late)
+        };
+        assert_eq!(
+            wake(30),
+            (Duration::from_millis(33), Duration::from_millis(33) * 4 / 5)
+        );
+        assert_eq!(
+            wake(15),
+            (Duration::from_millis(66), Duration::from_millis(66) * 4 / 5)
+        );
+        // At five frames per second the frame interval still dominates a
+        // transfer that ends well before it.
+        assert_eq!(
+            wake(5),
+            (Duration::from_millis(200), Duration::from_millis(150))
+        );
+        // No picker rate is capped at the old ten frames per second.
+        let fastest = wake(30).0;
+        assert!(fastest < FRAME, "{fastest:?}");
     }
 }
 

@@ -342,6 +342,15 @@ impl Timeline {
         !self.extents.is_empty() || self.ambient.is_some()
     }
 
+    /// Shortest sampling interval the enabled screen layers ask for.
+    pub fn frame_interval(&self) -> std::time::Duration {
+        self.layers
+            .iter()
+            .filter_map(|l| l.screen().map(|(_, rate)| rate.interval()))
+            .min()
+            .unwrap_or(crate::live_effects::FRAME)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (100..=300000).contains(&self.length)
@@ -560,6 +569,14 @@ pub enum Program {
     Zones(BTreeMap<u8, Light>),
 }
 impl Program {
+    /// Shortest interval this program needs between lighting frames.
+    pub fn frame_interval(&self) -> std::time::Duration {
+        match self {
+            Self::Layers(t) => t.frame_interval(),
+            _ => crate::live_effects::FRAME,
+        }
+    }
+
     /// Startup permission applies to a saved timeline on one output. Never
     /// open a key, audio or screen sampler through a startup selection.
     pub fn startup_safe(&self, target: Output) -> bool {

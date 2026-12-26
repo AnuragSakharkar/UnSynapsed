@@ -4,7 +4,7 @@ use super::*;
 mod displays;
 mod entry;
 use crate::studio::{
-    ambient::{Preset, Rate, Tuning},
+    ambient::{FPS_MAX, FPS_MIN, Preset, Rate, Tuning},
     quick::Area,
 };
 pub(in crate::ui) use entry::Entry as AmbientEntry;
@@ -218,17 +218,39 @@ pub(in crate::ui) fn ambient_rate(
     selected: Option<Rate>,
 ) -> Option<Rate> {
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(tr(label));
-        for rate in Rate::ALL {
-            if ui
-                .selectable_label(selected == Some(rate), trf!("Up to {0} fps", rate.fps()))
-                .clicked()
-            {
-                picked = Some(rate);
-            }
-        }
-    });
+    let mut fps = selected.unwrap_or_default().fps() as u8;
+    // Leave room for the label and the value so the rail still fits narrow
+    // windows and every translation.
+    let font = TextStyle::Body.resolve(ui.style());
+    let text_width = |ui: &Ui, text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let spacing = ui.spacing().item_spacing.x;
+    let padding = ui.spacing().button_padding.x * 2.;
+    let reserve = text_width(ui, tr(label))
+        + text_width(ui, &format!("{FPS_MAX} fps"))
+        + padding
+        + spacing * 2.
+        + 2.;
+    let rail = (ui.available_width() - reserve).clamp(24., ui.spacing().slider_width);
+    let changed = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = rail;
+            ui.add(
+                Slider::new(&mut fps, FPS_MIN..=FPS_MAX)
+                    .clamping(SliderClamping::Edits)
+                    .text(tr(label))
+                    .suffix(" fps"),
+            )
+            .changed()
+        })
+        .inner;
+    if changed && Some(Rate::new(fps)) != selected {
+        picked = Some(Rate::new(fps));
+    }
     picked
 }
 
@@ -603,8 +625,29 @@ mod tests {
         assert!(!click(&mut controls, current, true, "Start Ambient"));
         assert!(!click(&mut controls, current, true, output_name(target)));
         assert_eq!(controls.checked.get(&target), Some(&current));
-        assert!(!click(&mut controls, current, true, "Up to 10 fps"));
-        assert_eq!(controls.rate, Rate::Ten);
+        assert_eq!(controls.rate.fps(), 15);
+        let frame = draw(&mut controls, current, true, vec![]).0;
+        let rail = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.rect.height() <= 14. && r.rect.width() >= 24. => Some(r.rect),
+                _ => None,
+            })
+            .max_by(|a, b| a.width().total_cmp(&b.width()))
+            .expect("Missing Refresh Rate slider track");
+        let pos = pos2(rail.max.x - 1., rail.center().y);
+        assert!(
+            !draw(
+                &mut controls,
+                current,
+                true,
+                vec![Event::PointerMoved(pos), pointer(pos, true)]
+            )
+            .1
+        );
+        assert!(!draw(&mut controls, current, true, vec![pointer(pos, false)]).1);
+        assert_eq!(controls.rate, Rate::new(FPS_MAX));
         assert!(!click(&mut controls, current, true, "One color"));
         assert!(!controls.spatial);
         let frame = draw(&mut controls, current, true, vec![]).0;
@@ -690,10 +733,10 @@ mod tests {
         assert_ne!(original, id(&t));
         let swapped = id(&t);
         let q = t.layers[1].quick.as_mut().unwrap();
-        q.rate = if q.rate == Rate::Ten {
-            Rate::Two
+        q.rate = if q.rate == Rate::TEN {
+            Rate::TWO
         } else {
-            Rate::Ten
+            Rate::TEN
         };
         assert_ne!(swapped, id(&t));
     }
@@ -1003,7 +1046,7 @@ mod tests {
             area: [1, 5, 70, 98],
             keep: true,
             spatial: false,
-            rate: Rate::Ten,
+            rate: Rate::TEN,
             overlay: true,
             blend: Blend::Screen,
             opacity: 38,
@@ -1146,6 +1189,7 @@ mod tests {
                 );
                 for label in [
                     ambient_notice(wayland),
+                    tr("Refresh Rate"),
                     tr("Map colors to LEDs"),
                     tr("Start Ambient"),
                     tr("Left edge"),

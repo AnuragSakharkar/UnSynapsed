@@ -808,6 +808,36 @@ impl Bank {
             .chain(self.1.iter().map(|c| (cooler::TARGET, c.token)))
             .filter(|(_, token)| *token != 0)
     }
+    /// Shortest interval any active controller program needs between frames.
+    /// Ambient asks for its selected rate; a game, stream or profile program
+    /// keeps the default interval.
+    pub fn frame_interval(&self) -> Duration {
+        let cooler = self.1.as_ref().map(|c| {
+            if c.game.is_some() {
+                crate::live_effects::FRAME
+            } else {
+                c.program.frame_interval()
+            }
+        });
+        let players = self.0.values().filter_map(|p| {
+            let game =
+                p.game.is_some() || p.nommo.is_some() || p.kraken.is_some() || p.stream.is_some();
+            let animated = game || matches!(&p.program, Program::Layers(t) if !t.reactive());
+            animated.then(|| {
+                if game {
+                    crate::live_effects::FRAME
+                } else {
+                    p.program.frame_interval()
+                }
+            })
+        });
+        cooler
+            .into_iter()
+            .chain(players)
+            .min()
+            .unwrap_or(crate::live_effects::FRAME)
+    }
+
     /// A native read starts after verification. Waking a full interval
     /// after the previous tick's *start* can be just too early and lose a
     /// whole frame. Never shorten USB quiet time or delay another effect.

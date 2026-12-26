@@ -91,7 +91,7 @@ mod tests {
                 on_read,
             });
             let area = Area([0, 0, 100, 100]);
-            let mut next = ambient::spatial_sample(area, Rate::Five);
+            let mut next = ambient::spatial_sample(area, Rate::FIVE);
             let mut batch = ambient::Batch::synthetic(7, area, Grid([[19; 3]; TILES]));
             let mut capture = ambient::Ambient::default();
             with_management(&blocked, || -> Result<()> {
