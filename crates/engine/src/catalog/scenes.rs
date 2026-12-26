@@ -2,7 +2,7 @@
 //! every region and effect needed for playback and restoration. Frame-only
 //! devices with a known layout and release sequence have dedicated players.
 pub mod adaptive;
-mod ambient;
+pub mod ambient;
 pub use ambient::plan as ambient_plan;
 mod cooler;
 pub mod dock;

@@ -1,6 +1,7 @@
 //! Pure frame geometry, buffer validation and mean-color sampling for screen
 //! capture. Tests use synthetic pixels and require no PipeWire installation.
 
+pub use crate::preview::{PREVIEW_MAX_H, PREVIEW_MAX_W, PreviewFrame, fit_preview_size};
 use crate::studio::{
     Rgb,
     ambient::{Grid, HEIGHT, TILES, WIDTH},
@@ -199,6 +200,48 @@ impl<'a> FrameView<'a> {
             )?;
         }
         Ok(grid)
+    }
+
+    /// Downscale `rect` (logical coordinates) into a bounded RGB preview.
+    /// Each preview pixel averages up to four samples of its sub-rectangle,
+    /// so the work is bounded by the preview size, not the monitor size.
+    pub(super) fn preview(&self, rect: Rect, max_w: u32, max_h: u32) -> Result<PreviewFrame> {
+        let [lw, lh] = self.logical_size();
+        ensure!(
+            rect.w > 0
+                && rect.h > 0
+                && rect.x.saturating_add(rect.w) <= lw
+                && rect.y.saturating_add(rect.h) <= lh,
+            "Could not read the selected screen region."
+        );
+        let [width, height] = fit_preview_size(rect.w, rect.h, max_w, max_h);
+        ensure!(
+            width > 0 && height > 0,
+            "Could not read the selected screen region."
+        );
+        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+        let span = |i: u32, n: u32, size: u32| {
+            let start = u64::from(i) * u64::from(size) / u64::from(n);
+            let end = ((u64::from(i) + 1) * u64::from(size)).div_ceil(u64::from(n));
+            (start as u32, (end - start) as u32)
+        };
+        for y in 0..height {
+            let (top, rows) = span(y, height, rect.h);
+            for x in 0..width {
+                let (left, cols) = span(x, width, rect.w);
+                let pixel = self.sample(
+                    Rect {
+                        x: rect.x + left,
+                        y: rect.y + top,
+                        w: cols,
+                        h: rows,
+                    },
+                    2,
+                )?;
+                rgb.extend_from_slice(&pixel);
+            }
+        }
+        Ok(PreviewFrame { width, height, rgb })
     }
 
     fn sample(&self, rect: Rect, limit: u32) -> Result<Rgb> {
@@ -446,6 +489,211 @@ mod tests {
             );
         }
         assert_eq!(Transform::from_spa(99), Transform::Normal);
+        Ok(())
+    }
+
+    #[test]
+    fn preview_size_keeps_aspect_and_never_upscales() {
+        assert_eq!(fit_preview_size(5120, 2160, 256, 144), [256, 108]);
+        assert_eq!(fit_preview_size(2160, 5120, 256, 144), [61, 144]);
+        assert_eq!(fit_preview_size(1080, 1920, 256, 144), [81, 144]);
+        assert_eq!(fit_preview_size(64, 48, 256, 144), [64, 48]);
+        assert_eq!(fit_preview_size(256, 144, 256, 144), [256, 144]);
+        // Odd sizes round to the nearest pixel and stay inside the limit.
+        assert_eq!(fit_preview_size(1001, 777, 256, 144), [186, 144]);
+        assert_eq!(fit_preview_size(777, 1001, 256, 144), [112, 144]);
+        // Extreme aspect ratios never collapse to zero height or width.
+        assert_eq!(fit_preview_size(100000, 1, 256, 144), [256, 1]);
+        assert_eq!(fit_preview_size(1, 100000, 256, 144), [1, 144]);
+        assert_eq!(fit_preview_size(0, 100, 256, 144), [0, 0]);
+        assert_eq!(fit_preview_size(100, 0, 256, 144), [0, 0]);
+        assert_eq!(fit_preview_size(100, 100, 0, 144), [0, 0]);
+        assert_eq!(fit_preview_size(100, 100, 256, 0), [0, 0]);
+        for (w, h) in [(5120, 2160), (1001, 777), (777, 1001), (1920, 1200)] {
+            let [pw, ph] = fit_preview_size(w, h, 256, 144);
+            assert!(pw <= 256 && ph <= 144 && pw > 0 && ph > 0);
+            let aspect = u64::from(pw) * u64::from(h);
+            let expected = u64::from(ph) * u64::from(w);
+            assert!(aspect.abs_diff(expected) <= u64::from(w.max(h)));
+        }
+    }
+
+    #[test]
+    fn preview_honours_formats_strides_and_odd_sizes() -> Result<()> {
+        // 17x13 with 20 bytes of stride padding: no downscale, so every
+        // preview pixel must equal its logical source pixel exactly.
+        let width = 17u32;
+        let height = 13u32;
+        let stride = width * 4 + 20;
+        let tight_len = ((height - 1) * stride + width * 4) as usize;
+        for format in [PixelFormat::Bgrx, PixelFormat::Rgbx] {
+            let mut buf = vec![0xaa; tight_len];
+            let mut expected = Vec::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let rgb = [
+                        ((x * 13 + y * 5) % 256) as u8,
+                        ((x * 7 + y * 17) % 256) as u8,
+                        ((x * 3 + y * 19) % 256) as u8,
+                    ];
+                    let off = (y * stride + x * 4) as usize;
+                    buf[off..off + 4].copy_from_slice(&encode_pixel(format, rgb));
+                    expected.extend_from_slice(&rgb);
+                }
+            }
+            let view = FrameView::new(&buf, width, height, stride, format, Transform::Normal)?;
+            let frame = view.preview(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: width,
+                    h: height,
+                },
+                PREVIEW_MAX_W,
+                PREVIEW_MAX_H,
+            )?;
+            assert_eq!((frame.width, frame.height), (width, height));
+            assert_eq!(frame.rgb, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_downscales_area_rects_and_follows_transforms() -> Result<()> {
+        // 4x4 frame split into a red left half and blue right half.
+        let mut buf = vec![0u8; 4 * 4 * 4];
+        let color = |x: usize| -> Rgb { if x < 2 { [255, 0, 0] } else { [0, 0, 255] } };
+        for y in 0..4 {
+            for x in 0..4 {
+                let off = y * 16 + x * 4;
+                buf[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Rgbx, color(x)));
+            }
+        }
+        let view = FrameView::new(&buf, 4, 4, 16, PixelFormat::Rgbx, Transform::Normal)?;
+        let frame = view.preview(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+            },
+            2,
+            2,
+        )?;
+        assert_eq!((frame.width, frame.height), (2, 2));
+        assert_eq!(frame.rgb, vec![255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255]);
+        // A sub-rect that lies entirely in the red half is uniform red.
+        let frame = view.preview(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 4,
+            },
+            16,
+            16,
+        )?;
+        assert_eq!((frame.width, frame.height), (2, 4));
+        assert!(frame.rgb.chunks_exact(3).all(|p| p == [255, 0, 0]));
+        // Odd size keeps aspect when downscaled.
+        let mut odd = vec![0u8; 101 * 57 * 4];
+        for pixel in odd.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[7, 8, 9, 0xff]);
+        }
+        let view = FrameView::new(&odd, 101, 57, 101 * 4, PixelFormat::Rgbx, Transform::Normal)?;
+        let frame = view.preview(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 101,
+                h: 57,
+            },
+            256,
+            144,
+        )?;
+        assert_eq!((frame.width, frame.height), (101, 57));
+        assert_eq!(frame.rgb.len(), 101 * 57 * 3);
+        let frame = view.preview(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 101,
+                h: 57,
+            },
+            16,
+            16,
+        )?;
+        assert_eq!((frame.width, frame.height), (16, 9));
+        assert_eq!(frame.rgb.len(), 16 * 9 * 3);
+        assert!(frame.rgb.chunks_exact(3).all(|p| p == [7, 8, 9]));
+
+        // 2x2 quadrant frame: all 8 transforms and the 1x1 average.
+        let (bw, bh) = (2u32, 2u32);
+        let stride = bw * 4 + 8;
+        let mut quad = vec![0u8; (bh * stride) as usize];
+        let colors = [[200, 0, 0], [0, 200, 0], [0, 0, 200], [200, 200, 200]];
+        for (i, c) in colors.into_iter().enumerate() {
+            let off = i / 2 * 16 + i % 2 * 4;
+            quad[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Rgbx, c));
+        }
+        for raw in 0..=7 {
+            let transform = Transform::from_spa(raw);
+            let view = FrameView::new(&quad, bw, bh, stride, PixelFormat::Rgbx, transform)?;
+            let [lw, lh] = view.logical_size();
+            let full = Rect {
+                x: 0,
+                y: 0,
+                w: lw,
+                h: lh,
+            };
+            let frame = view.preview(full, 8, 8)?;
+            assert_eq!((frame.width, frame.height), (lw, lh));
+            for y in 0..lh {
+                for x in 0..lw {
+                    let off = ((y * lw + x) * 3) as usize;
+                    assert_eq!(
+                        &frame.rgb[off..off + 3],
+                        view.rgb_at(x, y).unwrap().as_slice()
+                    );
+                }
+            }
+            let one = view.preview(full, 1, 1)?;
+            assert_eq!((one.width, one.height), (1, 1));
+            assert_eq!(one.rgb, vec![100, 100, 100]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_rejects_rects_outside_the_logical_frame() -> Result<()> {
+        let buf = vec![0u8; 16];
+        let view = FrameView::new(&buf, 2, 2, 8, PixelFormat::Rgbx, Transform::Normal)?;
+        assert!(
+            view.preview(
+                Rect {
+                    x: 1,
+                    y: 0,
+                    w: 2,
+                    h: 1
+                },
+                8,
+                8
+            )
+            .is_err()
+        );
+        assert!(
+            view.preview(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 2
+                },
+                8,
+                8
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

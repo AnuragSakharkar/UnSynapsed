@@ -1,8 +1,9 @@
 //! One nonpersistent Wayland ScreenCast session shared by live Ambient players.
-//! Only the players own the session. A worker holds its own sample table and
+//! Players own the session; a preview user attaches to it but never keeps it
+//! open once the last player drops. A worker holds its own sample table and
 //! cancellation receiver, so an old worker can never update a new session.
 mod desktop;
-mod frame;
+pub(crate) mod frame;
 mod pipewire;
 mod portal;
 
@@ -33,6 +34,10 @@ struct Region {
     spatial: usize,
     grid: Option<Arc<Grid>>,
     need_grid: bool,
+    preview_users: usize,
+    preview: Option<(u64, Arc<frame::PreviewFrame>)>,
+    preview_gen: u64,
+    need_preview: bool,
 }
 
 impl Region {
@@ -52,6 +57,10 @@ impl Region {
         if self.spatial == 0 {
             self.grid = None;
             self.need_grid = false;
+        }
+        if self.preview_users == 0 {
+            self.preview = None;
+            self.need_preview = false;
         }
     }
 }
@@ -90,7 +99,17 @@ impl Samples {
                 region.spatial -= 1;
             }
             region.discard_unused();
-            if region.users == 0 {
+            if region.users == 0 && region.preview_users == 0 {
+                self.areas.remove(area);
+            }
+        }
+    }
+
+    fn unregister_preview(&mut self, area: &Area) {
+        if let Some(region) = self.areas.get_mut(area) {
+            region.preview_users = region.preview_users.saturating_sub(1);
+            region.discard_unused();
+            if region.users == 0 && region.preview_users == 0 {
                 self.areas.remove(area);
             }
         }
@@ -104,10 +123,15 @@ impl Samples {
         for (&area, region) in &mut self.areas {
             // A faster output must not read another region more often,
             // or refresh the LED grid for a slower output on the same area.
-            if !region.need_color && !region.need_grid {
+            if !region.need_color && !region.need_grid && !region.need_preview {
                 continue;
             }
             let rect = frame::area_rect(area, w, h)?;
+            if region.need_preview && region.preview_users > 0 {
+                let frame = view.preview(rect, frame::PREVIEW_MAX_W, frame::PREVIEW_MAX_H)?;
+                region.preview_gen = region.preview_gen.wrapping_add(1).max(1);
+                region.preview = Some((region.preview_gen, Arc::new(frame)));
+            }
             if region.need_color && region.users > region.spatial {
                 region.color = Some(view.mean_rect(rect)?);
             }
@@ -116,6 +140,7 @@ impl Samples {
             }
             region.need_color = false;
             region.need_grid = false;
+            region.need_preview = false;
         }
         self.received = true;
         self.requested = false;
@@ -123,10 +148,66 @@ impl Samples {
     }
 }
 
+/// Player handles own the session. Preview handles attach to it but never
+/// keep it open once the last player has gone.
+struct Owners {
+    players: usize,
+    previews: usize,
+    stop: Option<oneshot::Sender<()>>,
+}
+
 struct Session {
     samples: Shared,
-    // Dropping the last player wakes the worker, even during a portal prompt.
-    cancel: oneshot::Sender<()>,
+    owners: Mutex<Owners>,
+}
+
+impl Session {
+    fn new(samples: Shared, stop: oneshot::Sender<()>) -> Self {
+        Self {
+            samples,
+            owners: Mutex::new(Owners {
+                players: 0,
+                previews: 0,
+                stop: Some(stop),
+            }),
+        }
+    }
+
+    fn closed(&self) -> bool {
+        let owners = self.owners.lock().unwrap();
+        match owners.stop.as_ref() {
+            Some(stop) => stop.is_closed(),
+            None => true,
+        }
+    }
+
+    fn attach(&self, preview: bool) {
+        let mut owners = self.owners.lock().unwrap();
+        if preview {
+            owners.previews += 1;
+        } else {
+            owners.players += 1;
+        }
+    }
+
+    fn release(&self, preview: bool) {
+        let stop = {
+            let mut owners = self.owners.lock().unwrap();
+            if preview {
+                owners.previews = owners.previews.saturating_sub(1);
+            } else {
+                owners.players = owners.players.saturating_sub(1);
+            }
+            let close = if preview {
+                owners.players == 0 && owners.previews == 0
+            } else {
+                owners.players == 0
+            };
+            if close { owners.stop.take() } else { None }
+        };
+        // Dropping the sender wakes the worker outside the lock.
+        drop(stop);
+    }
 }
 
 static CURRENT: Mutex<Weak<Session>> = Mutex::new(Weak::new());
@@ -136,6 +217,8 @@ pub(crate) struct Subscription {
     areas: BTreeSet<Area>,
     changed: Instant,
     spatial: bool,
+    preview: bool,
+    last_preview_gen: u64,
 }
 
 impl Subscription {
@@ -147,6 +230,17 @@ impl Subscription {
         Self::subscribe(&CURRENT, areas, start_worker)
     }
 
+    /// Register a preview user for `area` on the process-wide session. A
+    /// preview can open a session on its own, but never keeps a player session
+    /// open: when the last player drops, the session closes as before.
+    pub(crate) fn preview(area: Area) -> Result<Self> {
+        ensure!(
+            !crate::TEST_SUPPORT && crate::foreground::LINUX_SESSION.wayland,
+            "{PORTAL}"
+        );
+        Self::subscribe_preview(&CURRENT, area, start_worker)
+    }
+
     fn subscribe(
         current: &Mutex<Weak<Session>>,
         areas: BTreeSet<Area>,
@@ -156,24 +250,65 @@ impl Subscription {
         let mut current = current.lock().unwrap();
         let existing = current.upgrade().filter(|s| {
             let samples = s.samples.lock().unwrap();
-            !s.cancel.is_closed() && samples.failure.is_none() && !samples.areas.is_empty()
+            !s.closed() && samples.failure.is_none() && !samples.areas.is_empty()
         });
         let mut launch = None;
         let session = existing.unwrap_or_else(|| {
             let (cancel, stopped) = oneshot::channel();
             launch = Some(stopped);
-            Arc::new(Session {
-                samples: Arc::new(Mutex::new(Samples::new())),
-                cancel,
-            })
+            Arc::new(Session::new(Arc::new(Mutex::new(Samples::new())), cancel))
         });
         let mut user = Self {
             session,
             areas: BTreeSet::new(),
             changed: Instant::now(),
             spatial: false,
+            preview: false,
+            last_preview_gen: 0,
         };
+        user.session.attach(false);
         user.set_areas(areas);
+        if let Some(stopped) = launch {
+            start(Arc::clone(&user.session.samples), stopped)?;
+            *current = Arc::downgrade(&user.session);
+        }
+        Ok(user)
+    }
+
+    fn subscribe_preview(
+        current: &Mutex<Weak<Session>>,
+        area: Area,
+        start: impl FnOnce(Shared, oneshot::Receiver<()>) -> Result<()>,
+    ) -> Result<Self> {
+        let mut current = current.lock().unwrap();
+        let existing = current.upgrade().filter(|s| {
+            let samples = s.samples.lock().unwrap();
+            !s.closed() && samples.failure.is_none() && !samples.areas.is_empty()
+        });
+        let mut launch = None;
+        let session = existing.unwrap_or_else(|| {
+            let (cancel, stopped) = oneshot::channel();
+            launch = Some(stopped);
+            Arc::new(Session::new(Arc::new(Mutex::new(Samples::new())), cancel))
+        });
+        let user = Self {
+            session,
+            areas: [area].into(),
+            changed: Instant::now(),
+            spatial: false,
+            preview: true,
+            last_preview_gen: 0,
+        };
+        user.session.attach(true);
+        {
+            let mut samples = user.session.samples.lock().unwrap();
+            if samples.failure.is_none() {
+                let region = samples.areas.entry(area).or_default();
+                region.preview_users += 1;
+                region.need_preview = true;
+                samples.requested = true;
+            }
+        }
         if let Some(stopped) = launch {
             start(Arc::clone(&user.session.samples), stopped)?;
             *current = Arc::downgrade(&user.session);
@@ -229,12 +364,39 @@ impl Subscription {
             .map(|m| m.and_then(|g| g.into_values().next()))
     }
 
+    /// Latest preview frame for this subscription's area, once per generated
+    /// frame. Asking again requests the next frame from the worker.
+    pub(crate) fn take_preview(&mut self) -> Option<Arc<frame::PreviewFrame>> {
+        let mut samples = self.session.samples.lock().unwrap();
+        if self.session.closed() {
+            samples.fail(CLOSED);
+        }
+        if samples.failure.is_some() {
+            return None;
+        }
+        samples.last_poll = Instant::now();
+        samples.requested = true;
+        let area = *self.areas.first()?;
+        let region = samples.areas.get_mut(&area)?;
+        if region.preview_users == 0 {
+            return None;
+        }
+        region.need_preview = true;
+        match &region.preview {
+            Some((generation, frame)) if *generation != self.last_preview_gen => {
+                self.last_preview_gen = *generation;
+                Some(Arc::clone(frame))
+            }
+            _ => None,
+        }
+    }
+
     fn latest<T>(
         &self,
         value: impl Fn(&Region) -> Option<T>,
     ) -> Outcome<Option<BTreeMap<Area, T>>> {
         let mut samples = self.session.samples.lock().unwrap();
-        if self.session.cancel.is_closed() {
+        if self.session.closed() {
             samples.fail(CLOSED);
         }
         if let Some(reason) = samples.failure {
@@ -265,7 +427,15 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.set_areas(BTreeSet::new());
+        if self.preview {
+            let mut samples = self.session.samples.lock().unwrap();
+            for area in &self.areas {
+                samples.unregister_preview(area);
+            }
+        } else {
+            self.set_areas(BTreeSet::new());
+        }
+        self.session.release(self.preview);
     }
 }
 
@@ -361,6 +531,35 @@ impl Simulated {
         )
         .unwrap();
         self.samples.lock().unwrap().sample(&frame).unwrap();
+    }
+
+    pub(crate) fn preview(area: Area) -> (Subscription, Self) {
+        let mut worker = None;
+        let user =
+            Subscription::subscribe_preview(&Mutex::new(Weak::new()), area, |samples, stopped| {
+                worker = Some(Self { samples, stopped });
+                Ok(())
+            })
+            .unwrap();
+        (user, worker.unwrap())
+    }
+
+    pub(crate) fn attach_preview(user: &Subscription, area: Area) -> Subscription {
+        let current = Mutex::new(Arc::downgrade(&user.session));
+        Subscription::subscribe_preview(&current, area, |_, _| panic!("second portal")).unwrap()
+    }
+
+    pub(crate) fn preview_users(&self, area: Area) -> usize {
+        self.samples
+            .lock()
+            .unwrap()
+            .areas
+            .get(&area)
+            .map_or(0, |r| r.preview_users)
+    }
+
+    pub(crate) fn regions(&self) -> usize {
+        self.samples.lock().unwrap().areas.len()
     }
 
     pub(crate) fn fail(&self, reason: &'static str) {
@@ -549,6 +748,105 @@ mod tests {
             .unwrap();
         drop(user);
         assert!(worker.stopped.await.is_err());
+    }
+
+    #[test]
+    fn preview_frames_arrive_once_per_generation() {
+        let (mut preview, worker) = Simulated::preview(FULL);
+        assert!(preview.take_preview().is_none());
+        worker.frame([10, 20, 30]);
+        let frame = preview.take_preview().expect("first preview");
+        assert_eq!((frame.width, frame.height), (1, 1));
+        assert_eq!(frame.rgb, vec![10, 20, 30]);
+        assert!(preview.take_preview().is_none());
+        worker.frame([40, 50, 60]);
+        let frame = preview.take_preview().expect("next generation");
+        assert_eq!(frame.rgb, vec![40, 50, 60]);
+        assert!(preview.take_preview().is_none());
+    }
+
+    #[test]
+    fn dropped_preview_deregisters_without_closing_a_player_session() -> Result<()> {
+        let (player, mut worker) = Simulated::start(FULL);
+        let preview = Simulated::attach_preview(&player, FULL);
+        assert_eq!(worker.preview_users(FULL), 1);
+        {
+            let samples = worker.samples.lock().unwrap();
+            assert_eq!(samples.areas[&FULL].users, 1);
+        }
+        drop(preview);
+        assert_eq!(worker.preview_users(FULL), 0);
+        {
+            let samples = worker.samples.lock().unwrap();
+            assert!(samples.areas[&FULL].preview.is_none());
+            assert_eq!(samples.areas[&FULL].users, 1);
+        }
+        assert!(!worker.stopped());
+        assert_eq!(player.read(), Ok(None));
+        worker.frame([1, 2, 3]);
+        assert_eq!(player.read().unwrap().unwrap()[&FULL], [1, 2, 3]);
+        drop(player);
+        assert!(worker.stopped());
+        assert!(worker.samples.lock().unwrap().areas.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn preview_alone_cannot_keep_a_player_session_open() -> Result<()> {
+        let (player, mut worker) = Simulated::start(FULL);
+        let mut preview = Simulated::attach_preview(&player, FULL);
+        worker.frame([7, 8, 9]);
+        assert_eq!(preview.take_preview().unwrap().rgb, vec![7, 8, 9]);
+        drop(player);
+        assert!(worker.stopped());
+        assert!(preview.take_preview().is_none());
+        drop(preview);
+        assert!(worker.samples.lock().unwrap().areas.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn lone_preview_closes_its_own_session_when_dropped() {
+        let (preview, mut worker) = Simulated::preview(FULL);
+        assert!(!worker.stopped());
+        drop(preview);
+        assert!(worker.stopped());
+        assert!(worker.samples.lock().unwrap().areas.is_empty());
+    }
+
+    #[test]
+    fn preview_does_not_change_grid_or_color_samples() -> Result<()> {
+        let (mut spatial, mut worker) = Simulated::start(FULL);
+        assert!(spatial.grid().unwrap().is_none());
+        let mut preview = Simulated::attach_preview(&spatial, FULL);
+        let mut left = Simulated::attach_preview(&spatial, LEFT);
+        let pixels = [5, 10, 15, 0, 95, 90, 85, 0];
+        let frame = frame::FrameView::new(
+            &pixels,
+            2,
+            1,
+            8,
+            frame::PixelFormat::Rgbx,
+            frame::Transform::Normal,
+        )?;
+        worker.samples.lock().unwrap().sample(&frame)?;
+        let grid = spatial.grid().unwrap().unwrap();
+        assert_eq!(grid.0[0], [5, 10, 15]);
+        assert_eq!(grid.0.last(), Some(&[95, 90, 85]));
+        let full = preview.take_preview().unwrap();
+        assert_eq!((full.width, full.height), (2, 1));
+        assert_eq!(full.rgb, vec![5, 10, 15, 95, 90, 85]);
+        assert_eq!(left.take_preview().unwrap().rgb, vec![5, 10, 15]);
+        let again = spatial.grid().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&grid, &again));
+        assert_eq!(again.0[0], [5, 10, 15]);
+        assert_eq!(again.0.last(), Some(&[95, 90, 85]));
+        drop(preview);
+        drop(left);
+        assert!(!worker.stopped());
+        worker.frame([70, 80, 90]);
+        assert_eq!(spatial.grid().unwrap().unwrap().0[0], [70, 80, 90]);
+        Ok(())
     }
 
     #[test]

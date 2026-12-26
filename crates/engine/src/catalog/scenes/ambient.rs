@@ -1,6 +1,10 @@
-//! Volatile, opt-in screen color sampling. Only explicit live actions can
-//! construct a request. No screen images are saved, sent or returned to the UI.
+//! Volatile, opt-in screen color sampling and live region previews. Only
+//! explicit live actions can construct a request. No screen images are saved
+//! or sent anywhere; a preview frame stays in memory for the region picker.
 mod plan;
+pub mod preview;
+pub use crate::preview::PreviewFrame;
+use crate::preview::{PREVIEW_MAX_H, PREVIEW_MAX_W, fit_preview_size};
 use crate::studio::{
     Layer, Program, Rgb, Timeline,
     ambient::{Grid, HEIGHT, TILES, WIDTH, mix},

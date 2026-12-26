@@ -28,6 +28,7 @@ pub mod matching;
 pub mod model;
 pub mod pairing;
 pub mod panels;
+mod preview;
 pub mod product;
 pub mod routes;
 #[cfg(target_os = "linux")]
