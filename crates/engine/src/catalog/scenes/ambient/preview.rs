@@ -185,13 +185,15 @@ impl Drop for Sampler {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use crate::screencast::Simulated;
     use crate::studio::quick::Area;
     use std::time::Instant;
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn poll_returns_a_sampled_frame_once_per_generation() {
         let area = Area([0, 0, 100, 100]);
@@ -208,6 +210,7 @@ mod tests {
         assert_eq!(frame.rgb, vec![40, 50, 60]);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn dropping_a_preview_deregisters_it_and_releases_a_lone_session() {
         let area = Area([10, 0, 60, 95]);
