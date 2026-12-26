@@ -145,7 +145,7 @@ impl App {
         let saved = self
             .startup_lighting()
             .get(&target)
-            .filter(|s| s.endpoint == unit.endpoint(pid).folder())
+            .filter(|s| s.scope.endpoint == unit.endpoint(pid).folder())
             .map(|s| s.name.clone());
         let names = self.compatible_timelines(target);
         let id = ui.make_persistent_id("device-scene");

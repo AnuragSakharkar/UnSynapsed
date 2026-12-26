@@ -9,12 +9,39 @@ mod tests;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::ui) struct Startup {
     pub name: String,
+    #[serde(flatten)]
+    pub scope: Scope,
+    #[serde(default)]
+    pub content: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::ui) struct Scope {
     // This is the same opaque, persistent USB/receiver-child identity as
     // reconnect settings. The worker also checks the current USB arrival.
     pub endpoint: String,
     pub profile: Option<String>,
     pub local: bool,
     pub slot: Option<Slot>,
+}
+
+impl Startup {
+    // Earlier versions preserve foreign preferences, including grants, but
+    // may delete a timeline and create another one with the same name.
+    // Bind to this output's saved playback data, never to editor state.
+    pub(in crate::ui) fn fingerprint(target: Output, program: &Program) -> Option<[u8; 32]> {
+        use ring::digest::{SHA256, digest};
+        let selected = program.for_output(target);
+        let Program::Layers(t) = selected.as_ref() else {
+            return None;
+        };
+        if !selected.startup_safe(target) {
+            return None;
+        }
+        let bytes =
+            serde_json::to_vec(&(target, t.length, t.level, &t.layers, &t.positions)).ok()?;
+        digest(&SHA256, &bytes).as_ref().try_into().ok()
+    }
 }
 
 impl State {
@@ -76,13 +103,14 @@ impl App {
     ) {
         let target = Output::model(model);
         if let Some(approval) = self.startup_lighting().get(&target)
-            && approval.profile.as_deref() == Some(old)
+            && approval.scope.profile.as_deref() == Some(old)
         {
             self.save_startup_lighting(
                 target,
-                new.map(|name| Startup {
-                    profile: Some(name.into()),
-                    ..approval.clone()
+                new.map(|name| {
+                    let mut renamed = approval.clone();
+                    renamed.scope.profile = Some(name.into());
+                    renamed
                 }),
             );
         }
@@ -138,7 +166,7 @@ impl App {
             Output::Mouse | Output::Dock => route(self.pid).pid,
         };
         let unit = self.scene_unit(pid)?;
-        (!self.resume.waiting(pid) && approval.endpoint == unit.endpoint(pid).folder())
+        (!self.resume.waiting(pid) && approval.scope.endpoint == unit.endpoint(pid).folder())
             .then_some((pid, unit))
     }
 
@@ -156,13 +184,17 @@ impl App {
     }
 
     fn startup_approval(&self, target: Output, name: &str, program: &Program) -> Option<Startup> {
-        if !program.startup_safe(target) || !self.scene_supported(program, target) {
+        if !self.scene_supported(program, target) {
             return None;
         }
-        self.startup_target(target, name)
+        Some(Startup {
+            name: name.into(),
+            scope: self.startup_target(target)?,
+            content: Startup::fingerprint(target, program)?,
+        })
     }
 
-    fn startup_target(&self, target: Output, name: &str) -> Option<Startup> {
+    fn startup_target(&self, target: Output) -> Option<Scope> {
         if !self.can_play_target(target) {
             return None;
         }
@@ -209,8 +241,7 @@ impl App {
             let profile = self.selected_profile(device).map(|p| p.name.clone());
             (profile, local, Some(self.current_mouse_slot()?))
         };
-        Some(Startup {
-            name: name.to_owned(),
+        Some(Scope {
             endpoint: unit.endpoint(pid).folder(),
             profile,
             local,
@@ -313,10 +344,10 @@ impl App {
             .get(&target)
             .filter(|s| Some(s.name.as_str()) == saved);
         let mut on = existing.is_some();
-        let approval = saved
+        let scope = saved
             .filter(|_| safe)
-            .and_then(|name| self.startup_target(target, name));
-        let unavailable = on && approval.as_ref() != existing;
+            .and_then(|_| self.startup_target(target));
+        let unavailable = on && scope.as_ref() != existing.map(|s| &s.scope);
         let reason = if saved.is_none() {
             tr("Save an effect in Studio first.")
         } else if !safe {
@@ -333,7 +364,7 @@ impl App {
         );
         let changed = ui
             .push_id(id, |ui| {
-                ui.add_enabled(on || approval.is_some(), Checkbox::new(&mut on, label))
+                ui.add_enabled(on || scope.is_some(), Checkbox::new(&mut on, label))
                     .on_hover_text(tr(
                         "Startup playback uses this device, connection and profile.",
                     ))
@@ -341,7 +372,7 @@ impl App {
                     .changed()
             })
             .inner;
-        if unavailable || saved.is_some() && approval.is_none() {
+        if unavailable || saved.is_some() && scope.is_none() {
             caption(ui, reason);
         }
         if changed {

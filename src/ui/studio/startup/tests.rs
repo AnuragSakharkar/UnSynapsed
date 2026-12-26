@@ -30,7 +30,7 @@ fn armed(ctx: &Context, dir: &tempfile::TempDir, local: bool) -> App {
     }
     let program = Program::Layers(app.timelines()["Stars"].clone());
     let approval = app.startup_approval(KEYBOARD, "Stars", &program).unwrap();
-    assert_eq!(approval.local, local);
+    assert_eq!(approval.scope.local, local);
     assert!(app.save_startup_lighting(KEYBOARD, Some(approval)));
     assert!(app.studio.startup.is_empty());
     let mut reboot = App::workspace(ctx);
@@ -262,7 +262,7 @@ fn a_dimmer_or_manual_profile_switch_disarms_delayed_playback() {
     assert!(app.studio.startup.is_empty());
     app.follow_startup_profile(PID, "Default", Some("Work"));
     assert_eq!(
-        app.startup_lighting()[&KEYBOARD].profile.as_deref(),
+        app.startup_lighting()[&KEYBOARD].scope.profile.as_deref(),
         Some("Work")
     );
     app.follow_startup_profile(PID, "Work", None);

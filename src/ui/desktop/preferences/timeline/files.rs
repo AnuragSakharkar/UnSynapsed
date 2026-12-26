@@ -295,10 +295,14 @@ mod tests {
             Output::Mouse,
             Startup {
                 name: "Color (1)".into(),
-                endpoint: "test".into(),
-                profile: None,
-                local: false,
-                slot: Some(Slot::named(1, "Default")),
+                scope: crate::ui::studio::StartupScope {
+                    endpoint: "test".into(),
+                    profile: None,
+                    local: false,
+                    slot: Some(Slot::named(1, "Default")),
+                },
+                content: Startup::fingerprint(Output::Mouse, &Program::Layers(base.clone()))
+                    .unwrap(),
             },
         );
         let mut edited = base.clone();

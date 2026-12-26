@@ -119,7 +119,12 @@ impl Session {
             "Lighting connection changed"
         );
         #[cfg(windows)]
-        self.require_app_lighting(pid)?;
+        {
+            self.require_app_lighting(pid)?;
+            if let Some(master) = receiver {
+                self.require_app_lighting(master)?;
+            }
+        }
         let arrival = self.arrivals.get(&master).copied();
         #[cfg(target_os = "linux")]
         let arrival = if master == crate::catalog::display::FAST && self.raptors.usb.len() > 1 {
@@ -154,6 +159,32 @@ impl Session {
     }
     /// Startup is never a takeover. Leave existing players, power settings
     /// and dimmers untouched, including when a queued grant has gone stale.
+    fn dedicated_lighting_source(&self, pid: u16, expected: Option<Unit>) -> Result<()> {
+        let connection = ROUTES
+            .iter()
+            .find(|r| r.id == pid)
+            .context("Unknown lighting connection")?;
+        let link = self
+            .link
+            .as_ref()
+            .filter(|l| l.pid == pid)
+            .context("Lighting connection changed")?;
+        let receiver = link.io.paired_receiver().map(|r| r.0);
+        anyhow::ensure!(
+            receiver == self.radios.get(&connection.pid).copied(),
+            "Lighting connection changed"
+        );
+        // The route may be a USB mouse, an adapter's radio child, or a
+        // dedicated dock. The latter verifies its exact awake mouse in
+        // Link::verify and deliberately has no entry in the radio map.
+        self.catalog_lighting_scope(connection.pid, expected)?;
+        #[cfg(windows)]
+        if let Some(owner) = connection.paired() {
+            self.require_app_lighting(owner)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn play_startup(
         &mut self,
         mut group: Group,
@@ -210,18 +241,10 @@ impl Session {
         let key = slot.context("Refresh the device before starting a scene.")?;
         let route = route(group.pid);
         ensure!(
-            group.panels.is_empty()
-                && key.id == group.slot
-                && self.observed_slot == Some(key.id)
-                && self.usb.contains(&route.pid)
-                && !self.radios.contains_key(&route.pid)
-                && self
-                    .arrival(route.pid)
-                    .is_some_and(|unit| unit.pid == route.pid && !unit.bluetooth),
+            group.panels.is_empty() && key.id == group.slot && self.observed_slot == Some(key.id),
             "The profile changed. Choose the scene again."
         );
-        #[cfg(windows)]
-        self.require_app_lighting(route.pid)?;
+        self.dedicated_lighting_source(group.pid, arrivals.get(&route.pid).copied())?;
         ensure!(
             !self.lighting.options().contains_key(&target)
                 && self.live.game_owner(target).is_none(),

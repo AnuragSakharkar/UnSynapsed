@@ -13,6 +13,8 @@ use crate::catalog::{
 };
 use crate::studio::{Group, Output, Program};
 pub(super) use selection::Choose;
+#[cfg(test)]
+pub(super) use startup::Scope as StartupScope;
 pub(super) use startup::Startup;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -518,7 +520,7 @@ impl App {
                 return;
             }
             let slot = if group.panels.is_empty() {
-                approval.slot.clone()
+                approval.scope.slot.clone()
             } else {
                 None
             };
@@ -1020,16 +1022,25 @@ mod tests {
         app.test_desktop(&dir);
         app.save_test_timeline("Stars", Default::default());
         let unit = Unit::new(WIRED, b"mouse", 1);
-        assert!(app.save_startup_lighting(
-            Output::Mouse,
-            Some(Startup {
-                name: "Stars".into(),
-                endpoint: unit.folder(),
-                profile: None,
-                local: false,
-                slot: Some(Slot::named(1, "Default")),
-            })
-        ));
+        assert!(
+            app.save_startup_lighting(
+                Output::Mouse,
+                Some(Startup {
+                    name: "Stars".into(),
+                    scope: StartupScope {
+                        endpoint: unit.folder(),
+                        profile: None,
+                        local: false,
+                        slot: Some(Slot::named(1, "Default")),
+                    },
+                    content: Startup::fingerprint(
+                        Output::Mouse,
+                        &Program::Layers(Default::default())
+                    )
+                    .unwrap(),
+                })
+            )
+        );
         assert!(app.studio.startup.is_empty());
         let mut app = App::workspace(&ctx);
         app.test_desktop(&dir);

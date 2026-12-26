@@ -130,6 +130,79 @@ fn startup_rechecks_ownership_attachment_and_slot_before_any_live_write() -> Res
 }
 
 #[test]
+fn startup_requires_the_verified_transport_for_a_radio_child() -> Result<()> {
+    use crate::catalog::units::Unit;
+    use crate::pairing::{DOCK_PRO, HYPERPOLLING, RECEIVERS, supports};
+    struct Guest(Box<dyn Transport>, u16);
+    impl Transport for Guest {
+        fn paired_receiver(&self) -> Option<(u16, bool)> {
+            Some((self.1, false))
+        }
+        fn send(&mut self, d: &[u8; 90]) -> Result<()> {
+            self.0.send(d)
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            self.0.recv()
+        }
+    }
+
+    let mut checked = 0;
+    for &(master, _) in RECEIVERS {
+        if !supports(master, DONGLE) || crate::routes::paired_route(master, DONGLE).is_some() {
+            continue;
+        }
+        let (mut s, writes) = recording_session(crate::live_effects::LiveEffects::lit_mock()?);
+        let mut link = s.link.take().unwrap();
+        link.pid = DONGLE;
+        let zone = route(DONGLE).model.zones[0].0;
+        let live = link.read_light_raw(zone, 0)?;
+        let stored = link.read_light_raw(zone, 1)?;
+        let key = link.mouse_key(1)?;
+        link.io = Box::new(Guest(link.io, master));
+        s.link = Some(link);
+        let unit = Unit::new(master, b"master", 1);
+        s.usb = vec![master];
+        s.arrivals.insert(master, unit);
+        let mut group = startup_group(Output::Mouse, 1);
+        group.pid = DONGLE;
+        let checks = BTreeMap::from([(DONGLE, unit)]);
+        let start = |s: &mut Session| s.play_startup(group.clone(), &checks, Some(key.clone()));
+        assert!(start(&mut s).is_err());
+        let other = if master == HYPERPOLLING {
+            DOCK_PRO
+        } else {
+            HYPERPOLLING
+        };
+        s.radios.insert(DONGLE, other);
+        assert!(start(&mut s).is_err());
+        s.radios.insert(DONGLE, master);
+        s.usb.push(DONGLE);
+        assert!(start(&mut s).is_err());
+        s.usb.pop();
+        s.arrivals.insert(master, Unit::new(master, b"master", 2));
+        assert!(start(&mut s).is_err());
+        s.arrivals.insert(master, unit);
+        #[cfg(windows)]
+        for pid in [master, DONGLE] {
+            s.owners
+                .insert(pid, crate::catalog::dynamic_lighting::Owner::Windows);
+            assert!(start(&mut s).is_err());
+            s.owners.clear();
+        }
+        assert!(writes.borrow().is_empty());
+        start(&mut s)?;
+        assert_eq!(s.scene_tokens().get(&Output::Mouse), Some(&7));
+        s.stop_group(7, None)?;
+        let l = s.link.as_mut().unwrap();
+        assert_eq!(l.read_light_raw(zone, 0)?, live);
+        assert_eq!(l.read_light_raw(zone, 1)?, stored);
+        checked += 1;
+    }
+    assert!(checked > 0);
+    Ok(())
+}
+
+#[test]
 fn startup_yields_to_an_input_lease_or_pending_game_before_the_first_tick() {
     use crate::catalog::units::Unit;
     let unit = Unit::new(DOCK, b"receiver", 1);

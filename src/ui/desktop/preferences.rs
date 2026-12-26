@@ -270,10 +270,9 @@ impl Preferences {
         }
         // An orphaned reference must not arm a subsequent same-name import.
         value.startup_lighting.retain(|&target, approval| {
-            value
-                .timelines
-                .get(&approval.name)
-                .is_some_and(|t| crate::studio::Program::Layers(t.clone()).startup_safe(target))
+            value.timelines.get(&approval.name).and_then(|t| {
+                Startup::fingerprint(target, &crate::studio::Program::Layers(t.clone()))
+            }) == Some(approval.content)
         });
         ensure!(
             value.games.len() <= 512 && value.games.iter().all(|(n, g)| g.valid(n)),

@@ -51,7 +51,15 @@ impl Preferences {
             }
         }
         self.startup_lighting.retain(|&target, s| {
-            s.name != name || Program::Layers(e.draft.clone()).startup_safe(target)
+            if s.name != name {
+                return true;
+            }
+            let Some(content) = Startup::fingerprint(target, &Program::Layers(e.draft.clone()))
+            else {
+                return false;
+            };
+            s.content = content;
+            true
         });
         self.timelines.insert(name.into(), e.draft.clone());
         Ok(())
@@ -334,13 +342,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn grant(name: &str) -> Startup {
+    fn grant(target: Output, name: &str) -> Startup {
         Startup {
             name: name.into(),
-            endpoint: "test".into(),
-            profile: None,
-            local: false,
-            slot: Some(Slot::named(1, "Default")),
+            scope: crate::ui::studio::StartupScope {
+                endpoint: "test".into(),
+                profile: None,
+                local: false,
+                slot: Some(Slot::named(1, "Default")),
+            },
+            content: Startup::fingerprint(target, &Program::Layers(Timeline::default())).unwrap(),
         }
     }
 
@@ -350,12 +361,60 @@ mod tests {
         let mut p = Preferences::decode(Some(legacy)).unwrap();
         assert_eq!(p.language.as_deref(), Some("de"));
         assert!(p.startup_lighting.is_empty());
-        p.startup_lighting.insert(Output::Mouse, grant("Stars"));
+        p.startup_lighting
+            .insert(Output::Mouse, grant(Output::Mouse, "Stars"));
         p.scenes.insert("Stars".into(), Light::default());
         let bytes = serde_json::to_vec(&p).unwrap();
         let clean = Preferences::decode(Some(&bytes)).unwrap();
         assert!(clean.startup_lighting.is_empty());
         assert!(clean.scenes.contains_key("Stars"));
+    }
+
+    #[test]
+    fn old_build_or_import_reusing_a_name_cannot_reuse_an_approval() {
+        let mut prefs = Preferences::default();
+        prefs.timelines.insert("Stars".into(), Timeline::default());
+        prefs
+            .startup_lighting
+            .insert(Output::Mouse, grant(Output::Mouse, "Stars"));
+        let saved = serde_json::to_value(&prefs).unwrap();
+        let decode = |value: &serde_json::Value| {
+            Preferences::decode(Some(&serde_json::to_vec(value).unwrap())).unwrap()
+        };
+        assert_eq!(decode(&saved).startup_lighting, prefs.startup_lighting);
+        let mut legacy = saved.clone();
+        let approval = legacy["startup_lighting"]["Mouse"].as_object_mut().unwrap();
+        assert_eq!(approval["endpoint"], "test");
+        assert!(approval.remove("content").is_some());
+        assert!(decode(&legacy).startup_lighting.is_empty());
+        // A build that does not understand the startup map saved a
+        // different, otherwise valid timeline under the same name.
+        let mut replaced = saved;
+        replaced["timelines"]["Stars"]["level"] = 8.into();
+        let next = decode(&replaced);
+        assert!(next.startup_lighting.is_empty());
+        assert_eq!(next.timelines["Stars"].level, 8);
+    }
+
+    #[test]
+    fn explicit_safe_edits_and_renames_keep_the_matching_startup_selection() {
+        let mut prefs = Preferences::default();
+        let mut editor = Editor::default();
+        editor.load("Stars", Timeline::default());
+        prefs.timelines.insert("Stars".into(), editor.draft.clone());
+        let original = grant(Output::Mouse, "Stars");
+        prefs
+            .startup_lighting
+            .insert(Output::Mouse, original.clone());
+        editor.name = "Night".into();
+        editor.draft.level = 8;
+        prefs.write_timeline(&editor).unwrap();
+        let encoded = serde_json::to_vec(&prefs).unwrap();
+        let reopened = Preferences::decode(Some(&encoded)).unwrap();
+        let saved = &reopened.startup_lighting[&Output::Mouse];
+        assert_eq!(saved.name, "Night");
+        assert_eq!(saved.scope, original.scope);
+        assert_ne!(saved.content, original.content);
     }
 
     #[test]
@@ -366,20 +425,24 @@ mod tests {
             e.load("Stars", Timeline::default());
             p.timelines.insert("Stars".into(), e.draft.clone());
             for target in [Output::Mouse, Output::Dock] {
-                p.startup_lighting.insert(target, grant("Stars"));
+                p.startup_lighting.insert(target, grant(target, "Stars"));
             }
             let mut input = Layer::new(kind, e.draft.length);
             input.target = Some(Output::Mouse);
             e.draft.layers.push(input);
             p.write_timeline(&e).unwrap();
-            assert_eq!(p.startup_lighting, [(Output::Dock, grant("Stars"))].into());
+            assert_eq!(
+                p.startup_lighting,
+                [(Output::Dock, grant(Output::Dock, "Stars"))].into()
+            );
             // Also fail closed when the modified timeline is read from disk.
-            p.startup_lighting.insert(Output::Mouse, grant("Stars"));
+            p.startup_lighting
+                .insert(Output::Mouse, grant(Output::Mouse, "Stars"));
             let bytes = serde_json::to_vec(&p).unwrap();
             let clean = Preferences::decode(Some(&bytes)).unwrap();
             assert_eq!(
                 clean.startup_lighting,
-                [(Output::Dock, grant("Stars"))].into()
+                [(Output::Dock, grant(Output::Dock, "Stars"))].into()
             );
         }
     }
@@ -398,7 +461,8 @@ mod tests {
             .scenes
             .insert(Output::Mouse, "Stars".into());
         p.scenes.insert("Reserved".into(), Light::default());
-        p.startup_lighting.insert(Output::Mouse, grant("Stars"));
+        p.startup_lighting
+            .insert(Output::Mouse, grant(Output::Mouse, "Stars"));
         e.load("Stars", p.timelines["Stars"].clone());
         assert!(!e.changed(&p));
         e.name = "Reserved".into();
