@@ -532,6 +532,41 @@ fn arrangement_is_scoped_and_survives_saving_a_timeline() {
 }
 
 #[test]
+fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    for name in [
+        "Selector",
+        "Pen",
+        "Paint Bucket",
+        "Move",
+        "Clear Selection",
+        "Fit",
+    ] {
+        let _ = label(&frame, name);
+    }
+    let w = label(&frame, "W");
+    click(&ctx, &mut e, w, plain);
+    assert_eq!(selected(&e), [26]);
+    run(&ctx, &mut e, vec![key(Key::C, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Clear);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let w = label(&frame, "W");
+    click(&ctx, &mut e, w, plain);
+    let layer = &e.draft.layers[e.selected];
+    assert!(layer.pixels.is_none());
+    assert_eq!(layer.mask, BTreeSet::from([CLEARED_ZONE]));
+    assert!(!layer.contains(5));
+    e.draft.validate().unwrap();
+    // The existing Selector shortcut still works.
+    run(&ctx, &mut e, vec![key(Key::S, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Select);
+}
+
+#[test]
 fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instruction() {
     let ctx = Context::default();
     let mut e = keyboard();

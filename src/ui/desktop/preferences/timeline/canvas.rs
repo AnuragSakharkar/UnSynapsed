@@ -11,6 +11,9 @@ type Set = BTreeSet<u16>;
 mod arrange;
 #[cfg(test)]
 mod tests;
+/// Zone 0 is not a device zone. A mask containing only this value means the
+/// layer is not applied to any light: an empty mask selects every zone.
+const CLEARED_ZONE: u8 = 0;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Tool {
     #[default]
@@ -18,6 +21,7 @@ enum Tool {
     Pen,
     Bucket,
     Move,
+    Clear,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Op {
@@ -252,6 +256,7 @@ impl Canvas {
             (Key::P, Tool::Pen),
             (Key::B, Tool::Bucket),
             (Key::M, Tool::Move),
+            (Key::C, Tool::Clear),
         ] {
             if key(Modifiers::NONE, k) {
                 self.tool = tool;
@@ -396,7 +401,7 @@ impl Canvas {
             for (tool, name, tip) in [
                 (
                     Tool::Select,
-                    tr("Select"),
+                    tr("Selector"),
                     tr("S · Drag a box or Ctrl-click individual lights"),
                 ),
                 (
@@ -406,13 +411,18 @@ impl Canvas {
                 ),
                 (
                     Tool::Bucket,
-                    tr("Bucket"),
+                    tr("Paint Bucket"),
                     tr("B · Fill the highlighted group"),
                 ),
                 (
                     Tool::Move,
                     tr("Move"),
                     tr("M · Arrange devices to direct traveling effects"),
+                ),
+                (
+                    Tool::Clear,
+                    tr("Clear Selection"),
+                    tr("C · Remove the applied effect from selected lights"),
                 ),
             ] {
                 if ui
@@ -508,11 +518,16 @@ impl Board<'_> {
             l.pixels = None;
             l.mask.clear();
         } else if self.pixels {
-            l.pixels = Some(Selection {
-                layout: self.id,
-                cells,
-            });
-            l.mask.clear();
+            if cells.is_empty() {
+                l.pixels = None;
+                l.mask = BTreeSet::from([CLEARED_ZONE]);
+            } else {
+                l.pixels = Some(Selection {
+                    layout: self.id,
+                    cells,
+                });
+                l.mask.clear();
+            }
         } else {
             let mask = self
                 .layout
@@ -521,11 +536,12 @@ impl Board<'_> {
                 .map(|c| zone(c, self.zones))
                 .filter(|&id| id != 0)
                 .collect::<BTreeSet<_>>();
-            if mask.is_empty() {
-                return;
-            }
             l.pixels = None;
-            l.mask = mask;
+            l.mask = if mask.is_empty() {
+                BTreeSet::from([CLEARED_ZONE])
+            } else {
+                mask
+            };
         }
         l.target = Some(self.target);
     }
@@ -765,7 +781,11 @@ impl Canvas {
             && start
             && let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(pointer)
         {
-            let op = Op::from(ui.input(|i| i.modifiers), self.tool == Tool::Pen);
+            let op = if self.tool == Tool::Clear {
+                Op::Remove
+            } else {
+                Op::from(ui.input(|i| i.modifiers), self.tool == Tool::Pen)
+            };
             let initial = if op == Op::Remove {
                 b.selection(layer)
             } else {
@@ -798,7 +818,7 @@ impl Canvas {
                             .collect()
                     };
                 }
-                Tool::Pen => {
+                Tool::Pen | Tool::Clear => {
                     let steps = ((pt - stroke.last).length() / 2.).ceil().clamp(1., 2048.) as usize;
                     for i in 0..=steps {
                         if let Some(cell) = hit_at(stroke.last.lerp(pt, i as f32 / steps as f32)) {
