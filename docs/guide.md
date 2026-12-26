@@ -624,7 +624,7 @@ For Mouse Dock Chroma and Mouse Dock Pro, start **Battery Level** once on the Li
 ### Import Studio lighting
 
 1. In **Gamer Room → Studio**, choose **Import** and select the original `.ChromaEffects` file. Open Synapse 3 exports without unzipping them. Studio reads advanced lighting profiles from the XML files at the top level of the archive. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
-2. Choose **Review**. Expand the layer count to see groups, effects, devices, opacity and LED counts or zone IDs. Check the warnings for skipped lights and effects. Synapse 3 timelines start unchecked. If a scene exceeds 32 layers, Studio separates it by device and splits larger groups into numbered timelines. Each timeline plays separately.
+2. Choose **Review**. Expand the layer count to see groups, effects, devices, opacity and LED counts or zone IDs. Check the warnings for skipped lights and effects. Synapse 3 timelines start unchecked. Pick individual timelines or use **Select all** to include every importable timeline. **Import selected** saves your choices locally. If a scene exceeds 32 layers, Studio separates it by device and splits larger groups into numbered timelines. Each timeline plays separately.
 3. Select the timelines you want and choose **Import selected**. Identical copies are skipped. A different timeline with the same name gets a new name. Import saves locally without starting playback or changing the hardware.
 
 The BlackWidow Chroma V2, DeathAdder Elite and Firefly Hard Edition have **offline preview only** for these timelines. You can edit compatible Synapse 3 layouts and save them locally. This is separate from the lighting controls on their device pages.

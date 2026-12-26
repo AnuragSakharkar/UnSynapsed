@@ -115,6 +115,32 @@ fn review_layers(ui: &mut Ui, timeline: &Timeline) {
     }
 }
 
+fn pack_selection(ui: &mut Ui, entries: &mut [Entry]) {
+    let available = entries.iter().filter(|e| e.data.is_some()).count();
+    if available < 2 {
+        return;
+    }
+    let mut selected = entries
+        .iter()
+        .filter(|e| e.selected && e.data.is_some())
+        .count();
+    ui.horizontal_wrapped(|ui| {
+        let all = selected == available;
+        let label = if all {
+            tr("Deselect all")
+        } else {
+            tr("Select all")
+        };
+        if small(ui, label).clicked() {
+            for entry in entries {
+                entry.selected = !all && entry.data.is_some();
+            }
+            selected = if all { 0 } else { available };
+        }
+        caption(ui, trf!("{0} selected", selected));
+    });
+}
+
 fn review_entry(ui: &mut Ui, e: &mut Entry) {
     ui.separator();
     ui.add_enabled(
@@ -122,11 +148,12 @@ fn review_entry(ui: &mut Ui, e: &mut Entry) {
         Checkbox::new(&mut e.selected, title_of(&e.title)),
     );
     if let Some(t) = &e.data {
-        let summary = trf!(
-            "{0} layers · {1} s",
-            t.layers.len(),
-            format_args!("{:.2}", t.length as f32 / 1000.)
-        );
+        let seconds = format!("{:.2}", t.length as f32 / 1000.);
+        let summary = if t.layers.len() == 1 {
+            trf!("1 layer · {0} s", seconds)
+        } else {
+            trf!("{0} layers · {1} s", t.layers.len(), seconds)
+        };
         CollapsingHeader::new(summary)
             .id_salt("lighting-layers")
             .show(ui, |ui| review_layers(ui, t));
@@ -321,8 +348,10 @@ impl App {
                 Phase::Review(entries) => {
                     ui.label(tr("Import into Studio. Identical copies are skipped. Different effects with the same name get a new name."));
                     caption(ui, tr("This saves locally. It won't start playback or change the devices."));
+                    pack_selection(ui, entries);
+                    let remaining = ctx.content_rect().height() - ui.min_rect().height();
                     ScrollArea::vertical()
-                        .max_height((ctx.content_rect().height() - 270.).clamp(110., 420.))
+                        .max_height((remaining - 125.).clamp(76., 420.))
                         .show(ui, |ui| {
                             for (i, e) in entries.iter_mut().enumerate() {
                                 ui.push_id(i, |ui| review_entry(ui, e));
@@ -365,6 +394,59 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selecting_the_pack_excludes_failed_entries_and_needs_explicit_import() {
+        let ctx = Context::default();
+        let mut rows = [true, false, true].map(|ok| Entry {
+            title: "Glow".into(),
+            data: ok.then(Timeline::default),
+            notes: BTreeSet::new(),
+            selected: false,
+        });
+        let mut draw = |events: Vec<Event>| {
+            let frame = crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 120.))),
+                    ..Default::default()
+                },
+                |ui| pack_selection(ui, &mut rows),
+            );
+            let pos = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t)
+                        if [tr("Select all"), tr("Deselect all")].contains(&t.galley.text()) =>
+                    {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            (pos, rows.each_ref().map(|e| e.selected))
+        };
+        let mut click = |from, to| {
+            let (pos, selected) = draw(vec![]);
+            assert_eq!(selected, from);
+            for pressed in [true, false] {
+                let (_, after) = draw(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+                assert_eq!(after, if pressed { from } else { to });
+            }
+        };
+        click([false; 3], [true, false, true]);
+        click([true, false, true], [false; 3]);
+    }
 
     #[test]
     fn a_large_pack_scrolls_without_hiding_close() {
