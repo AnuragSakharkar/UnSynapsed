@@ -104,12 +104,12 @@ fn verify(
             return Err(FrameIssue::OtherRegions);
         }
         let (live, size) = spec.region(l, tx).map_err(|_| FrameIssue::Unverified)?;
+        let effects = effect_control(l, tx, id).map_err(|_| FrameIssue::Unverified)?;
+        if live != zone.level() || zone.legacy_size != Some(size) || effects != zone.color() {
+            return Err(FrameIssue::Unverified);
+        }
         if size != spec.size {
             return Err(FrameIssue::Dimensions([size.1, size.0]));
-        }
-        let effects = effect_control(l, tx, id).map_err(|_| FrameIssue::Unverified)?;
-        if live != zone.level() || effects != zone.color() {
-            return Err(FrameIssue::Unverified);
         }
         return Ok(());
     }

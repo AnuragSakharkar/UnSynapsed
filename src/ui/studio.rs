@@ -1,9 +1,12 @@
 //! Live scene ownership for the room, device pages and linked games.
 use super::*;
 mod ambient;
+pub(super) use ambient::requested_regions;
 mod battery;
 mod devices;
-pub(super) use ambient::{ambient_notice, screen_region};
+#[cfg(test)]
+pub(super) use ambient::ambient_notice;
+pub(super) use ambient::{ambient_rate, screen_region};
 mod selection;
 mod startup;
 use crate::catalog::{
@@ -11,7 +14,7 @@ use crate::catalog::{
     scenes::{self, Panel},
     units::Unit,
 };
-use crate::studio::{Group, Output, Program};
+use crate::studio::{Blend, Group, Output, Program};
 pub(super) use selection::Choose;
 #[cfg(test)]
 pub(super) use startup::Scope as StartupScope;
@@ -24,6 +27,17 @@ pub(super) struct StudioMap {
     pub id: Option<u8>,
     pub frames: Result<(), scenes::FrameIssue>,
     pub ports: Option<crate::studio::layout::Layout>,
+}
+
+pub(super) fn blend_label(mode: Blend) -> &'static str {
+    match mode {
+        Blend::Normal => tr("Normal"),
+        Blend::Add => tr("Additive"),
+        Blend::Multiply => tr("Multiply"),
+        Blend::Screen => tr("Screen blend"),
+        Blend::Lighten => tr("Lighten"),
+        Blend::Darken => tr("Darken"),
+    }
 }
 
 pub(super) fn output_name(output: Output) -> &'static str {
@@ -42,6 +56,21 @@ struct Link {
     name: String,
     program: Program,
 }
+// The next manual Ambient setup cannot restart a stopped game scene or
+// invalidate a macro's saved revision. Centers still shape ordinary waves.
+fn same_playback(t: &crate::studio::Timeline, program: &Program) -> bool {
+    matches!(program, Program::Layers(p)
+        if p.ambient.is_none() && p.extents.is_empty()
+        && (p.length, p.level, &p.layers, &p.positions) == (t.length, t.level, &t.layers, &t.positions))
+}
+
+pub(super) fn saved_playback(t: &crate::studio::Timeline) -> Program {
+    let mut playback = t.clone();
+    playback.extents.clear();
+    playback.ambient = None;
+    Program::Layers(playback)
+}
+
 #[derive(Clone)]
 struct Run {
     startup: Option<Box<Startup>>,
@@ -54,6 +83,11 @@ struct Run {
     start: Instant,
 }
 impl Run {
+    /// A multi-device run can lose an output without changing token.
+    fn scope(&self, token: u64) -> Id {
+        self.targets.keys().fold(Id::new(token), |id, t| id.with(t))
+    }
+
     fn single(&self, t: Output) -> Self {
         Self {
             targets: BTreeMap::from([(t, self.targets[&t].clone())]),
@@ -83,7 +117,9 @@ pub(super) struct State {
     pending: Option<Pending>,
     requested: BTreeMap<Output, Link>,
     // Only loading desktop preferences at launch can arm these outputs.
-    pub(super) startup: BTreeSet<Output>,
+    // A cold start can wait for the saved endpoint. A resume after a game
+    // must still see the exact device arrival paused by that game.
+    pub(super) startup: BTreeMap<Output, Option<(u16, Unit)>>,
     // A device page asked for this connection's lighting capabilities.
     wanted: Option<(u16, Unit)>,
     picker: Option<devices::Picker>,
@@ -95,6 +131,15 @@ impl State {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// A click may replace or stop only the playback that was visible
+    /// when the pointer went down. Keep sliders on their stable IDs.
+    pub(in crate::ui) fn playback_scope(&self) -> Id {
+        self.current
+            .iter()
+            .fold(Id::new(self.token), |scope, (&token, run)| {
+                scope.with(run.scope(token))
+            })
+    }
     fn running(&self, t: Output) -> Option<(u64, &Run)> {
         self.current
             .iter()
@@ -340,7 +385,7 @@ impl App {
             self.studio.panels.insert(pid, (unit, r));
         }
     }
-    fn prepared_panel(&self, model: u16) -> Option<Panel> {
+    pub(super) fn prepared_panel(&self, model: u16) -> Option<Panel> {
         let prefs = self
             .library
             .products
@@ -371,6 +416,7 @@ impl App {
         result.as_ref().ok().filter(|panel| {
             panel.pid == pid
                 && self.hardware.allows_lighting(pid)
+                && self.hardware.allows_lighting(unit.pid)
                 && self.hardware.arrival(pid).as_ref() == Some(unit)
         })
     }
@@ -408,7 +454,7 @@ impl App {
             v.insert(name.clone(), Program::Preset(*light));
         }
         for (name, t) in self.timelines() {
-            v.insert(name.clone(), Program::Layers(t.clone()));
+            v.insert(name.clone(), saved_playback(t));
         }
         v
     }
@@ -578,15 +624,12 @@ impl App {
             Pending::Stop(token, only, resume) if result.is_ok() => {
                 self.studio.stopped(token, only);
                 if let (Some(target), Some(previous)) = (only, resume)
-                    && previous
-                        .routes
-                        .get(&target)
-                        .copied()
-                        .is_some_and(|route| self.scene_route(target) == Some(route))
+                    && let Some(&route) = previous.routes.get(&target)
+                    && self.scene_route(target) == Some(route)
                     && let Some(approval) = previous.startup.as_deref()
                     && self.startup_lighting().get(&target) == Some(approval)
                 {
-                    self.studio.startup.insert(target);
+                    self.studio.startup.insert(target, Some(route));
                 }
                 self.msg = "Stopped live lighting.".into();
             }
@@ -617,8 +660,7 @@ impl App {
                 } else {
                     self.timelines()
                         .get(name)
-                        .cloned()
-                        .map(Program::Layers)
+                        .map(saved_playback)
                         .or_else(|| self.saved_scenes().get(name).copied().map(Program::Preset))
                         .filter(|p| self.scene_supported(p, target))
                 };
@@ -642,6 +684,7 @@ impl App {
         }
         if !self.scene_ready()
             || self.import_modal()
+            || self.studio_modal_open()
             || self.desk.games_open
             || self.welcome.is_some()
         {
@@ -739,6 +782,15 @@ impl App {
     pub(super) fn playing_on(&self, target: Output) -> bool {
         self.studio.running(target).is_some()
     }
+    // Profiles and the Studio canvas use model IDs. An edit on one
+    // connection must not implicitly stop a preview on another unit.
+    pub(super) fn scene_on_connection(&self, target: Output, pid: u16) -> bool {
+        self.hardware.arrival(pid).is_some_and(|unit| {
+            self.studio
+                .running(target)
+                .is_some_and(|(_, run)| run.routes.get(&target) == Some(&(pid, unit)))
+        })
+    }
     pub(super) fn stop_playing_on(&mut self, target: Output) {
         if let Some((id, _)) = self.studio.running(target) {
             self.stop_scene(id, Some(target))
@@ -781,6 +833,12 @@ impl App {
         }
     }
     pub(super) fn scene_stop_controls(&mut self, ui: &mut Ui) {
+        if let Some(id) = self.requested_stop(ui) {
+            self.stop_scene(id, None);
+        }
+    }
+
+    fn requested_stop(&self, ui: &mut Ui) -> Option<u64> {
         let mut stop = None;
         for (&id, run) in &self.studio.current {
             ui.horizontal_wrapped(|ui| {
@@ -791,17 +849,20 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(" + ");
                 ui.colored_label(GREEN, format!("{destination} · {}", run.title));
-                if ui
-                    .add_enabled(self.pending.is_none(), Button::new(tr("Stop")))
+                let clicked = ui.push_id(("stop-scene", run.scope(id)), |ui| {
+                    ui.add_enabled(
+                        self.pending.is_none() && self.studio.pending.is_none(),
+                        Button::new(tr("Stop")),
+                    )
                     .clicked()
-                {
+                });
+                if clicked.inner {
                     stop = Some(id);
                 }
             });
+            requested_regions(ui, run.targets.values(), true);
         }
-        if let Some(id) = stop {
-            self.stop_scene(id, None);
-        }
+        stop
     }
     pub(super) fn scene_play_controls(&mut self, ui: &mut Ui, name: &str, program: &Program) {
         let targets: Vec<_> = self
@@ -816,31 +877,34 @@ impl App {
             ui,
             tr("Play live until stopped or the active slot changes. Stored lighting stays intact."),
         );
-        ui.horizontal_wrapped(|ui| {
-            for &target in &targets {
-                let label = match target {
-                    Output::Mouse => tr("Play on mouse").to_owned(),
-                    Output::Dock => tr("Play on dock").to_owned(),
-                    Output::Product(_) => trf!("Play on {0}", output_name(target)),
-                };
-                if ui
-                    .add_enabled(self.scene_ready(), Button::new(label))
-                    .clicked()
-                {
+        let scope = self.scene_command_scope(targets.iter().copied()).with(name);
+        ui.push_id(scope, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for &target in &targets {
+                    let label = match target {
+                        Output::Mouse => tr("Play on mouse").to_owned(),
+                        Output::Dock => tr("Play on dock").to_owned(),
+                        Output::Product(_) => trf!("Play on {0}", output_name(target)),
+                    };
+                    if ui
+                        .add_enabled(self.scene_ready(), Button::new(label))
+                        .clicked()
+                    {
+                        self.start_scene(
+                            name.into(),
+                            BTreeMap::from([(target, program.clone())]),
+                            false,
+                        );
+                    }
+                }
+                if targets.len() > 1 && primary(ui, tr("Play in sync"), self.scene_ready()) {
                     self.start_scene(
                         name.into(),
-                        BTreeMap::from([(target, program.clone())]),
+                        targets.iter().map(|t| (*t, program.clone())).collect(),
                         false,
                     );
                 }
-            }
-            if targets.len() > 1 && primary(ui, tr("Play in sync"), self.scene_ready()) {
-                self.start_scene(
-                    name.into(),
-                    targets.iter().map(|t| (*t, program.clone())).collect(),
-                    false,
-                );
-            }
+            });
         });
     }
 }
@@ -884,6 +948,31 @@ mod tests {
         state.refresh_panel(hub);
         assert!(!state.panels.contains_key(&hub));
         assert!(state.panels.contains_key(&0x55a));
+    }
+
+    #[test]
+    fn editor_only_changes_do_not_rearm_stopped_game_lighting() {
+        use crate::studio::{Timeline, ambient};
+        let mut t = Timeline::default();
+        t.positions.insert(Output::Dock, [30, 60]);
+        let original = saved_playback(&t);
+        t.extents.insert(Output::Dock, [300, 240]);
+        t.ambient = Some(ambient::Preset {
+            region: [25, 0, 75, 100],
+            spatial: true,
+            rate: ambient::Rate::Ten,
+            tuning: Default::default(),
+            overlay: None,
+        });
+        use crate::bindings::switch::scene_revision;
+        assert_eq!(original, saved_playback(&t));
+        assert_eq!(
+            scene_revision(&original).unwrap(),
+            scene_revision(&saved_playback(&t)).unwrap()
+        );
+        assert!(!saved_playback(&t).screen());
+        t.positions.insert(Output::Dock, [220, 300]);
+        assert_ne!(original, saved_playback(&t));
     }
 
     #[test]
@@ -1076,7 +1165,7 @@ mod tests {
             .insert(WIRED, Unit::new(WIRED, b"mouse", 2));
         // Not ready: nothing is attempted, so it can still start later.
         app.poll_startup_lighting(&ctx);
-        assert!(app.studio.startup.contains(&Output::Mouse));
+        assert!(app.studio.startup.contains_key(&Output::Mouse));
         assert!(app.studio.pending.is_none());
         app.online = true;
         app.snap.slot = 1;
@@ -1245,6 +1334,26 @@ mod tests {
             }
             assert!(state.current.is_empty());
         }
+    }
+
+    #[test]
+    fn implicit_stop_matches_the_original_connection_and_arrival() {
+        let mut app = App::workspace(&Context::default());
+        let (a, b) = (0x00a7, 0x00a8);
+        let target = Output::Product(PRODUCTS[&a].model);
+        assert_eq!(PRODUCTS[&a].model, PRODUCTS[&b].model);
+        let unit = Unit::new(a, b"mouse", 1);
+        app.hardware.connected = vec![a, b];
+        app.hardware.arrivals.insert(a, unit);
+        app.hardware.arrivals.insert(b, Unit::new(b, b"other", 1));
+        let mut preview = run("Manual", &[target], false);
+        preview.routes.insert(target, (a, unit));
+        app.studio.started(1, preview);
+        assert!(app.scene_on_connection(target, a));
+        assert!(!app.scene_on_connection(target, b));
+        app.hardware.arrivals.insert(a, Unit::new(a, b"mouse", 2));
+        assert!(!app.scene_on_connection(target, a));
+        assert!(app.playing_on(target));
     }
 
     #[test]

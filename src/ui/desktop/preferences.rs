@@ -3,6 +3,7 @@ use super::*;
 use crate::catalog::levels::surround::broadcast::Bank as MixerBank;
 use crate::ui::studio::Startup;
 use crate::ui::units::LightingPreference;
+mod scene_options;
 mod timeline;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -261,6 +262,7 @@ impl Preferences {
             value.speaker_pairs.len() <= 64 && value.speaker_pairs.iter().all(|p| p.valid()),
             "Invalid speaker button settings"
         );
+        value.restore_scene_options()?;
         for (name, t) in &value.timelines {
             ensure!(
                 !name.is_empty() && !value.scenes.contains_key(name),
@@ -287,7 +289,11 @@ impl Preferences {
             Self::decode(original.as_deref())? == *previous,
             "Another instance changed these preferences. Reopen UnSynapsed first."
         );
-        crate::storage::persist_checked(path, original.as_deref(), self)
+        crate::storage::persist_checked(
+            path,
+            original.as_deref(),
+            self.portable_preferences()?.as_ref(),
+        )
     }
 }
 
@@ -599,7 +605,8 @@ impl App {
                     self.welcome = Some(welcome::Welcome::new());
                 }
                 if !self.hardware.lighting_disabled {
-                    self.studio.startup = data.startup_lighting.keys().copied().collect();
+                    self.studio.startup =
+                        data.startup_lighting.keys().map(|&t| (t, None)).collect();
                 }
                 self.studio.timelines_changed();
                 self.desk.prefs.data = data;
@@ -1064,7 +1071,7 @@ impl App {
                 }
                 // Importing, editing, deleting or renaming a scene is local.
                 // Never dispatch it as a side effect of that operation.
-                self.studio.startup.retain(|target| {
+                self.studio.startup.retain(|target, _| {
                     previous
                         .startup_lighting
                         .get(target)

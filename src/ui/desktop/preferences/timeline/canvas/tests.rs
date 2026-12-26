@@ -316,3 +316,17 @@ fn arrangement_is_scoped_and_survives_saving_a_timeline() {
     assert_ne!(color(Output::Mouse), color(Output::Dock));
     assert_eq!(color(Output::Mouse), color(Output::Product(619)));
 }
+
+#[test]
+fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instruction() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let before = e.draft.clone();
+    assert!(!e.rack.open_ambient);
+    click(&ctx, &mut e, label(&frame, tr("Ambient")), plain);
+    assert!(e.rack.open_ambient);
+    assert_eq!(e.draft, before);
+}

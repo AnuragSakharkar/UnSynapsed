@@ -1551,8 +1551,13 @@ impl App {
                 let general_controls = live_notice || live && review
                     || local_notice || draft_actions;
                 let lighting_controls = quick_lighting && self.quick_lighting_controls_visible(p.pid, &form, lighting_profile);
+                let effects_here = section == "Lighting" || (section == "Customize"
+                    && groups.iter().any(|g| g.name == "Effects" && g.fields.iter().any(|f| f.label == "Quick Effect")));
+                let ambient=if effects_here && !crate::studio::quick::handles(p.pid){
+                    self.ambient_entry(crate::studio::Output::Product(p.model),p.pid)
+                } else {None};
                 let shortcuts = instructions::has_shortcut_links(p, section);
-                if compact_keyboard || general_controls || !self.hardware.message.is_empty() || studio_action || lighting_controls || shortcuts {
+                if compact_keyboard || general_controls || !self.hardware.message.is_empty() || studio_action || ambient.is_some() || lighting_controls || shortcuts {
                     card(ui, |ui| {
                         heading(ui, tr("Device controls"));
                         if general_controls {
@@ -1631,9 +1636,16 @@ impl App {
                         if studio_action {
                             let target = crate::studio::Output::Product(p.model);
                             self.device_scene_controls(ui, target, p.pid);
-                            if command(ui, tr("Open Studio")).clicked() {
-                                self.open_studio(target);
-                            }
+                        }
+                        if studio_action || ambient.is_some() {
+                            ui.horizontal_wrapped(|ui| {
+                                if studio_action && command(ui, tr("Open Studio")).clicked() {
+                                    self.open_studio(crate::studio::Output::Product(p.model));
+                                }
+                                if let Some(entry)=ambient && entry.clicked(ui){
+                                    self.follow_ambient_entry(entry);
+                                }
+                            });
                         }
                         if lighting_controls {
                             self.quick_lighting_apply(ui, p.pid, &mut form, lighting_profile);
@@ -1896,11 +1908,7 @@ mod tests {
             app.pending = None;
             app.panel_result(
                 pid,
-                Ok(Panel::static_sample_with_slot(
-                    pid,
-                    5,
-                    Slot::named(1, "Default"),
-                )),
+                Ok(Panel::static_sample(pid, 5).with_sample_slot(Slot::named(1, "Default"))),
             );
             app.open_product(pid);
             let p = &PRODUCTS[&pid];

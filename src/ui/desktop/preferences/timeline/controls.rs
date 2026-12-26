@@ -160,6 +160,9 @@ impl App {
         let dirty = self.studio_dirty();
         let editor = &mut self.desk.prefs.studio;
         if editor.loaded.is_none() && !dirty {
+            if editor.origin != Some(target) {
+                self.studio.load_ambient(None);
+            }
             editor.origin = Some(target);
             editor.draft.layers[0].target = Some(target);
             editor.canvas.current = Some(target);
@@ -208,10 +211,12 @@ impl App {
         match action {
             Intent::Load(name) => {
                 if let Some(draft) = p.data.timelines.get(&name) {
+                    self.studio.load_ambient(draft.ambient);
                     p.studio.load(&name, draft.clone());
                 }
             }
             Intent::New(target) => {
+                self.studio.load_ambient(None);
                 p.studio.load("", Timeline::default());
                 p.studio.origin = target;
                 p.studio.draft.layers[0].target = target;
@@ -287,6 +292,23 @@ impl App {
             self.finish_exit(ctx);
         }
     }
+    pub(in crate::ui) fn edit_ambient_preset(
+        &mut self,
+        preset: Option<crate::studio::ambient::Preset>,
+        dragging: bool,
+    ) {
+        let editor = &mut self.desk.prefs.studio;
+        if editor.draft.ambient != preset {
+            let original = editor.draft.clone();
+            editor.draft.ambient = preset;
+            editor.record_edit(original, dragging);
+        }
+    }
+
+    pub(in crate::ui) fn ambient_draft(&self) -> &Timeline {
+        &self.desk.prefs.studio.draft
+    }
+
     pub(in super::super) fn studio_editor(&mut self, ui: &mut Ui) {
         let zones = self.studio_zones();
         let maps = zones
@@ -324,6 +346,7 @@ impl App {
             self.studio_request(action);
         }
         self.scene_stop_controls(ui);
+        let layer = std::mem::take(&mut self.desk.prefs.studio.rack.open_ambient);
         let state = &self.desk.prefs.studio;
         let positions = state.canvas.origins(&state.draft, &zones);
         if state.draft.validate().is_ok() {
@@ -332,13 +355,13 @@ impl App {
             } else {
                 state.name.clone()
             };
-            let program = Program::Layers(state.draft.clone());
+            let program = crate::ui::studio::saved_playback(&state.draft);
             // Only a saved timeline can be found again at the next start.
             let saved = state.loaded.clone().filter(|_| !self.studio_dirty());
             self.scene_play_controls(ui, &name, &program);
             self.startup_lighting_controls(ui, saved.as_deref(), &program);
         }
-        self.studio_ambient(ui, &positions);
+        self.studio_ambient(ui, &positions, layer);
     }
 }
 
@@ -448,6 +471,50 @@ mod tests {
                 [(Output::Dock, grant(Output::Dock, "Stars"))].into()
             );
         }
+    }
+
+    #[test]
+    fn ambient_drag_undo_redo_and_opening_a_plain_timeline_do_not_start_playback() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let initial = app.ambient_draft().clone();
+        let mut preset = crate::studio::ambient::Preset {
+            region: [5, 0, 100, 100],
+            spatial: true,
+            rate: Default::default(),
+            tuning: Default::default(),
+            overlay: None,
+        };
+        for left in [7, 11, 15] {
+            preset.region[0] = left;
+            app.edit_ambient_preset(Some(preset), true);
+        }
+        let editor = &mut app.desk.prefs.studio;
+        editor.record_edit(editor.draft.clone(), false);
+        assert_eq!(editor.history.as_slice(), std::slice::from_ref(&initial));
+        let mut key = |key| {
+            let modifiers = Modifiers::COMMAND;
+            let _ = crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events: vec![Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ui| editor.toolbar(ui),
+            );
+            editor.draft.ambient
+        };
+        assert_eq!(key(Key::Z), None);
+        assert_eq!(key(Key::Y), Some(preset));
+        app.studio_switch(Intent::New(None));
+        assert_eq!(app.ambient_draft(), &initial);
+        assert!(!app.studio_dirty());
     }
 
     #[test]

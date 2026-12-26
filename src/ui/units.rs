@@ -523,7 +523,7 @@ impl Window {
         }
         let (closing, waiting, allow_startup) = self.foreground(|a| {
             a.tick(ctx);
-            (a.closing, a.exit_after_io, !a.confirming_studio_exit())
+            (a.closing, a.exit_after_io, !a.confirming_exit())
         });
         if !closing && !waiting {
             if self.active.is_some() {

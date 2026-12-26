@@ -107,6 +107,9 @@ impl Changes {
     pub(in crate::ui) fn asking(&self) -> bool {
         self.confirm_shift || self.destination.is_some()
     }
+    pub(in crate::ui) fn confirming_exit(&self) -> bool {
+        matches!(self.destination, Some(Leave::Exit))
+    }
     pub(in crate::ui) fn can_save(&self) -> bool {
         self.valid
     }

@@ -613,19 +613,39 @@ For Mouse Dock Chroma and Mouse Dock Pro, start **Battery Level** once on the Li
 
 ### Ambient in Studio
 
-Open **Gamer Room → Studio → Ambient**. Select the connected devices you want to light. **Map colors to LEDs** uses the positions in the Studio **Move** tool. Arrange devices side by side to spread the selected screen area across them. A keyboard with verified frame control samples each key’s area. A device labeled **Zones** shows one average color for its part of the screen. **One color** uses the same average everywhere.
+Ambient uses the visible colors on a display to light one or more devices while UnSynapsed runs. Open **Gamer Room > Studio > Ambient**. On supported devices, **Lighting > Ambient** also opens Studio. If no devices appear, check **Manage device lighting** in Settings and refresh the connected devices’ lighting controls. UnSynapsed checks the current connection and whether it can restore the previous effect.
 
-Choose a region preset, drag a box on the screen diagram or enter percentages. Set the maximum refresh rate to 2, 5 or 10 frames per second. Device checks and transfers can slow playback. Choose **Start Ambient** to begin sampling on the selected devices. Other devices keep their current effects. Studio lists each running session and its devices. Choose **Stop** beside a session to end it.
+1. **Arrange the devices.** In Studio, use **Move** to put each device where it sits on your desk. Drag its lower-right corner to resize its share of the display. **Reset size** restores the default proportions. Moving a device also changes the path of waves and ripples.
+2. **Select the devices in Ambient.** With **Map colors to LEDs**, the outer edges of the selected devices span the screen region. A keyboard on the left samples the left side, down to individual keys where supported. A mouse labeled **Zones** on the right uses one average of the right side. **One color** gives all selected devices the same average.
+3. **Choose what to sample.** On Windows, macOS and X11, select a **Display**. Use **Refresh** after changing monitors. On Wayland the desktop asks for a monitor when you start. Choose a region preset, drag on the diagram or enter the four edges as percentages. For the left half, set the left and top edges to 0%, right to 50% and bottom to 100%.
+4. **Set a refresh limit.** Choose up to 2, 5 (default) or 10 frames per second. These are limits. Device checks, transfer time and the capture service can reduce the actual rate. A still desktop needs no repeated writes of the same colors.
+5. **Start Ambient.** Review the selected devices first. Opening the editor or loading a scene never starts screen sharing. While running, the diagram shows the LED layout with up to eight representative colors per device before blending. The app keeps temporary color samples in memory and saves no screen images.
 
-Sampling continues in the tray. On Windows, macOS and X11 it uses the primary display. UnSynapsed keeps temporary color averages in memory. It saves no images or screen capture requests in scenes. Global brightness shortcuts dim the live colors without changing stored brightness. If a game takes over lighting, the idle dimmer turns it off or you set global brightness to zero, choose **Start Ambient** again to resume sampling on that device.
+**Ambient colors** adjusts brightness, saturation, gamma and smoothing. Higher smoothing values slow color changes. **Average tile colors in linear light** gives bright pixels more weight. **Use black for dark areas** applies the black threshold before blending. An underlying effect can still show through.
+
+To combine Ambient with an existing timeline, load it and enable **Blend Ambient over this timeline**. Choose a blend mode and opacity. Turn off **Audio Meter** and **Reactive** layers first. Changes to the region, arrangement and color settings take effect on the next start.
+
+**Stop** beside a running session ends it. Closing the window to the tray keeps Ambient running. Use **Stop Ambient** on a supported device page to stop that output. If a game takes over lighting, the idle dimmer turns it off, global brightness reaches zero or the display becomes unavailable, check the device and start Ambient again. After a sharing interruption the lights may keep their last colors.
+
+#### Saving and moving a scene
+
+Choose **Include Ambient settings when saving the timeline** to keep the region, mapping, refresh limit, color adjustments and blend settings. The timeline remembers positions and custom sizes. It cannot select devices, choose a display, grant access or start Ambient automatically. Linked games, shortcuts and macros can still play the ordinary timeline.
+
+Lighting backups containing custom sizes or Ambient settings use format 2. Older builds can open ordinary format 1 backups. Export a copy before editing a scene in an older build. Renaming or editing it there can detach the extra settings. If you use numbered device libraries, each workspace keeps its own Studio scenes and game links. Import the lighting backup and reconnect any game links in the new workspace.
+
+#### Ambient on controller ports
+
+On supported Chroma ARGB controllers, open **Lighting**, select **Ambient** in Quick Effects and check the detected ports. Existing presets keep one average per port. Enable **Map colors to LEDs** to follow the strip lengths, bends and fans. Linked ports share a single layout. When unlinked, each port can use its own region, mapping and frame rate. Check all the listed regions before choosing **Start Ambient**. **Stop live effect** stops the controller. Loading the saved settings does not restart sharing.
 
 ### Ambient on Wayland
 
-Start Ambient in Studio or open **Lighting** on a supported Chroma ARGB controller, choose **Ambient**, select a screen region and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor, including while the app is in the tray. UnSynapsed keeps only average colors in memory. It saves no images or permission tokens.
+The desktop’s sharing dialog selects one monitor for all active Ambient sessions. Each region is relative to that monitor. To switch monitors, stop the last session or controller first. You can also use **Stop** while the desktop picker is open.
 
-Choose **Stop** in Studio or **Stop live effect** on the last controller to end sharing or cancel an open dialog. Sharing also ends when you turn off **Manage device lighting** or the desktop reports a lock or suspend event. If the desktop stops sharing during playback, the last colors can remain visible while other effects continue. Choose **Start Ambient** again to request a new session.
+By default, the app stops sharing when the desktop reports idle and asks for a monitor again on the next start. **Stop Ambient when the desktop is idle** controls idle behavior for the next session. A reported lock, sleep or session loss ends capture even if idle stopping is off. Start Ambient again after unlocking or waking.
 
-This effect needs a local session with logind, a desktop portal with ScreenCast support and PipeWire 0.3.50 or later with CPU-readable video buffers. Restart UnSynapsed after installing PipeWire. These requirements apply only to Ambient on Wayland. On X11 the effect still samples the primary display.
+**Remember this display on Wayland** is optional. On a compatible portal (ScreenCast version 4 or later), the desktop may provide a single-use permission for the next explicit start. UnSynapsed replaces it when the portal issues a new one. If it expires, the picker can reappear. Uncheck the option to forget the choice locally. Use **Stop** to end current sharing. Your desktop’s own screen-sharing permissions are managed separately.
+
+Wayland capture needs a local session with logind, a desktop portal supporting ScreenCast and PipeWire 0.3.50 or later with CPU-readable video buffers. Restart UnSynapsed after installing PipeWire. When a compositor stops producing frames between updates, the app can request a final frame. If the compositor ignores that request, the colors may lag until the next desktop change. X11 uses its own local capture path.
 
 ### Linux sleep and shutdown
 
@@ -659,7 +679,7 @@ The switch appears only on supported Windows builds when the connection exposes 
 
 [Wallpaper Engine’s iCUE & Chroma SDK plugin](https://help.wallpaperengine.io/en/functionality/rgb.html) uses the vendor software. For its synchronized Corsair and Razer effects, keep iCUE and the required Razer Chroma Connect setup. Turn off **Settings → UnSynapsed → Device lighting → Manage device lighting** to avoid competing for control. **Allow Chroma game lighting** covers local REST clients and cannot replace that plugin’s SDKs.
 
-On a supported Chroma ARGB controller, **Lighting → Ambient** can instead follow the average color of a visible area of the primary Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
+On supported devices, [Ambient in Studio](#ambient-in-studio) can follow visible areas of the selected Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
 
 ### Desktop preferences
 
@@ -697,7 +717,7 @@ Smart polling checks the foreground process or app name when enabled. It does no
 
 For the mouse diagram, UnSynapsed remembers previously read slot names in `<model-key>.labels.json` beside the library. Synapse can change slot IDs when rewriting events. If an old assignment still references a missing ID, the editor displays the historical label only when exactly one current onboard macro has that name. The drawer warns about stale references. Select the current onboard copy and verify playback before relying on the assignment. Historical labels never authorize a hardware write.
 
-New installations store profiles and drafts in `UnSynapsed/library.json` under the platform’s local configuration directory. Existing libraries in that folder keep their original filenames. Find the folder under **Settings → UnSynapsed → Local storage** and back it up before moving the installation.
+New installations store profiles and drafts in `UnSynapsed/library.json` under the platform’s local configuration directory. Existing libraries in that folder keep their original filenames. Find the folder under **Settings → UnSynapsed → Local storage** and back it up before moving the installation. On Wayland, keep the private `.ambient-portal` file out of shared backups and transfers. It can contain a permission for the next screen share. Profile and lighting exports already exclude it.
 
 ### Separate device libraries
 

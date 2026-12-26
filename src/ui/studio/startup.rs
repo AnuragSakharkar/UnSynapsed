@@ -53,11 +53,11 @@ impl State {
         }
         let pid = match job {
             Job::Scene(group, _) => {
-                self.startup.retain(|t| !group.targets.contains_key(t));
+                self.startup.retain(|t, _| !group.targets.contains_key(t));
                 return;
             }
             Job::GlobalBrightness(request) => {
-                self.startup.retain(|target| match target {
+                self.startup.retain(|target, _| match target {
                     Output::Mouse | Output::Dock => request.targets.dedicated.is_none(),
                     Output::Product(model) => !request
                         .targets
@@ -72,7 +72,7 @@ impl State {
             }
             Job::Edit(_, _, Section::Lights | Section::All, p, _)
             | Job::Apply(Section::Lights | Section::All, p, _) => {
-                self.startup.retain(|t| t.dedicated() != Some(p.target));
+                self.startup.retain(|t, _| t.dedicated() != Some(p.target));
                 return;
             }
             Job::DockLight(_, Some(_)) => {
@@ -177,7 +177,10 @@ impl App {
         pid: u16,
         unit: Unit,
     ) -> bool {
-        self.studio.startup.contains(&target)
+        self.studio
+            .startup
+            .get(&target)
+            .is_some_and(|route| route.is_none_or(|old| old == (pid, unit)))
             && self.startup_ready(ctx)
             && self.startup_endpoint(target) == Some((pid, unit))
             && !self.startup_conflict(target, pid)
@@ -204,34 +207,8 @@ impl App {
         }
         let (profile, local, slot) = if let Output::Product(model) = target {
             let panel = self.panel(model)?;
-            let slot = panel.slot();
-            let local = self.live_catalog_profile(pid);
-            if self.product.opened(pid) && self.catalog_preview(pid) && !local
-                || crate::catalog::restore::multi_slot(pid) && slot.is_none()
-                || slot.is_some_and(|key| {
-                    self.active_catalog_slot(pid).is_some_and(|id| id != key.id)
-                        || self
-                            .switching
-                            .identities
-                            .get(&pid)
-                            .is_some_and(|s| s != key)
-                })
-            {
-                return None;
-            }
-            let set = self.library.products.get(&model);
-            let selected = set.map_or("Default", |set| set.selected.as_str());
-            if set.is_some_and(|set| !set.entries.contains_key(selected))
-                || !local
-                    && (self.catalog_inactive(pid, false)
-                        || slot.is_some_and(|key| {
-                            set.is_some_and(|set| set.onboard.contains_key(&key.id))
-                        }))
-                    && slot.is_none_or(|key| self.catalog_slot_profile(pid, key) != Some(selected))
-            {
-                return None;
-            }
-            (Some(selected.to_owned()), local, slot.cloned())
+            let (selected, local) = self.panel_playback_profile(panel)?;
+            (Some(selected.to_owned()), local, panel.slot().cloned())
         } else {
             let device = target.dedicated()?;
             let local = device == Target::Mouse && self.live_mouse();
@@ -265,7 +242,15 @@ impl App {
         if !self.startup_ready(ctx) {
             return;
         }
-        let next = self.studio.startup.iter().find_map(|&target| {
+        let next = self.studio.startup.iter().find_map(|(&target, &expected)| {
+            if let Some((pid, unit)) = expected
+                && (self.hardware.arrival(pid) != Some(unit)
+                    || self
+                        .scene_route(target)
+                        .is_some_and(|route| route != (pid, unit)))
+            {
+                return Some((target, false));
+            }
             let (pid, unit) = self.startup_endpoint(target)?;
             if self.startup_conflict(target, pid)
                 || matches!(self.studio.panels.get(&pid), Some((old, Err(_))) if *old == unit)
@@ -289,7 +274,7 @@ impl App {
         let Some(timeline) = self.timelines().get(&approval.name) else {
             return;
         };
-        let program = Program::Layers(timeline.clone());
+        let program = saved_playback(timeline);
         if self
             .startup_approval(target, &approval.name, &program)
             .as_ref()
@@ -378,8 +363,7 @@ impl App {
                 self.save_startup_lighting(target, None);
             } else if let Some(name) = saved
                 && let Some(t) = self.timelines().get(name)
-                && let Some(approval) =
-                    self.startup_approval(target, name, &Program::Layers(t.clone()))
+                && let Some(approval) = self.startup_approval(target, name, &saved_playback(t))
             {
                 self.save_startup_lighting(target, Some(approval));
             }

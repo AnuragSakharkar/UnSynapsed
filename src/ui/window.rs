@@ -234,6 +234,14 @@ impl App {
         }
     }
 
+    // The foreground editor owns every exit prompt. Read its live decision
+    // so cancelling immediately releases startup on all workspaces.
+    pub(super) fn confirming_exit(&self) -> bool {
+        self.desk.changes.confirming_exit()
+            || self.confirming_macro_exit()
+            || self.confirming_studio_exit()
+    }
+
     pub(super) fn request_exit(&mut self, ctx: &Context) {
         self.shortcuts.revoke_launches();
         self.end_capture();

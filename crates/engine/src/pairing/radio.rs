@@ -264,6 +264,10 @@ impl Transport for Radio {
         if report[6] == 0 && report[7] & 0x7f == 0x40 {
             self.check_polling(report)?;
         }
+        // The child checks above can block after the original Link check.
+        if report[7] < 128 {
+            crate::catalog::scenes::require_management()?;
+        }
         self.receiver.io.send_observed(report, written)
     }
     fn recv(&mut self) -> Result<[u8; 90]> {
@@ -354,6 +358,7 @@ mod tests {
     #[derive(Default)]
     struct Device {
         slots: [u8; 7],
+        opt_out: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         forwarded: Vec<(u8, u8, u8)>,
         threshold: u8,
         polling_code: u8,
@@ -375,6 +380,9 @@ mod tests {
             if (d[1], d[6], d[7]) == (BASE, 0, 0xbf) {
                 self.1[5] = 7;
                 self.1[8..15].copy_from_slice(&self.0.borrow().slots);
+                if let Some(flag) = self.0.borrow_mut().opt_out.take() {
+                    flag.store(true, std::sync::atomic::Ordering::Release);
+                }
             } else {
                 let mut dev = self.0.borrow_mut();
                 let command = (d[1], d[6], d[7]);
@@ -669,6 +677,34 @@ mod tests {
         assert!(device.borrow().forwarded.iter().all(|c| c.2 >= 128));
         Ok(())
     }
+    #[test]
+    fn opt_out_during_child_verification_blocks_only_the_pending_lighting_job() -> Result<()> {
+        use std::sync::{Arc, atomic::AtomicBool};
+        let device = Rc::new(RefCell::new(Device {
+            slots: [1, 1, 0, 0xb7, 0, 0, 0],
+            ..Default::default()
+        }));
+        let mut mouse = Radio::attach(
+            Link {
+                pid: HYPERPOLLING,
+                io: Box::new(Fake(device.clone(), [0; 90])),
+            },
+            0xb7,
+        )?;
+        let blocked = Arc::new(AtomicBool::new(false));
+        device.borrow_mut().opt_out = Some(blocked.clone());
+        let result =
+            crate::catalog::scenes::with_management(&blocked, || mouse.set(15, 4, 3, &[0, 1, 20]));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            crate::catalog::scenes::MANAGEMENT_DISABLED
+        );
+        assert!(device.borrow().forwarded.is_empty());
+        mouse.set(7, 1, 1, &[20])?;
+        assert_eq!(mouse.get(7, 1, 1, &[])?, [20]);
+        Ok(())
+    }
+
     #[test]
     fn hyperpolling_deathadder_limits_short_reads_and_rechecks_each_write() -> Result<()> {
         let device = Rc::new(RefCell::new(Device {

@@ -8,7 +8,10 @@ fn keyboard(app: &mut App, unit: Unit, slot: Slot) {
     app.hardware.arrivals.insert(PID, unit);
     app.studio.panels.insert(
         PID,
-        (unit, Ok(Panel::static_sample_with_slot(PID, 5, slot))),
+        (
+            unit,
+            Ok(Panel::static_sample(PID, 5).with_sample_slot(slot)),
+        ),
     );
 }
 
@@ -35,7 +38,7 @@ fn armed(ctx: &Context, dir: &tempfile::TempDir, local: bool) -> App {
     assert!(app.studio.startup.is_empty());
     let mut reboot = App::workspace(ctx);
     reboot.test_desktop(dir);
-    assert!(reboot.studio.startup.contains(&KEYBOARD));
+    assert!(reboot.studio.startup.contains_key(&KEYBOARD));
     reboot
 }
 
@@ -64,7 +67,10 @@ fn restart_waits_for_the_approved_connection_and_a_fresh_panel() {
     app.poll_panels(&ctx);
     assert_eq!(app.studio.probing, Some((PID, approved)));
     app.pending = None;
-    app.panel_result(PID, Ok(Panel::static_sample_with_slot(PID, 5, key(1))));
+    app.panel_result(
+        PID,
+        Ok(Panel::static_sample(PID, 5).with_sample_slot(key(1))),
+    );
     app.poll_startup_lighting(&ctx);
     let Some(Pending::Start(_, run)) = &app.studio.pending else {
         panic!("missing startup")
@@ -192,10 +198,10 @@ fn manual_and_linked_lighting_take_precedence_and_opt_out_disarms_this_session()
     app.poll_startup_lighting(&ctx);
     assert!(app.studio.pending.is_none());
     assert!(app.studio.startup.is_empty());
-    app.studio.startup = [KEYBOARD, Output::Mouse].into();
+    app.studio.startup = [(KEYBOARD, None), (Output::Mouse, None)].into();
     app.start_scene("Manual".into(), [(KEYBOARD, program)].into(), false);
     assert!(matches!(app.studio.pending, Some(Pending::Start(..))));
-    assert_eq!(app.studio.startup, [Output::Mouse].into());
+    assert_eq!(app.studio.startup, [(Output::Mouse, None)].into());
     app.set_lighting_management(false);
     app.set_lighting_management(true);
     assert!(app.studio.startup.is_empty());
@@ -256,7 +262,7 @@ fn a_dimmer_or_manual_profile_switch_disarms_delayed_playback() {
         origin: crate::ui::switching::Origin::Reopen,
     };
     app.request_switch(selection.clone());
-    assert!(app.studio.startup.contains(&KEYBOARD));
+    assert!(app.studio.startup.contains_key(&KEYBOARD));
     selection.origin = crate::ui::switching::Origin::Manual;
     app.request_switch(selection);
     assert!(app.studio.startup.is_empty());
@@ -301,6 +307,7 @@ fn a_game_must_release_the_original_route_and_revalidate_startup() {
         None,
         ReplacedSlot,
         Reconnected,
+        ReconnectedAfterAck,
         Disabled,
         StopFailed,
     }
@@ -308,6 +315,7 @@ fn a_game_must_release_the_original_route_and_revalidate_startup() {
         Change::None,
         Change::ReplacedSlot,
         Change::Reconnected,
+        Change::ReconnectedAfterAck,
         Change::Disabled,
         Change::StopFailed,
     ] {
@@ -343,6 +351,10 @@ fn a_game_must_release_the_original_route_and_revalidate_startup() {
             Ok(())
         });
         app.desk.message = None;
+        if change == Change::ReconnectedAfterAck {
+            assert!(app.studio.startup.contains_key(&KEYBOARD));
+            keyboard(&mut app, Unit::new(PID, b"keyboard", 8), key(1));
+        }
         app.poll_startup_lighting(&ctx);
         assert!(app.studio.startup.is_empty());
         if change == Change::None {
@@ -386,13 +398,103 @@ fn a_shortcut_with_the_same_name_as_an_unrelated_preview_does_not_stop_it() {
 
 #[test]
 fn a_background_device_defers_startup_while_exit_is_pending() {
+    enum Prompt {
+        Assignment,
+        Macro,
+        Studio,
+    }
+    for prompt in [Prompt::Assignment, Prompt::Macro, Prompt::Studio] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut peer = armed(&ctx, &dir, false);
+        keyboard(&mut peer, Unit::new(PID, b"keyboard", 7), key(1));
+        let mut app = App::workspace(&ctx);
+        match prompt {
+            Prompt::Assignment => {
+                app.page = Screen::Customize;
+                app.desk.assignment = true;
+                app.desk.changes.note(&app.action, None, true, true);
+            }
+            Prompt::Macro => app.seq.steps.push(Step::Delay(100)),
+            Prompt::Studio => app.edit_ambient_preset(
+                Some(crate::studio::ambient::Preset {
+                    region: [0, 0, 50, 100],
+                    spatial: true,
+                    rate: Default::default(),
+                    tuning: Default::default(),
+                    overlay: None,
+                }),
+                false,
+            ),
+        }
+        assert!(!app.confirming_exit());
+        app.request_exit(&ctx);
+        assert!(app.confirming_exit());
+        peer.run_devices(&ctx, !app.confirming_exit());
+        assert!(peer.studio.startup.contains_key(&KEYBOARD));
+        assert!(peer.studio.pending.is_none());
+
+        let escape = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [vec![], vec![], vec![escape]] {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| match prompt {
+                    Prompt::Assignment => app.assignment_decision(ui.ctx()),
+                    Prompt::Macro => app.macro_dialog(ui.ctx()),
+                    Prompt::Studio => app.studio_dialog(ui.ctx()),
+                },
+            );
+        }
+        assert!(!app.confirming_exit() && !app.closing && !app.exit_after_io);
+        assert!(app.assignment_pending() || app.dirty() || app.studio_dirty());
+        peer.run_devices(&ctx, !app.confirming_exit());
+        assert!(matches!(peer.studio.pending, Some(Pending::Start(..))));
+    }
+}
+
+#[test]
+fn a_saved_ambient_arrangement_is_never_part_of_startup_or_device_playback() {
+    use crate::studio::ambient::{Preset, Rate};
     let dir = tempfile::tempdir().unwrap();
     let ctx = Context::default();
-    let mut app = armed(&ctx, &dir, false);
+    let mut app = App::workspace(&ctx);
+    app.test_desktop(&dir);
+    keyboard(&mut app, Unit::new(PID, b"keyboard", 1), key(1));
+    let mut t = crate::studio::Timeline::default();
+    t.positions.insert(KEYBOARD, [0, 0]);
+    t.ambient = Some(Preset {
+        region: [0, 0, 50, 100],
+        spatial: true,
+        rate: Rate::Ten,
+        tuning: Default::default(),
+        overlay: None,
+    });
+    t.extents.insert(KEYBOARD, [300, 240]);
+    app.save_test_timeline("Stars", t.clone());
+    let approved = app
+        .startup_approval(KEYBOARD, "Stars", &saved_playback(&t))
+        .unwrap();
+    assert!(app.save_startup_lighting(KEYBOARD, Some(approved)));
+    let mut app = App::workspace(&ctx);
+    app.test_desktop(&dir);
+    assert!(app.timelines()["Stars"].has_ambient_settings());
     keyboard(&mut app, Unit::new(PID, b"keyboard", 7), key(1));
-    app.run_devices(&ctx, false);
-    assert!(app.studio.startup.contains(&KEYBOARD));
-    assert!(app.studio.pending.is_none());
-    app.run_devices(&ctx, true);
-    assert!(matches!(app.studio.pending, Some(Pending::Start(..))));
+    app.poll_startup_lighting(&ctx);
+    let Some(Pending::Start(_, run)) = &app.studio.pending else {
+        panic!("expected the original approved base scene");
+    };
+    assert!(run.startup.is_some());
+    assert!(same_playback(&t, &run.targets[&KEYBOARD]));
+    assert!(!run.targets[&KEYBOARD].screen());
+    assert_eq!(app.room_scenes()["Stars"], run.targets[&KEYBOARD]);
 }

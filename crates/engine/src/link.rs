@@ -236,6 +236,7 @@ impl Link {
         data[2] = row;
         data[4] = (rgb.len() / 3 - 1) as u8;
         data[5..len].copy_from_slice(rgb);
+        crate::catalog::scenes::require_management()?;
         self.io.send(&packet(tx, 15, 3, len as u8, &data[..len])?)?;
         thread::sleep(Duration::from_millis(1));
         Ok(())
@@ -287,6 +288,11 @@ impl Link {
         } else {
             1
         } {
+            // A live lighting job may lose permission during a preceding
+            // read. Never interrupt a GET, an acknowledgement or readback.
+            if op < 128 {
+                crate::catalog::scenes::require_management()?;
+            }
             self.io.send(&cmd)?;
             // Button SETs through the dock need time to reach the mouse.
             // Poll for its reply without sending the assignment a second time.
@@ -338,6 +344,7 @@ impl Link {
                     {
                         busy_retries -= 1;
                         thread::sleep(Duration::from_millis(1));
+                        crate::catalog::scenes::require_management()?;
                         self.io.send(&cmd)?;
                         continue;
                     }

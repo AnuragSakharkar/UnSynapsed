@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub(super) type Maps = BTreeMap<Output, StudioMap>;
 type Set = BTreeSet<u16>;
 
+mod arrange;
 #[cfg(test)]
 mod tests;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -70,6 +71,7 @@ pub(super) struct Canvas {
     pub(super) center: bool,
     drawing: Option<StrokeState>,
     no_names: bool,
+    placement: Option<Output>,
     pub(super) rename: bool,
     clipboard: Vec<Layer>,
     pub(super) save: bool,
@@ -551,106 +553,6 @@ impl Canvas {
             .and_then(|&id| layout::find(pid, id))
             .or_else(|| layout::variants(pid).next().map(|(_, map)| map))
     }
-    fn arrange(&mut self, ui: &mut Ui, t: &mut Timeline, zones: &Zones, maps: &Maps) {
-        let origins = self.origins(t, zones);
-        let n = origins.len();
-        if n == 0 {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            if small(ui, tr("Reset positions")).clicked() {
-                t.positions.clear();
-            }
-            let mut show = !self.no_names;
-            if ui.checkbox(&mut show, tr("Device names")).changed() {
-                self.no_names = !show;
-            }
-            ui.weak(tr("Drag devices to set the path of waves and ripples."));
-        });
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 285.), Sense::hover());
-        ui.painter().rect_filled(r, 5, Color32::from_gray(11));
-        let cols = n.min(4);
-        let rows = n.div_ceil(cols);
-        let half = vec2(
-            (r.width() / cols as f32 * 0.44).min(94.),
-            (r.height() / rows as f32 * 0.44).min(38.),
-        );
-        let area = r.shrink2(half + vec2(6., 6.));
-        let unit = area.size().max(Vec2::splat(1.)) / 2000.;
-        for (&id, &xy) in &origins {
-            let at = area.center() + vec2(xy[0] as f32, xy[1] as f32) * unit;
-            let rect = Rect::from_center_size(at, half * 2.);
-            let handle = ui.interact(
-                rect,
-                ui.id().with(("move-device", id)),
-                Sense::click_and_drag(),
-            );
-            if handle.dragged()
-                && let Some(p) = handle.interact_pointer_pos()
-            {
-                let pos = (area.clamp(p) - area.center()) / unit;
-                if t.positions.is_empty() {
-                    t.positions = origins.clone();
-                }
-                t.positions
-                    .insert(id, [pos.x.round() as i16, pos.y.round() as i16]);
-            }
-            let on = handle.hovered() || handle.dragged();
-            ui.painter()
-                .rect_filled(rect, 4, Color32::from_gray(if on { 42 } else { 30 }));
-            ui.painter().rect_stroke(
-                rect,
-                4,
-                Stroke::new(1., if on { GREEN } else { SOFT }),
-                StrokeKind::Inside,
-            );
-            let painter = ui.painter_at(rect);
-            if let Some(layout) = self.arrangement_map(id, maps) {
-                let size = vec2(layout.size[0] as f32, layout.size[1] as f32);
-                let k = ((rect.height() - if self.no_names { 10. } else { 27. }) / size.y)
-                    .min((rect.width() - 10.) / size.x)
-                    .max(0.);
-                if k > 0. {
-                    let b = Rect::from_center_size(
-                        at - vec2(0., if self.no_names { 0. } else { 9. }),
-                        size * k,
-                    );
-                    for c in layout.visible() {
-                        painter.rect_filled(chip(c, b, k), 1, GREEN.gamma_multiply(0.8));
-                    }
-                }
-            }
-            if !self.no_names {
-                let max = ((rect.width() - 8.) / 7.5).max(0.) as usize;
-                let text = if output_name(id).chars().count() <= max {
-                    output_name(id).to_owned()
-                } else {
-                    format!(
-                        "{}…",
-                        output_name(id)
-                            .chars()
-                            .take(max.saturating_sub(1))
-                            .collect::<String>()
-                    )
-                };
-                painter.text(
-                    rect.center_bottom() - vec2(0., 5.),
-                    Align2::CENTER_BOTTOM,
-                    text,
-                    FontId::proportional(12.),
-                    INK,
-                );
-            }
-            handle
-                .on_hover_cursor(if on && ui.input(|i| i.pointer.primary_down()) {
-                    CursorIcon::Grabbing
-                } else {
-                    CursorIcon::Grab
-                })
-                .on_hover_text(output_name(id));
-        }
-    }
-
     fn view(
         &mut self,
         ui: &mut Ui,

@@ -2108,7 +2108,7 @@ impl App {
         self.guard_switch_calibration(ctx);
         self.poll_notices(ctx);
         self.poll_shortcuts(ctx);
-        self.run_devices(ctx, !self.confirming_studio_exit());
+        self.run_devices(ctx, !self.confirming_exit());
         self.poll_update(ctx);
     }
 }

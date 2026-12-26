@@ -154,16 +154,7 @@ fn layer_label(layer: &Layer) -> &str {
     }
 }
 
-fn blend_label(mode: Blend) -> &'static str {
-    match mode {
-        Blend::Normal => tr("Normal"),
-        Blend::Add => tr("Additive"),
-        Blend::Multiply => tr("Multiply"),
-        Blend::Screen => tr("Screen blend"),
-        Blend::Lighten => tr("Lighten"),
-        Blend::Darken => tr("Darken"),
-    }
-}
+use crate::ui::studio::blend_label;
 
 impl Editor {
     fn load(&mut self, name: &str, t: Timeline) {
@@ -657,7 +648,11 @@ impl Editor {
             });
         }
 
-        if ui.input(|i| i.pointer.primary_down()) {
+        self.record_edit(original, ui.input(|i| i.pointer.primary_down()));
+    }
+
+    fn record_edit(&mut self, original: Timeline, dragging: bool) {
+        if dragging {
             if original != self.draft {
                 self.edit_start.get_or_insert(original);
             }

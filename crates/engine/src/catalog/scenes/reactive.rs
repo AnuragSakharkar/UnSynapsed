@@ -300,15 +300,7 @@ mod tests {
                         frames: Ok(()),
                         ports: None,
                     }),
-                    zones: [(
-                        5,
-                        Region {
-                            tx: 0x1f,
-                            id: 5,
-                            mask: 1 << 8,
-                        },
-                    )]
-                    .into(),
+                    zones: [(5, Region::new(0x1f, 5, 1 << 8))].into(),
                 };
                 assert_eq!(panel.stream_layout(&t)?, Some(id), "{pid:04X}.{id}");
                 let program = Program::Layers(t);
@@ -340,15 +332,7 @@ mod tests {
             slot: None,
             wiring: None,
             map: None,
-            zones: [(
-                5,
-                Region {
-                    tx: 0x1f,
-                    id: 5,
-                    mask: 1 << 5,
-                },
-            )]
-            .into(),
+            zones: [(5, Region::new(0x1f, 5, 1 << 5))].into(),
         };
         let mut t = Timeline {
             layers: vec![Layer::new(Kind::Reactive, 4000)],

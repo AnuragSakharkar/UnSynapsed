@@ -1549,6 +1549,106 @@ fn two_slot_mouse_with_identity(
     l
 }
 
+fn approved_preview() -> Result<(Session, Writes, Rc<std::cell::Cell<u8>>)> {
+    let identity = Rc::new(std::cell::Cell::new(47));
+    let (mut s, writes) = recording_session(two_slot_mouse_with_identity(
+        Rc::new(std::cell::Cell::new(2)),
+        false,
+        identity.clone(),
+    ));
+    let key = s.link.as_mut().unwrap().mouse_key(2)?;
+    let unit = crate::catalog::units::Unit::new(DOCK, b"receiver", 1);
+    s.arrivals.insert(DOCK, unit);
+    s.usb.push(DOCK);
+    s.play_startup(
+        startup_group(Output::Mouse, 2),
+        &s.arrivals.clone(),
+        Some(key),
+    )?;
+    assert!(!writes.borrow().is_empty());
+    writes.borrow_mut().clear();
+    Ok((s, writes, identity))
+}
+
+#[test]
+fn startup_cannot_join_an_unrelated_scene_token() -> Result<()> {
+    let (mut s, writes, _) = approved_preview()?;
+    let key = s.link.as_mut().unwrap().mouse_key(2)?;
+    let mut group = startup_group(Output::Dock, 2);
+    assert!(
+        s.play_startup(group.clone(), &s.arrivals.clone(), Some(key.clone()))
+            .is_err()
+    );
+    assert_eq!(s.scene_tokens(), [(Output::Mouse, 7)].into());
+    assert!(writes.borrow().is_empty());
+    group.token = 8;
+    s.play_startup(group, &s.arrivals.clone(), Some(key))?;
+    s.stop_group(8, None)?;
+    assert_eq!(s.scene_tokens(), [(Output::Mouse, 7)].into());
+    Ok(())
+}
+
+#[test]
+fn game_lighting_cannot_restore_a_startup_preview_after_its_slot_is_replaced() -> Result<()> {
+    let color = serde_json::json!({"effect":"CHROMA_STATIC","param":{"color":0x123456}});
+    let paint = crate::chroma::fixture(crate::chroma::Kind::Mouse, color);
+    for when in 0..3 {
+        let (mut s, writes, identity) = approved_preview()?;
+        let link = s.link.as_mut().unwrap();
+        if when == 0 {
+            identity.set(48);
+            assert!(s.live.game(link, Target::Mouse, 2, &paint, true).is_err());
+            assert!(s.live.tick(link, None, &s.lighting).is_err());
+            assert!(s.live.tokens().is_empty());
+        } else {
+            s.live.game(link, Target::Mouse, 2, &paint, true)?;
+            s.live.tick(link, None, &s.lighting)?;
+            assert!(!writes.borrow().is_empty());
+            writes.borrow_mut().clear();
+            identity.set(48);
+            if when == 1 {
+                assert!(s.live.stop_game(link, Target::Mouse).is_err());
+            } else {
+                s.live.invalidate();
+                assert!(s.live.tick(link, None, &s.lighting).is_err());
+            }
+            assert!(s.live.tokens().is_empty());
+        }
+        assert!(s.live.game_owner(Target::Mouse).is_none());
+        assert!(writes.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn replacing_a_startup_preview_keeps_the_slot_guard_on_inherited_backups() -> Result<()> {
+    for stale_on_start in [false, true] {
+        let (mut s, writes, identity) = approved_preview()?;
+        let mut scene = startup_group(Output::Mouse, 2);
+        scene.token = 8;
+        scene.replacing.insert(Output::Mouse, 7);
+        if stale_on_start {
+            identity.set(48);
+            assert!(s.play_group(scene, &s.arrivals.clone()).is_err());
+            assert_eq!(s.scene_tokens()[&Output::Mouse], 7);
+            assert!(
+                s.live
+                    .tick(s.link.as_mut().unwrap(), None, &s.lighting)
+                    .is_err()
+            );
+            assert!(s.live.tokens().is_empty());
+        } else {
+            s.play_group(scene, &s.arrivals.clone())?;
+            assert_eq!(s.scene_tokens()[&Output::Mouse], 8);
+            writes.borrow_mut().clear();
+            identity.set(48);
+            assert!(s.stop_group(8, None).is_err());
+        }
+        assert!(writes.borrow().is_empty());
+    }
+    Ok(())
+}
+
 #[test]
 fn startup_does_not_restore_a_scene_over_a_reused_named_slot() -> Result<()> {
     use crate::catalog::units::Unit;

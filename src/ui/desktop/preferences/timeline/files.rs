@@ -262,9 +262,8 @@ impl App {
             if names.is_empty() {
                 x.phase = Phase::Done("The selected timelines are already in Studio.".into());
             } else if self.store_preferences(next) {
-                let p = &mut self.desk.prefs;
-                if clean && let Some(t) = p.data.timelines.get(&names[0]) {
-                    p.studio.load(&names[0], t.clone());
+                if clean {
+                    self.studio_request(controls::Intent::Load(names[0].clone()));
                 }
                 x.phase = Phase::Done(format!(
                     "Imported {} timeline(s). Saved as {}",
