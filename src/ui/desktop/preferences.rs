@@ -218,6 +218,21 @@ impl App {
     }
 }
 impl Preferences {
+    // Stale links can survive an older build or a partial restore. A
+    // newly created or imported effect must never inherit those triggers.
+    fn scene_name_taken(&self, name: &str) -> bool {
+        self.scenes.contains_key(name)
+            || self.timelines.contains_key(name)
+            || self
+                .games
+                .values()
+                .any(|g| g.scenes.values().any(|n| n == name))
+            || self.global.iter().any(|link| link.uses_scene(name))
+            || self.stand.uses_scene(name)
+            || self.hue.uses_scene(name)
+            || self.startup_lighting.values().any(|s| s.name == name)
+    }
+
     fn read(path: &Path) -> Result<Self> {
         Self::decode(crate::storage::read_optional(path)?.as_deref())
     }
@@ -1556,6 +1571,7 @@ impl App {
                 }
             });
         });
+        let mut removed = None;
         let mut next = self.desk.prefs.data.clone();
         let state = &mut self.desk.prefs;
         card(ui, |ui| {
@@ -1633,7 +1649,9 @@ impl App {
                     } else {
                         tr("Save scene")
                     },
-                    !key.is_empty() && existing != Some(l) && !next.timelines.contains_key(key),
+                    !key.is_empty()
+                        && existing != Some(l)
+                        && (existing.is_some() || !next.scene_name_taken(key)),
                 ) {
                     next.scenes.insert(key.to_owned(), *l);
                     state.delete = false;
@@ -1642,6 +1660,7 @@ impl App {
                         if command(ui, tr("Remove scene and its links")).clicked() {
                             next.global.retain(|link| !link.uses_scene(key));
                             next.scenes.remove(key);
+                            removed = Some(key.to_owned());
                             for game in next.games.values_mut() {
                                 game.scenes.retain(|_, s| s != key);
                             }
@@ -1657,7 +1676,11 @@ impl App {
                 }
             });
         });
-        self.store_preferences(next);
+        if self.store_preferences(next)
+            && let Some(name) = removed
+        {
+            self.retarget_stand_scene(&name, None);
+        }
         if self.hardware.lighting_disabled {
             caption(
                 ui,

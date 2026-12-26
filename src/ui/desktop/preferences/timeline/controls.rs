@@ -12,7 +12,7 @@ impl Preferences {
         let base = base.trim();
         let mut i = 1;
         let mut name = base.to_owned();
-        while self.scenes.contains_key(&name) || self.timelines.contains_key(&name) {
+        while self.scene_name_taken(&name) {
             i += 1;
             name = format!("{base} ({i})");
         }
@@ -82,8 +82,10 @@ impl Editor {
             "Use a shorter name without control characters."
         );
         ensure!(
-            !p.scenes.contains_key(name)
-                && (self.loaded.as_deref() == Some(name) || !p.timelines.contains_key(name)),
+            (self.loaded.as_deref() == Some(name)
+                && p.timelines.contains_key(name)
+                && !p.scenes.contains_key(name))
+                || !p.scene_name_taken(name),
             "This name is already in use. Choose another name."
         );
         self.draft.validate()
@@ -191,12 +193,13 @@ impl App {
             return false;
         }
         let p = &mut self.desk.prefs;
-        let name = p.studio.name.trim();
-        if let Some(old) = p.studio.loaded.as_deref().filter(|&old| old != name) {
-            self.wifi.hue.retarget_scene(old, Some(name));
+        let name = p.studio.name.trim().to_owned();
+        let old = p.studio.loaded.replace(name.clone());
+        p.studio.name.clone_from(&name);
+        if let Some(old) = old.filter(|old| old != &name) {
+            self.wifi.hue.retarget_scene(&old, Some(&name));
+            self.retarget_stand_scene(&old, Some(&name));
         }
-        p.studio.loaded = Some(name.into());
-        p.studio.name = name.into();
         true
     }
     pub(super) fn studio_request(&mut self, action: Intent) {
@@ -226,6 +229,7 @@ impl App {
                 next.remove_timeline(&name);
                 if self.store_preferences(next) {
                     self.wifi.hue.retarget_scene(&name, None);
+                    self.retarget_stand_scene(&name, None);
                     self.studio_switch(Intent::New(None));
                 }
             }

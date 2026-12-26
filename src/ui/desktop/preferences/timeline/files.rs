@@ -43,7 +43,7 @@ fn merge(source: &Preferences, entries: &[Entry]) -> (Preferences, Vec<String>) 
             if p.timelines.get(&name) == Some(t) {
                 break;
             }
-            if !p.timelines.contains_key(&name) && !p.scenes.contains_key(&name) {
+            if !p.scene_name_taken(&name) {
                 p.timelines.insert(name.clone(), t.clone());
                 added.push(name);
                 break;
@@ -285,6 +285,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn importing_an_effect_cannot_arm_an_orphaned_linked_game() {
+        let mut prefs = Preferences::default();
+        let mut game = crate::games::Game::new_link();
+        game.scenes.insert(Output::Mouse, "Night".into());
+        game.profile_lighting
+            .insert(Output::Dock, "Night (2)".into());
+        prefs.games.insert("game.exe".into(), game);
+        let data = serde_json::to_vec(&prefs).unwrap();
+        let prefs = Preferences::decode(Some(&data)).unwrap();
+        let rows = [Entry {
+            title: "Night".into(),
+            data: Some(Timeline::default()),
+            notes: BTreeSet::new(),
+            selected: true,
+        }];
+        let (after, names) = merge(&prefs, &rows);
+        assert_eq!(names, ["Night (2)"]);
+        assert!(!after.timelines.contains_key("Night"));
+        assert!(after.games == prefs.games);
+        assert!(merge(&after, &rows).1.is_empty());
+    }
     #[test]
     fn mixed_import_retries_keep_custom_names_without_new_suffixes() {
         let mut prefs = Preferences::default();
