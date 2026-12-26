@@ -2893,6 +2893,7 @@
   "Format cells": "Formatuj komórki",
   "Forward": "Dalej",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Liczba odwołań w aktywnych i zapisanych mapowaniach: {0}. Przyciski korzystające z tego makra przestaną działać.",
+  "Frame rate": "Częstotliwość klatek",
   "Frame {0} of {1}": "Klatka {0} z {1}",
   "Frame {0} · {1} ms": "Klatka {0} · {1} ms",
   "Free a shortcut in App Shortcuts to use this preset.": "Zwolnij skrót w sekcji „Skróty aplikacji”, aby użyć tego ustawienia wstępnego.",

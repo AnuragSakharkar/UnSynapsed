@@ -2893,6 +2893,7 @@
   "Format cells": "设置单元格格式",
   "Forward": "前进",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "在当前和已保存的映射中找到 {0} 处引用。所有使用此宏的按键都将失效。",
+  "Frame rate": "帧率",
   "Frame {0} of {1}": "帧 {0} / {1}",
   "Frame {0} · {1} ms": "第 {0} 帧 · {1} 毫秒",
   "Free a shortcut in App Shortcuts to use this preset.": "若要使用此预设，请在“应用快捷键”中腾出一个快捷键。",

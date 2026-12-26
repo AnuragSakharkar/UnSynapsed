@@ -2893,6 +2893,7 @@
   "Format cells": "셀 서식",
   "Forward": "앞으로",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "활성 매핑과 저장된 매핑에서 참조 {0}개를 찾았습니다. 이 매크로를 사용하는 모든 버튼이 작동을 멈춥니다.",
+  "Frame rate": "프레임 속도",
   "Frame {0} of {1}": "프레임 {0}/{1}",
   "Frame {0} · {1} ms": "프레임 {0} · {1}ms",
   "Free a shortcut in App Shortcuts to use this preset.": "이 프리셋을 사용하려면 ‘앱 단축키’에서 단축키 하나를 비우세요.",

@@ -1473,6 +1473,20 @@ mod tests {
     }
 
     #[test]
+    fn ambient_frame_rate_label_is_translated_in_every_language() {
+        let previous = Language::current();
+        for &language in Language::ALL {
+            language.activate();
+            assert!(!tr("Frame rate").is_empty());
+            if language != Language::English {
+                assert_ne!(tr("Frame rate"), "Frame rate", "{language:?}");
+                assert_ne!(tr("Refresh Rate"), "Refresh Rate", "{language:?}");
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
     fn wayland_screencast_errors_translate_context_and_cause() {
         let previous = Language::current();
         for &language in Language::ALL {

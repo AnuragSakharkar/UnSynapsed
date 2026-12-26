@@ -2893,6 +2893,7 @@
   "Format cells": "Hücreleri biçimlendir",
   "Forward": "İleri",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Etkin ve kayıtlı eşlemelerde {0} başvuru bulundu. Bu makroyu kullanan tüm düğmeler çalışmayı durduracak.",
+  "Frame rate": "Kare hızı",
   "Frame {0} of {1}": "Kare {0}/{1}",
   "Frame {0} · {1} ms": "Kare {0} · {1} ms",
   "Free a shortcut in App Shortcuts to use this preset.": "Bu hazır ayarı kullanmak için “Uygulama kısayolları” bölümünde bir kısayolu boşa çıkarın.",

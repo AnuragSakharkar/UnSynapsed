@@ -342,6 +342,22 @@ impl Timeline {
         }
         Ok(())
     }
+    /// Shortest sampling interval required by the enabled screen layers.
+    pub fn frame_interval(&self) -> std::time::Duration {
+        self.layers
+            .iter()
+            .filter(|l| l.enabled())
+            .filter_map(|l| {
+                let rate = l.projection.as_ref().map(|p| p.rate).or_else(|| {
+                    l.quick
+                        .filter(|q| q.screen.is_some())
+                        .map(|q| ambient::Rate::new(q.fps))
+                })?;
+                Some(rate.interval())
+            })
+            .min()
+            .unwrap_or(crate::live_effects::FRAME)
+    }
     fn select_output(&mut self, target: Output) {
         self.layers.retain(|l| l.target.is_none_or(|t| t == target));
         self.positions.retain(|&t, _| t == target);
@@ -541,6 +557,12 @@ impl Program {
             return std::borrow::Cow::Owned(Self::Layers(selected));
         }
         std::borrow::Cow::Borrowed(self)
+    }
+    pub fn frame_interval(&self) -> std::time::Duration {
+        match self {
+            Self::Layers(t) => t.frame_interval(),
+            _ => crate::live_effects::FRAME,
+        }
     }
     pub fn audio(&self) -> bool {
         match self {
@@ -838,5 +860,25 @@ mod tests {
         t.length = 5000;
         t.layers[0].stops.insert(1001, [0; 3]);
         assert!(t.validate().is_err());
+    }
+    #[test]
+    fn frame_interval_follows_the_quick_ambient_rate() {
+        use std::time::Duration;
+        let mut t = Timeline::default();
+        assert_eq!(t.frame_interval(), crate::live_effects::FRAME);
+        t.layers[0].quick = Some(quick::Live {
+            screen: Some(quick::Area([0, 0, 100, 100])),
+            fps: 5,
+            ..Default::default()
+        });
+        assert_eq!(t.frame_interval(), Duration::from_millis(200));
+        t.layers[0].quick.as_mut().unwrap().fps = 30;
+        assert_eq!(t.frame_interval(), Duration::from_millis(33));
+        assert_eq!(
+            Program::Layers(t.clone()).frame_interval(),
+            Duration::from_millis(33)
+        );
+        t.layers[0].quick = None;
+        assert_eq!(t.frame_interval(), crate::live_effects::FRAME);
     }
 }

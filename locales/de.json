@@ -2893,6 +2893,7 @@
   "Format cells": "Zellen formatieren",
   "Forward": "Vorwärts",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Verweise in aktiven und gespeicherten Belegungen: {0}. Alle Tasten, die dieses Makro verwenden, funktionieren anschließend nicht mehr.",
+  "Frame rate": "Bildrate",
   "Frame {0} of {1}": "Bild {0} von {1}",
   "Frame {0} · {1} ms": "Bild {0} · {1} ms",
   "Free a shortcut in App Shortcuts to use this preset.": "Geben Sie unter „App-Kurzbefehle“ einen Kurzbefehl frei, um diese Voreinstellung zu verwenden.",

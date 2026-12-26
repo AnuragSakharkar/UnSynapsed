@@ -2893,6 +2893,7 @@
   "Format cells": "Формат клітинок",
   "Forward": "Вперед",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Кількість посилань в активних і збережених призначеннях: {0}. Усі кнопки, що використовують цей макрос, перестануть працювати.",
+  "Frame rate": "Частота кадрів",
   "Frame {0} of {1}": "Кадр {0} з {1}",
   "Frame {0} · {1} ms": "Кадр {0} · {1} мс",
   "Free a shortcut in App Shortcuts to use this preset.": "Звільніть сполучення в розділі «Швидкі клавіші», щоб використати цей пресет.",

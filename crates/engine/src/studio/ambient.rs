@@ -8,25 +8,28 @@ use std::{
     time::Duration,
 };
 
+pub const FPS_MIN: u8 = 5;
+pub const FPS_MAX: u8 = 30;
+pub const FPS_DEFAULT: u8 = 15;
+
 /// Upper bounds. The lighting worker can skip a sample or run more slowly
 /// when profile checks and USB transfers need the time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Rate {
-    Two,
-    #[default]
-    Five,
-    Ten,
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rate(u8);
 impl Rate {
+    pub fn new(fps: u8) -> Self {
+        Self(fps.clamp(FPS_MIN, FPS_MAX))
+    }
     pub fn fps(self) -> u32 {
-        match self {
-            Self::Two => 2,
-            Self::Five => 5,
-            Self::Ten => 10,
-        }
+        u32::from(self.0)
     }
     pub(crate) fn interval(self) -> Duration {
         Duration::from_millis(u64::from(1000 / self.fps()))
+    }
+}
+impl Default for Rate {
+    fn default() -> Self {
+        Self::new(FPS_DEFAULT)
     }
 }
 
@@ -213,11 +216,11 @@ mod tests {
             }
         }));
         for (out, color) in [(a, [0, 0, 255]), (b, [255, 0, 0])] {
-            let mut p = Projection::new(views.remove(&out).unwrap(), map, true, Rate::Five);
+            let mut p = Projection::new(views.remove(&out).unwrap(), map, true, Rate::new(15));
             assert_eq!(p.apply(&grid), color);
             assert!(map.visible().all(|c| p.color(c.id) == Some(color)));
         }
-        let mut single = Projection::new(View::WHOLE, map, true, Rate::Ten);
+        let mut single = Projection::new(View::WHOLE, map, true, Rate::new(30));
         assert_eq!(single.apply(&grid), [128, 0, 128]);
         for (key, rgb) in [(4, [255, 0, 0]), (89, [0, 0, 255])] {
             let cell = map.visible().find(|c| c.key == Some(key)).unwrap();
@@ -276,8 +279,15 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            [Rate::Two, Rate::Five, Rate::Ten].map(|rate| rate.interval().as_millis()),
-            [500, 200, 100]
+            [5, 15, 30].map(|fps| Rate::new(fps).interval().as_millis()),
+            [200, 66, 33]
         );
+        assert_eq!(Rate::default().fps(), u32::from(FPS_DEFAULT));
+        assert_eq!(Rate::new(0), Rate::new(FPS_MIN));
+        assert_eq!(Rate::new(4), Rate::new(5));
+        assert_eq!(Rate::new(31), Rate::new(FPS_MAX));
+        assert_eq!(Rate::new(u8::MAX), Rate::new(30));
+        assert_eq!(Rate::new(0).interval().as_millis(), 200);
+        assert_eq!(Rate::new(u8::MAX).interval().as_millis(), 33);
     }
 }

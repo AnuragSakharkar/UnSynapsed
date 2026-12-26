@@ -2893,6 +2893,7 @@
   "Format cells": "Formato celle",
   "Forward": "Avanti",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Riferimenti trovati nelle mappature attive e salvate: {0}. I pulsanti che usano questa macro smetteranno di funzionare.",
+  "Frame rate": "Frequenza dei fotogrammi",
   "Frame {0} of {1}": "Fotogramma {0} di {1}",
   "Frame {0} · {1} ms": "Fotogramma {0} · {1} ms",
   "Free a shortcut in App Shortcuts to use this preset.": "Libera una scorciatoia in Scorciatoie app per usare questa preimpostazione.",

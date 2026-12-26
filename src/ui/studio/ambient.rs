@@ -2,7 +2,7 @@
 //! physical output selections, never a screen image, permission or frame.
 use super::*;
 use crate::studio::{
-    ambient::Rate,
+    ambient::{FPS_MAX, FPS_MIN, Rate},
     quick::{Area, SIZE_KEYS},
 };
 
@@ -175,12 +175,37 @@ impl Controls {
             );
         }
         screen_region(ui, &mut self.area);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Refresh Rate"));
-            for rate in [Rate::Two, Rate::Five, Rate::Ten] {
-                ui.selectable_value(&mut self.rate, rate, trf!("Up to {0} fps", rate.fps()));
-            }
-        });
+        let mut fps = self.rate.fps() as u8;
+        let label = tr("Refresh Rate");
+        let font = TextStyle::Body.resolve(ui.style());
+        let text_width = |ui: &Ui, text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        };
+        let spacing = ui.spacing().item_spacing.x;
+        let padding = ui.spacing().button_padding.x * 2.;
+        let reserve = text_width(ui, label)
+            + text_width(ui, &format!("{} fps", FPS_MAX))
+            + padding
+            + spacing * 2.
+            + 2.;
+        let rail = (ui.available_width() - reserve).clamp(24., ui.spacing().slider_width);
+        let changed = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = rail;
+                ui.add(
+                    Slider::new(&mut fps, FPS_MIN..=FPS_MAX)
+                        .text(label)
+                        .suffix(" fps"),
+                )
+                .changed()
+            })
+            .inner;
+        if changed {
+            self.rate = Rate::new(fps);
+        }
         caption(ui, ambient_notice(wayland));
         primary(ui, tr("Start Ambient"), ready && !self.checked.is_empty())
     }
@@ -264,6 +289,7 @@ mod tests {
         let current = Unit::new(pid, b"test", 1);
         let replacement = Unit::new(pid, b"test", 2);
         let mut controls = Controls::default();
+        assert_eq!(controls.rate.fps(), 15);
         let draw = |state: &mut Controls, unit, ready, events| {
             let mut start = false;
             let choices = [(target, (unit, 104))].into();
@@ -302,8 +328,28 @@ mod tests {
         assert!(!click(&mut controls, current, true, "Start Ambient"));
         assert!(!click(&mut controls, current, true, output_name(target)));
         assert_eq!(controls.checked.get(&target), Some(&current));
-        assert!(!click(&mut controls, current, true, "Up to 10 fps"));
-        assert_eq!(controls.rate, Rate::Ten);
+        let frame = draw(&mut controls, current, true, vec![]).0;
+        let rail = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.rect.width() >= 24. && r.rect.height() <= 10. => Some(r.rect),
+                _ => None,
+            })
+            .max_by(|a, b| a.width().total_cmp(&b.width()))
+            .expect("Missing Refresh Rate slider track");
+        let pos = pos2(rail.max.x - 1., rail.center().y);
+        assert!(
+            !draw(
+                &mut controls,
+                current,
+                true,
+                vec![Event::PointerMoved(pos), pointer(pos, true)]
+            )
+            .1
+        );
+        assert!(!draw(&mut controls, current, true, vec![pointer(pos, false)]).1);
+        assert_eq!(controls.rate, Rate::new(FPS_MAX));
         assert!(!click(&mut controls, current, true, "One color"));
         assert!(!controls.spatial);
         let frame = draw(&mut controls, current, true, vec![]).0;
@@ -337,7 +383,7 @@ mod tests {
         let mut layer = Layer::new(Kind::Static, 4000);
         layer.quick = Some(Live {
             screen: Some(Area([0, 0, 100, 100])),
-            random: false,
+            ..Default::default()
         });
         Program::Layers(Timeline {
             layers: vec![layer],
@@ -426,6 +472,7 @@ mod tests {
                 );
                 for label in [
                     ambient_notice(wayland),
+                    tr("Refresh Rate"),
                     tr("Map colors to LEDs"),
                     tr("Start Ambient"),
                     tr("Use Move to arrange the devices. Devices limited to zones show one color."),

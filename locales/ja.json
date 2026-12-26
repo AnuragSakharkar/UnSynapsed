@@ -2893,6 +2893,7 @@
   "Format cells": "セルの書式設定",
   "Forward": "進む",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "有効な割り当てと保存済みの割り当てに {0} 件の参照が見つかりました。このマクロを使うすべてのボタンが機能しなくなります。",
+  "Frame rate": "フレームレート",
   "Frame {0} of {1}": "フレーム {0} / {1}",
   "Frame {0} · {1} ms": "フレーム {0} · {1} ミリ秒",
   "Free a shortcut in App Shortcuts to use this preset.": "このプリセットを使用するには「アプリのショートカット」でショートカットを 1 つ空けてください。",

@@ -5,14 +5,25 @@ use super::*;
 use crate::catalog::{PRODUCTS, hanbo, oled, presets, speakers::v2, strips};
 use crate::product::Preference;
 use anyhow::{Context, bail};
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Live {
     pub screen: Option<Area>,
+    pub fps: u8,
     pub random: bool,
+}
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            screen: None,
+            fps: super::ambient::FPS_DEFAULT,
+            random: false,
+        }
+    }
 }
 #[derive(Clone, Copy, Default, Debug, PartialOrd, Ord, PartialEq, Eq)]
 pub struct Area(pub [u8; 4]);
 pub const SIZE_KEYS: [&str; 4] = ["Left", "Top", "Right", "Bottom"];
+pub const FPS_KEY: &str = "Frame rate";
 pub fn handles(pid: u16) -> bool {
     strips::spec(pid).is_some() || separate_brightness(pid)
 }
@@ -99,10 +110,18 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
     } else {
         None
     };
+    let fps = number(FPS_KEY, i32::from(super::ambient::FPS_DEFAULT)).clamp(
+        i32::from(super::ambient::FPS_MIN),
+        i32::from(super::ambient::FPS_MAX),
+    ) as u8;
     let mut layer = Layer::new(kind, DURATION);
     layer.name = effect.into();
     layer.target = Some(target);
-    layer.quick = Some(Live { screen, random });
+    layer.quick = Some(Live {
+        screen,
+        fps,
+        random,
+    });
     if !random && !ambient && matches!(kind, Kind::Static | Kind::Breathing | Kind::Starlight) {
         let a = rgb("Color").context("Choose a color.")?;
         let b = if text("Color Mode") == "Two colors" {
@@ -256,8 +275,41 @@ mod tests {
             t.layers[1].quick.unwrap().screen,
             Some(Area([0, 0, 100, 100]))
         );
+        assert_eq!(t.layers[1].quick.unwrap().fps, 15);
         let restored: Timeline = serde_json::from_value(serde_json::to_value(t)?)?;
         assert!(restored.layers.iter().all(|l| l.quick.is_none()));
+        Ok(())
+    }
+    #[test]
+    fn ambient_frame_rate_defaults_to_15_and_clamps_to_5_30() -> Result<()> {
+        let make_ambient = |fps: Option<i32>| -> Result<Program> {
+            let mut prefs = BTreeMap::from([(
+                presets::port_key(None, "Quick Effect"),
+                Preference::Choice("Ambient".into()),
+            )]);
+            if let Some(value) = fps {
+                prefs.insert(presets::port_key(None, FPS_KEY), Preference::Number(value));
+            }
+            make(strips::WIRELESS, &[26], None, |k| prefs.get(k))
+        };
+        let Program::Layers(default) = make_ambient(None)? else {
+            unreachable!()
+        };
+        assert_eq!(default.layers[0].quick.unwrap().fps, 15);
+        let Program::Layers(low) = make_ambient(Some(5))? else {
+            unreachable!()
+        };
+        assert_eq!(low.layers[0].quick.unwrap().fps, 5);
+        let Program::Layers(high) = make_ambient(Some(30))? else {
+            unreachable!()
+        };
+        assert_eq!(high.layers[0].quick.unwrap().fps, 30);
+        for (value, expected) in [(0, 5), (4, 5), (31, 30), (500, 30)] {
+            let Program::Layers(t) = make_ambient(Some(value))? else {
+                unreachable!()
+            };
+            assert_eq!(t.layers[0].quick.unwrap().fps, expected, "{value}");
+        }
         Ok(())
     }
     #[test]

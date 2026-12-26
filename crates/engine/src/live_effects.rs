@@ -14,8 +14,8 @@ use std::{
 pub const FRAME: Duration = Duration::from_millis(100);
 /// Keep both the maximum frame rate and the quiet period after transfers.
 /// A slow frame never causes a burst of catch-up requests.
-pub fn next_frame(start: Instant, end: Instant, quiet: Duration) -> Instant {
-    (start + FRAME).max(end + quiet)
+pub fn next_frame(start: Instant, end: Instant, interval: Duration, quiet: Duration) -> Instant {
+    (start + interval).max(end + quiet)
 }
 
 fn tx(id: u8) -> u8 {

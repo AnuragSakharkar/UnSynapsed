@@ -728,6 +728,34 @@ impl Bank {
                     || matches!(&p.program, Program::Layers(t) if !t.reactive())
             })
     }
+    pub fn frame_interval(&self) -> Duration {
+        let cooler = self.1.as_ref().map(|c| {
+            if c.game.is_some() {
+                crate::live_effects::FRAME
+            } else {
+                c.program.frame_interval()
+            }
+        });
+        let players = self.0.values().filter_map(|p| {
+            let animated = p.game.is_some()
+                || p.nommo.is_some()
+                || p.kraken.is_some()
+                || p.stream.is_some()
+                || matches!(&p.program, Program::Layers(t) if !t.reactive());
+            animated.then(|| {
+                if p.game.is_some() {
+                    crate::live_effects::FRAME
+                } else {
+                    p.program.frame_interval()
+                }
+            })
+        });
+        cooler
+            .into_iter()
+            .chain(players)
+            .min()
+            .unwrap_or(crate::live_effects::FRAME)
+    }
     pub fn retain(&mut self, ids: &[u16]) {
         self.0.retain(|_, p| ids.contains(&p.link.pid));
         if !ids.contains(&hanbo::PID) {

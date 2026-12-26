@@ -2893,6 +2893,7 @@
   "Format cells": "Format de cellule",
   "Forward": "Suivant",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Nombre de références dans les affectations actives et enregistrées : {0}. Les boutons qui utilisent cette macro cesseront de fonctionner.",
+  "Frame rate": "Fréquence d'images",
   "Frame {0} of {1}": "Image {0} sur {1}",
   "Frame {0} · {1} ms": "Image {0} · {1} ms",
   "Free a shortcut in App Shortcuts to use this preset.": "Libérez un raccourci dans « Raccourcis de l’appli » pour utiliser ce préréglage.",

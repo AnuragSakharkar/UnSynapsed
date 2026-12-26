@@ -2893,6 +2893,7 @@
   "Format cells": "儲存格格式",
   "Forward": "前進",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "在使用中和已儲存的對應中找到 {0} 處參照。所有使用此巨集的按鍵都會失效。",
+  "Frame rate": "影格率",
   "Frame {0} of {1}": "影格 {0} / {1}",
   "Frame {0} · {1} ms": "影格 {0} · {1} 毫秒",
   "Free a shortcut in App Shortcuts to use this preset.": "若要使用此預設組，請在「應用程式快速鍵」中騰出一個快速鍵。",

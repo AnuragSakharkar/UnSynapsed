@@ -2893,6 +2893,7 @@
   "Format cells": "Formato de celdas",
   "Forward": "Adelante",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Referencias en las asignaciones activas y guardadas: {0}. Los botones que usen esta macro dejarán de funcionar.",
+  "Frame rate": "Frecuencia de fotogramas",
   "Frame {0} of {1}": "Fotograma {0} de {1}",
   "Frame {0} · {1} ms": "Fotograma {0} · {1} ms",
   "Free a shortcut in App Shortcuts to use this preset.": "Libera un atajo en Atajos de la app para usar este preajuste.",

@@ -1075,7 +1075,7 @@ mod tests {
         };
         t.layers[0].quick = Some(Live {
             screen: Some(Area([0, 0, 100, 100])),
-            random: false,
+            ..Default::default()
         });
         let mut scenes = Bank::default();
         scenes.0.insert(Output::Product(panel.pid), player);

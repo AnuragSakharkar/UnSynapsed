@@ -2893,6 +2893,7 @@
   "Format cells": "Formatar células",
   "Forward": "Avançar",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Referências nos mapeamentos ativos e salvos: {0}. Os botões que usam essa macro deixarão de funcionar.",
+  "Frame rate": "Taxa de quadros",
   "Frame {0} of {1}": "Quadro {0} de {1}",
   "Frame {0} · {1} ms": "Quadro {0} · {1} ms",
   "Free a shortcut in App Shortcuts to use this preset.": "Libere um atalho em Atalhos do app para usar esta predefinição.",

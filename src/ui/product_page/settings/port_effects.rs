@@ -9,7 +9,8 @@ use crate::{
     },
     studio::{
         Output, Program,
-        quick::{self, SIZE_KEYS},
+        ambient::{FPS_DEFAULT, FPS_MAX, FPS_MIN},
+        quick::{self, FPS_KEY, SIZE_KEYS},
     },
     ui::preset::Editor,
 };
@@ -48,6 +49,18 @@ fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool) {
                 for (k, v) in SIZE_KEYS.into_iter().zip(rect) {
                     edit.0.insert(k, Preference::Number(v));
                 }
+            }
+            let mut fps = value(edit, FPS_KEY, i32::from(FPS_DEFAULT))
+                .clamp(i32::from(FPS_MIN), i32::from(FPS_MAX)) as u8;
+            if ui
+                .add(
+                    Slider::new(&mut fps, FPS_MIN..=FPS_MAX)
+                        .text(tr(FPS_KEY))
+                        .suffix(" fps"),
+                )
+                .changed()
+            {
+                edit.0.insert(FPS_KEY, Preference::Number(i32::from(fps)));
             }
         }
         _ => {}
@@ -89,7 +102,7 @@ fn fields(ui: &mut Ui, p: &Product, form: &mut Form, ids: &[(u8, String)]) {
     let source = zone.filter(|_| form.get(&port_key(zone, "Quick Effect")).is_some());
     let get = |k: &str| form.get(&port_key(source, k));
     let mut ed = Editor::read(get);
-    for k in SIZE_KEYS.into_iter().chain(["Color boost"]) {
+    for k in SIZE_KEYS.into_iter().chain([FPS_KEY, "Color boost"]) {
         if let Some(v) = get(k) {
             ed.0.insert(k, v.clone());
         }
@@ -341,4 +354,63 @@ fn wayland_ambient_notice_wraps_and_localizes_without_opening_a_portal() {
         }
     }
     previous.activate();
+}
+
+#[test]
+fn ambient_frame_rate_slider_defaults_to_15_and_writes_the_selection() {
+    let ctx = Context::default();
+    let mut edit = Editor(BTreeMap::from([(
+        "Quick Effect",
+        Preference::Choice("Ambient".into()),
+    )]));
+    let draw = |edit: &mut Editor, events| {
+        crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 900.))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(360.);
+                additional(ui, edit, false);
+            },
+        )
+    };
+    let frame = draw(&mut edit, vec![]);
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == tr(FPS_KEY)))
+    );
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "15"))
+    );
+    assert!(!edit.0.contains_key(FPS_KEY));
+    let rail = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r) if r.rect.width() >= 24. && r.rect.height() <= 10. => Some(r.rect),
+            _ => None,
+        })
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("Missing Frame rate slider track");
+    let pos = pos2(rail.max.x - 1., rail.center().y);
+    let pointer = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    draw(
+        &mut edit,
+        vec![Event::PointerMoved(pos), pointer(pos, true)],
+    );
+    draw(&mut edit, vec![pointer(pos, false)]);
+    assert_eq!(edit.0.get(FPS_KEY), Some(&Preference::Number(30)));
 }

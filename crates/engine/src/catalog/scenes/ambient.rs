@@ -8,11 +8,7 @@ use crate::studio::{
 };
 use anyhow::{Result, ensure};
 pub use plan::plan;
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -134,7 +130,15 @@ impl Ambient {
             );
             return Ok(true);
         }
-        let interval = projection.map_or(Duration::from_millis(150), |rate| rate.interval());
+        let rate = projection.or_else(|| {
+            t.layers
+                .iter()
+                .filter(|l| l.enabled())
+                .filter_map(|l| l.quick.filter(|q| q.screen.is_some()).map(|q| q.fps))
+                .map(crate::studio::ambient::Rate::new)
+                .min()
+        });
+        let interval = rate.unwrap_or_default().interval();
         let recent = self
             .sampled
             .is_some_and(|s| batch.now.saturating_duration_since(s) < interval);
@@ -299,6 +303,7 @@ fn spatial_sample(area: Area, rate: crate::studio::ambient::Rate) -> Program {
     let mut t = Timeline::default();
     t.layers[0].quick = Some(Live {
         screen: Some(area),
+        fps: rate.fps() as u8,
         random: false,
     });
     let map = layout::find(0x78, 0).unwrap();
@@ -309,12 +314,13 @@ fn spatial_sample(area: Area, rate: crate::studio::ambient::Rate) -> Program {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn a_group_reuses_its_sample_and_observes_the_selected_limit() -> Result<()> {
         use crate::studio::ambient::Rate;
         let area = Area([10, 0, 60, 95]);
-        for rate in [Rate::Two, Rate::Five, Rate::Ten] {
+        for rate in [Rate::new(5), Rate::new(15), Rate::new(30)] {
             let mut a = Ambient::default();
             let mut b = Ambient::default();
             let mut program = spatial_sample(area, rate);
@@ -371,7 +377,7 @@ mod tests {
             t.layers[0].kind = crate::studio::Kind::Static;
             t.layers[0].quick = Some(Live {
                 screen: Some(Area([0, 0, 100, 100])),
-                random: false,
+                ..Default::default()
             });
             for stop in t.layers[0].stops.values_mut() {
                 *stop = [12, 34, 56];
@@ -476,6 +482,7 @@ mod wayland_tests {
         screencast::Simulated,
         studio::{Output, quick::Live},
     };
+    use std::time::Duration;
 
     fn playing() -> Result<(Panel, Player, Simulated)> {
         let (_, panel, mut player) = fixture()?;
@@ -485,7 +492,7 @@ mod wayland_tests {
         let area = Area([0, 0, 100, 100]);
         t.layers[0].quick = Some(Live {
             screen: Some(area),
-            random: false,
+            ..Default::default()
         });
         let (user, worker) = Simulated::start(area);
         player.ambient.capture = Capture::Sharing(user);
@@ -500,7 +507,7 @@ mod wayland_tests {
             capture: Capture::Sharing(user),
             ..Default::default()
         };
-        let mut program = spatial_sample(area, crate::studio::ambient::Rate::Five);
+        let mut program = spatial_sample(area, crate::studio::ambient::Rate::new(15));
         let original = program.clone();
         let mut batch = Batch::default();
         assert!(!ambient.refresh(&mut program, 1, &mut batch)?);

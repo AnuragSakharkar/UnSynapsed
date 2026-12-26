@@ -2893,6 +2893,7 @@
   "Format cells": "Формат ячеек",
   "Forward": "Вперёд",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "Ссылок в активных и сохранённых назначениях: {0}. Все кнопки, использующие этот макрос, перестанут работать.",
+  "Frame rate": "Частота кадров",
   "Frame {0} of {1}": "Кадр {0} из {1}",
   "Frame {0} · {1} ms": "Кадр {0} · {1} мс",
   "Free a shortcut in App Shortcuts to use this preset.": "Освободите сочетание в разделе «Горячие клавиши», чтобы использовать эту предустановку.",

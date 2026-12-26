@@ -2893,6 +2893,7 @@
   "Format cells": "จัดรูปแบบเซลล์",
   "Forward": "ไปข้างหน้า",
   "Found {0} references across active and saved mappings. Any buttons using this macro will stop working.": "พบการอ้างอิง {0} รายการในการแมปที่ใช้งานอยู่และที่บันทึกไว้ ปุ่มทั้งหมดที่ใช้มาโครนี้จะหยุดทำงาน",
+  "Frame rate": "อัตราเฟรม",
   "Frame {0} of {1}": "เฟรม {0} จาก {1}",
   "Frame {0} · {1} ms": "เฟรม {0} · {1} มิลลิวินาที",
   "Free a shortcut in App Shortcuts to use this preset.": "ยกเลิกการกำหนดทางลัดหนึ่งรายการใน “ทางลัดของแอป” เพื่อใช้ค่าที่ตั้งไว้ล่วงหน้านี้",

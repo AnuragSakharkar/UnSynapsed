@@ -822,7 +822,7 @@ fn ambient_samples_verified_keyboard_leds_and_restores_without_changing_brightne
     let programs = ambient_plan(
         &[(target, (panel.clone(), [0, 0]))].into(),
         area,
-        Rate::Ten,
+        Rate::new(30),
         true,
     )?;
     let group = Group {
