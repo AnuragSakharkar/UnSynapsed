@@ -11,6 +11,7 @@ mod rack;
 use crate::studio::{Blend, Kind, Layer, Output, Program, Rgb, Timeline};
 use std::time::Instant;
 type Zones = BTreeMap<Output, Vec<(u8, &'static str)>>;
+pub(super) const MAX_SWATCHES: usize = colors::MAX_SWATCHES;
 
 use crate::ui::studio::output_name;
 
@@ -448,7 +449,13 @@ impl Editor {
             self.moving = None;
         }
     }
-    fn properties(&mut self, ui: &mut Ui, zones: &Zones) {
+    fn properties(
+        &mut self,
+        ui: &mut Ui,
+        zones: &Zones,
+        swatches: &mut Vec<Rgb>,
+        preview_open: bool,
+    ) {
         let l = &mut self.draft.layers[self.selected];
         overline(ui, &crate::i18n::uppercase(tr(l.kind.label())));
         ui.add_space(7.);
@@ -564,9 +571,31 @@ impl Editor {
             }
         });
         effect::motion(ui, l, &mut self.canvas.center);
-        self.colors.show(ui, l, self.position, self.selected);
+        self.colors
+            .show(ui, l, self.position, self.selected, swatches, preview_open);
     }
-    fn draw(&mut self, ui: &mut Ui, zones: &Zones, maps: &canvas::Maps, battery: Option<u8>) {
+    /// Apply a colour picked from the Ambient preview to the active layer.
+    pub(super) fn pick_color(&mut self, rgb: Rgb) -> bool {
+        if self.selected >= self.draft.layers.len() {
+            return false;
+        }
+        let old = self.draft.clone();
+        let layer = &mut self.draft.layers[self.selected];
+        let changed = self.colors.apply_picked(layer, rgb);
+        if changed {
+            self.remember(old);
+        }
+        changed
+    }
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        zones: &Zones,
+        maps: &canvas::Maps,
+        battery: Option<u8>,
+        swatches: &mut Vec<Rgb>,
+        preview_open: bool,
+    ) {
         if let Some((since, at)) = self.animation {
             self.position = ((u128::from(at) + since.elapsed().as_millis())
                 % u128::from(self.draft.length)) as u32;
@@ -630,7 +659,7 @@ impl Editor {
                 });
                 ui.add_space(gap);
                 panel(ui, side, height, |ui| {
-                    self.properties(ui, zones);
+                    self.properties(ui, zones, swatches, preview_open);
                 });
             });
         });

@@ -1540,6 +1540,29 @@ mod tests {
     }
 
     #[test]
+    fn color_picker_labels_are_translated_in_every_language() {
+        let previous = Language::current();
+        let keys = [
+            "Eyedropper",
+            "Click the preview to pick a color.",
+            "Open the Ambient preview to use the eyedropper.",
+            "Swatches",
+            "Save the active color as a swatch.",
+            "Click a swatch to use its color. Right-click to remove it.",
+        ];
+        for &language in Language::ALL {
+            language.activate();
+            for key in keys {
+                assert!(!tr(key).is_empty(), "{language:?} {key}");
+                if language != Language::English {
+                    assert_ne!(tr(key), key, "{language:?} {key}");
+                }
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
     fn studio_canvas_extras_are_translated_in_every_language() {
         let previous = Language::current();
         let keys = [

@@ -42,6 +42,11 @@ pub(in crate::ui) fn ambient_notice(wayland: bool) -> &'static str {
 }
 
 impl Controls {
+    pub(super) fn preview_open(&self) -> bool {
+        self.picker.preview_open()
+    }
+
+    #[cfg(test)]
     fn draw(
         &mut self,
         ui: &mut Ui,
@@ -49,6 +54,17 @@ impl Controls {
         ready: bool,
         wayland: bool,
     ) -> bool {
+        self.draw_picking(ui, choices, ready, wayland, false).0
+    }
+
+    fn draw_picking(
+        &mut self,
+        ui: &mut Ui,
+        choices: &BTreeMap<Output, (Unit, usize)>,
+        ready: bool,
+        wayland: bool,
+        eyedropper: bool,
+    ) -> (bool, Option<crate::studio::Rgb>) {
         self.checked.retain(|target, unit| {
             choices
                 .get(target)
@@ -82,7 +98,7 @@ impl Controls {
                 tr("Use Move to arrange the devices. Devices limited to zones show one color."),
             );
         }
-        self.picker.show(ui, &mut self.area);
+        let (_, picked) = self.picker.show_picking(ui, &mut self.area, eyedropper);
         let mut fps = self.rate.fps() as u8;
         let label = tr("Refresh Rate");
         let rail = slider_rail(ui, label, &format!("{} fps", FPS_MAX));
@@ -113,7 +129,8 @@ impl Controls {
         .inner
         .on_hover_text(tr("Adjust how accurate the averaged color will be."));
         caption(ui, ambient_notice(wayland));
-        primary(ui, tr("Start Ambient"), ready && !self.checked.is_empty())
+        let start = primary(ui, tr("Start Ambient"), ready && !self.checked.is_empty());
+        (start, picked)
     }
 
     pub(super) fn end_frame(&mut self) {
@@ -140,12 +157,14 @@ impl App {
         &mut self,
         ui: &mut Ui,
         positions: &BTreeMap<Output, [i16; 2]>,
-    ) {
+        eyedropper: bool,
+    ) -> Option<crate::studio::Rgb> {
         if self.hardware.lighting_disabled
             || !positions.keys().any(|o| matches!(o, Output::Product(_)))
         {
-            return;
+            return None;
         }
+        let mut picked = None;
         ui.collapsing(tr("Ambient"), |ui| {
             let mut choices = BTreeMap::new();
             let mut targets = BTreeMap::new();
@@ -175,7 +194,9 @@ impl App {
             let wayland = false;
             let ready = self.scene_ready();
             let controls = &mut self.studio.ambient;
-            if !controls.draw(ui, &choices, ready, wayland) {
+            let (start, pick) = controls.draw_picking(ui, &choices, ready, wayland, eyedropper);
+            picked = pick;
+            if !start {
                 return;
             }
             targets.retain(|t, _| controls.checked.contains_key(t));
@@ -191,6 +212,7 @@ impl App {
                 Err(e) => self.info(format!("{e:#}")),
             }
         });
+        picked
     }
 }
 

@@ -283,25 +283,38 @@ impl App {
             .filter_map(|&t| self.studio_map(t).map(|layout| (t, layout)))
             .collect();
         self.studio.panel_status(ui);
-        let prefs = &mut self.desk.prefs;
+        let preview_open = self.studio.preview_open();
+        let battery = self.snap.battery;
+        let mut swatches = self.desk.prefs.data.color_swatches.clone();
+        let swatches_before = swatches.clone();
         let mut request = None;
         let mut save = false;
-        let state = &mut prefs.studio;
-        card(ui, |ui| {
-            (save, request) = state.header(ui, &prefs.data);
-            state.draw(ui, &zones, &maps, self.snap.battery);
-            save |= state.canvas.save && state.changed(&prefs.data);
-            if state.changed(&prefs.data)
-                && let Err(error) = state.validate(&prefs.data)
-            {
-                if state.name.trim().is_empty() {
-                    caption(ui, notice(error.to_string()));
-                } else {
-                    ui.colored_label(Color32::LIGHT_RED, notice(error.to_string()));
+        let retry;
+        {
+            let prefs = &mut self.desk.prefs;
+            let state = &mut prefs.studio;
+            card(ui, |ui| {
+                (save, request) = state.header(ui, &prefs.data);
+                state.draw(ui, &zones, &maps, battery, &mut swatches, preview_open);
+                save |= state.canvas.save && state.changed(&prefs.data);
+                if state.changed(&prefs.data)
+                    && let Err(error) = state.validate(&prefs.data)
+                {
+                    if state.name.trim().is_empty() {
+                        caption(ui, notice(error.to_string()));
+                    } else {
+                        ui.colored_label(Color32::LIGHT_RED, notice(error.to_string()));
+                    }
                 }
-            }
-        });
-        if let Some(model) = state.canvas.retry_lighting.take()
+            });
+            retry = state.canvas.retry_lighting.take();
+        }
+        if swatches != swatches_before {
+            let mut next = self.desk.prefs.data.clone();
+            next.color_swatches = swatches;
+            self.store_preferences(next);
+        }
+        if let Some(model) = retry
             && let Some(pid) = self.hardware.profile_connection(model)
         {
             self.studio.refresh_panel(pid);
@@ -315,6 +328,7 @@ impl App {
         self.scene_stop_controls(ui);
         let state = &self.desk.prefs.studio;
         let positions = state.canvas.origins(&state.draft, &zones);
+        let armed = state.colors.eyedropper_armed();
         if state.draft.validate().is_ok() {
             let name = if state.name.is_empty() {
                 tr("Timeline").to_owned()
@@ -327,7 +341,9 @@ impl App {
             self.scene_play_controls(ui, &name, &program);
             self.startup_lighting_controls(ui, saved.as_deref(), &program);
         }
-        self.studio_ambient(ui, &positions);
+        if let Some(rgb) = self.studio_ambient(ui, &positions, armed) {
+            self.desk.prefs.studio.pick_color(rgb);
+        }
     }
 }
 

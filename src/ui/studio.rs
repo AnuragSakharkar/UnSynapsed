@@ -97,6 +97,11 @@ impl State {
         self.ambient.end_frame();
     }
 
+    /// Whether a delivered Ambient preview frame is available for sampling.
+    pub(in crate::ui) fn preview_open(&self) -> bool {
+        self.ambient.preview_open()
+    }
+
     fn running(&self, t: Output) -> Option<(u64, &Run)> {
         self.current
             .iter()

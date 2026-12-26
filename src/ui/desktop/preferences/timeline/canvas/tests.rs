@@ -43,7 +43,7 @@ fn run(ctx: &Context, editor: &mut Editor, events: Vec<Event>, modifiers: Modifi
             },
         )]
         .into();
-        editor.draw(ui, &zones, &maps, None);
+        editor.draw(ui, &zones, &maps, None, &mut Vec::new(), false);
     })
 }
 fn label(f: &FullOutput, name: &str) -> Pos2 {

@@ -23,6 +23,7 @@ const FALLBACK: &str = "Screen preview is unavailable. Drag to choose the region
 #[derive(Default)]
 pub(in crate::ui) struct AmbientPicker {
     preview: Option<preview::Preview>,
+    frame: Option<PreviewFrame>,
     texture: Option<TextureHandle>,
     size: [u32; 2],
     failed: bool,
@@ -43,6 +44,11 @@ impl AmbientPicker {
     #[cfg(test)]
     pub(in crate::ui) fn has_texture(&self) -> bool {
         self.texture.is_some()
+    }
+
+    /// Whether a delivered preview frame is available for sampling.
+    pub(in crate::ui) fn preview_open(&self) -> bool {
+        self.frame.is_some()
     }
 
     #[cfg(test)]
@@ -74,6 +80,7 @@ impl AmbientPicker {
 
     fn stop_preview(&mut self) {
         self.preview = None;
+        self.frame = None;
         self.texture = None;
         self.size = [0, 0];
         self.failed = false;
@@ -88,6 +95,7 @@ impl AmbientPicker {
         match preview::Preview::open(Area([0, 0, 100, 100])) {
             Ok(open) => {
                 self.preview = Some(open);
+                self.frame = None;
                 self.texture = None;
                 self.size = [0, 0];
                 true
@@ -120,6 +128,7 @@ impl AmbientPicker {
         }
         let image = ColorImage::from_rgb([width, height], &frame.rgb);
         self.size = [frame.width, frame.height];
+        self.frame = Some(frame);
         if let Some(texture) = &mut self.texture {
             texture.set(image, TextureOptions::LINEAR);
         } else {
@@ -139,6 +148,18 @@ impl AmbientPicker {
 
     /// Draw the region picker. Returns true when the selection changed.
     pub(in crate::ui) fn show(&mut self, ui: &mut Ui, area: &mut [u8; 4]) -> bool {
+        self.show_picking(ui, area, false).0
+    }
+
+    /// Draw the region picker. When the eyedropper is armed, pressing the
+    /// preview canvas samples the delivered frame under the pointer instead
+    /// of editing the region. Returns (selection changed, picked color).
+    pub(in crate::ui) fn show_picking(
+        &mut self,
+        ui: &mut Ui,
+        area: &mut [u8; 4],
+        eyedropper: bool,
+    ) -> (bool, Option<crate::studio::Rgb>) {
         self.drawn = true;
         *area = clamp_area(*area);
         let before = *area;
@@ -153,6 +174,7 @@ impl AmbientPicker {
         if active && let Some(frame) = self.next_frame() {
             self.apply_frame(ui.ctx(), frame);
         }
+        let eye_frame = if eyedropper { self.frame.take() } else { None };
 
         let mut open_modal = false;
         ui.horizontal_wrapped(|ui| {
@@ -168,7 +190,7 @@ impl AmbientPicker {
         preset_row(ui, area, Some(&mut open_modal));
         percent_fields(ui, area);
         let max_w = ui.available_width().clamp(1., 208.);
-        region_canvas(
+        let mut picked = region_canvas(
             ui,
             area,
             self.texture.as_ref(),
@@ -177,6 +199,7 @@ impl AmbientPicker {
             112.,
             active,
             "inline",
+            eye_frame.as_ref(),
         );
 
         if open_modal {
@@ -198,7 +221,7 @@ impl AmbientPicker {
                 preset_row(ui, area, None);
                 let canvas_w = ui.available_width().clamp(1., 560.);
                 let canvas_h = (canvas_w * 9. / 16.).clamp(96., 315.);
-                region_canvas(
+                if let Some(pick) = region_canvas(
                     ui,
                     area,
                     self.texture.as_ref(),
@@ -207,7 +230,10 @@ impl AmbientPicker {
                     canvas_h,
                     active,
                     "modal",
-                );
+                    eye_frame.as_ref(),
+                ) {
+                    picked = Some(pick);
+                }
                 percent_fields(ui, area);
                 ui.horizontal(|ui| {
                     if primary(ui, tr("Done"), true) {
@@ -219,8 +245,28 @@ impl AmbientPicker {
                 self.modal_open = None;
             }
         }
-        *area != before
+        if eye_frame.is_some() {
+            self.frame = eye_frame;
+        }
+        (*area != before, picked)
     }
+}
+
+/// Sample a preview frame at normalized coordinates inside the image.
+pub(in crate::ui) fn sample_preview(
+    frame: &PreviewFrame,
+    rel_x: f32,
+    rel_y: f32,
+) -> Option<crate::studio::Rgb> {
+    let width = usize::try_from(frame.width).ok().filter(|&w| w > 0)?;
+    let height = usize::try_from(frame.height).ok().filter(|&h| h > 0)?;
+    if frame.rgb.len() != width * height * 3 {
+        return None;
+    }
+    let x = ((rel_x.clamp(0., 1.) * frame.width as f32) as usize).min(width - 1);
+    let y = ((rel_y.clamp(0., 1.) * frame.height as f32) as usize).min(height - 1);
+    let i = (y * width + x) * 3;
+    Some([frame.rgb[i], frame.rgb[i + 1], frame.rgb[i + 2]])
 }
 
 fn clamp_area([left, top, right, bottom]: [u8; 4]) -> [u8; 4] {
@@ -529,7 +575,8 @@ fn region_canvas(
     max_h: f32,
     active: bool,
     id_salt: &str,
-) {
+    eyedropper: Option<&PreviewFrame>,
+) -> Option<crate::studio::Rgb> {
     let box_size = if texture.is_some() && size[0] > 0 && size[1] > 0 {
         let aspect = size[0] as f32 / size[1] as f32;
         if max_w / aspect <= max_h {
@@ -549,46 +596,71 @@ fn region_canvas(
     let drag_id = ui.id().with(("ambient-region-drag", id_salt));
     let mut drag = ui.data(|d| d.get_temp::<DragState>(drag_id));
 
-    if response.drag_started_by(PointerButton::Primary)
-        && let Some(origin) = ui
-            .input(|i| i.pointer.press_origin())
-            .or(response.interact_pointer_pos())
-    {
-        let mut mode = hit_region_drag(origin, rect_for(*area));
-        // A full-screen selection has no room to move, so dragging inside it
-        // draws a new region instead of doing nothing.
-        if *area == [0, 0, 100, 100] && mode == RegionDrag::Move {
-            mode = RegionDrag::Draw;
+    if eyedropper.is_none() {
+        if response.drag_started_by(PointerButton::Primary)
+            && let Some(origin) = ui
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos())
+        {
+            let mut mode = hit_region_drag(origin, rect_for(*area));
+            // A full-screen selection has no room to move, so dragging inside it
+            // draws a new region instead of doing nothing.
+            if *area == [0, 0, 100, 100] && mode == RegionDrag::Move {
+                mode = RegionDrag::Draw;
+            }
+            let state = DragState {
+                mode,
+                initial: *area,
+                origin,
+            };
+            ui.data_mut(|d| d.insert_temp(drag_id, state));
+            drag = Some(state);
         }
-        let state = DragState {
-            mode,
-            initial: *area,
-            origin,
-        };
-        ui.data_mut(|d| d.insert_temp(drag_id, state));
-        drag = Some(state);
-    }
-    if response.dragged()
-        && let Some(state) = drag
-        && let Some(current) = response.interact_pointer_pos()
-    {
-        *area = apply_region_drag(state.mode, state.initial, state.origin, current, r);
-    }
-    if !ui.input(|i| i.pointer.primary_down()) {
-        ui.data_mut(|d| d.remove_temp::<DragState>(drag_id));
+        if response.dragged()
+            && let Some(state) = drag
+            && let Some(current) = response.interact_pointer_pos()
+        {
+            *area = apply_region_drag(state.mode, state.initial, state.origin, current, r);
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            ui.data_mut(|d| d.remove_temp::<DragState>(drag_id));
+            drag = None;
+        }
+    } else {
         drag = None;
+    }
+
+    let mut picked = None;
+    if let Some(frame) = eyedropper
+        && response.is_pointer_button_down_on()
+        && let Some(p) = response.interact_pointer_pos()
+        && r.contains(p)
+    {
+        picked = sample_preview(
+            frame,
+            (p.x - r.left()) / r.width().max(1.),
+            (p.y - r.top()) / r.height().max(1.),
+        );
     }
 
     let area_rect = rect_for(*area);
     let hover_mode = response.hover_pos().map(|p| hit_region_drag(p, area_rect));
-    if let Some(state) = drag {
+    if eyedropper.is_some() {
+        if response.hovered() || response.is_pointer_button_down_on() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+    } else if let Some(state) = drag {
         ui.ctx().set_cursor_icon(drag_cursor(state.mode, true));
     } else if let Some(mode) = hover_mode {
         ui.ctx().set_cursor_icon(drag_cursor(mode, false));
     }
-    response.on_hover_text(tr(
-        "Drag to draw a region, drag handles to resize, or drag inside to move.",
-    ));
+    if eyedropper.is_some() {
+        response.on_hover_text(tr("Click the preview to pick a color."));
+    } else {
+        response.on_hover_text(tr(
+            "Drag to draw a region, drag handles to resize, or drag inside to move.",
+        ));
+    }
 
     let painter = ui.painter();
     if let Some(tex) = texture {
@@ -666,6 +738,7 @@ fn region_canvas(
         painter.rect_filled(pill, 3., Color32::from_black_alpha(150));
         painter.galley(pill.min + pad, galley, Color32::WHITE);
     }
+    picked
 }
 
 #[cfg(test)]

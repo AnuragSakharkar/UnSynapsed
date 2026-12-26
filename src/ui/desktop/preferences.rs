@@ -141,6 +141,8 @@ struct Preferences {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     startup_lighting: BTreeMap<crate::studio::Output, Startup>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    color_swatches: Vec<crate::studio::Rgb>,
 }
 // Early development builds saved only a scene name. That is not a device
 // authorization. Keep unrelated desktop settings readable without arming it.
@@ -200,6 +202,7 @@ impl Default for Preferences {
             stand: Default::default(),
             timelines: Default::default(),
             startup_lighting: Default::default(),
+            color_swatches: Default::default(),
         }
     }
 }
@@ -275,6 +278,10 @@ impl Preferences {
                 .get(&approval.name)
                 .is_some_and(|t| crate::studio::Program::Layers(t.clone()).startup_safe(target))
         });
+        ensure!(
+            value.color_swatches.len() <= timeline::MAX_SWATCHES,
+            "Too many color swatches"
+        );
         ensure!(
             value.games.len() <= 512 && value.games.iter().all(|(n, g)| g.valid(n)),
             "Invalid game selection"
@@ -2088,6 +2095,27 @@ mod tests {
         assert!(read.local_playback[&p.pid].requested(&library.products[&p.model]));
         assert!(read.local_playback[&p.pid].paused);
         assert!(Preferences::decode(Some(b"{}"))?.local_playback.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn color_swatches_round_trip_and_older_files_load_empty() -> Result<()> {
+        let default_json = String::from_utf8(serde_json::to_vec(&Preferences::default())?)?;
+        assert!(
+            !default_json.contains("color_swatches"),
+            "empty swatches leave older files unchanged"
+        );
+        let mut prefs = Preferences {
+            color_swatches: vec![[10, 20, 30], [200, 100, 50]],
+            ..Default::default()
+        };
+        let json = serde_json::to_vec(&prefs)?;
+        let read = Preferences::decode(Some(&json))?;
+        assert_eq!(read.color_swatches, prefs.color_swatches);
+        assert!(Preferences::decode(Some(b"{}"))?.color_swatches.is_empty());
+        prefs.color_swatches = vec![[1, 2, 3]; timeline::MAX_SWATCHES + 1];
+        let json = serde_json::to_vec(&prefs)?;
+        assert!(Preferences::decode(Some(&json)).is_err());
         Ok(())
     }
 
