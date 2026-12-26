@@ -4405,6 +4405,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "block2 0.6.2",
  "directories",
  "eframe",
  "flate2",
