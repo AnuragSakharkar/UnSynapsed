@@ -1,39 +1,100 @@
-//! PipeWire input stream worker for Wayland ScreenCast frames.
-//! All `unsafe` in `screencast` lives in this module (FFI buffer dequeue/queue,
-//! mapped pixel slice bounds check, and `SPA_META_VideoTransform` lookup).
-
+//! Read only the portal-provided PipeWire remote. The loop runs on the portal
+//! worker so cancelling its future drops the stream, core, context and FD there.
+//! Each buffer is returned by RAII before the next poll. Only RGB means escape.
 use super::{
     Shared,
-    frame::{FrameView, PixelFormat, Transform, area_rect},
+    frame::{FrameView, PixelFormat, Transform},
     portal::StreamTarget,
 };
-use anyhow::{Context as _, Result, anyhow};
-use pipewire as pw;
+use anyhow::{Context as _, Result, bail, ensure};
+use kodecs_pipewire as pw;
 use pw::{
+    buffer::Buffer,
+    loop_::Timeout,
     properties::properties,
     spa::{
-        self,
+        buffer::{ChunkFlags, DataType},
+        meta::MetaType,
         param::{
-            ParamType,
-            format::{FormatProperties, MediaSubtype, MediaType},
+            ParamBuffers, ParamMeta, ParamType,
+            format::{FormatProperties as Key, MediaSubtype, MediaType},
             format_utils,
             video::{VideoFormat, VideoInfoRaw},
         },
-        pod::{ChoiceValue, Object, Pod, Property, PropertyFlags, Value, serialize::PodSerializer},
-        utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Id, Rectangle, SpaTypes},
+        pod::{Pod, PodBuf, Value, object, property},
+        utils::{Direction, Fraction, Rectangle, SpaTypes},
     },
-    stream::{Stream, StreamBox, StreamFlags, StreamState},
+    stream::{StreamFlags, StreamRc, StreamState},
 };
-use std::{
-    cell::{Cell, RefCell},
-    io::Cursor,
-    os::fd::OwnedFd,
-    rc::Rc,
-    sync::{Arc, Once, atomic::Ordering},
-    thread::JoinHandle,
-};
+use std::{cell::Cell, os::fd::OwnedFd, rc::Rc};
+use tokio::io::unix::AsyncFd;
 
-static PW_INIT: Once = Once::new();
+fn format_pod() -> Result<PodBuf> {
+    Ok(PodBuf::new(&Value::Object(object!(
+        SpaTypes::ObjectParamFormat,
+        ParamType::EnumFormat,
+        property!(Key::MediaType, Id, MediaType::Video),
+        property!(Key::MediaSubtype, Id, MediaSubtype::Raw),
+        property!(
+            Key::VideoFormat,
+            Choice,
+            Enum,
+            Id,
+            VideoFormat::BGRx,
+            VideoFormat::BGRx,
+            VideoFormat::BGRA,
+            VideoFormat::RGBx,
+            VideoFormat::RGBA
+        ),
+        property!(
+            Key::VideoSize,
+            Choice,
+            Range,
+            Rectangle,
+            Rectangle {
+                width: 1920,
+                height: 1080
+            },
+            Rectangle {
+                width: 1,
+                height: 1
+            },
+            Rectangle {
+                width: 16384,
+                height: 16384
+            }
+        ),
+        property!(
+            Key::VideoFramerate,
+            Choice,
+            Range,
+            Fraction,
+            Fraction { num: 15, denom: 1 },
+            Fraction { num: 0, denom: 1 },
+            Fraction { num: 240, denom: 1 }
+        ),
+    )))?)
+}
+
+fn buffers_pod() -> Result<PodBuf> {
+    // CPU-readable packed pixels only. Never interpret an opaque DMA-BUF as
+    // linear pixels or try to map a file descriptor from a frame ourselves.
+    let types = (1i32 << DataType::MemFd.as_raw()) | (1i32 << DataType::MemPtr.as_raw());
+    Ok(PodBuf::new(&Value::Object(object!(
+        SpaTypes::ObjectParamBuffers,
+        ParamType::Buffers,
+        property!(ParamBuffers::DataType, Choice, Flags, Int, types, types),
+    )))?)
+}
+
+fn transform_pod() -> Result<PodBuf> {
+    Ok(PodBuf::new(&Value::Object(object!(
+        SpaTypes::ObjectParamMeta,
+        ParamType::Meta,
+        property!(ParamMeta::Type, Id, MetaType::VideoTransform),
+        property!(ParamMeta::Size, Int, size_of::<u32>() as i32),
+    )))?)
+}
 
 #[derive(Clone, Copy)]
 struct VideoSpec {
@@ -42,295 +103,105 @@ struct VideoSpec {
     format: PixelFormat,
 }
 
-#[derive(Default)]
-struct StreamData {
-    video: Option<VideoSpec>,
-    had_stream: bool,
-}
-
-/// Outcome of the PipeWire stream worker when its loop exits.
-pub(super) struct StreamExit {
-    pub(super) had_stream: bool,
-    pub(super) error: Option<String>,
-}
-
-/// Handle returned to the portal coordinator to stop and join the PipeWire thread.
-pub(super) struct RunningStream {
-    stop: pw::channel::Sender<()>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl RunningStream {
-    pub(super) fn stop(mut self) {
-        let _ = self.stop.send(());
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-impl Drop for RunningStream {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-struct RawBufferGuard<'a> {
-    stream: &'a Stream,
-    raw: *mut pw::sys::pw_buffer,
-}
-
-impl Drop for RawBufferGuard<'_> {
-    fn drop(&mut self) {
-        // SAFETY: `self.raw` was returned non-null by `stream.dequeue_raw_buffer()`
-        // and has not yet been re-queued; `self.stream` outlives this guard.
-        unsafe {
-            self.stream.queue_raw_buffer(self.raw);
-        }
-    }
-}
-
-fn serialize_object(obj: Object) -> Result<Vec<u8>> {
-    let mut cursor = Cursor::new(Vec::new());
-    PodSerializer::serialize(&mut cursor, &Value::Object(obj))
-        .map_err(|e| anyhow!("Could not build PipeWire parameter pod: {e:?}"))?;
-    Ok(cursor.into_inner())
-}
-
-fn build_format_pod() -> Result<Vec<u8>> {
-    let obj = Object {
-        type_: SpaTypes::ObjectParamFormat.as_raw(),
-        id: ParamType::EnumFormat.as_raw(),
-        properties: vec![
-            Property {
-                key: FormatProperties::MediaType.as_raw(),
-                flags: PropertyFlags::empty(),
-                value: Value::Id(Id(MediaType::Video.as_raw())),
-            },
-            Property {
-                key: FormatProperties::MediaSubtype.as_raw(),
-                flags: PropertyFlags::empty(),
-                value: Value::Id(Id(MediaSubtype::Raw.as_raw())),
-            },
-            Property {
-                key: FormatProperties::VideoFormat.as_raw(),
-                flags: PropertyFlags::empty(),
-                value: Value::Choice(ChoiceValue::Id(Choice(
-                    ChoiceFlags::empty(),
-                    ChoiceEnum::Enum {
-                        default: Id(VideoFormat::BGRx.as_raw()),
-                        alternatives: vec![
-                            Id(VideoFormat::BGRx.as_raw()),
-                            Id(VideoFormat::BGRA.as_raw()),
-                            Id(VideoFormat::RGBx.as_raw()),
-                            Id(VideoFormat::RGBA.as_raw()),
-                        ],
-                    },
-                ))),
-            },
-            Property {
-                key: FormatProperties::VideoSize.as_raw(),
-                flags: PropertyFlags::empty(),
-                value: Value::Choice(ChoiceValue::Rectangle(Choice(
-                    ChoiceFlags::empty(),
-                    ChoiceEnum::Range {
-                        default: Rectangle {
-                            width: 1920,
-                            height: 1080,
-                        },
-                        min: Rectangle {
-                            width: 1,
-                            height: 1,
-                        },
-                        max: Rectangle {
-                            width: 16384,
-                            height: 16384,
-                        },
-                    },
-                ))),
-            },
-            Property {
-                key: FormatProperties::VideoFramerate.as_raw(),
-                flags: PropertyFlags::empty(),
-                value: Value::Choice(ChoiceValue::Fraction(Choice(
-                    ChoiceFlags::empty(),
-                    ChoiceEnum::Range {
-                        default: Fraction { num: 15, denom: 1 },
-                        min: Fraction { num: 0, denom: 1 },
-                        max: Fraction { num: 240, denom: 1 },
-                    },
-                ))),
-            },
-        ],
-    };
-    serialize_object(obj)
-}
-
-fn build_meta_pod(meta_type: u32, size: i32) -> Result<Vec<u8>> {
-    let obj = Object {
-        type_: SpaTypes::ObjectParamMeta.as_raw(),
-        id: ParamType::Meta.as_raw(),
-        properties: vec![
-            Property {
-                key: spa::sys::SPA_PARAM_META_type,
-                flags: PropertyFlags::empty(),
-                value: Value::Id(Id(meta_type)),
-            },
-            Property {
-                key: spa::sys::SPA_PARAM_META_size,
-                flags: PropertyFlags::empty(),
-                value: Value::Int(size),
-            },
-        ],
-    };
-    serialize_object(obj)
-}
-
-fn process_buffer(stream: &Stream, spec: VideoSpec, shared: &Shared) {
-    // SAFETY: `stream` is a live connected PipeWire stream inside its `process` callback.
-    let raw = unsafe { stream.dequeue_raw_buffer() };
-    if raw.is_null() {
-        return;
-    }
-    let guard = RawBufferGuard { stream, raw };
-
-    // Rate-limit consumption: skip touching pixel memory unless a refresh asked for a sample.
-    if !shared.need_sample.swap(false, Ordering::AcqRel) {
-        return;
+impl VideoSpec {
+    fn parse(param: &Pod) -> Result<Self> {
+        ensure!(
+            format_utils::parse_format(param)? == (MediaType::Video, MediaSubtype::Raw),
+            "Expected raw video"
+        );
+        let mut info = VideoInfoRaw::new();
+        info.parse(param)?;
+        let format = match info.format() {
+            VideoFormat::BGRx | VideoFormat::BGRA => PixelFormat::Bgrx,
+            VideoFormat::RGBx | VideoFormat::RGBA => PixelFormat::Rgbx,
+            _ => bail!("Unsupported pixel format"),
+        };
+        let size = info.size();
+        ensure!(
+            (1..=16384).contains(&size.width) && (1..=16384).contains(&size.height),
+            "Invalid video dimensions"
+        );
+        Ok(Self {
+            width: size.width,
+            height: size.height,
+            format,
+        })
     }
 
-    // SAFETY: `guard.raw` is non-null and valid until `guard` drops and queues it back.
-    let spa_buf = unsafe { (*guard.raw).buffer };
-    if spa_buf.is_null() {
-        return;
-    }
-    // SAFETY: `spa_buf` is non-null and owned by the dequeued buffer for this callback.
-    let (n_datas, datas_ptr) = unsafe { ((*spa_buf).n_datas, (*spa_buf).datas) };
-    if n_datas == 0 || datas_ptr.is_null() {
-        return;
-    }
-    // SAFETY: `n_datas >= 1` and `datas_ptr` is non-null.
-    let data = unsafe { &*datas_ptr };
-    if data.data.is_null() || data.chunk.is_null() {
-        return;
-    }
-    // SAFETY: `data.chunk` is non-null and valid for the dequeued buffer.
-    let chunk = unsafe { &*data.chunk };
-    let Ok(stride) = u32::try_from(chunk.stride) else {
-        return;
-    };
-    if stride == 0 || chunk.size == 0 {
-        return;
-    }
-    let Ok(offset) = usize::try_from(chunk.offset) else {
-        return;
-    };
-    let Ok(size) = usize::try_from(chunk.size) else {
-        return;
-    };
-    let Ok(maxsize) = usize::try_from(data.maxsize) else {
-        return;
-    };
-    if offset.checked_add(size).is_none_or(|end| end > maxsize) {
-        return;
+    fn view<'a>(
+        &self,
+        data: &'a [u8],
+        offset: u32,
+        size: u32,
+        stride: i32,
+        meta: Option<&[u8]>,
+    ) -> Result<FrameView<'a>> {
+        let bytes = data
+            .get(offset as usize..)
+            .and_then(|tail| tail.get(..size as usize))
+            .context("Invalid PipeWire chunk")?;
+        let transform = match meta {
+            Some(bytes) => {
+                let raw =
+                    u32::from_ne_bytes(*bytes.first_chunk().context("Short transform metadata")?);
+                ensure!(raw <= 7, "Unknown video transform");
+                Transform::from_spa(raw)
+            }
+            None => Transform::Normal,
+        };
+        FrameView::new(
+            bytes,
+            self.width,
+            self.height,
+            stride.try_into()?,
+            self.format,
+            transform,
+        )
     }
 
-    // SAFETY: `data.data` points to a mapped buffer of at least `data.maxsize` bytes
-    // (`StreamFlags::MAP_BUFFERS`), and `offset + size <= maxsize`.
-    let slice = unsafe { std::slice::from_raw_parts(data.data.cast::<u8>().add(offset), size) };
-
-    // SAFETY: `spa_buf` is non-null and valid for this callback; `spa_buffer_find_meta_data`
-    // returns null or a pointer valid for `size_of::<spa_meta_videotransform>()` bytes.
-    let transform = unsafe {
-        let meta = spa::sys::spa_buffer_find_meta_data(
-            spa_buf,
-            spa::sys::SPA_META_VideoTransform,
-            std::mem::size_of::<spa::sys::spa_meta_videotransform>(),
-        ) as *const spa::sys::spa_meta_videotransform;
-        if meta.is_null() {
-            Transform::Normal
-        } else {
-            Transform::from_spa(meta.read_unaligned().transform)
-        }
-    };
-
-    let Ok(view) = FrameView::new(
-        slice,
-        spec.width,
-        spec.height,
-        stride,
-        spec.format,
-        transform,
-    ) else {
-        return;
-    };
-    let [lw, lh] = view.logical_size();
-    let mut state = shared.state.lock().unwrap();
-    let areas: Vec<_> = state.areas.iter().copied().collect();
-    for area in areas {
-        if let Ok(rect) = area_rect(area, lw, lh)
-            && let Ok(rgb) = view.mean_rect(rect)
+    fn sample(self, buffer: &Buffer<'_>, shared: &Shared) -> Result<bool> {
+        let [plane] = buffer.datas() else {
+            bail!("Expected one video plane")
+        };
+        let chunk = plane.chunk().context("Missing video chunk")?;
+        if chunk.size() == 0
+            || chunk
+                .flags()
+                .intersects(ChunkFlags::EMPTY | ChunkFlags::CORRUPTED)
         {
-            state.colors.insert(area, rgb);
+            return Ok(false);
         }
+        ensure!(
+            matches!(plane.type_(), DataType::MemFd | DataType::MemPtr),
+            "Unmapped video"
+        );
+        let view = self.view(
+            plane.data().context("Missing pixel data")?,
+            chunk.offset(),
+            chunk.size(),
+            chunk.stride(),
+            buffer.metadata(MetaType::VideoTransform),
+        )?;
+        shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sample(&view)?;
+        Ok(true)
     }
 }
 
-fn run_loop(
-    pw_fd: OwnedFd,
-    target: StreamTarget,
-    shared: Arc<Shared>,
-    stop_rx: pw::channel::Receiver<()>,
-) -> StreamExit {
-    PW_INIT.call_once(pw::init);
-
-    let mainloop = match pw::main_loop::MainLoopRc::new(None) {
-        Ok(m) => m,
-        Err(e) => {
-            return StreamExit {
-                had_stream: false,
-                error: Some(format!("PipeWire main loop failed: {e}")),
-            };
-        }
-    };
-    let _stop = stop_rx.attach(mainloop.loop_(), {
-        let mainloop = mainloop.clone();
-        move |()| mainloop.quit()
-    });
-    let context = match pw::context::ContextBox::new(mainloop.loop_(), None) {
-        Ok(c) => c,
-        Err(e) => {
-            return StreamExit {
-                had_stream: false,
-                error: Some(format!("PipeWire context failed: {e}")),
-            };
-        }
-    };
-    let core = match context.connect_fd(pw_fd, None) {
-        Ok(c) => c,
-        Err(e) => {
-            return StreamExit {
-                had_stream: false,
-                error: Some(format!("PipeWire connection failed: {e}")),
-            };
-        }
-    };
-
-    let exit_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-    let had_stream = Rc::new(Cell::new(false));
-
+pub(super) async fn stream(fd: OwnedFd, target: StreamTarget, shared: Shared) -> Result<()> {
+    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&mainloop, None)?;
+    let core = context.connect_fd_rc(fd, None)?;
+    let failed = Rc::new(Cell::new(false));
     let _core_listener = core
         .add_listener_local()
         .error({
-            let mainloop = mainloop.clone();
-            let exit_error = exit_error.clone();
-            move |id, _seq, _res, message| {
+            let failed = failed.clone();
+            move |id, _, _, _| {
                 if id == pw::core::PW_ID_CORE {
-                    *exit_error.borrow_mut() = Some(message.to_string());
-                    mainloop.quit();
+                    failed.set(true)
                 }
             }
         })
@@ -343,172 +214,186 @@ fn run_loop(
     };
     let target_id = match target {
         StreamTarget::Serial(serial) => {
-            props.insert("target.object", serial.to_string());
+            props.insert(*pw::keys::TARGET_OBJECT, serial.to_string())?;
             None
         }
         StreamTarget::NodeId(id) => Some(id),
     };
 
-    let stream = match StreamBox::new(&core, "UnSynapsed Ambient", props) {
-        Ok(s) => s,
-        Err(e) => {
-            return StreamExit {
-                had_stream: false,
-                error: Some(format!("PipeWire stream failed: {e}")),
-            };
-        }
-    };
-
-    let format_bytes = match build_format_pod() {
-        Ok(b) => b,
-        Err(e) => {
-            return StreamExit {
-                had_stream: false,
-                error: Some(format!("{e:#}")),
-            };
-        }
-    };
-    let Some(format_pod) = Pod::from_bytes(&format_bytes) else {
-        return StreamExit {
-            had_stream: false,
-            error: Some("Could not build PipeWire video format".into()),
-        };
-    };
-
-    let _stream_listener = match stream
-        .add_local_listener_with_user_data(StreamData::default())
+    let stream = StreamRc::new(core, "UnSynapsed Ambient", props)?;
+    let format = format_pod()?;
+    let buffers = buffers_pod()?;
+    let transform = transform_pod()?;
+    let received = Rc::new(Cell::new(false));
+    let _listener = stream
+        .add_local_listener_with_user_data(Cell::new(None::<VideoSpec>))
         .state_changed({
-            let mainloop = mainloop.clone();
-            let exit_error = exit_error.clone();
-            let had_stream = had_stream.clone();
-            move |_, user_data, _old, new| match new {
-                StreamState::Streaming => {
-                    user_data.had_stream = true;
-                    had_stream.set(true);
+            let failed = failed.clone();
+            move |_, _, old, new| {
+                if matches!(new, StreamState::Unconnected | StreamState::Error(_))
+                    || (old == StreamState::Streaming && new == StreamState::Paused)
+                {
+                    failed.set(true);
                 }
-                StreamState::Error(msg) => {
-                    *exit_error.borrow_mut() = Some(msg.to_string());
-                    mainloop.quit();
-                }
-                StreamState::Unconnected if user_data.had_stream => {
-                    mainloop.quit();
-                }
-                _ => {}
             }
         })
-        .param_changed(|stream, user_data, id, param| {
-            let Some(param) = param else {
-                return;
-            };
-            if id != ParamType::Format.as_raw() {
-                return;
-            }
-            let Ok((media_type, media_subtype)) = format_utils::parse_format(param) else {
-                return;
-            };
-            if media_type != MediaType::Video || media_subtype != MediaSubtype::Raw {
-                return;
-            }
-            let mut info = VideoInfoRaw::new();
-            if info.parse(param).is_err() {
-                return;
-            }
-            let format = match info.format() {
-                VideoFormat::BGRx | VideoFormat::BGRA => PixelFormat::Bgrx,
-                VideoFormat::RGBx | VideoFormat::RGBA => PixelFormat::Rgbx,
-                _ => return,
-            };
-            let size = info.size();
-            user_data.video = Some(VideoSpec {
-                width: size.width,
-                height: size.height,
-                format,
-            });
-            // Advertise SPA_META_VideoTransform and SPA_META_VideoDamage so compositors attach them.
-            let transform_bytes = build_meta_pod(
-                spa::sys::SPA_META_VideoTransform,
-                std::mem::size_of::<spa::sys::spa_meta_videotransform>() as i32,
-            );
-            let damage_bytes = build_meta_pod(
-                spa::sys::SPA_META_VideoDamage,
-                (16 * std::mem::size_of::<spa::sys::spa_meta_region>()) as i32,
-            );
-            if let (Ok(t_bytes), Ok(d_bytes)) = (&transform_bytes, &damage_bytes)
-                && let (Some(t_pod), Some(d_pod)) =
-                    (Pod::from_bytes(t_bytes), Pod::from_bytes(d_bytes))
-            {
-                let mut meta_params = [t_pod, d_pod];
-                let _ = stream.update_params(&mut meta_params);
-            }
-        })
-        .process({
-            let shared = shared.clone();
-            move |stream, user_data| {
-                let Some(spec) = user_data.video else {
-                    // Drain unneeded buffers before format negotiation completes.
-                    // SAFETY: `stream` is live inside its `process` callback.
-                    let raw = unsafe { stream.dequeue_raw_buffer() };
-                    if !raw.is_null() {
-                        // SAFETY: `raw` was just dequeued from `stream`.
-                        unsafe {
-                            stream.queue_raw_buffer(raw);
-                        }
+        .param_changed({
+            let failed = failed.clone();
+            move |stream, spec, id, param| {
+                if id != ParamType::Format.as_raw() {
+                    return;
+                }
+                let previous = spec.take();
+                let Some(param) = param else {
+                    if previous.is_some() {
+                        failed.set(true);
                     }
                     return;
                 };
-                process_buffer(stream, spec, &shared);
+                let Ok(video) = VideoSpec::parse(param) else {
+                    failed.set(true);
+                    return;
+                };
+                spec.set(Some(video));
+                if stream.update_params(&mut [&buffers, &transform]).is_err() {
+                    failed.set(true);
+                }
             }
         })
-        .register()
-    {
-        Ok(l) => l,
-        Err(e) => {
-            return StreamExit {
-                had_stream: false,
-                error: Some(format!("PipeWire stream listener failed: {e}")),
-            };
-        }
-    };
+        .process({
+            let failed = failed.clone();
+            let received = received.clone();
+            move |stream, spec| {
+                let Some(buffer) = stream.dequeue_buffer() else {
+                    return;
+                };
+                let Some(video) = spec.get() else { return };
+                if failed.get() || !shared.lock().is_ok_and(|s| s.requested) {
+                    return;
+                }
+                match video.sample(&buffer, &shared) {
+                    Ok(true) => received.set(true),
+                    Ok(false) => (),
+                    Err(_) => failed.set(true),
+                }
+            }
+        })
+        .register()?;
 
-    let mut connect_params = [format_pod];
-    if let Err(e) = stream.connect(
+    stream.connect(
         Direction::Input,
         target_id,
-        StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
-        &mut connect_params,
-    ) {
-        return StreamExit {
-            had_stream: false,
-            error: Some(format!("PipeWire stream connect failed: {e}")),
-        };
-    }
+        StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::DONT_RECONNECT,
+        &mut [&format],
+    )?;
 
-    mainloop.run();
-    StreamExit {
-        had_stream: had_stream.get(),
-        error: exit_error.borrow_mut().take(),
+    // SAFETY: This BorrowedFd is the loop's stable poll descriptor. The loop
+    // outlives this registration and never closes or replaces the descriptor.
+    let events = unsafe {
+        AsyncFd::register_with_interest(mainloop.loop_().fd(), tokio::io::Interest::READABLE)
+            .map_err(std::io::Error::from)?
+    };
+    let first_frame = tokio::time::sleep(super::FRAME_TIMEOUT);
+    tokio::pin!(first_frame);
+    while !failed.get() {
+        tokio::select! {
+            biased;
+            _ = &mut first_frame, if !received.get() => bail!("No PipeWire video frame"),
+            ready = events.readable() => {
+                let mut guard = ready?;
+                // Drain ready events without blocking the cancellation and
+                // desktop watchers, then re-arm edge-triggered readiness.
+                if mainloop.loop_().iterate(Timeout::None)? == 0 {
+                    guard.clear_ready();
+                }
+            }
+        }
     }
+    bail!("PipeWire stream ended")
 }
 
-pub(super) fn start_stream(
-    pw_fd: OwnedFd,
-    target: StreamTarget,
-    shared: Arc<Shared>,
-) -> Result<(RunningStream, tokio::sync::oneshot::Receiver<StreamExit>)> {
-    let (stop_tx, stop_rx) = pw::channel::channel();
-    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
-    let thread = std::thread::Builder::new()
-        .name("screencast-pw".into())
-        .spawn(move || {
-            let outcome = run_loop(pw_fd, target, shared, stop_rx);
-            let _ = exit_tx.send(outcome);
-        })
-        .context("Could not start PipeWire capture thread")?;
-    Ok((
-        RunningStream {
-            stop: stop_tx,
-            thread: Some(thread),
-        },
-        exit_rx,
-    ))
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw::spa::utils::Id;
+
+    #[test]
+    fn format_negotiation_accepts_only_raw_packed_video() -> Result<()> {
+        let offer = format_pod()?;
+        assert_eq!(
+            format_utils::parse_format(&offer)?,
+            (MediaType::Video, MediaSubtype::Raw)
+        );
+        let buffers = buffers_pod()?;
+        assert!(
+            buffers
+                .as_object()?
+                .find_prop(Id(ParamBuffers::DataType.as_raw()))
+                .is_some()
+        );
+        let transform = transform_pod()?;
+        assert_eq!(
+            transform
+                .as_object()?
+                .find_prop(Id(ParamMeta::Type.as_raw()))
+                .unwrap()
+                .value()?,
+            Value::Id(Id(MetaType::VideoTransform.as_raw()))
+        );
+        for (format, expected) in [
+            (VideoFormat::BGRx, Some(PixelFormat::Bgrx)),
+            (VideoFormat::BGRA, Some(PixelFormat::Bgrx)),
+            (VideoFormat::RGBx, Some(PixelFormat::Rgbx)),
+            (VideoFormat::RGBA, Some(PixelFormat::Rgbx)),
+            (VideoFormat::NV12, None),
+        ] {
+            let param = PodBuf::new(&Value::Object(object!(
+                SpaTypes::ObjectParamFormat,
+                ParamType::Format,
+                property!(Key::MediaType, Id, MediaType::Video),
+                property!(Key::MediaSubtype, Id, MediaSubtype::Raw),
+                property!(Key::VideoFormat, Id, format),
+                property!(
+                    Key::VideoSize,
+                    Rectangle,
+                    Rectangle {
+                        width: 7,
+                        height: 5
+                    }
+                ),
+            )))?;
+            assert_eq!(VideoSpec::parse(&param).ok().map(|s| s.format), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chunk_offsets_stride_and_transform_are_checked_before_reading() -> Result<()> {
+        let spec = VideoSpec {
+            width: 2,
+            height: 1,
+            format: PixelFormat::Bgrx,
+        };
+        let data = [99, 99, 3, 2, 1, 0, 6, 5, 4, 0, 99];
+        let view = spec.view(&data, 2, 8, 8, None)?;
+        assert_eq!(view.rgb_at(0, 0), Some([1, 2, 3]));
+        let flipped = spec.view(&data, 2, 8, 8, Some(&4u32.to_ne_bytes()))?;
+        assert_eq!(flipped.rgb_at(0, 0), Some([4, 5, 6]));
+        for (offset, size, stride) in [
+            (2, 7, 8),
+            (4, 8, 8),
+            (u32::MAX, 8, 8),
+            (2, u32::MAX, 8),
+            (2, 8, -8),
+            (2, 8, 0),
+        ] {
+            assert!(spec.view(&data, offset, size, stride, None).is_err());
+        }
+        assert!(spec.view(&data, 2, 8, 8, Some(&[1, 2])).is_err());
+        assert!(
+            spec.view(&data, 2, 8, 8, Some(&8u32.to_ne_bytes()))
+                .is_err()
+        );
+        Ok(())
+    }
 }

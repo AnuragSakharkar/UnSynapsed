@@ -1059,9 +1059,6 @@ impl Worker {
                                 state.games.interrupted(&state.live, &state.panels);
                                 send(Reply::Error(format!("{e:#}")));
                             }
-                            if let Some(err) = unsynapsed_engine::screencast::take_error() {
-                                send(Reply::Error(err));
-                            }
                             colors = next_frame(now, Instant::now(), Duration::from_millis(80));
                         }
                         if now >= frame || !state.live.animated() {

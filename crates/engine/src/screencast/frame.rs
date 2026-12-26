@@ -1,5 +1,5 @@
 //! Pure frame geometry, buffer validation and mean-color sampling for screen
-//! capture. Compiled on every target so geometry tests run without PipeWire.
+//! capture. Tests use synthetic pixels and require no PipeWire installation.
 
 use crate::studio::{Rgb, quick::Area};
 use anyhow::{Result, bail, ensure};
@@ -55,6 +55,8 @@ impl Transform {
     }
 
     #[inline]
+    // SPA reports the transform applied to the original image. Map a logical
+    // point into that buffer, flipping first, then rotating counter-clockwise.
     pub const fn to_buffer(self, lx: u32, ly: u32, buf_w: u32, buf_h: u32) -> [u32; 2] {
         match self {
             Self::Normal => [lx, ly],
@@ -62,9 +64,9 @@ impl Transform {
             Self::Rotate180 => [buf_w - 1 - lx, buf_h - 1 - ly],
             Self::Rotate270 => [buf_w - 1 - ly, lx],
             Self::Flipped => [buf_w - 1 - lx, ly],
-            Self::Flipped90 => [buf_w - 1 - ly, buf_h - 1 - lx],
+            Self::Flipped90 => [ly, lx],
             Self::Flipped180 => [lx, buf_h - 1 - ly],
-            Self::Flipped270 => [ly, lx],
+            Self::Flipped270 => [buf_w - 1 - ly, buf_h - 1 - lx],
         }
     }
 }
@@ -98,7 +100,6 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
 pub struct FrameView<'a> {
     data: &'a [u8],
     width: u32,
@@ -143,30 +144,6 @@ impl<'a> FrameView<'a> {
 
     pub fn logical_size(&self) -> [u32; 2] {
         self.transform.logical_size(self.width, self.height)
-    }
-
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-
-    pub fn stride(&self) -> u32 {
-        self.stride
-    }
-
-    pub fn format(&self) -> PixelFormat {
-        self.format
-    }
-
-    pub fn transform(&self) -> Transform {
-        self.transform
-    }
-
-    pub fn data(&self) -> &'a [u8] {
-        self.data
     }
 
     pub fn rgb_at(&self, lx: u32, ly: u32) -> Option<Rgb> {
@@ -256,12 +233,6 @@ mod tests {
             }
             let view = FrameView::new(&buf, width, height, stride, format, Transform::Normal)?;
             assert_eq!(view.logical_size(), [width, height]);
-            assert_eq!(view.width(), width);
-            assert_eq!(view.height(), height);
-            assert_eq!(view.stride(), stride);
-            assert_eq!(view.format(), format);
-            assert_eq!(view.transform(), Transform::Normal);
-            assert_eq!(view.data().len(), tight_len);
 
             let n = u64::from(width * height);
             let expected = sums.map(|v| ((v + n / 2) / n) as u8);
@@ -344,6 +315,19 @@ mod tests {
             let tr = Transform::from_spa(raw);
             let view = FrameView::new(&buf, buf_w, buf_h, stride, PixelFormat::Rgbx, tr)?;
             let [lw, lh] = view.logical_size();
+            // Check orientation against independent expected corners. A
+            // full-frame mean alone cannot detect swapped rotations.
+            let top_left = [
+                (0, 0),
+                (0, 1),
+                (3, 1),
+                (3, 0),
+                (3, 0),
+                (0, 0),
+                (0, 1),
+                (3, 1),
+            ][raw as usize];
+            assert_eq!(view.rgb_at(0, 0), Some(color_for(top_left.0, top_left.1)));
             let swapped = matches!(
                 tr,
                 Transform::Rotate90

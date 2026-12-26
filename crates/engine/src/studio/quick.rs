@@ -95,9 +95,6 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
     layer.name = effect.into();
     layer.target = Some(target);
     layer.quick = Some(Live { screen, random });
-    if ambient {
-        layer.stops = BTreeMap::from([(0, [0; 3]), (1000, [0; 3])]);
-    }
     if !random && !ambient && matches!(kind, Kind::Static | Kind::Breathing | Kind::Starlight) {
         let a = rgb("Color").context("Choose a color.")?;
         let b = if text("Color Mode") == "Two colors" {

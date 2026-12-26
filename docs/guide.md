@@ -494,6 +494,14 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 - The V3 Pro uses a segmented 100 to 50,000 DPI scale with single-DPI adjustment. The V2 Pro uses a linear 100 to 30,000 scale in steps of 50. In the V2 editor, **DPI** and **DPI stages** are separate device settings. After reading controls, finish a DPI stage edit to send the stage table.
 - **Performance → Sensitivity Matcher** accepts a known DPI or compares two drags over the same measured distance. Pointer acceleration and movement speed affect this estimate. Choosing a match updates the active DPI stage.
 
+### Ambient on Wayland
+
+On a supported Chroma ARGB controller, open **Lighting**, choose **Ambient**, select a screen region and choose **Start Ambient**. Use the desktop’s sharing dialog to pick one monitor. Every running Ambient effect samples its own region on that monitor, including while the app is in the tray. UnSynapsed keeps only average colors in memory. It saves no images or permission tokens.
+
+Choose **Stop live effect** on the last controller to end sharing or cancel an open dialog. Sharing also ends when you turn off **Manage device lighting** or the desktop reports a lock or suspend event. If the desktop stops sharing during playback, the last colors can remain visible while other effects continue. Choose **Start Ambient** again to request a new session.
+
+This effect needs a local session with logind, a desktop portal with ScreenCast support and PipeWire 0.3.50 or later with CPU-readable video buffers. Restart UnSynapsed after installing PipeWire. These requirements apply only to Ambient on Wayland. On X11 the effect still samples the primary display.
+
 ### Linux sleep and shutdown
 
 Open a supported device’s **Lighting → Switch Off Lighting** card and enable **Sleep or Shutdown**. Leave UnSynapsed running. On Linux systems with logind, the app asks for a short delay to turn off live lighting before sleep or shutdown. It skips this step during receiver pairing. When you wake the computer or cancel shutdown, brightness returns unless another rule still dims the device or another controller changed the level. This setting is off by default and leaves onboard profiles unchanged.
@@ -589,7 +597,7 @@ Use a normal `cargo build` or `cargo run` to launch the app. Building every targ
 
 - **Windows** uses the MSVC toolchain and HIDAPI. The portable executable runs without an installer.
 - **macOS** uses the native IOKit HID interface. Build with Xcode Command Line Tools on the Mac. Device permissions may be required. The optional fullscreen detector reads the frontmost app and window through macOS Accessibility. Grant UnSynapsed access under **System Settings → Privacy & Security → Accessibility** to use it. Without that permission the detector reports that it is unavailable.
-- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler, `pkg-config`, Clang (`libclang-dev`), PipeWire development headers (`libpipewire-0.3-dev` on Debian/Ubuntu, `pipewire-devel` on Fedora) and standard system development tools. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
+- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler and standard system development tools. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
 
 ### macOS device access
 
