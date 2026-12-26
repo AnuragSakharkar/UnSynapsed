@@ -535,3 +535,51 @@ fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instr
     assert!(e.rack.open_ambient);
     assert_eq!(e.draft, before);
 }
+#[test]
+fn shade_slider_changes_the_active_color_live() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    e.draft.layers[0].kind = Kind::Static;
+    let base = e.draft.layers[0].gradient(0);
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let shade = label(&frame, "Shade");
+    let pos = pos2(shade.x + 70., shade.y);
+    run(
+        &ctx,
+        &mut e,
+        vec![Event::PointerMoved(pos), pointer(pos, true, plain)],
+        plain,
+    );
+    run(&ctx, &mut e, vec![pointer(pos, false, plain)], plain);
+    let shaded_color = e.draft.layers[e.selected].gradient(0);
+    assert_ne!(shaded_color, base);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let shade = label(&frame, "Shade");
+    let left = frame
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == "Shade" => Some(t.visual_bounding_rect().right()),
+            _ => None,
+        })
+        .unwrap();
+    let far_left = pos2(left + 10., shade.y);
+    run(
+        &ctx,
+        &mut e,
+        vec![
+            Event::PointerMoved(far_left),
+            pointer(far_left, true, plain),
+        ],
+        plain,
+    );
+    run(&ctx, &mut e, vec![pointer(far_left, false, plain)], plain);
+    let darker = e.draft.layers[e.selected].gradient(0);
+    assert!(
+        darker.iter().zip(shaded_color).all(|(&d, l)| d < l),
+        "{darker:?} {shaded_color:?}"
+    );
+    e.draft.validate().unwrap();
+}

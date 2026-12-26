@@ -571,7 +571,7 @@ impl Editor {
             }
         });
         effect::motion(ui, l, &mut self.canvas.center);
-        self.colors.show(ui, l, self.position);
+        self.colors.show(ui, l, self.position, self.selected);
     }
     fn zone_preview(&self, ui: &mut Ui, target: Output, items: &[(u8, &str)], battery: Option<u8>) {
         let selected = self.draft.selected(target);
