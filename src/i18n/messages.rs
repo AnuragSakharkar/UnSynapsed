@@ -377,6 +377,7 @@ fn render_pattern(pattern: &Pattern, fields: Vec<&str>, depth: u8) -> String {
         | "{0} cannot store this action."
         | "{0} has no local keyboard output"
         | "{0} · Assign a Standard key to Hypershift first"
+        | "{0} · No linked action uses Hypershift"
         | "{0} · Choose a local keymap bank first."
         | "{0} · No matching local input on this device or plate"
         | "{0} · No temporary mapping for this action or plate"
