@@ -322,7 +322,7 @@ pub enum Reply {
     ButtonStored(crate::catalog::buttons::Target, Result<u8, String>),
     Controls(u16, Result<crate::catalog::Readings, String>),
     UnconfirmedRate(u16, String),
-    FanRefresh(u16, crate::catalog::Readings, String),
+    RefreshedAfterError(u16, crate::catalog::Readings, String),
     Mic(Result<String, String>),
     Pod(Result<&'static str, String>),
     SpeakerPreset(u16, Result<crate::catalog::Value, String>),
@@ -2147,7 +2147,7 @@ impl Session {
                     if pid == crate::catalog::vent::PAD
                         && let Ok(rows) = self.read_base_controls(pid)
                     {
-                        return Ok(Reply::FanRefresh(pid, rows, message));
+                        return Ok(Reply::RefreshedAfterError(pid, rows, message));
                     }
                     return Ok(Reply::Controls(pid, Err(message)));
                 }
@@ -2360,13 +2360,13 @@ impl Session {
                 {
                     self.shows.stop(change.pid);
                 }
-                let result = self
-                    .extra
-                    .select_audio(change)
-                    .context("Change could not be verified. Read the device again")
-                    .and_then(|_| self.read_base_controls(change.pid))
-                    .map_err(|e| format!("{e:#}"));
-                return Ok(Reply::Controls(change.pid, result));
+                let edit = self.extra.select_audio(change);
+                return Ok(catalog_state::change_reply(
+                    change.pid,
+                    change.control,
+                    edit,
+                    |pid| self.read_base_controls(pid),
+                ));
             }
             _ => (),
         }

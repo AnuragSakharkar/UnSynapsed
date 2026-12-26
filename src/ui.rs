@@ -1372,7 +1372,7 @@ impl App {
                     self.verify_keyboard_blocks(pid, None);
                     self.hardware.received(pid, Err(message));
                 }
-                Reply::FanRefresh(pid, rows, message) => {
+                Reply::RefreshedAfterError(pid, rows, message) => {
                     self.hardware.received(pid, Ok(rows));
                     if self.hardware.selected == Some(pid) {
                         self.hardware.message = message;

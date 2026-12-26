@@ -1346,6 +1346,21 @@ mod tests {
             language.activate();
             for (message, translated) in [
                 (
+                    "Unconfirmed Audio Equalizer edit: Headset equalizer changed. Read again.",
+                    format!(
+                        "{}: {}",
+                        trf!("Unconfirmed {0} edit", tr("Audio Equalizer")),
+                        tr("Headset equalizer changed. Read again.")
+                    ),
+                ),
+                (
+                    "Unexpected haptic response (8C/89 [01, 00, D8, 00, 13])",
+                    trf!(
+                        "Unexpected haptic response (8C/89 {0})",
+                        "[01, 00, D8, 00, 13]"
+                    ),
+                ),
+                (
                     "Audio reply 0F/80 declares 80 data bytes, but only 54 fit",
                     trf!(
                         "Audio reply {0}/{1} declares {2} data bytes, but only {3} fit",

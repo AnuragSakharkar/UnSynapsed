@@ -1482,7 +1482,14 @@ impl App {
                 let tutorial = p.controls.contains(&crate::catalog::Control::Dynamic)
                     && section == crate::catalog::Control::Dynamic.tab_for(p.pid);
                 let preview = self.catalog_preview(p.pid);
-                let needs_read = live && (self.hardware.selected != Some(p.pid) || self.hardware.readings.is_empty());
+                // A single failed row (for example EQ or haptic gain) is
+                // still worth retrying when the rest of the panel worked.
+                let needs_read = live && (self.hardware.selected != Some(p.pid)
+                    || self.hardware.readings.is_empty()
+                    || self.hardware.readings.iter().any(|(control, value, _)| {
+                        value.is_err() && control.tab_for(p.pid) == section
+                            && groups.iter().any(|g| g.hardware == Some(hardware::control_group(*control)))
+                    }));
                 let review = section == "Customize" && crate::catalog::strips::spec(p.pid).is_some()
                     || section == "Mic" && !crate::catalog::levels::rates::rates(p.pid).is_empty();
                 #[cfg(target_os = "linux")]
@@ -1868,6 +1875,12 @@ mod tests {
         assert_ne!(first, profile);
     }
 
+    fn shows(frame: &FullOutput, text: &str) -> bool {
+        frame
+            .shapes
+            .iter()
+            .any(|paint| matches!(&paint.shape, Shape::Text(t) if t.galley.text().contains(text)))
+    }
     fn click_label(draw: &mut impl FnMut(Vec<Event>) -> FullOutput, label: &str) {
         let at = |frame: &FullOutput| {
             frame.shapes.iter().find_map(|s| match &s.shape {
@@ -1940,6 +1953,97 @@ mod tests {
             }
             assert!(app.pending.is_none());
             assert!(app.startup_lighting().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_eq_click_while_reading_cannot_become_a_local_edit() {
+        use crate::catalog::{Control, Value, bands::Bank};
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.load_error = Some("offline test".into());
+        let p = &PRODUCTS[&0x568];
+        app.hardware.select(p.pid);
+        app.hardware.connected = vec![p.pid];
+        let mut form = Form::default();
+        let panel = panels::for_tab(p.model, "Sound")
+            .iter()
+            .find(|g| g.title == Control::PlaybackEq.label())
+            .unwrap();
+        let old = Value::BandEq(Bank {
+            index: 8,
+            enabled: Some(true),
+            gains: Some([2; 10]),
+        });
+        for loaded in [false, true] {
+            if loaded {
+                app.hardware
+                    .received(p.pid, Ok(vec![(Control::PlaybackEq, Ok(old))]));
+                // Reuse an idle worker's no-op request ID to model the period
+                // between changing a preset and receiving the refreshed bands.
+                app.pending = Some(app.worker.submit(Job::StopPairing).unwrap());
+            } else {
+                app.hardware.started(p.pid);
+            }
+            let pending = app.pending;
+            let mut draw = |events| {
+                crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(520.);
+                        app.equalizer_card(ui, p, &mut form, "Sound", panel);
+                    },
+                )
+            };
+            let status = draw(vec![]);
+            assert!(shows(&status, "Waiting for the device…"));
+            assert!(
+                !shows(&status, "Use device curve") && !shows(&status, "Write preview to device")
+            );
+            click_label(&mut draw, "Movie");
+            assert!(form.draft.is_empty() && app.desk.message.is_none());
+            assert_eq!(app.pending, pending);
+        }
+    }
+
+    #[test]
+    fn a_single_unreadable_control_can_be_retried_from_its_tab() {
+        use crate::catalog::{Control, Value};
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let p = &PRODUCTS[&0x568];
+        app.hardware.select(p.pid);
+        app.hardware.connected = vec![p.pid];
+        for bad in [true, false] {
+            let result = if bad {
+                Err("Unexpected haptic response (8C/89 [01, 00, D8, 00, 13])".into())
+            } else {
+                Ok(Value::Monitor(67))
+            };
+            app.hardware.received(
+                p.pid,
+                Ok(vec![
+                    (
+                        Control::Haptics,
+                        Ok(Value::Haptics {
+                            enabled: true,
+                            level: 3,
+                        }),
+                    ),
+                    (Control::HapticGain, result),
+                ]),
+            );
+            let output = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(1280.);
+                app.setting_cards(ui, p, "Haptics", false);
+            });
+            assert_eq!(shows(&output, "Read controls"), bad);
+            assert_eq!(shows(&output, "8C/89"), bad);
+            assert!(app.pending.is_none());
         }
     }
 
