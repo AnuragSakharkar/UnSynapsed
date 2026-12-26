@@ -254,18 +254,21 @@ impl App {
     }
     pub(in super::super) fn studio_editor(&mut self, ui: &mut Ui) {
         let zones = self.studio_zones();
+        let connected = self.connected_lighting_outputs();
         let maps = zones
             .keys()
             .filter_map(|&t| self.studio_map(t).map(|layout| (t, layout)))
             .collect();
         self.panel_status(ui);
         let prefs = &mut self.desk.prefs;
+        let preview = &mut self.product.ambient_preview;
         let mut request = None;
         let mut save = false;
         let state = &mut prefs.studio;
+        state.canvas.connected = connected;
         card(ui, |ui| {
             (save, request) = state.header(ui, &prefs.data);
-            state.draw(ui, &zones, &maps, self.snap.battery);
+            state.draw(ui, &zones, &maps, self.snap.battery, preview);
             save |= state.canvas.save && state.changed(&prefs.data);
             if state.changed(&prefs.data)
                 && let Err(error) = state.validate(&prefs.data)

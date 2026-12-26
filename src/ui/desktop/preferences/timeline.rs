@@ -147,7 +147,7 @@ fn swatch(rgb: Rgb) -> Color32 {
 // The engine treats a layer with the effect's built-in name as unnamed
 // and follows effect changes. Never change a stored name just to render it.
 fn layer_label(layer: &Layer) -> &str {
-    if layer.name == layer.kind.label() {
+    if layer.name == layer.kind.label() || layer.kind.legacy_label() == Some(layer.name.as_str()) {
         tr(layer.kind.label())
     } else {
         &layer.name
@@ -334,9 +334,16 @@ impl Editor {
                         for n in 0..=pieces {
                             let phase = n as f32 / pieces as f32;
                             let x = clip.left() + clip.width() * phase;
-                            let col = l
-                                .sample(phase, 0, Some((phase * 100.) as u8), phase)
-                                .unwrap_or_default();
+                            let col = if l.kind == Kind::Ambient && l.gradient(0) == [0; 3] {
+                                [
+                                    (24. + 44. * phase).round() as u8,
+                                    (188. + 52. * phase).round() as u8,
+                                    (196. - 166. * phase).round() as u8,
+                                ]
+                            } else {
+                                l.sample(phase, 0, Some((phase * 100.) as u8), phase)
+                                    .unwrap_or_default()
+                            };
                             let color =
                                 swatch(col).gamma_multiply(if l.enabled() { 0.83 } else { 0.20 });
                             strip.colored_vertex(pos2(x, clip.top()), color);
@@ -448,125 +455,147 @@ impl Editor {
             self.moving = None;
         }
     }
-    fn properties(&mut self, ui: &mut Ui, zones: &Zones) {
-        let l = &mut self.draft.layers[self.selected];
-        overline(ui, &crate::i18n::uppercase(tr(l.kind.label())));
-        ui.add_space(7.);
-        ui.spacing_mut().slider_width = 109.;
-        ui.spacing_mut().combo_width = 80.;
-        ui.horizontal_wrapped(|ui| {
-            let mut label = layer_label(l).to_owned();
-            let name_response =
-                title_field(ui, &mut label, "Layer name", ui.available_width() - 10.);
-            if name_response.changed() {
-                l.name = label;
-            }
-            if std::mem::take(&mut self.canvas.rename) {
-                name_response.request_focus();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ComboBox::from_id_salt("kind")
-                .width((text_width(ui, tr(l.kind.label()), 14.) + 44.).clamp(84., 224.))
-                .selected_text(tr(l.kind.label()))
-                .show_ui(ui, |ui| {
-                    for kind in Kind::ALL {
-                        if (kind != Kind::Audio || crate::meter::AVAILABLE)
-                            && ui
-                                .selectable_label(l.kind == kind, tr(kind.label()))
-                                .clicked()
+    fn properties(
+        &mut self,
+        ui: &mut Ui,
+        zones: &Zones,
+        height: f32,
+        preview: &mut crate::ui::ambient_picker::AmbientPreview,
+    ) {
+        ScrollArea::vertical()
+            .id_salt("layer-properties")
+            .auto_shrink([false, false])
+            .max_height((height - 20.).max(160.))
+            .show(ui, |ui| {
+                let l = &mut self.draft.layers[self.selected];
+                overline(ui, &crate::i18n::uppercase(tr(l.kind.label())));
+                ui.add_space(7.);
+                ui.spacing_mut().slider_width = 109.;
+                ui.spacing_mut().combo_width = 80.;
+                ui.horizontal_wrapped(|ui| {
+                    let mut label = layer_label(l).to_owned();
+                    let name_response =
+                        title_field(ui, &mut label, "Layer name", ui.available_width() - 10.);
+                    if name_response.changed() {
+                        l.name = label;
+                    }
+                    if std::mem::take(&mut self.canvas.rename) {
+                        name_response.request_focus();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ComboBox::from_id_salt("kind")
+                        .width((text_width(ui, tr(l.kind.label()), 14.) + 44.).clamp(84., 224.))
+                        .selected_text(tr(l.kind.label()))
+                        .show_ui(ui, |ui| {
+                            for kind in Kind::ALL {
+                                if (kind != Kind::Audio || crate::meter::AVAILABLE)
+                                    && (kind != Kind::Ambient
+                                        || crate::catalog::scenes::ambient_available())
+                                    && ui
+                                        .selectable_label(l.kind == kind, tr(kind.label()))
+                                        .clicked()
+                                {
+                                    l.change(kind);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    ComboBox::from_id_salt("blend")
+                        .width((text_width(ui, blend_label(l.blend), 14.) + 44.).clamp(84., 224.))
+                        .selected_text(blend_label(l.blend))
+                        .show_ui(ui, |ui| {
+                            for b in Blend::ALL {
+                                ui.selectable_value(&mut l.blend, b, blend_label(b));
+                            }
+                        });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut l.visible, tr("Visible"));
+                    if small(ui, tr("Reset effect")).clicked() {
+                        l.reset();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        Slider::new(&mut l.opacity, 0..=100)
+                            .suffix("%")
+                            .text(tr("Opacity")),
+                    );
+                    if !matches!(
+                        l.kind,
+                        Kind::Static | Kind::Battery | Kind::Audio | Kind::Reactive | Kind::Ambient
+                    ) {
+                        ui.checkbox(
+                            &mut l.reverse,
+                            if l.kind == Kind::Wheel {
+                                tr("Counterclockwise")
+                            } else {
+                                tr("Reverse")
+                            },
+                        );
+                    }
+                    if matches!(l.kind, Kind::Wave | Kind::Tidal | Kind::Fire) {
+                        ui.label(tr("Angle"));
+                        ui.add(DragValue::new(&mut l.angle).range(0..=359).suffix("°"));
+                    }
+                });
+                Grid::new("layer-time").num_columns(2).show(ui, |ui| {
+                    ui.label(tr("Start time"));
+                    ui.add(
+                        DragValue::new(&mut l.start)
+                            .range(0..=l.end - 1)
+                            .suffix(" ms"),
+                    );
+                    ui.end_row();
+                    ui.label(tr("End time"));
+                    ui.add(
+                        DragValue::new(&mut l.end)
+                            .range(l.start + 1..=self.draft.length)
+                            .suffix(" ms"),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Zones"));
+                    if ui
+                        .selectable_label(l.mask.is_empty() && l.pixels.is_none(), tr("All zones"))
+                        .clicked()
+                    {
+                        l.mask.clear();
+                        l.pixels = None;
+                    }
+                    let zone_target = l.target.or(self.canvas.current);
+                    let available: BTreeMap<_, _> = zones
+                        .iter()
+                        .filter(|(t, _)| zone_target.is_none_or(|v| v == **t))
+                        .flat_map(|(_, items)| items.iter().copied())
+                        .collect();
+                    if l.target.is_some() && available.is_empty() && l.pixels.is_none() {
+                        ui.label(tr("Device unavailable"));
+                    }
+                    for (id, label) in available {
+                        if ui
+                            .selectable_label(l.mask.contains(&id), tr(label))
+                            .clicked()
+                            && !l.mask.remove(&id)
                         {
-                            l.change(kind);
-                            ui.close();
+                            l.pixels = None;
+                            l.mask.insert(id);
                         }
                     }
                 });
-            ComboBox::from_id_salt("blend")
-                .width((text_width(ui, blend_label(l.blend), 14.) + 44.).clamp(84., 224.))
-                .selected_text(blend_label(l.blend))
-                .show_ui(ui, |ui| {
-                    for b in Blend::ALL {
-                        ui.selectable_value(&mut l.blend, b, blend_label(b));
-                    }
-                });
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut l.visible, tr("Visible"));
-            if small(ui, tr("Reset effect")).clicked() {
-                l.reset();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                Slider::new(&mut l.opacity, 0..=100)
-                    .suffix("%")
-                    .text(tr("Opacity")),
-            );
-            if !matches!(
-                l.kind,
-                Kind::Static | Kind::Battery | Kind::Audio | Kind::Reactive
-            ) {
-                ui.checkbox(
-                    &mut l.reverse,
-                    if l.kind == Kind::Wheel {
-                        tr("Counterclockwise")
-                    } else {
-                        tr("Reverse")
-                    },
-                );
-            }
-            if matches!(l.kind, Kind::Wave | Kind::Tidal | Kind::Fire) {
-                ui.label(tr("Angle"));
-                ui.add(DragValue::new(&mut l.angle).range(0..=359).suffix("°"));
-            }
-        });
-        Grid::new("layer-time").num_columns(2).show(ui, |ui| {
-            ui.label(tr("Start time"));
-            ui.add(
-                DragValue::new(&mut l.start)
-                    .range(0..=l.end - 1)
-                    .suffix(" ms"),
-            );
-            ui.end_row();
-            ui.label(tr("End time"));
-            ui.add(
-                DragValue::new(&mut l.end)
-                    .range(l.start + 1..=self.draft.length)
-                    .suffix(" ms"),
-            );
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Zones"));
-            if ui
-                .selectable_label(l.mask.is_empty() && l.pixels.is_none(), tr("All zones"))
-                .clicked()
-            {
-                l.mask.clear();
-                l.pixels = None;
-            }
-            let available: BTreeMap<_, _> = zones
-                .iter()
-                .filter(|(t, _)| l.target.is_none_or(|v| v == **t))
-                .flat_map(|(_, items)| items.iter().copied())
-                .collect();
-            if l.target.is_some() && available.is_empty() && l.pixels.is_none() {
-                ui.label(tr("Device unavailable"));
-            }
-            for (id, label) in available {
-                if ui
-                    .selectable_label(l.mask.contains(&id), tr(label))
-                    .clicked()
-                    && !l.mask.remove(&id)
-                {
-                    l.pixels = None;
-                    l.mask.insert(id);
-                }
-            }
-        });
-        effect::motion(ui, l, &mut self.canvas.center);
-        self.colors.show(ui, l, self.position);
+                effect::motion(ui, l, &mut self.canvas.center, preview);
+                self.colors.show(ui, l, self.position, self.selected);
+            });
     }
-    fn draw(&mut self, ui: &mut Ui, zones: &Zones, maps: &canvas::Maps, battery: Option<u8>) {
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        zones: &Zones,
+        maps: &canvas::Maps,
+        battery: Option<u8>,
+        preview: &mut crate::ui::ambient_picker::AmbientPreview,
+    ) {
         if let Some((since, at)) = self.animation {
             self.position = ((u128::from(at) + since.elapsed().as_millis())
                 % u128::from(self.draft.length)) as u32;
@@ -624,13 +653,13 @@ impl Editor {
                     self.rack.width = 250.;
                 }
                 panel(ui, middle, height, |ui| {
-                    self.canvas(ui, zones, maps, battery);
+                    self.canvas(ui, zones, maps, battery, preview.frame());
                     ui.add_space(5.);
                     self.tracks(ui);
                 });
                 ui.add_space(gap);
                 panel(ui, side, height, |ui| {
-                    self.properties(ui, zones);
+                    self.properties(ui, zones, height, preview);
                 });
             });
         });

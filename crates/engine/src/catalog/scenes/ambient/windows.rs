@@ -1,5 +1,8 @@
 use super::*;
-use crate::screencast::frame::{DeviceRect, FrameView, PixelFormat, Rect, SamplePlan, Transform};
+use crate::screencast::frame::{
+    DeviceRect, FrameView, PREVIEW_MAX_H, PREVIEW_MAX_W, PixelFormat, PreviewFrame, Rect,
+    SamplePlan, Transform, fit_preview_size,
+};
 use std::ptr::null_mut;
 use windows_sys::Win32::{
     Graphics::Gdi::*,
@@ -9,16 +12,27 @@ use windows_sys::Win32::{
 const W: i32 = 40;
 const H: i32 = 24;
 
-fn grab_bgrx(a: Area) -> Result<Vec<u8>> {
+fn grab_bgrx_sized(a: Area, target: Option<(i32, i32)>) -> Result<(u32, u32, Vec<u8>)> {
     // The source DC belongs to this thread. Downscale straight into a tiny
     // 32-bit DIB and finish all GDI work before touching its memory.
     unsafe {
-        let [x, y, w, h] = a
-            .rect(
-                GetSystemMetrics(SM_CXSCREEN) as u32,
-                GetSystemMetrics(SM_CYSCREEN) as u32,
-            )?
-            .map(|n| n as i32);
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        ensure!(sw > 0 && sh > 0, "Couldn’t read the primary display.");
+        let rect_px = a.rect(sw as u32, sh as u32)?;
+        let (dw, dh) = match target {
+            Some((tw, th)) => (tw, th),
+            None => {
+                let [pw, ph] =
+                    fit_preview_size(rect_px[2], rect_px[3], PREVIEW_MAX_W, PREVIEW_MAX_H);
+                ensure!(
+                    pw > 0 && ph > 0,
+                    "Could not read the selected screen region."
+                );
+                (pw as i32, ph as i32)
+            }
+        };
+        let [x, y, w, h] = rect_px.map(|n| n as i32);
         let display = GetDC(null_mut());
         ensure!(!display.is_null(), "Couldn’t read the primary display.");
         let dc = CreateCompatibleDC(display);
@@ -26,8 +40,8 @@ fn grab_bgrx(a: Area) -> Result<Vec<u8>> {
         let meta = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: W,
-                biHeight: -H,
+                biWidth: dw,
+                biHeight: -dh,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -48,15 +62,15 @@ fn grab_bgrx(a: Area) -> Result<Vec<u8>> {
             );
             let ready = SetStretchBltMode(dc, HALFTONE) != 0
                 && SetBrushOrgEx(dc, 0, 0, null_mut()) != 0
-                && StretchBlt(dc, 0, 0, W, H, display, x, y, w, h, SRCCOPY) != 0
+                && StretchBlt(dc, 0, 0, dw, dh, display, x, y, w, h, SRCCOPY) != 0
                 && GdiFlush() != 0;
             SelectObject(dc, old);
             ensure!(
                 ready,
                 "Ambient couldn’t read this screen. Try again on your normal desktop."
             );
-            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (W * H * 4) as usize);
-            Ok(bytes.to_vec())
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (dw * dh * 4) as usize);
+            Ok((dw as u32, dh as u32, bytes.to_vec()))
         })();
         if !dc.is_null() {
             DeleteDC(dc);
@@ -70,11 +84,10 @@ fn grab_bgrx(a: Area) -> Result<Vec<u8>> {
 }
 
 pub(super) fn color(a: Area, slice: Option<CanvasSlice>) -> Result<Rgb> {
-    let bytes = grab_bgrx(a)?;
+    let (w, h, bytes) = grab_bgrx_sized(a, Some((W, H)))?;
     let Some(slice) = slice else {
         return mean(bytes.chunks_exact(4).map(|p| [p[2], p[1], p[0]]));
     };
-    let (w, h) = (W as u32, H as u32);
     let stride = w * 4;
     let view = FrameView::new(&bytes, w, h, stride, PixelFormat::Bgrx, Transform::Normal)?;
     let full = Rect { x: 0, y: 0, w, h };
@@ -89,8 +102,7 @@ pub(super) fn cells(
     layout: &Layout,
     slice: Option<CanvasSlice>,
 ) -> Result<Vec<(u16, Rgb)>> {
-    let bytes = grab_bgrx(a)?;
-    let (w, h) = (W as u32, H as u32);
+    let (w, h, bytes) = grab_bgrx_sized(a, Some((W, H)))?;
     let stride = w * 4;
     let view = FrameView::new(&bytes, w, h, stride, PixelFormat::Bgrx, Transform::Normal)?;
     let full = Rect { x: 0, y: 0, w, h };
@@ -99,4 +111,13 @@ pub(super) fn cells(
     let mut out = Vec::new();
     plan.apply(&view, None, &mut out);
     Ok(out)
+}
+
+pub(super) fn preview_snapshot() -> Result<PreviewFrame> {
+    let (width, height, bytes) = grab_bgrx_sized(Area::FULL, None)?;
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for p in bytes.chunks_exact(4) {
+        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+    }
+    Ok(PreviewFrame { width, height, rgb })
 }

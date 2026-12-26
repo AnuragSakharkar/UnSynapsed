@@ -323,6 +323,25 @@ impl App {
         }
         zones
     }
+    pub(super) fn connected_lighting_outputs(&self) -> BTreeSet<Output> {
+        let mut outputs = BTreeSet::new();
+        if self.has_profile_target(Target::Mouse) {
+            outputs.insert(Output::Mouse);
+        }
+        if self.has_profile_target(Target::Dock) {
+            outputs.insert(Output::Dock);
+        }
+        // Every connected lighting device belongs on the Studio canvas, even when
+        // another controller holds it or its zones have not been read yet.
+        for &pid in &self.hardware.connected {
+            if (scenes::candidate(pid) || self.studio.panels.contains_key(&pid))
+                && let Some(p) = PRODUCTS.get(&pid)
+            {
+                outputs.insert(Output::Product(p.model));
+            }
+        }
+        outputs
+    }
     pub(super) fn panel_status(&mut self, ui: &mut Ui) {
         let mut retry = false;
         for (&pid, r) in &self.studio.panels {

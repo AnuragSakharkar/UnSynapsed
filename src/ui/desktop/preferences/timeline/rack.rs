@@ -24,10 +24,28 @@ enum Action {
     Leave,
     Drop(Entry, bool),
 }
+// Synapse's ADD EFFECT order first, then our three extra effects.
+const PALETTE: [Kind; 14] = [
+    Kind::Ambient,
+    Kind::Audio,
+    Kind::Breathing,
+    Kind::Fire,
+    Kind::Reactive,
+    Kind::Ripple,
+    Kind::Spectrum,
+    Kind::Starlight,
+    Kind::Static,
+    Kind::Wave,
+    Kind::Wheel,
+    Kind::Gradient,
+    Kind::Tidal,
+    Kind::Battery,
+];
 fn choices() -> impl Iterator<Item = Kind> {
-    Kind::ALL
-        .into_iter()
-        .filter(|&k| k != Kind::Audio || crate::meter::AVAILABLE)
+    PALETTE.into_iter().filter(|&k| {
+        (k != Kind::Audio || crate::meter::AVAILABLE)
+            && (k != Kind::Ambient || crate::catalog::scenes::ambient_available())
+    })
 }
 fn badge(ui: &Ui, center: Pos2, kind: Kind) {
     let p = ui.painter();
@@ -45,12 +63,20 @@ fn badge(ui: &Ui, center: Pos2, kind: Kind) {
         Kind::Gradient => [237, 76, 158],
         Kind::Spectrum => [219, 115, 216],
         Kind::Wheel => [254, 143, 91],
+        Kind::Ambient => [52, 214, 178],
     };
     p.circle_filled(center, 7., swatch(col).gamma_multiply(0.25));
     let stroke = Stroke::new(1.4, swatch(col));
     match kind {
         Kind::Static => {
             p.circle_filled(center, 4.5, swatch(col));
+        }
+        Kind::Ambient => {
+            let screen = Rect::from_center_size(center - vec2(0., 1.2), vec2(9.5, 6.2));
+            p.rect_stroke(screen, 1., stroke, StrokeKind::Inside);
+            let foot = screen.center_bottom();
+            p.line_segment([foot, foot + vec2(0., 2.2)], stroke);
+            p.line_segment([foot + vec2(-2.5, 2.2), foot + vec2(2.5, 2.2)], stroke);
         }
         Kind::Reactive => {
             p.rect_stroke(
@@ -477,47 +503,77 @@ impl Editor {
         });
         ui.separator();
         overline(ui, tr("ADD EFFECT"));
-        ui.add_enabled_ui(self.draft.layers.len() < 32, |ui| {
-            let col = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).floor() - 1.;
-            ui.horizontal_wrapped(|ui| {
-                for kind in choices() {
-                    let (r, response) = ui.allocate_exact_size(vec2(col, 31.), Sense::click());
-                    if response.hovered() {
-                        ui.painter().rect_filled(r, 2, Color32::from_gray(46));
-                    }
-                    badge(ui, r.left_center() + vec2(10., 0.), kind);
-                    fit_label(
-                        ui,
-                        Rect::from_min_max(r.min + vec2(22., 0.), r.max),
-                        Align::LEFT,
-                        tr(kind.label()),
-                        13.,
-                        INK,
-                    );
-                    if response
-                        .on_hover_text(trf!("Add {0}", tr(kind.label())))
-                        .clicked()
-                    {
-                        let mut l = Layer::new(kind, self.draft.length);
-                        let current = &self.draft.layers[self.selected];
-                        l.target = current.target;
-                        l.folder = current.folder.clone();
-                        l.mask = current.mask.clone();
-                        l.pixels = current.pixels.clone();
-                        if let Some(f) = &l.folder {
-                            self.rack.closed.remove(&f.name);
+        let add_height = (height - 20. - (height * 0.45).max(148.) - 105.).max(140.);
+        ScrollArea::vertical()
+            .id_salt("add-effect")
+            .auto_shrink([false, false])
+            .max_height(add_height)
+            .show(ui, |ui| {
+                ui.add_enabled_ui(self.draft.layers.len() < 32, |ui| {
+                    let col =
+                        ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).floor() - 1.;
+                    ui.horizontal_wrapped(|ui| {
+                        for kind in choices() {
+                            let (r, response) =
+                                ui.allocate_exact_size(vec2(col, 31.), Sense::click());
+                            if response.hovered() {
+                                ui.painter().rect_filled(r, 2, Color32::from_gray(46));
+                            }
+                            badge(ui, r.left_center() + vec2(10., 0.), kind);
+                            fit_label(
+                                ui,
+                                Rect::from_min_max(r.min + vec2(22., 0.), r.max),
+                                Align::LEFT,
+                                tr(kind.label()),
+                                13.,
+                                INK,
+                            );
+                            if response
+                                .on_hover_text(trf!("Add {0}", tr(kind.label())))
+                                .clicked()
+                            {
+                                let mut l = Layer::new(kind, self.draft.length);
+                                let current = &self.draft.layers[self.selected];
+                                l.target = current.target;
+                                l.folder = current.folder.clone();
+                                l.mask = current.mask.clone();
+                                l.pixels = current.pixels.clone();
+                                if let Some(f) = &l.folder {
+                                    self.rack.closed.remove(&f.name);
+                                }
+                                self.draft.layers.insert(self.selected, l);
+                            }
                         }
-                        self.draft.layers.insert(self.selected, l);
-                    }
-                }
+                    });
+                });
             });
-        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn add_effect_tiles_follow_synapse_order_and_labels() {
+        let labels: Vec<_> = PALETTE.into_iter().map(Kind::label).collect();
+        assert_eq!(
+            &labels[..11],
+            [
+                "Ambient Awareness",
+                "Audio Meter",
+                "Breathing",
+                "Fire",
+                "Reactive",
+                "Ripple",
+                "Spectrum Cycling",
+                "Starlight",
+                "Static",
+                "Wave",
+                "Wheel",
+            ]
+        );
+        assert_eq!(&labels[11..], ["Gradient", "Tidal", "Battery Level"]);
+    }
     #[test]
     fn group_operations_keep_selected_layer_and_valid_timing() {
         let mut e = Editor::default();

@@ -1,11 +1,29 @@
 use super::*;
 
-pub(super) fn motion(ui: &mut Ui, l: &mut Layer, center: &mut bool) {
+pub(super) fn motion(
+    ui: &mut Ui,
+    l: &mut Layer,
+    center: &mut bool,
+    preview: &mut crate::ui::ambient_picker::AmbientPreview,
+) {
     let k = l.kind;
     if matches!(k, Kind::Battery | Kind::Static) {
         return;
     }
     ui.separator();
+    if k == Kind::Ambient {
+        let modal_id = ui.id().with("studio-customize-ambient-region");
+        crate::ui::ambient_picker::show_ambient_controls(
+            ui,
+            &mut l.motion.screen.0,
+            &mut l.motion.fps,
+            &mut l.motion.blend,
+            preview,
+            modal_id,
+        );
+        caption(ui, crate::ui::ambient_picker::ambient_caption());
+        return;
+    }
     if k == Kind::Reactive {
         ui.label(tr("Fade duration"));
         ui.horizontal_wrapped(|ui| {

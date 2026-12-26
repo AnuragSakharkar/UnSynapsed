@@ -1436,8 +1436,16 @@ mod tests {
             "expected Frame rate slider in {texts:?}"
         );
         assert!(
-            texts.iter().any(|t| t.contains("Screen region")),
-            "expected Screen region label in {texts:?}"
+            texts.iter().any(|t| t.contains("Region")),
+            "expected Region label in {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Blend")),
+            "expected Blend slider in {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Edit region")),
+            "expected Edit region control in {texts:?}"
         );
         assert!(
             !texts.iter().any(|t| t.contains("has no hardware preset")),

@@ -109,6 +109,7 @@ impl Area {
                     && l.pixels.is_none()
                     && l.kind != Kind::Battery
                     && l.kind != Kind::Reactive
+                    && l.kind != Kind::Ambient
                     && (l.kind != Kind::Audio || crate::meter::AVAILABLE))
         }) && t.layers.iter().any(|l| l.enabled())
             && t.validate().is_ok()
@@ -220,5 +221,20 @@ impl Bridge {
         self.action(selected, false)
             .context("The Hue Bridge did not confirm Stop")?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::Layer;
+
+    #[test]
+    fn ambient_timeline_is_rejected_for_hue_entertainment() {
+        let t = Timeline {
+            layers: vec![Layer::new(Kind::Ambient, 4000)],
+            ..Default::default()
+        };
+        assert!(!Area::supports(&t));
     }
 }

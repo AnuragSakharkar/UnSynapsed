@@ -9,6 +9,7 @@ use crate::{
 use eframe::egui::*;
 use product_page::input_location;
 use std::time::Duration;
+mod ambient_picker;
 mod art;
 mod assignment;
 mod automatic;

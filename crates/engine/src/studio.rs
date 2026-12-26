@@ -78,6 +78,7 @@ pub enum Kind {
     Spectrum,
     Wave,
     Wheel,
+    Ambient,
     Reactive,
     Ripple,
     Starlight,
@@ -87,13 +88,14 @@ pub enum Kind {
     Audio,
 }
 impl Kind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Gradient,
         Self::Static,
         Self::Breathing,
         Self::Spectrum,
         Self::Wave,
         Self::Wheel,
+        Self::Ambient,
         Self::Reactive,
         Self::Ripple,
         Self::Starlight,
@@ -107,9 +109,10 @@ impl Kind {
             Self::Gradient => "Gradient",
             Self::Static => "Static",
             Self::Breathing => "Breathing",
-            Self::Spectrum => "Spectrum",
+            Self::Spectrum => "Spectrum Cycling",
             Self::Wave => "Wave",
             Self::Wheel => "Wheel",
+            Self::Ambient => "Ambient Awareness",
             Self::Reactive => "Reactive",
             Self::Ripple => "Ripple",
             Self::Starlight => "Starlight",
@@ -117,6 +120,14 @@ impl Kind {
             Self::Tidal => "Tidal",
             Self::Battery => "Battery Level",
             Self::Audio => "Audio Meter",
+        }
+    }
+    /// Built-in names stored by earlier versions, still treated as unnamed.
+    pub fn legacy_label(self) -> Option<&'static str> {
+        match self {
+            Self::Ambient => Some("Ambient"),
+            Self::Spectrum => Some("Spectrum"),
+            _ => None,
         }
     }
 }
@@ -180,6 +191,8 @@ impl Layer {
             reverse: false,
             stops: if kind == Kind::Reactive {
                 BTreeMap::from([(0, [0, 255, 0]), (1000, [0, 255, 0])])
+            } else if kind == Kind::Ambient {
+                BTreeMap::from([(0, [0; 3]), (1000, [0; 3])])
             } else if kind == Kind::Fire {
                 BTreeMap::from([
                     (0, [215, 32, 0]),
@@ -200,6 +213,21 @@ impl Layer {
     }
     pub fn contains(&self, zone: u8) -> bool {
         self.enabled() && (self.mask.is_empty() || self.mask.contains(&zone))
+    }
+    pub fn screen_area(&self) -> Option<quick::Area> {
+        self.quick
+            .and_then(|q| q.screen)
+            .or_else(|| (self.kind == Kind::Ambient).then_some(self.motion.screen))
+    }
+    pub fn screen_fps(&self) -> Option<u8> {
+        self.quick
+            .filter(|q| q.screen.is_some())
+            .map(|q| q.fps)
+            .or_else(|| (self.kind == Kind::Ambient).then_some(self.motion.fps))
+    }
+    pub fn screen_blend(&self) -> Option<u8> {
+        (self.kind == Kind::Ambient || self.quick.is_some_and(|q| q.screen.is_some()))
+            .then_some(self.motion.blend)
     }
     pub fn screen_pixel(&self, cell_id: u16) -> Rgb {
         if self.screen_cells.is_empty() {
@@ -236,7 +264,7 @@ impl Layer {
         let result = match self.kind {
             // The timeline strip shows the configured color. Actual playback
             // requires a key press or the device's own Reactive effect.
-            Kind::Static | Kind::Reactive => self.gradient(0),
+            Kind::Static | Kind::Reactive | Kind::Ambient => self.gradient(0),
             Kind::Gradient => g,
             Kind::Breathing => lerp([0; 3], g, 0.5 - 0.5 * wave.cos()),
             Kind::Spectrum => self.spectrum(p),
@@ -300,6 +328,20 @@ pub fn extent_from_size(size: [u16; 2]) -> [u16; 2] {
         scale(w).clamp(EXTENT_MIN, EXTENT_MAX),
         scale(h).clamp(EXTENT_MIN, EXTENT_MAX),
     ]
+}
+
+pub fn default_positions(ids: &BTreeSet<Output>) -> BTreeMap<Output, [i16; 2]> {
+    let n = ids.len();
+    if n == 0 {
+        return BTreeMap::new();
+    }
+    let cols = n.min(4);
+    let rows = n.div_ceil(cols);
+    let axis = |i: usize, count: usize| (((i as f32 + 0.5) / count as f32 - 0.5) * 2000.) as i16;
+    ids.iter()
+        .enumerate()
+        .map(|(rank, &id)| (id, [axis(rank % cols, cols), axis(rank / cols, rows)]))
+        .collect()
 }
 
 pub fn default_extent(output: Output) -> [u16; 2] {
@@ -475,15 +517,15 @@ impl Timeline {
     pub fn screen(&self) -> bool {
         self.layers
             .iter()
-            .any(|l| l.enabled() && l.quick.is_some_and(|q| q.screen.is_some()))
+            .any(|l| l.enabled() && l.screen_area().is_some())
     }
     pub fn frame_interval(&self) -> std::time::Duration {
         self.layers
             .iter()
             .filter(|l| l.enabled())
-            .filter_map(|l| l.quick.filter(|q| q.screen.is_some()))
-            .map(|q| {
-                let fps = q.fps.clamp(quick::FPS_MIN, quick::FPS_MAX);
+            .filter_map(Layer::screen_fps)
+            .map(|fps| {
+                let fps = fps.clamp(quick::FPS_MIN, quick::FPS_MAX);
                 std::time::Duration::from_millis(1000 / u64::from(fps))
             })
             .min()
@@ -532,7 +574,7 @@ impl Timeline {
             let Some(elapsed) = l.progress(now) else {
                 continue;
             };
-            let next = if l.quick.is_some_and(|q| q.screen.is_some()) {
+            let next = if l.screen_area().is_some() {
                 l.screen_pixel(cell.id)
             } else {
                 let phase = self.phase(l, elapsed);
@@ -756,9 +798,31 @@ pub struct Group {
 }
 impl Group {
     pub fn route(&mut self) -> Result<()> {
+        let group_outputs: BTreeSet<Output> = self.targets.keys().copied().collect();
+        let default_pos = (group_outputs.len() > 1).then(|| default_positions(&group_outputs));
+        let default_canvas = default_pos.as_ref().and_then(|pos| {
+            crate::screencast::frame::VirtualRect::union(pos.iter().map(|(&id, &xy)| {
+                crate::screencast::frame::VirtualRect::from_center_extent(xy, default_extent(id))
+            }))
+        });
         for (&target, p) in &mut self.targets {
             if let Program::Layers(t) = p {
+                let unarranged = t.positions.is_empty() && t.extents.is_empty();
                 t.select_output(target);
+                if t.canvas_slice.is_none()
+                    && unarranged
+                    && t.screen()
+                    && let Some(pos) = default_pos.as_ref().and_then(|m| m.get(&target).copied())
+                    && let Some(canvas) = default_canvas
+                {
+                    t.canvas_slice = Some(crate::screencast::frame::CanvasSlice {
+                        device: crate::screencast::frame::VirtualRect::from_center_extent(
+                            pos,
+                            default_extent(target),
+                        ),
+                        canvas,
+                    });
+                }
                 t.validate()?;
             }
         }
@@ -1045,6 +1109,161 @@ mod tests {
         assert_eq!(single.selected(left).canvas_slice, None);
         // Unarranged target also gets canvas_slice == None.
         assert_eq!(t.canvas_slice_for(Output::Mouse), None);
+        Ok(())
+    }
+
+    #[test]
+    fn ambient_kind_serde_validation_and_frame_interval() -> Result<()> {
+        assert_eq!(Kind::ALL[6], Kind::Ambient);
+        assert_eq!(Kind::Ambient.label(), "Ambient Awareness");
+        assert_eq!(Kind::Spectrum.label(), "Spectrum Cycling");
+        let mut legacy = Layer::new(Kind::Ambient, 4000);
+        legacy.name = "Ambient".into();
+        legacy.change(Kind::Static);
+        assert_eq!(legacy.name, "Static");
+
+        let mut t = Timeline {
+            layers: vec![Layer::new(Kind::Ambient, 4000)],
+            ..Default::default()
+        };
+        t.validate()?;
+        assert!(t.screen());
+        assert_eq!(t.frame_interval(), std::time::Duration::from_millis(66));
+        assert_eq!(t.layers[0].screen_area(), Some(quick::Area::FULL));
+        assert_eq!(t.layers[0].screen_fps(), Some(quick::DEFAULT_FPS));
+        assert_eq!(t.layers[0].screen_blend(), Some(0));
+
+        // Default full-screen 15 fps omits "motion" in JSON.
+        let default_json = serde_json::to_string(&t)?;
+        assert!(!default_json.contains("\"motion\""));
+        assert!(!default_json.contains("\"screen\""));
+        assert!(!default_json.contains("\"fps\""));
+        let round: Timeline = serde_json::from_str(&default_json)?;
+        assert_eq!(round, t);
+
+        // Custom region, fps and blend persist cleanly.
+        t.layers[0].motion.screen = quick::Area([10, 20, 80, 90]);
+        t.layers[0].motion.fps = 25;
+        t.layers[0].motion.blend = 40;
+        t.validate()?;
+        assert_eq!(t.frame_interval(), std::time::Duration::from_millis(40));
+        let custom_json = serde_json::to_string(&t)?;
+        assert!(custom_json.contains("\"screen\""));
+        assert!(custom_json.contains("\"fps\""));
+        assert!(custom_json.contains("\"blend\":40"));
+        let round_custom: Timeline = serde_json::from_str(&custom_json)?;
+        assert_eq!(round_custom, t);
+        assert_eq!(
+            round_custom.layers[0].screen_area(),
+            Some(quick::Area([10, 20, 80, 90]))
+        );
+        assert_eq!(round_custom.layers[0].screen_fps(), Some(25));
+        assert_eq!(round_custom.layers[0].screen_blend(), Some(40));
+
+        // Invalid region fails with expected message.
+        for bad_area in [
+            quick::Area([50, 0, 50, 100]),
+            quick::Area([80, 10, 20, 90]),
+            quick::Area([0, 0, 101, 100]),
+        ] {
+            let mut bad = t.clone();
+            bad.layers[0].motion.screen = bad_area;
+            let err = bad.validate().unwrap_err().to_string();
+            assert!(
+                err.contains("Choose a screen region with a positive width and height."),
+                "{err}"
+            );
+        }
+
+        // Invalid fps fails with expected message.
+        for bad_fps in [4u8, 31] {
+            let mut bad = t.clone();
+            bad.layers[0].motion.fps = bad_fps;
+            let err = bad.validate().unwrap_err().to_string();
+            assert!(err.contains("Invalid lighting frame rate"), "{err}");
+        }
+
+        // Invalid blend fails with the motion range message.
+        for bad_blend in [101u8, 255] {
+            let mut bad = t.clone();
+            bad.layers[0].motion.blend = bad_blend;
+            let err = bad.validate().unwrap_err().to_string();
+            assert!(
+                err.contains("Check the effect speed, timing, width, gain and center point."),
+                "{err}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn group_route_assigns_default_grid_canvas_slice_for_unarranged_ambient() -> Result<()> {
+        let left = Output::Mouse;
+        let right = Output::Product(0x026B);
+
+        let ambient = Timeline {
+            layers: vec![Layer::new(Kind::Ambient, 4000)],
+            ..Default::default()
+        };
+        let mut group = Group {
+            pid: 0,
+            slot: 0,
+            token: 1,
+            targets: BTreeMap::from([
+                (left, Program::Layers(ambient.clone())),
+                (right, Program::Layers(ambient)),
+            ]),
+            replacing: BTreeMap::new(),
+            panels: BTreeMap::new(),
+            start: std::time::Instant::now(),
+        };
+        group.route()?;
+
+        let expected_pos = default_positions(&BTreeSet::from([left, right]));
+        assert_eq!(expected_pos[&left], [-500, 0]);
+        assert_eq!(expected_pos[&right], [500, 0]);
+
+        let Program::Layers(left_t) = &group.targets[&left] else {
+            unreachable!()
+        };
+        let Program::Layers(right_t) = &group.targets[&right] else {
+            unreachable!()
+        };
+        assert!(left_t.positions.is_empty());
+        assert!(right_t.positions.is_empty());
+        let left_slice = left_t.canvas_slice.expect("left default-grid canvas slice");
+        let right_slice = right_t
+            .canvas_slice
+            .expect("right default-grid canvas slice");
+        assert_eq!(left_slice.canvas, right_slice.canvas);
+        assert!(left_slice.device.x1 <= right_slice.device.x0);
+
+        // Non-Ambient Wave timeline stays unmutated with canvas_slice == None.
+        let mut wave = Timeline::default();
+        wave.layers[0].kind = Kind::Wave;
+        let mut wave_group = Group {
+            pid: 0,
+            slot: 0,
+            token: 2,
+            targets: BTreeMap::from([
+                (left, Program::Layers(wave.clone())),
+                (right, Program::Layers(wave)),
+            ]),
+            replacing: BTreeMap::new(),
+            panels: BTreeMap::new(),
+            start: std::time::Instant::now(),
+        };
+        wave_group.route()?;
+        let Program::Layers(wl) = &wave_group.targets[&left] else {
+            unreachable!()
+        };
+        let Program::Layers(wr) = &wave_group.targets[&right] else {
+            unreachable!()
+        };
+        assert_eq!(wl.canvas_slice, None);
+        assert_eq!(wr.canvas_slice, None);
+        assert!(wl.positions.is_empty());
+        assert!(wr.positions.is_empty());
         Ok(())
     }
 }

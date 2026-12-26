@@ -8,295 +8,43 @@ use crate::{
     },
     studio::{
         Output,
-        quick::{self, AMBIENT_KEYS, DEFAULT_FPS, FPS_KEY, FPS_MAX, FPS_MIN, SIZE_KEYS},
+        quick::{self, AMBIENT_KEYS, BLEND_KEY, DEFAULT_FPS, FPS_KEY, FPS_MAX, FPS_MIN, SIZE_KEYS},
     },
     ui::preset::Editor,
 };
 
-#[derive(Default)]
-pub(in crate::ui) struct AmbientPreview {
-    handle: Option<unsynapsed_engine::screencast::PreviewHandle>,
-    texture: Option<TextureHandle>,
-    last_gen: u64,
-    size: [u32; 2],
-    seen: bool,
-}
+pub(in crate::ui) use crate::ui::ambient_picker::{AmbientPreview, ambient_caption};
 
-impl AmbientPreview {
-    pub(in crate::ui) fn stop(&mut self) {
-        self.handle = None;
-        self.texture = None;
-        self.last_gen = 0;
-        self.size = [0, 0];
-        self.seen = false;
-        unsynapsed_engine::screencast::set_preview_wanted(false);
-    }
-
-    pub(in crate::ui) fn end_frame(&mut self) {
-        if !std::mem::take(&mut self.seen) {
-            if self.handle.is_some()
-                || self.texture.is_some()
-                || self.last_gen != 0
-                || self.size != [0, 0]
-            {
-                self.handle = None;
-                self.texture = None;
-                self.last_gen = 0;
-                self.size = [0, 0];
-            }
-            unsynapsed_engine::screencast::set_preview_wanted(false);
-        }
-    }
-}
-
-impl Drop for AmbientPreview {
-    fn drop(&mut self) {
-        unsynapsed_engine::screencast::set_preview_wanted(false);
-    }
-}
-
+#[cfg(test)]
 pub(super) fn drag_area(origin: Pos2, current: Pos2, bounds: Rect) -> [i32; 4] {
-    let pct = |val: f32, min: f32, size: f32| -> i32 {
-        if size <= 0. {
-            return 0;
-        }
-        (((val - min) / size).clamp(0., 1.) * 100.).round() as i32
-    };
-    let x0 = pct(origin.x, bounds.left(), bounds.width());
-    let x1 = pct(current.x, bounds.left(), bounds.width());
-    let y0 = pct(origin.y, bounds.top(), bounds.height());
-    let y1 = pct(current.y, bounds.top(), bounds.height());
-    let (mut left, mut right) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
-    let (mut top, mut bottom) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
-    if left >= right {
-        if right < 100 {
-            right = left + 1;
-        } else {
-            left = 99;
-            right = 100;
-        }
-    }
-    if top >= bottom {
-        if bottom < 100 {
-            bottom = top + 1;
-        } else {
-            top = 99;
-            bottom = 100;
-        }
-    }
-    [left, top, right, bottom]
-}
-
-// Paint the monitor and its sampled area instead of relying on font glyphs.
-fn screen_region_icon(ui: &mut Ui, selected: bool, label: &str, region: [i32; 4]) -> bool {
-    let (bounds, response) = ui.allocate_exact_size(vec2(42., 34.), Sense::click());
-    let response = response.on_hover_text(label);
-    let painter = ui.painter();
-    let fg = if selected {
-        GREEN
-    } else {
-        ui.visuals().text_color()
-    };
-    if selected || response.hovered() || response.has_focus() {
-        painter.rect_filled(
-            bounds,
-            3.,
-            if selected {
-                GREEN.gamma_multiply(0.18)
-            } else {
-                Color32::from_gray(55)
-            },
-        );
-        painter.rect_stroke(
-            bounds,
-            3.,
-            Stroke::new(1., if selected { GREEN } else { fg }),
-            StrokeKind::Inside,
-        );
-    }
-    let screen = Rect::from_center_size(bounds.center() - vec2(0., 2.), vec2(30., 20.));
-    painter.rect_stroke(screen, 1., Stroke::new(1., fg), StrokeKind::Inside);
-    let inner = screen.shrink(3.);
-    let point = |i: usize| {
-        inner.left_top() + inner.size() * vec2(region[i] as f32 / 100., region[i + 1] as f32 / 100.)
-    };
-    painter.rect_filled(Rect::from_two_pos(point(0), point(2)), 0., fg);
-    let foot = screen.center_bottom();
-    painter.line_segment([foot, foot + vec2(0., 4.)], Stroke::new(1., fg));
-    painter.line_segment(
-        [foot + vec2(-5., 4.), foot + vec2(5., 4.)],
-        Stroke::new(1., fg),
-    );
-    response.clicked()
+    crate::ui::ambient_picker::drag_area(origin, current, bounds).map(i32::from)
 }
 
 pub(super) fn ambient_controls(ui: &mut Ui, edit: &mut Editor, preview: &mut AmbientPreview) {
-    preview.seen = true;
-    if preview.handle.as_ref().is_some_and(|h| !h.is_alive()) {
-        preview.handle = None;
-    }
-    let preview_avail = unsynapsed_engine::screencast::preview_available();
-    if preview_avail {
-        let capturing = unsynapsed_engine::screencast::capturing();
-        ui.horizontal_wrapped(|ui| {
-            if preview.handle.is_some() {
-                if command(ui, tr("Stop preview")).clicked() {
-                    preview.stop();
-                    preview.seen = true;
-                }
-            } else if !capturing && command(ui, tr("Enable Preview")).clicked() {
-                let handle = unsynapsed_engine::screencast::open_preview();
-                if handle.is_alive() {
-                    preview.handle = Some(handle);
-                }
-            }
-        });
-    }
-    let active =
-        preview_avail && (preview.handle.is_some() || unsynapsed_engine::screencast::capturing());
-    if active {
-        unsynapsed_engine::screencast::set_preview_wanted(true);
-        ui.ctx().request_repaint_after(Duration::from_millis(250));
-        if let Some((generation, frame)) =
-            unsynapsed_engine::screencast::take_preview(preview.last_gen)
-        {
-            preview.last_gen = generation;
-            preview.size = [frame.width, frame.height];
-            let image =
-                ColorImage::from_rgb([frame.width as usize, frame.height as usize], &frame.rgb);
-            if let Some(tex) = &mut preview.texture {
-                tex.set(image, TextureOptions::LINEAR);
-            } else {
-                preview.texture = Some(ui.ctx().load_texture(
-                    "ambient-preview",
-                    image,
-                    TextureOptions::LINEAR,
-                ));
-            }
-        }
-    } else if preview.texture.is_some() || preview.last_gen != 0 || preview.size != [0, 0] {
-        preview.texture = None;
-        preview.last_gen = 0;
-        preview.size = [0, 0];
-    }
-
-    ui.label(tr("Screen region"));
-    let mut rect = std::array::from_fn::<_, 4, _>(|i| {
-        value(edit, SIZE_KEYS[i], if i < 2 { 0 } else { 100 }).clamp(0, 100)
+    let mut area = std::array::from_fn::<_, 4, _>(|i| {
+        value(edit, SIZE_KEYS[i], if i < 2 { 0 } else { 100 }).clamp(0, 100) as u8
     });
-    let before = rect;
-    ui.horizontal_wrapped(|ui| {
-        for (label, region) in [
-            ("Full screen", [0, 0, 100, 100]),
-            ("Left half", [0, 0, 50, 100]),
-            ("Top half", [0, 0, 100, 50]),
-            ("Right half", [50, 0, 100, 100]),
-            ("Bottom half", [0, 50, 100, 100]),
-            ("Center", [25, 25, 75, 75]),
-        ] {
-            if screen_region_icon(ui, rect == region, tr(label), region) {
-                rect = region;
-            }
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        for (i, label) in SIZE_KEYS.iter().enumerate() {
-            ui.label(tr(label));
-            let range = if i < 2 {
-                0..=(rect[i + 2] - 1).max(0)
-            } else {
-                (rect[i - 2] + 1).min(100)..=100
-            };
-            ui.add(DragValue::new(&mut rect[i]).range(range).suffix("%"));
-        }
-    });
-
-    let box_size = if preview.size[0] > 0 && preview.size[1] > 0 {
-        let max_w = ui.available_width().clamp(1., 240.);
-        let max_h = 135.;
-        let aspect = preview.size[0] as f32 / preview.size[1] as f32;
-        if max_w / aspect <= max_h {
-            vec2(max_w, (max_w / aspect).max(32.))
-        } else {
-            vec2((max_h * aspect).min(max_w).max(32.), max_h)
-        }
-    } else {
-        let w = ui.available_width().clamp(1., 208.);
-        vec2(w, w * 117. / 208.)
-    };
-    let (r, response) = ui.allocate_exact_size(box_size, Sense::click_and_drag());
-    let response = response
-        .on_hover_cursor(CursorIcon::Crosshair)
-        .on_hover_text(tr("Drag to select the sampled screen region."));
-    if response.dragged()
-        && let (Some(origin), Some(current)) = (
-            ui.input(|i| i.pointer.press_origin()),
-            response.interact_pointer_pos(),
-        )
-    {
-        rect = drag_area(origin, current, r);
-    }
-
-    let pos =
-        |i: usize| r.left_top() + r.size() * vec2(rect[i] as f32 * 0.01, rect[i + 1] as f32 * 0.01);
-    let area = Rect::from_two_pos(pos(0), pos(2));
-    let painter = ui.painter();
-    if let Some(tex) = &preview.texture {
-        painter.image(
-            tex.id(),
-            r,
-            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            Color32::WHITE,
-        );
-        let dim = Color32::from_black_alpha(110);
-        for strip in [
-            Rect::from_min_max(r.left_top(), pos2(r.right(), area.top())),
-            Rect::from_min_max(pos2(r.left(), area.bottom()), r.right_bottom()),
-            Rect::from_min_max(pos2(r.left(), area.top()), pos2(area.left(), area.bottom())),
-            Rect::from_min_max(
-                pos2(area.right(), area.top()),
-                pos2(r.right(), area.bottom()),
-            ),
-        ] {
-            if strip.width() > 0. && strip.height() > 0. {
-                painter.rect_filled(strip, 0., dim);
-            }
-        }
-    } else {
-        painter.rect_filled(r, 3., Color32::from_gray(47));
-        painter.rect_filled(area, 2., GREEN.gamma_multiply(0.22));
-        if active {
-            let galley = painter.layout(
-                tr("Waiting for screen preview…").into(),
-                FontId::proportional(11.),
-                Color32::LIGHT_GRAY,
-                (r.width() - 16.).max(32.),
-            );
-            painter.galley(
-                r.center() - galley.size() * 0.5,
-                galley,
-                Color32::LIGHT_GRAY,
-            );
+    let mut fps = value(edit, FPS_KEY, i32::from(DEFAULT_FPS))
+        .clamp(i32::from(FPS_MIN), i32::from(FPS_MAX)) as u8;
+    let mut blend = value(edit, BLEND_KEY, 0).clamp(0, 100) as u8;
+    let before_area = area;
+    let before_fps = fps;
+    let before_blend = blend;
+    let modal_id = ui.id().with("customize-ambient-region");
+    crate::ui::ambient_picker::show_ambient_controls(
+        ui, &mut area, &mut fps, &mut blend, preview, modal_id,
+    );
+    if area != before_area {
+        for (k, v) in SIZE_KEYS.into_iter().zip(area) {
+            edit.0.insert(k, Preference::Number(i32::from(v)));
         }
     }
-    painter.rect_stroke(area, 2., Stroke::new(1., GREEN), StrokeKind::Inside);
-
-    if rect != before {
-        for (k, v) in SIZE_KEYS.into_iter().zip(rect) {
-            edit.0.insert(k, Preference::Number(v));
-        }
+    if fps != before_fps {
+        edit.0.insert(FPS_KEY, Preference::Number(i32::from(fps)));
     }
-    let mut fps =
-        value(edit, FPS_KEY, i32::from(DEFAULT_FPS)).clamp(i32::from(FPS_MIN), i32::from(FPS_MAX));
-    if ui
-        .add(
-            Slider::new(&mut fps, i32::from(FPS_MIN)..=i32::from(FPS_MAX))
-                .text(tr(FPS_KEY))
-                .suffix(" fps"),
-        )
-        .changed()
-    {
-        edit.0.insert(FPS_KEY, Preference::Number(fps));
+    if blend != before_blend {
+        edit.0
+            .insert(BLEND_KEY, Preference::Number(i32::from(blend)));
     }
 }
 
@@ -430,25 +178,6 @@ fn zones(
         })
         .collect()
 }
-fn ambient_notice(wayland: bool) -> &'static str {
-    if wayland {
-        tr(
-            "On Wayland, choose one monitor for all Ambient effects, including in the tray. UnSynapsed uses only average colors and saves no images or permissions.",
-        )
-    } else {
-        tr(
-            "Ambient samples the selected area of your primary display while the effect runs, including in the tray. Only the average color is used. No images are saved.",
-        )
-    }
-}
-
-pub(super) fn ambient_caption() -> &'static str {
-    #[cfg(target_os = "linux")]
-    let wayland = crate::foreground::LINUX_SESSION.wayland;
-    #[cfg(not(target_os = "linux"))]
-    let wayland = false;
-    ambient_notice(wayland)
-}
 
 impl App {
     pub(super) fn edit_port_effects(&mut self, ui: &mut Ui, p: &Product, form: &mut Form) {
@@ -559,6 +288,7 @@ mod tests {
     #[test]
     fn wayland_ambient_notice_wraps_and_localizes_without_opening_a_portal() {
         use crate::i18n::Language;
+        use crate::ui::ambient_picker::ambient_notice;
         let ctx = Context::default();
         let previous = Language::current();
         Language::English.activate();
@@ -625,31 +355,31 @@ mod tests {
 
     #[test]
     fn ambient_preview_stops_when_controls_leave_frame() {
+        let _guard = crate::ui::ambient_picker::PREVIEW_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let ctx = Context::default();
         let mut preview = AmbientPreview::default();
-        preview.last_gen = 7;
+        preview.set_last_gen_for_test(7);
         let mut editor = Editor::read(|_| None);
-        preview.handle = Some(unsynapsed_engine::screencast::open_preview());
-        #[cfg(target_os = "linux")]
-        assert!(unsynapsed_engine::screencast::capturing());
+        preview.open_for_test();
+        assert!(unsynapsed_engine::catalog::scenes::ambient::preview_capturing());
 
         // While ambient_controls renders this frame, end_frame keeps the preview alive.
         crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
             ambient_controls(ui, &mut editor, &mut preview);
             preview.end_frame();
         });
-        assert!(preview.handle.is_some());
-        #[cfg(target_os = "linux")]
-        assert!(unsynapsed_engine::screencast::capturing());
+        assert!(preview.is_active());
+        assert!(unsynapsed_engine::catalog::scenes::ambient::preview_capturing());
 
         // Once ambient_controls is no longer drawn, end_frame immediately releases it.
         crate::ui::offscreen_frame(&ctx, RawInput::default(), |_| {
             preview.end_frame();
         });
-        assert!(preview.handle.is_none());
-        assert!(preview.texture.is_none());
-        assert_eq!(preview.last_gen, 0);
-        #[cfg(target_os = "linux")]
-        assert!(!unsynapsed_engine::screencast::capturing());
+        assert!(!preview.is_active());
+        assert!(!preview.has_texture());
+        assert_eq!(preview.last_gen(), 0);
+        assert!(!unsynapsed_engine::catalog::scenes::ambient::preview_capturing());
     }
 }

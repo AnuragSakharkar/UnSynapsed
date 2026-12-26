@@ -1,10 +1,68 @@
 //! One draggable gradient on the same 0–1000 scale as the timeline.
 use super::*;
 
+const NEUTRAL_SHADE: u8 = 50;
+fn shaded(base: Rgb, value: u8) -> Rgb {
+    let t = f32::from(value.abs_diff(NEUTRAL_SHADE)) / 50.;
+    let target = if value < NEUTRAL_SHADE { 0. } else { 255. };
+    std::array::from_fn(|i| {
+        let c = f32::from(base[i]);
+        (c + (target - c) * t).round().clamp(0., 255.) as u8
+    })
+}
+#[derive(Clone, Copy)]
+struct Shade {
+    base: Rgb,
+    value: u8,
+}
 #[derive(Default)]
 pub(super) struct Stops {
     selected: u16,
     dragging: bool,
+    layer: Option<usize>,
+    shades: BTreeMap<u16, Shade>,
+}
+impl Stops {
+    fn sync_shade(&mut self, key: u16, rgb: Rgb) -> u8 {
+        let state = self.shades.entry(key).or_insert(Shade {
+            base: rgb,
+            value: NEUTRAL_SHADE,
+        });
+        if shaded(state.base, state.value) != rgb {
+            state.base = rgb;
+            state.value = NEUTRAL_SHADE;
+        }
+        state.value
+    }
+    fn set_shade(&mut self, key: u16, rgb: &mut Rgb, value: u8) -> bool {
+        self.sync_shade(key, *rgb);
+        let state = self.shades.entry(key).or_insert(Shade {
+            base: *rgb,
+            value: NEUTRAL_SHADE,
+        });
+        state.value = value;
+        let next = shaded(state.base, value);
+        let changed = next != *rgb;
+        *rgb = next;
+        changed
+    }
+    fn shade_slider(&mut self, ui: &mut Ui, key: u16, rgb: &mut Rgb) -> bool {
+        let mut value = self.sync_shade(key, *rgb);
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(tr("Shade"));
+            if ui
+                .add(Slider::new(&mut value, 0..=100))
+                .on_hover_text(tr(
+                    "Drag to darken or lighten the active color. 50 keeps the selected color.",
+                ))
+                .changed()
+            {
+                changed = self.set_shade(key, rgb, value);
+            }
+        });
+        changed
+    }
 }
 impl Stops {
     fn insert(&mut self, l: &mut Layer, x: u16) {
@@ -89,16 +147,29 @@ impl Stops {
             ));
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, l: &mut Layer, position: u32) {
+    pub(super) fn show(&mut self, ui: &mut Ui, l: &mut Layer, position: u32, layer: usize) {
+        if self.layer != Some(layer) {
+            self.layer = Some(layer);
+            self.shades.clear();
+        }
+        if l.kind == Kind::Ambient {
+            return;
+        }
         if l.kind == Kind::Reactive {
             ui.add_enabled_ui(!l.motion.random_color, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Color"));
-                    let mut color = l.gradient(0);
-                    if ui.color_edit_button_srgb(&mut color).changed() {
-                        l.stops = BTreeMap::from([(0, color), (1000, color)]);
-                    }
-                });
+                let mut color = l.gradient(0);
+                let picked = ui
+                    .horizontal(|ui| {
+                        ui.label(tr("Color"));
+                        ui.color_edit_button_srgb(&mut color).changed()
+                    })
+                    .inner;
+                if picked {
+                    self.shades.remove(&0);
+                }
+                if picked || self.shade_slider(ui, 0, &mut color) {
+                    l.stops = BTreeMap::from([(0, color), (1000, color)]);
+                }
             });
             return;
         }
@@ -108,18 +179,34 @@ impl Stops {
         if l.kind == Kind::Static
             || matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette
         {
-            ui.horizontal(|ui| {
-                ui.label(tr("Color"));
-                if let Some(rgb) = l.stops.get_mut(&0) {
-                    ui.color_edit_button_srgb(rgb);
-                }
-                if l.kind != Kind::Static {
-                    let mut alt = l.gradient(500);
-                    if ui.color_edit_button_srgb(&mut alt).changed() {
-                        l.stops.insert(500, alt);
+            let picked = ui
+                .horizontal(|ui| {
+                    ui.label(tr("Color"));
+                    let mut picked = false;
+                    if let Some(rgb) = l.stops.get_mut(&0) {
+                        picked = ui.color_edit_button_srgb(rgb).changed();
                     }
+                    picked
+                })
+                .inner;
+            if picked {
+                self.shades.remove(&0);
+            }
+            if let Some(rgb) = l.stops.get_mut(&0) {
+                self.shade_slider(ui, 0, rgb);
+            }
+            if l.kind != Kind::Static {
+                let mut alt = l.gradient(500);
+                let picked = ui
+                    .horizontal(|ui| ui.color_edit_button_srgb(&mut alt).changed())
+                    .inner;
+                if picked {
+                    self.shades.remove(&500);
                 }
-            });
+                if picked || self.shade_slider(ui, 500, &mut alt) {
+                    l.stops.insert(500, alt);
+                }
+            }
             return;
         }
         if !l.stops.contains_key(&self.selected) {
@@ -127,12 +214,15 @@ impl Stops {
         }
         ui.label(tr("Color"));
         self.bar(ui, l);
+        let selected = self.selected;
         ui.horizontal(|ui| {
-            if let Some(c) = l.stops.get_mut(&self.selected) {
-                ui.color_edit_button_srgb(c);
+            if let Some(c) = l.stops.get_mut(&selected)
+                && ui.color_edit_button_srgb(c).changed()
+            {
+                self.shades.remove(&selected);
             }
-            let editable = !matches!(self.selected, 0 | 1000);
-            let mut value = self.selected as f32 / 10.;
+            let editable = !matches!(selected, 0 | 1000);
+            let mut value = selected as f32 / 10.;
             if ui
                 .add_enabled(
                     editable,
@@ -150,10 +240,14 @@ impl Stops {
                 .add_enabled(editable, Button::new(tr("Remove")))
                 .clicked()
             {
-                l.stops.remove(&self.selected);
+                l.stops.remove(&selected);
                 self.selected = 0;
             }
         });
+        let key = self.selected;
+        if let Some(c) = l.stops.get_mut(&key) {
+            self.shade_slider(ui, key, c);
+        }
         let t = ((position.saturating_sub(l.start) as u64 * 1000) / (l.end - l.start) as u64)
             .min(1000) as u16;
         if ui
@@ -170,6 +264,28 @@ impl Stops {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shade_darkens_and_lightens_from_the_selected_color() {
+        let base = [68, 240, 30];
+        assert_eq!(shaded(base, 50), base);
+        assert_eq!(shaded(base, 0), [0, 0, 0]);
+        assert_eq!(shaded(base, 100), [255, 255, 255]);
+        assert!(shaded(base, 25)[1] < base[1]);
+        assert!(shaded(base, 75)[1] > base[1]);
+        let mut stops = Stops::default();
+        let mut rgb = base;
+        assert!(!stops.set_shade(0, &mut rgb, 50));
+        assert_eq!(rgb, base);
+        assert!(stops.set_shade(0, &mut rgb, 100));
+        assert_eq!(rgb, [255, 255, 255]);
+        assert!(stops.set_shade(0, &mut rgb, 25));
+        assert_eq!(rgb, shaded(base, 25));
+        // A new swatch from the colour field becomes the new base.
+        rgb = [10, 20, 30];
+        assert_eq!(stops.sync_shade(0, rgb), 50);
+        assert!(stops.set_shade(0, &mut rgb, 75));
+        assert_eq!(rgb, shaded([10, 20, 30], 75));
+    }
     #[test]
     fn add_and_drag_preserve_endpoint_colors_and_never_overwrite_a_stop() {
         let mut l = Layer::new(Kind::Gradient, 4000);

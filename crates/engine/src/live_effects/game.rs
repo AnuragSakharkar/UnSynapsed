@@ -98,6 +98,7 @@ impl LiveEffects {
                     slot,
                     start: Instant::now(),
                     meter: None,
+                    ambient: Default::default(),
                     zones,
                 },
             ),

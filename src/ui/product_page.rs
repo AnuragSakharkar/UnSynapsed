@@ -163,7 +163,7 @@ pub(super) struct Page {
     wheels: wheel::Editor,
     #[cfg(any(windows, target_os = "linux"))]
     video: video::Video,
-    pub(super) ambient_preview: settings::port_effects::AmbientPreview,
+    pub(super) ambient_preview: crate::ui::ambient_picker::AmbientPreview,
     pub(super) switches: actuation::Switches,
     pairs: actuation::pairs::Capture,
     saved_lighting: SavedLighting,

@@ -1359,11 +1359,91 @@ mod tests {
     }
 
     #[test]
+    fn studio_synapse_parity_labels_and_notices_translate_in_every_language() {
+        let previous = Language::current();
+        let keys = [
+            "Selector",
+            "Paint Bucket",
+            "Clear Selection",
+            "C · Remove the applied effect from selected lights",
+            "Fit all",
+            "Copy Selected Effect",
+            "Reset to Default",
+            "Make all devices repositionable. Press ESC to exit this mode.",
+            "Region",
+            "Edit region",
+            "Blend",
+            "Adjust how accurate the averaged color will be.",
+        ];
+        for &language in Language::ALL {
+            language.activate();
+            for key in keys {
+                let translated = tr(key);
+                if language != Language::English {
+                    assert!(
+                        language.translation(key).is_some(),
+                        "{language:?}: missing translation for {key:?}"
+                    );
+                    assert!(!translated.is_empty(), "{language:?}: {key:?}");
+                }
+                assert_eq!(notice(key), translated, "{language:?}: {key:?}");
+            }
+            assert_eq!(notice("Reset effect"), tr("Reset effect"));
+        }
+        previous.activate();
+    }
+
+    #[test]
+    fn studio_shading_and_canvas_shortcuts_translate_in_every_language() {
+        let previous = Language::current();
+        let keys = [
+            "Ambient Awareness",
+            "Spectrum Cycling",
+            "Canvas shortcuts",
+            "Shade",
+            "Drag to darken or lighten the active color. 50 keeps the selected color.",
+            "Undo — Ctrl+Z · Redo — Ctrl+Shift+Z or Ctrl+Y",
+            "Copy — Ctrl+C · Copy all layers — Ctrl+Shift+C",
+            "Paste — Ctrl+V · Paste all layers — Ctrl+Shift+V",
+            "Duplicate layer — Ctrl+D · Delete layer — Delete",
+            "Save — Ctrl+S or Enter · Rename layer — Ctrl+E",
+            "Selector S · Pen P · Paint Bucket B · Move M · Clear Selection C",
+            "Exit Move — Esc · Fit all — Ctrl+Shift+F · Actual size — Ctrl+F",
+            "Device names — Ctrl+L · Pan — Space + drag · Zoom — Ctrl + wheel",
+            "Select lights — drag or Ctrl-click · Shift-drag adds · Alt-drag removes",
+            "Select all or invert — All and Invert above the canvas",
+            "Move device — drag the handle · Resize — drag a corner",
+        ];
+        for &language in Language::ALL {
+            language.activate();
+            for key in keys {
+                let translated = tr(key);
+                if language != Language::English {
+                    assert!(
+                        language.translation(key).is_some(),
+                        "{language:?}: missing translation for {key:?}"
+                    );
+                    assert!(!translated.is_empty(), "{language:?}: {key:?}");
+                    assert_ne!(translated, key, "{language:?}: untranslated {key:?}");
+                }
+                assert_eq!(notice(key), translated, "{language:?}: {key:?}");
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
     fn studio_device_size_error_translates() {
         Language::Japanese.activate();
         let size_err = notice("Invalid Studio device size");
         assert_eq!(size_err, tr("Invalid Studio device size"));
         assert!(!size_err.contains("Invalid Studio device size"));
+        let region_err = notice("Choose a screen region with a positive width and height.");
+        assert_eq!(
+            region_err,
+            tr("Choose a screen region with a positive width and height.")
+        );
+        assert!(!region_err.contains("Choose a screen region"));
         Language::English.activate();
     }
 }

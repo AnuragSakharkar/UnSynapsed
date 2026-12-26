@@ -61,6 +61,7 @@ struct Scene {
     slot: u8,
     start: Instant,
     meter: Option<meter::Meter>,
+    ambient: crate::catalog::scenes::ambient::Ambient,
     zones: BTreeMap<u8, Zone>,
 }
 
@@ -133,6 +134,11 @@ impl Scene {
             .map(meter::Meter::peak)
             .transpose()?
             .unwrap_or(0.);
+        if let Some(program) = &mut self.program
+            && !self.ambient.refresh(program, None)?
+        {
+            return Ok(0);
+        }
         let mut changed = 0;
         for (&id, z) in &mut self.zones {
             let frame = match &self.program {
@@ -174,6 +180,8 @@ impl Scene {
         Ok(changed)
     }
     fn restore(mut self, l: &mut Link) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        self.ambient.interrupt();
         l.verify()?;
         ensure!(l.slot()? == self.slot, "Lighting slot changed");
         let mut result = Ok(());
@@ -365,6 +373,7 @@ impl LiveEffects {
             slot,
             start: Instant::now(),
             meter,
+            ambient: Default::default(),
             zones,
         };
         let active = l.slot()?;

@@ -15,6 +15,181 @@ pub struct PreviewFrame {
     pub rgb: Vec<u8>,
 }
 
+pub fn fit_preview_size(w: u32, h: u32, max_w: u32, max_h: u32) -> [u32; 2] {
+    if w == 0 || h == 0 || max_w == 0 || max_h == 0 {
+        return [0, 0];
+    }
+    if w <= max_w && h <= max_h {
+        [w, h]
+    } else if u64::from(w) * u64::from(max_h) >= u64::from(h) * u64::from(max_w) {
+        let ph = (((u64::from(h) * u64::from(max_w) + u64::from(w) / 2) / u64::from(w)) as u32)
+            .clamp(1, max_h);
+        [max_w, ph]
+    } else {
+        let pw = (((u64::from(w) * u64::from(max_h) + u64::from(h) / 2) / u64::from(h)) as u32)
+            .clamp(1, max_w);
+        [pw, max_h]
+    }
+}
+
+impl PreviewFrame {
+    fn valid(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|n| n.checked_mul(3))
+                == Some(self.rgb.len())
+    }
+
+    #[inline]
+    fn rgb_at(&self, x: u32, y: u32) -> Option<Rgb> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let off = ((u64::from(y) * u64::from(self.width) + u64::from(x)) * 3) as usize;
+        let px = self.rgb.get(off..off + 3)?;
+        Some([px[0], px[1], px[2]])
+    }
+
+    pub fn sample_mean(&self, area: Area, slice: Option<CanvasSlice>) -> Option<Rgb> {
+        if !self.valid() {
+            return None;
+        }
+        let area_r = area_rect(area, self.width, self.height).ok()?;
+        let target = match slice {
+            Some(s) => match s.sub_rect(area_r) {
+                Some(sub) => sub,
+                None => return Some([0; 3]),
+            },
+            None => area_r,
+        };
+        let Some(r) = target.intersect(Rect {
+            x: 0,
+            y: 0,
+            w: self.width,
+            h: self.height,
+        }) else {
+            return Some([0; 3]);
+        };
+        let cols = r.w.min(32);
+        let rows = r.h.min(32);
+        let mut sums = [0u64; 3];
+        for iy in 0..rows {
+            let y = r.y + ((2 * u64::from(iy) + 1) * u64::from(r.h) / (2 * u64::from(rows))) as u32;
+            for ix in 0..cols {
+                let x =
+                    r.x + ((2 * u64::from(ix) + 1) * u64::from(r.w) / (2 * u64::from(cols))) as u32;
+                let px = self.rgb_at(x, y)?;
+                for (i, v) in px.into_iter().enumerate() {
+                    sums[i] += u64::from(v);
+                }
+            }
+        }
+        let n = u64::from(cols) * u64::from(rows);
+        Some(sums.map(|v| ((v + n / 2) / n) as u8))
+    }
+
+    pub fn sample_layout(
+        &self,
+        area: Area,
+        layout: &Layout,
+        slice: Option<CanvasSlice>,
+    ) -> Vec<(u16, Rgb)> {
+        if !self.valid() {
+            return Vec::new();
+        }
+        let Ok(area_r) = area_rect(area, self.width, self.height) else {
+            return Vec::new();
+        };
+        let dev = slice.map_or_else(|| DeviceRect::from_rect(area_r), |s| s.device_rect(area_r));
+        let mut visible: Vec<_> = layout.visible().collect();
+        visible.sort_by_key(|c| c.id);
+
+        let [lw, lh] = layout.size;
+        let dw = dev.x1 - dev.x0;
+        let dh = dev.y1 - dev.y0;
+        if lw == 0 || lh == 0 || dw <= 0 || dh <= 0 {
+            return visible.into_iter().map(|c| (c.id, [0; 3])).collect();
+        }
+
+        let ax0 = i64::from(area_r.x);
+        let ay0 = i64::from(area_r.y);
+        let ax1 = ax0 + i64::from(area_r.w);
+        let ay1 = ay0 + i64::from(area_r.h);
+        let fw_i = i64::from(self.width);
+        let fh_i = i64::from(self.height);
+        let lw_i = i64::from(lw);
+        let lh_i = i64::from(lh);
+
+        let mut out = Vec::with_capacity(visible.len());
+        for cell in visible {
+            let [cx, cy, cw, ch] = cell.bounds;
+            let cx0 = cx.saturating_sub(cw / 2);
+            let cx1 = cx.saturating_add(cw.div_ceil(2)).min(lw);
+            let cy0 = cy.saturating_sub(ch / 2);
+            let cy1 = cy.saturating_add(ch.div_ceil(2)).min(lh);
+            if cx0 >= cx1 || cy0 >= cy1 {
+                out.push((cell.id, [0; 3]));
+                continue;
+            }
+            let px0 = dev.x0 + (i64::from(cx0) * dw) / lw_i;
+            let px1 = dev.x0 + (i64::from(cx1) * dw + lw_i - 1) / lw_i;
+            let py0 = dev.y0 + (i64::from(cy0) * dh) / lh_i;
+            let py1 = dev.y0 + (i64::from(cy1) * dh + lh_i - 1) / lh_i;
+
+            let rx0 = px0.max(ax0).max(0);
+            let rx1 = px1.min(ax1).min(fw_i);
+            let ry0 = py0.max(ay0).max(0);
+            let ry1 = py1.min(ay1).min(fh_i);
+            if rx0 >= rx1 || ry0 >= ry1 {
+                out.push((cell.id, [0; 3]));
+                continue;
+            }
+            let mapped = Rect {
+                x: rx0 as u32,
+                y: ry0 as u32,
+                w: (rx1 - rx0) as u32,
+                h: (ry1 - ry0) as u32,
+            };
+            let s = mapped.w.min(mapped.h);
+            let g = if s < 3 {
+                1u32
+            } else if s < 12 {
+                3u32
+            } else {
+                5u32
+            };
+            let (mut r, mut gr, mut b) = (0u32, 0u32, 0u32);
+            for iy in 0..g {
+                let y = mapped.y
+                    + ((2 * u64::from(iy) + 1) * u64::from(mapped.h) / (2 * u64::from(g))) as u32;
+                for ix in 0..g {
+                    let x = mapped.x
+                        + ((2 * u64::from(ix) + 1) * u64::from(mapped.w) / (2 * u64::from(g)))
+                            as u32;
+                    if let Some(px) = self.rgb_at(x, y) {
+                        r += u32::from(px[0]);
+                        gr += u32::from(px[1]);
+                        b += u32::from(px[2]);
+                    }
+                }
+            }
+            let n = g * g;
+            let half = n / 2;
+            out.push((
+                cell.id,
+                [
+                    ((r + half) / n) as u8,
+                    ((gr + half) / n) as u8,
+                    ((b + half) / n) as u8,
+                ],
+            ));
+        }
+        out
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
     Bgrx, // BGRx or BGRA: [B, G, R, X/A]
@@ -637,23 +812,11 @@ impl<'a> FrameView<'a> {
 
     pub fn downsample_rgb(&self, max_w: u32, max_h: u32, out: &mut Vec<u8>) -> [u32; 2] {
         let [lw, lh] = self.logical_size();
-        if lw == 0 || lh == 0 || max_w == 0 || max_h == 0 {
+        let [pw, ph] = fit_preview_size(lw, lh, max_w, max_h);
+        if pw == 0 || ph == 0 {
             out.clear();
             return [0, 0];
         }
-        let [pw, ph] = if lw <= max_w && lh <= max_h {
-            [lw, lh]
-        } else if u64::from(lw) * u64::from(max_h) >= u64::from(lh) * u64::from(max_w) {
-            let ph = (((u64::from(lh) * u64::from(max_w) + u64::from(lw) / 2) / u64::from(lw))
-                as u32)
-                .clamp(1, max_h);
-            [max_w, ph]
-        } else {
-            let pw = (((u64::from(lw) * u64::from(max_h) + u64::from(lh) / 2) / u64::from(lh))
-                as u32)
-                .clamp(1, max_w);
-            [pw, max_h]
-        };
         let bytes = (pw as usize) * (ph as usize) * 3;
         out.clear();
         if out.capacity() < bytes {
@@ -1438,5 +1601,80 @@ mod tests {
         assert_eq!(out.as_ptr(), initial_ptr);
         assert_eq!(out.capacity(), initial_cap);
         Ok(())
+    }
+
+    #[test]
+    fn preview_frame_samples_layout_and_mean_across_canvas_slice() {
+        assert_eq!(fit_preview_size(5120, 2160, 160, 90), [160, 68]);
+        assert_eq!(fit_preview_size(1080, 1920, 160, 90), [51, 90]);
+        assert_eq!(fit_preview_size(64, 48, 160, 90), [64, 48]);
+        assert_eq!(fit_preview_size(0, 100, 160, 90), [0, 0]);
+
+        let (w, h) = (200u32, 100u32);
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                if x < 100 {
+                    rgb.extend_from_slice(&[240, 0, 0]);
+                } else {
+                    rgb.extend_from_slice(&[0, 0, 240]);
+                }
+            }
+        }
+        let frame = PreviewFrame {
+            width: w,
+            height: h,
+            rgb,
+        };
+        let layout = test_layout(
+            [1000, 1000],
+            &[(1, [250, 500, 400, 400]), (2, [750, 500, 400, 400])],
+        );
+        let left_v = VirtualRect::from_center_extent([-200, 0], [400, 200]);
+        let right_v = VirtualRect::from_center_extent([200, 0], [400, 200]);
+        let canvas = VirtualRect::union([left_v, right_v]).unwrap();
+        let left_slice = CanvasSlice {
+            device: left_v,
+            canvas,
+        };
+        let right_slice = CanvasSlice {
+            device: right_v,
+            canvas,
+        };
+        let outside_slice = CanvasSlice {
+            device: VirtualRect::from_center_extent([2000, 0], [200, 200]),
+            canvas,
+        };
+
+        assert_eq!(
+            frame.sample_mean(Area::FULL, Some(left_slice)),
+            Some([240, 0, 0])
+        );
+        assert_eq!(
+            frame.sample_mean(Area::FULL, Some(right_slice)),
+            Some([0, 0, 240])
+        );
+        assert_eq!(
+            frame.sample_mean(Area::FULL, Some(outside_slice)),
+            Some([0, 0, 0])
+        );
+        assert_eq!(frame.sample_mean(Area::FULL, None), Some([120, 0, 120]));
+
+        assert_eq!(
+            frame.sample_layout(Area::FULL, &layout, Some(left_slice)),
+            vec![(1, [240, 0, 0]), (2, [240, 0, 0])]
+        );
+        assert_eq!(
+            frame.sample_layout(Area::FULL, &layout, Some(right_slice)),
+            vec![(1, [0, 0, 240]), (2, [0, 0, 240])]
+        );
+        assert_eq!(
+            frame.sample_layout(Area::FULL, &layout, Some(outside_slice)),
+            vec![(1, [0, 0, 0]), (2, [0, 0, 0])]
+        );
+        assert_eq!(
+            frame.sample_layout(Area::FULL, &layout, None),
+            vec![(1, [240, 0, 0]), (2, [0, 0, 240])]
+        );
     }
 }

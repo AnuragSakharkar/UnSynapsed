@@ -1,6 +1,22 @@
 //! Effect timing is independent of the clip's position and the global loop.
 use super::*;
 
+fn default_screen_area() -> quick::Area {
+    quick::Area::FULL
+}
+fn is_default_screen_area(area: &quick::Area) -> bool {
+    *area == quick::Area::FULL
+}
+fn default_fps() -> u8 {
+    quick::DEFAULT_FPS
+}
+fn is_default_fps(fps: &u8) -> bool {
+    *fps == quick::DEFAULT_FPS
+}
+fn is_zero(value: &u8) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Motion {
@@ -18,6 +34,17 @@ pub struct Motion {
     pub random_color: bool,
     pub density: u8,
     pub gain: u16,
+    #[serde(
+        default = "default_screen_area",
+        skip_serializing_if = "is_default_screen_area"
+    )]
+    pub screen: quick::Area,
+    #[serde(default = "default_fps", skip_serializing_if = "is_default_fps")]
+    pub fps: u8,
+    /// Temporal smoothing of the Ambient region average, 0..=100 %. Zero uses
+    /// each new sample at full weight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blend: u8,
 }
 impl Default for Motion {
     fn default() -> Self {
@@ -33,6 +60,9 @@ impl Default for Motion {
             random_color: false,
             density: 1,
             gain: 100,
+            screen: quick::Area::FULL,
+            fps: quick::DEFAULT_FPS,
+            blend: 0,
         }
     }
 }
@@ -48,6 +78,11 @@ impl Motion {
                 "Select a Reactive duration of 500, 1500 or 2000 ms."
             );
         }
+        self.screen.rect(100, 100)?;
+        ensure!(
+            (quick::FPS_MIN..=quick::FPS_MAX).contains(&self.fps),
+            "Invalid lighting frame rate"
+        );
         ensure!(
             self.period.is_none_or(|p| (1..=300000).contains(&p))
                 && self.pause <= 60000
@@ -58,7 +93,8 @@ impl Motion {
                 && self.center.iter().all(|&n| n <= 1000)
                 && (10..=400).contains(&self.width)
                 && (1..=10).contains(&self.density)
-                && (1..=200).contains(&self.gain),
+                && (1..=200).contains(&self.gain)
+                && self.blend <= 100,
             "Check the effect speed, timing, width, gain and center point."
         );
         Ok(())
@@ -92,7 +128,7 @@ impl Layer {
         if self.kind == kind {
             return;
         }
-        if self.name == self.kind.label() {
+        if self.name == self.kind.label() || self.kind.legacy_label() == Some(self.name.as_str()) {
             self.name = kind.label().into();
         }
         self.kind = kind;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::screencast::frame::{
-    DeviceRect, FrameView, PixelFormat, Rect as FrameRect, SamplePlan, Transform,
+    DeviceRect, FrameView, PREVIEW_MAX_H, PREVIEW_MAX_W, PixelFormat, PreviewFrame,
+    Rect as FrameRect, SamplePlan, Transform, fit_preview_size,
 };
 use std::ffi::c_void;
 type Ref = *mut c_void;
@@ -36,7 +37,7 @@ unsafe extern "C" {
 const W: usize = 40;
 const H: usize = 24;
 
-fn grab_rgba(area: Area) -> Result<[[u8; 4]; W * H]> {
+fn grab_rgba_sized(area: Area, target: Option<(usize, usize)>) -> Result<(u32, u32, Vec<u8>)> {
     unsafe {
         ensure!(
             CGPreflightScreenCaptureAccess(),
@@ -44,7 +45,24 @@ fn grab_rgba(area: Area) -> Result<[[u8; 4]; W * H]> {
         );
         let d = CGMainDisplayID();
         let bounds = CGDisplayBounds(d);
-        let [x, y, w, h] = area.rect(bounds.w as u32, bounds.h as u32)?.map(f64::from);
+        ensure!(
+            bounds.w >= 1. && bounds.h >= 1.,
+            "The display does not allow Ambient to read that region."
+        );
+        let rect_px = area.rect(bounds.w as u32, bounds.h as u32)?;
+        let (dw, dh) = match target {
+            Some((tw, th)) => (tw, th),
+            None => {
+                let [pw, ph] =
+                    fit_preview_size(rect_px[2], rect_px[3], PREVIEW_MAX_W, PREVIEW_MAX_H);
+                ensure!(
+                    pw > 0 && ph > 0,
+                    "Could not read the selected screen region."
+                );
+                (pw as usize, ph as usize)
+            }
+        };
+        let [x, y, w, h] = rect_px.map(f64::from);
         let image = CGDisplayCreateImageForRect(d, Rect { x, y, w, h });
         ensure!(
             !image.is_null(),
@@ -55,8 +73,8 @@ fn grab_rgba(area: Area) -> Result<[[u8; 4]; W * H]> {
             CGImageRelease(image);
             anyhow::bail!("Missing RGB color space")
         }
-        let mut rgba = [[0u8; 4]; W * H];
-        let ctx = CGBitmapContextCreate(rgba.as_mut_ptr().cast(), W, H, 8, W * 4, space, 0x4001);
+        let mut rgba = vec![0u8; dw * dh * 4];
+        let ctx = CGBitmapContextCreate(rgba.as_mut_ptr().cast(), dw, dh, 8, dw * 4, space, 0x4001);
         CGColorSpaceRelease(space);
         if !ctx.is_null() {
             CGContextDrawImage(
@@ -64,8 +82,8 @@ fn grab_rgba(area: Area) -> Result<[[u8; 4]; W * H]> {
                 Rect {
                     x: 0.,
                     y: 0.,
-                    w: W as f64,
-                    h: H as f64,
+                    w: dw as f64,
+                    h: dh as f64,
                 },
                 image,
             );
@@ -76,25 +94,17 @@ fn grab_rgba(area: Area) -> Result<[[u8; 4]; W * H]> {
             !ctx.is_null(),
             "Unable to read RGB values from this display."
         );
-        Ok(rgba)
+        Ok((dw as u32, dh as u32, rgba))
     }
 }
 
 pub(super) fn color(area: Area, slice: Option<CanvasSlice>) -> Result<Rgb> {
-    let rgba = grab_rgba(area)?;
+    let (w, h, rgba) = grab_rgba_sized(area, Some((W, H)))?;
     let Some(slice) = slice else {
-        return mean(rgba.iter().map(|p| [p[0], p[1], p[2]]));
+        return mean(rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]));
     };
-    let (w, h) = (W as u32, H as u32);
     let stride = w * 4;
-    let view = FrameView::new(
-        rgba.as_flattened(),
-        w,
-        h,
-        stride,
-        PixelFormat::Rgbx,
-        Transform::Normal,
-    )?;
+    let view = FrameView::new(&rgba, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
     let full = FrameRect { x: 0, y: 0, w, h };
     match slice.sub_rect(full) {
         Some(sub) => view.mean_rect(sub),
@@ -107,21 +117,22 @@ pub(super) fn cells(
     layout: &Layout,
     slice: Option<CanvasSlice>,
 ) -> Result<Vec<(u16, Rgb)>> {
-    let rgba = grab_rgba(area)?;
-    let (w, h) = (W as u32, H as u32);
+    let (w, h, rgba) = grab_rgba_sized(area, Some((W, H)))?;
     let stride = w * 4;
-    let view = FrameView::new(
-        rgba.as_flattened(),
-        w,
-        h,
-        stride,
-        PixelFormat::Rgbx,
-        Transform::Normal,
-    )?;
+    let view = FrameView::new(&rgba, w, h, stride, PixelFormat::Rgbx, Transform::Normal)?;
     let full = FrameRect { x: 0, y: 0, w, h };
     let dev = slice.map_or_else(|| DeviceRect::from_rect(full), |s| s.device_rect(full));
     let plan = SamplePlan::build(layout, full, dev, w, h, stride, Transform::Normal);
     let mut out = Vec::new();
     plan.apply(&view, None, &mut out);
     Ok(out)
+}
+
+pub(super) fn preview_snapshot() -> Result<PreviewFrame> {
+    let (width, height, rgba) = grab_rgba_sized(Area::FULL, None)?;
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for p in rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&[p[0], p[1], p[2]]);
+    }
+    Ok(PreviewFrame { width, height, rgb })
 }

@@ -113,6 +113,7 @@ impl LiveEffects {
                     start: request.start,
                     program: Some(program),
                     meter,
+                    ambient: Default::default(),
                     zones,
                 },
             );
@@ -375,5 +376,42 @@ mod tests {
         assert!(live.stop_preview(&mut l, Some(43)).is_err());
         assert!(live.scenes.is_empty());
         assert_eq!(l.read_light_raw(DOCK_ZONE, 0).unwrap().1, 0);
+    }
+
+    #[test]
+    fn dedicated_mouse_and_dock_accept_and_render_studio_ambient_layer() -> Result<()> {
+        let mut l = LiveEffects::lit_mock()?;
+        let mut live = LiveEffects::default();
+        let slot = l.slot()?;
+        let zone = route(l.pid).model.zones[0].0;
+        let old_mouse = l.read_light_raw(zone, 0)?;
+        let old_dock = l.read_light_raw(DOCK_ZONE, 0)?;
+        let saved_mouse = l.read_light_raw(zone, slot)?;
+        let saved_dock = l.read_light_raw(DOCK_ZONE, slot)?;
+
+        let scene = Program::Layers(Timeline {
+            layers: vec![Layer::new(Kind::Ambient, 4000)],
+            ..Default::default()
+        });
+        assert!(scene.supports(false));
+        assert!(scene.supports(true));
+
+        let req = Request {
+            pid: l.pid,
+            slot,
+            token: 77,
+            replacing: BTreeMap::new(),
+            start: Instant::now(),
+            targets: BTreeMap::from([(Target::Mouse, scene.clone()), (Target::Dock, scene)]),
+        };
+        live.preview(&mut l, req, None)?;
+        assert!(live.animated());
+        live.tick(&mut l, None, &Default::default())?;
+        live.stop_preview(&mut l, Some(77))?;
+        assert_eq!(l.read_light_raw(zone, 0)?, old_mouse);
+        assert_eq!(l.read_light_raw(DOCK_ZONE, 0)?, old_dock);
+        assert_eq!(l.read_light_raw(zone, slot)?, saved_mouse);
+        assert_eq!(l.read_light_raw(DOCK_ZONE, slot)?, saved_dock);
+        Ok(())
     }
 }

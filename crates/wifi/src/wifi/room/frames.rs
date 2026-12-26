@@ -15,6 +15,7 @@ pub fn compatible(t: &Timeline) -> bool {
                 && l.pixels.is_none()
                 && l.kind != crate::studio::Kind::Battery
                 && l.kind != crate::studio::Kind::Reactive
+                && l.kind != crate::studio::Kind::Ambient
                 && (l.kind != crate::studio::Kind::Audio || crate::meter::AVAILABLE))
     }) && t.layers.iter().any(|l| l.enabled())
         && t.validate().is_ok()
@@ -179,5 +180,17 @@ mod tests {
             .unwrap();
             assert_eq!(ids, channels);
         }
+    }
+
+    #[test]
+    fn ambient_timeline_is_rejected_for_wifi_room_lights() {
+        let t = Timeline {
+            layers: vec![crate::studio::Layer::new(
+                crate::studio::Kind::Ambient,
+                4000,
+            )],
+            ..Default::default()
+        };
+        assert!(!compatible(&t));
     }
 }

@@ -1,5 +1,8 @@
 use super::*;
-use crate::screencast::frame::{DeviceRect, FrameView, PixelFormat, Rect, SamplePlan, Transform};
+use crate::screencast::frame::{
+    DeviceRect, FrameView, PREVIEW_MAX_H, PREVIEW_MAX_W, PixelFormat, PreviewFrame, Rect,
+    SamplePlan, Transform, fit_preview_size,
+};
 use anyhow::Context;
 use x11rb::{
     connection::Connection,
@@ -118,4 +121,99 @@ pub(super) fn cells(
     let mut out = Vec::new();
     plan.apply(&view, None, &mut out);
     Ok(out)
+}
+
+pub(super) fn preview_snapshot() -> Result<PreviewFrame> {
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    ensure!(
+        display.starts_with(':') || display.starts_with("unix:"),
+        "Ambient requires a local display."
+    );
+    let (c, index) = x11rb::connect(None).context("Ambient requires a local X11 desktop.")?;
+    let setup = c.setup();
+    let root = &setup.roots[index];
+    let view = root
+        .allowed_depths
+        .iter()
+        .flat_map(|m| m.visuals.iter())
+        .find(|v| v.visual_id == root.root_visual)
+        .context("Cannot read the desktop colors")?;
+    let masks = [view.red_mask, view.green_mask, view.blue_mask];
+    ensure!(
+        masks.iter().all(|m| *m != 0)
+            && setup
+                .pixmap_formats
+                .iter()
+                .any(|f| f.depth == root.root_depth && f.bits_per_pixel == 32),
+        "This screen uses an unsupported pixel format."
+    );
+    let info = c.randr_get_monitors(root.root, true)?.reply()?;
+    let monitor = info
+        .monitors
+        .iter()
+        .find(|m| m.primary)
+        .or_else(|| info.monitors.first())
+        .context("No monitor connected")?;
+    let w = u32::from(monitor.width);
+    let h = u32::from(monitor.height);
+    let x = i32::from(monitor.x);
+    let y = i32::from(monitor.y);
+    ensure!(
+        w > 0
+            && h > 0
+            && x >= 0
+            && y >= 0
+            && x + w as i32 <= root.width_in_pixels.into()
+            && y + h as i32 <= root.height_in_pixels.into(),
+        "Selected region outside the desktop"
+    );
+    let [pw, ph] = fit_preview_size(w, h, PREVIEW_MAX_W, PREVIEW_MAX_H);
+    ensure!(
+        pw > 0 && ph > 0,
+        "Could not read the selected screen region."
+    );
+    let mut requests = Vec::with_capacity(ph as usize);
+    for iy in 0..ph {
+        let sy = y + ((2 * u64::from(iy) + 1) * u64::from(h) / (2 * u64::from(ph))) as i32;
+        requests.push(c.get_image(
+            ImageFormat::Z_PIXMAP,
+            root.root,
+            x.try_into()?,
+            sy.try_into()?,
+            w as u16,
+            1,
+            u32::MAX,
+        )?);
+    }
+    c.flush()?;
+    let mut rgb = Vec::with_capacity((pw as usize) * (ph as usize) * 3);
+    for req in requests {
+        let r = req.reply()?;
+        ensure!(
+            r.depth == root.root_depth && r.data.len() == w as usize * 4,
+            "Display changed while sampling"
+        );
+        for ix in 0..pw {
+            let sx = ((2 * u64::from(ix) + 1) * u64::from(w) / (2 * u64::from(pw))) as usize;
+            let off = sx * 4;
+            let b = [
+                r.data[off],
+                r.data[off + 1],
+                r.data[off + 2],
+                r.data[off + 3],
+            ];
+            let value = if setup.image_byte_order == ImageOrder::LSB_FIRST {
+                u32::from_le_bytes(b)
+            } else {
+                u32::from_be_bytes(b)
+            };
+            let [rc, gc, bc] = masks.map(|m| ((u64::from(value & m) * 255) / u64::from(m)) as u8);
+            rgb.extend_from_slice(&[rc, gc, bc]);
+        }
+    }
+    Ok(PreviewFrame {
+        width: pw,
+        height: ph,
+        rgb,
+    })
 }

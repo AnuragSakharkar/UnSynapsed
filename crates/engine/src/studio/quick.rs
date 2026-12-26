@@ -20,14 +20,16 @@ impl Default for Live {
         }
     }
 }
-#[derive(Clone, Copy, Default, Debug, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialOrd, Ord, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Area(pub [u8; 4]);
 pub const SIZE_KEYS: [&str; 4] = ["Left", "Top", "Right", "Bottom"];
 pub const FPS_KEY: &str = "Frame rate";
+pub const BLEND_KEY: &str = "Blend";
 pub const DEFAULT_FPS: u8 = 15;
 pub const FPS_MIN: u8 = 5;
 pub const FPS_MAX: u8 = 30;
-pub const AMBIENT_KEYS: [&str; 5] = ["Left", "Top", "Right", "Bottom", "Frame rate"];
+pub const AMBIENT_KEYS: [&str; 6] = ["Left", "Top", "Right", "Bottom", "Frame rate", "Blend"];
 pub fn handles(pid: u16) -> bool {
     strips::spec(pid).is_some() || pid == hanbo::PID || v2::lighting(pid)
 }
@@ -38,6 +40,7 @@ pub fn supports_ambient(pid: u16) -> bool {
         })
 }
 impl Area {
+    pub const FULL: Self = Self([0, 0, 100, 100]);
     pub fn rect(self, width: u32, height: u32) -> Result<[u32; 4]> {
         let [x, y, r, b] = self.0;
         ensure!(
@@ -122,9 +125,20 @@ fn layer<'a>(target: Output, get: impl Fn(&str) -> Option<&'a Preference>) -> Re
     } else {
         DEFAULT_FPS
     };
+    let blend = if ambient {
+        let value = number(BLEND_KEY, 0);
+        ensure!(
+            (0..=100).contains(&value),
+            "Check the effect speed, timing, width, gain and center point."
+        );
+        value as u8
+    } else {
+        0
+    };
     let mut layer = Layer::new(kind, DURATION);
     layer.name = effect.into();
     layer.target = Some(target);
+    layer.motion.blend = blend;
     layer.quick = Some(Live {
         screen,
         fps,
@@ -355,6 +369,38 @@ mod tests {
             let err = make_ambient(Some(bad)).unwrap_err().to_string();
             assert!(
                 err.contains("Invalid lighting frame rate"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ambient_blend_preference_persists_on_the_layer_and_rejects_out_of_range() -> Result<()> {
+        let make_ambient = |blend: Option<i32>| -> Result<Program> {
+            let mut prefs = BTreeMap::from([(
+                presets::port_key(None, "Quick Effect"),
+                Preference::Choice("Ambient".into()),
+            )]);
+            if let Some(value) = blend {
+                prefs.insert(
+                    presets::port_key(None, BLEND_KEY),
+                    Preference::Number(value),
+                );
+            }
+            make(0x0226, &[], None, |k| prefs.get(k))
+        };
+        for (value, expected) in [(None, 0), (Some(0), 0), (Some(35), 35), (Some(100), 100)] {
+            let Program::Layers(t) = make_ambient(value)? else {
+                unreachable!()
+            };
+            assert_eq!(t.layers[0].screen_blend(), Some(expected));
+            assert_eq!(t.layers[0].motion.blend, expected);
+        }
+        for bad in [-1, 101] {
+            let err = make_ambient(Some(bad)).unwrap_err().to_string();
+            assert!(
+                err.contains("Check the effect speed, timing, width, gain and center point."),
                 "unexpected error for {bad}: {err}"
             );
         }

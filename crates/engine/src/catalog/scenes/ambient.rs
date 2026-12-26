@@ -1,12 +1,16 @@
 //! Volatile, opt-in screen color sampling. Only the live effect picker can
 //! construct an Area. No screen images are saved, sent or returned to the UI.
 use crate::{
-    screencast::{LayoutKey, frame::CanvasSlice},
+    screencast::{
+        LayoutKey,
+        frame::{CanvasSlice, PreviewFrame},
+    },
     studio::{Program, Rgb, layout::Layout, quick::Area},
 };
 use anyhow::{Result, ensure};
 use std::{
     collections::BTreeMap,
+    sync::{Condvar, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 #[cfg(target_os = "linux")]
@@ -46,6 +50,190 @@ use mac::{cells as sample_layout, color as sample};
 use windows::{cells as sample_layout, color as sample};
 
 #[cfg(target_os = "linux")]
+fn platform_preview_snapshot() -> Result<PreviewFrame> {
+    linux::preview_snapshot()
+}
+#[cfg(target_os = "macos")]
+fn platform_preview_snapshot() -> Result<PreviewFrame> {
+    mac::preview_snapshot()
+}
+#[cfg(windows)]
+fn platform_preview_snapshot() -> Result<PreviewFrame> {
+    windows::preview_snapshot()
+}
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+fn platform_preview_snapshot() -> Result<PreviewFrame> {
+    anyhow::bail!("Ambient screen preview is unavailable on this platform.")
+}
+
+fn use_wayland_preview() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::foreground::LINUX_SESSION.wayland
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+#[derive(Default)]
+struct PollPreviewState {
+    consumers: usize,
+    session_id: u64,
+    wanted: bool,
+    generation: u64,
+    frame: Option<PreviewFrame>,
+}
+
+#[derive(Default)]
+struct PollPreview {
+    state: Mutex<PollPreviewState>,
+    wake: Condvar,
+}
+
+static POLL_PREVIEW: LazyLock<PollPreview> = LazyLock::new(PollPreview::default);
+
+const PREVIEW_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Debug)]
+pub struct PreviewSession {
+    #[cfg(target_os = "linux")]
+    wayland: Option<crate::screencast::PreviewHandle>,
+    poll: bool,
+}
+
+impl PreviewSession {
+    pub fn is_alive(&self) -> bool {
+        if self.poll {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(handle) = &self.wayland {
+            return handle.is_alive();
+        }
+        false
+    }
+}
+
+impl Drop for PreviewSession {
+    fn drop(&mut self) {
+        if self.poll {
+            let mut state = POLL_PREVIEW.state.lock().unwrap();
+            state.consumers = state.consumers.saturating_sub(1);
+            if state.consumers == 0 {
+                state.session_id = state.session_id.wrapping_add(1);
+                state.wanted = false;
+                state.generation = 0;
+                state.frame = None;
+                POLL_PREVIEW.wake.notify_all();
+            }
+        }
+    }
+}
+
+pub fn preview_available() -> bool {
+    if use_wayland_preview() {
+        crate::screencast::preview_available()
+    } else {
+        available()
+    }
+}
+
+pub fn preview_capturing() -> bool {
+    if use_wayland_preview() {
+        crate::screencast::capturing()
+    } else {
+        POLL_PREVIEW.state.lock().unwrap().consumers > 0
+    }
+}
+
+pub fn set_preview_wanted(wanted: bool) {
+    if use_wayland_preview() {
+        crate::screencast::set_preview_wanted(wanted);
+    } else {
+        let mut state = POLL_PREVIEW.state.lock().unwrap();
+        if state.wanted != wanted {
+            state.wanted = wanted;
+            if wanted {
+                POLL_PREVIEW.wake.notify_all();
+            }
+        }
+    }
+}
+
+pub fn take_preview(last_gen: u64) -> Option<(u64, PreviewFrame)> {
+    if use_wayland_preview() {
+        crate::screencast::take_preview(last_gen)
+    } else {
+        let state = POLL_PREVIEW.state.lock().unwrap();
+        if state.consumers == 0 || state.generation == last_gen {
+            return None;
+        }
+        state.frame.clone().map(|f| (state.generation, f))
+    }
+}
+
+pub fn open_preview() -> PreviewSession {
+    if use_wayland_preview() {
+        #[cfg(target_os = "linux")]
+        return PreviewSession {
+            wayland: Some(crate::screencast::open_preview()),
+            poll: false,
+        };
+    }
+    let spawn_id = {
+        let mut state = POLL_PREVIEW.state.lock().unwrap();
+        state.consumers += 1;
+        state.wanted = true;
+        if state.consumers == 1 {
+            state.session_id = state.session_id.wrapping_add(1).max(1);
+            Some(state.session_id)
+        } else {
+            None
+        }
+    };
+    if let Some(my_id) = spawn_id
+        && !crate::TEST_SUPPORT
+    {
+        let _ = std::thread::Builder::new()
+            .name("Ambient preview".into())
+            .spawn(move || {
+                loop {
+                    let wanted = {
+                        let state = POLL_PREVIEW.state.lock().unwrap();
+                        if state.consumers == 0 || state.session_id != my_id {
+                            break;
+                        }
+                        state.wanted
+                    };
+                    if wanted && let Ok(frame) = platform_preview_snapshot() {
+                        let mut state = POLL_PREVIEW.state.lock().unwrap();
+                        if state.consumers == 0 || state.session_id != my_id {
+                            break;
+                        }
+                        state.generation = state.generation.wrapping_add(1).max(1);
+                        state.frame = Some(frame);
+                    }
+                    let state = POLL_PREVIEW.state.lock().unwrap();
+                    if state.consumers == 0 || state.session_id != my_id {
+                        break;
+                    }
+                    let _ = POLL_PREVIEW
+                        .wake
+                        .wait_timeout(state, PREVIEW_POLL_INTERVAL)
+                        .unwrap();
+                }
+            });
+    }
+    PreviewSession {
+        #[cfg(target_os = "linux")]
+        wayland: None,
+        poll: true,
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 enum Capture {
     #[default]
@@ -55,7 +243,7 @@ enum Capture {
 }
 
 #[derive(Default)]
-pub(super) struct Ambient {
+pub(crate) struct Ambient {
     sampled: Option<Instant>,
     #[cfg(target_os = "linux")]
     capture: Capture,
@@ -63,10 +251,23 @@ pub(super) struct Ambient {
     last_gen: BTreeMap<(Area, Option<CanvasSlice>), u64>,
 }
 
+fn layer_key(
+    layer: &crate::studio::Layer,
+    canvas_slice: Option<CanvasSlice>,
+) -> Option<(Area, Option<CanvasSlice>)> {
+    let area = layer.screen_area()?;
+    let slice = if layer.target.is_some() {
+        None
+    } else {
+        canvas_slice
+    };
+    Some((area, slice))
+}
+
 impl Ambient {
     /// A controller writes all its ports together. Wait for the first complete
     /// sample instead of sending placeholder colors during the consent dialog.
-    pub(super) fn refresh(
+    pub(crate) fn refresh(
         &mut self,
         p: &mut Program,
         layout: Option<(LayoutKey, &Layout)>,
@@ -78,38 +279,94 @@ impl Ambient {
             return Ok(true);
         };
         #[cfg(target_os = "linux")]
-        if !matches!(self.capture, Capture::Idle) || crate::foreground::LINUX_SESSION.wayland {
+        if !matches!(self.capture, Capture::Idle)
+            || (!crate::TEST_SUPPORT && crate::foreground::LINUX_SESSION.wayland)
+        {
             return self.wayland(t, interval, layout);
         }
-        if self.recent(interval) {
+        if crate::TEST_SUPPORT {
             return Ok(true);
         }
-        let slice = t.canvas_slice;
         if let Some((_, map)) = layout {
-            let mut grids = BTreeMap::new();
-            for l in t.layers.iter_mut().filter(|l| l.enabled()) {
-                if let Some(a) = l.quick.and_then(|q| q.screen) {
-                    if let std::collections::btree_map::Entry::Vacant(e) = grids.entry(a) {
-                        e.insert(sample_layout(a, map, slice)?);
-                    }
-                    l.screen_cells = grids[&a].clone();
-                }
-            }
+            self.refresh_cells_with(t, interval, |a, s| sample_layout(a, map, s))?;
         } else {
-            let mut colors = BTreeMap::new();
-            for l in t.layers.iter_mut().filter(|l| l.enabled()) {
-                if let Some(a) = l.quick.and_then(|q| q.screen) {
-                    if let std::collections::btree_map::Entry::Vacant(e) = colors.entry(a) {
-                        e.insert(sample(a, slice)?);
-                    }
-                    for value in l.stops.values_mut() {
-                        *value = colors[&a];
-                    }
+            self.refresh_opt_with(t, interval, sample)?;
+        }
+        Ok(true)
+    }
+
+    fn refresh_cells_with(
+        &mut self,
+        t: &mut crate::studio::Timeline,
+        interval: Duration,
+        mut sampler: impl FnMut(Area, Option<CanvasSlice>) -> Result<Vec<(u16, Rgb)>>,
+    ) -> Result<()> {
+        if self.recent(interval) {
+            return Ok(());
+        }
+        let canvas_slice = t.canvas_slice;
+        let mut grids = BTreeMap::new();
+        for l in t.layers.iter_mut().filter(|l| l.enabled()) {
+            if let Some(key) = layer_key(l, canvas_slice) {
+                if let std::collections::btree_map::Entry::Vacant(e) = grids.entry(key) {
+                    e.insert(sampler(key.0, key.1)?);
+                }
+                let sample = &grids[&key];
+                let amount = if self.sampled.is_some() {
+                    l.screen_blend().unwrap_or(0)
+                } else {
+                    0
+                };
+                let next = sample
+                    .iter()
+                    .map(|&(id, rgb)| {
+                        let previous = l
+                            .screen_cells
+                            .iter()
+                            .find(|&&(cell, _)| cell == id)
+                            .map(|&(_, color)| color);
+                        (id, mix(previous, rgb, amount))
+                    })
+                    .collect();
+                l.screen_cells = next;
+            }
+        }
+        self.sampled = Some(Instant::now());
+        Ok(())
+    }
+
+    fn refresh_opt_with(
+        &mut self,
+        t: &mut crate::studio::Timeline,
+        interval: Duration,
+        mut sampler: impl FnMut(Area, Option<CanvasSlice>) -> Result<Rgb>,
+    ) -> Result<()> {
+        if self.recent(interval) {
+            return Ok(());
+        }
+        let canvas_slice = t.canvas_slice;
+        let mut colors = BTreeMap::new();
+        for l in t.layers.iter_mut().filter(|l| l.enabled()) {
+            if let Some(key) = layer_key(l, canvas_slice) {
+                if let std::collections::btree_map::Entry::Vacant(e) = colors.entry(key) {
+                    e.insert(sampler(key.0, key.1)?);
+                }
+                let sample = colors[&key];
+                let amount = if self.sampled.is_some() {
+                    l.screen_blend().unwrap_or(0)
+                } else {
+                    0
+                };
+                let previous =
+                    (amount > 0).then(|| l.stops.values().next().copied().unwrap_or(sample));
+                let mixed = mix(previous, sample, amount);
+                for value in l.stops.values_mut() {
+                    *value = mixed;
                 }
             }
         }
         self.sampled = Some(Instant::now());
-        Ok(true)
+        Ok(())
     }
 
     fn recent(&self, interval: Duration) -> bool {
@@ -123,12 +380,12 @@ impl Ambient {
         interval: Duration,
         layout: Option<(LayoutKey, &Layout)>,
     ) -> Result<bool> {
-        let slice = t.canvas_slice;
+        let canvas_slice = t.canvas_slice;
         let keys: std::collections::BTreeSet<_> = t
             .layers
             .iter()
             .filter(|l| l.enabled())
-            .filter_map(|l| l.quick.and_then(|q| q.screen).map(|a| (a, slice)))
+            .filter_map(|l| layer_key(l, canvas_slice))
             .collect();
         if keys.is_empty() {
             self.interrupt();
@@ -177,10 +434,26 @@ impl Ambient {
                 }
             };
             for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
-                if let Some(area) = layer.quick.and_then(|q| q.screen)
-                    && let Some(Some(cells)) = grids.get(&(area, slice))
+                if let Some(key) = layer_key(layer, canvas_slice)
+                    && let Some(Some(cells)) = grids.get(&key)
                 {
-                    layer.screen_cells = cells.clone();
+                    let amount = if self.sampled.is_some() {
+                        layer.screen_blend().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let next = cells
+                        .iter()
+                        .map(|&(id, rgb)| {
+                            let previous = layer
+                                .screen_cells
+                                .iter()
+                                .find(|&&(cell, _)| cell == id)
+                                .map(|&(_, color)| color);
+                            (id, mix(previous, rgb, amount))
+                        })
+                        .collect();
+                    layer.screen_cells = next;
                 }
             }
         } else {
@@ -199,9 +472,18 @@ impl Ambient {
                 }
             };
             for layer in t.layers.iter_mut().filter(|l| l.enabled()) {
-                if let Some(area) = layer.quick.and_then(|q| q.screen) {
+                if let Some(key) = layer_key(layer, canvas_slice) {
+                    let sample = colors[&key];
+                    let amount = if self.sampled.is_some() {
+                        layer.screen_blend().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let previous = (amount > 0)
+                        .then(|| layer.stops.values().next().copied().unwrap_or(sample));
+                    let mixed = mix(previous, sample, amount);
                     for value in layer.stops.values_mut() {
-                        *value = colors[&(area, slice)];
+                        *value = mixed;
                     }
                 }
             }
@@ -211,7 +493,7 @@ impl Ambient {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn interrupt(&mut self) {
+    pub(crate) fn interrupt(&mut self) {
         self.last_gen.clear();
         if matches!(self.capture, Capture::Sharing(_))
             || (matches!(self.capture, Capture::Idle) && crate::foreground::LINUX_SESSION.wayland)
@@ -221,7 +503,7 @@ impl Ambient {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn take_warning(&mut self) -> Option<anyhow::Error> {
+    pub(crate) fn take_warning(&mut self) -> Option<anyhow::Error> {
         let Capture::Stopped(reason) = &mut self.capture else {
             return None;
         };
@@ -241,9 +523,21 @@ fn mean(it: impl Iterator<Item = Rgb>) -> Result<Rgb> {
     ensure!(n > 0, "Could not read the selected screen region.");
     Ok(sums.map(|v| ((v + n / 2) / n) as u8))
 }
+/// Mix the previous output with a new sample. A zero blend uses the sample at
+/// full weight and 100 % keeps the previous output unchanged.
+fn mix(previous: Option<Rgb>, sample: Rgb, blend: u8) -> Rgb {
+    let weight = f32::from(blend.min(100)) / 100.;
+    match previous {
+        Some(prev) if weight > 0. => std::array::from_fn(|i| {
+            (f32::from(prev[i]) * weight + f32::from(sample[i]) * (1. - weight)).round() as u8
+        }),
+        _ => sample,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio::{Kind, Layer, Output, Timeline};
 
     #[test]
     fn three_channels_are_averaged_separately() {
@@ -252,6 +546,123 @@ mod tests {
             mean([[10, 20, 30], [20, 40, 50]].into_iter()).unwrap(),
             [15, 30, 40]
         );
+    }
+
+    #[test]
+    fn ambient_blend_mixes_previous_output_with_new_sample() -> Result<()> {
+        let mut timeline = Timeline {
+            level: 100,
+            length: 4000,
+            layers: vec![Layer::new(Kind::Ambient, 4000)],
+            ..Default::default()
+        };
+        timeline.layers[0].motion.blend = 50;
+        let mut ambient = Ambient::default();
+        let interval = timeline.frame_interval();
+        ambient.refresh_opt_with(&mut timeline, interval, |_, _| Ok([100, 200, 0]))?;
+        assert_eq!(timeline.layers[0].gradient(0), [100, 200, 0]);
+        ambient.sampled = Some(Instant::now() - Duration::from_secs(1));
+        ambient.refresh_opt_with(&mut timeline, interval, |_, _| Ok([0, 0, 100]))?;
+        assert_eq!(timeline.layers[0].gradient(0), [50, 100, 50]);
+
+        timeline.layers[0].motion.blend = 0;
+        ambient.sampled = Some(Instant::now() - Duration::from_secs(1));
+        ambient.refresh_opt_with(&mut timeline, interval, |_, _| Ok([7, 8, 9]))?;
+        assert_eq!(timeline.layers[0].gradient(0), [7, 8, 9]);
+
+        timeline.layers[0].motion.blend = 100;
+        ambient.sampled = Some(Instant::now() - Duration::from_secs(1));
+        ambient.refresh_opt_with(&mut timeline, interval, |_, _| Ok([250, 250, 250]))?;
+        assert_eq!(timeline.layers[0].gradient(0), [7, 8, 9]);
+        Ok(())
+    }
+
+    #[test]
+    fn ambient_blend_smooths_per_cell_samples_after_the_first_sample() -> Result<()> {
+        let mut timeline = Timeline {
+            level: 100,
+            length: 4000,
+            layers: vec![Layer::new(Kind::Ambient, 4000)],
+            ..Default::default()
+        };
+        timeline.layers[0].motion.blend = 100;
+        let mut ambient = Ambient::default();
+        let interval = timeline.frame_interval();
+        ambient.refresh_cells_with(&mut timeline, interval, |_, _| {
+            Ok(vec![(1, [10, 20, 30]), (2, [40, 50, 60])])
+        })?;
+        assert_eq!(
+            timeline.layers[0].screen_cells,
+            vec![(1, [10, 20, 30]), (2, [40, 50, 60])]
+        );
+        ambient.sampled = Some(Instant::now() - Duration::from_secs(1));
+        ambient.refresh_cells_with(&mut timeline, interval, |_, _| {
+            Ok(vec![(1, [200, 200, 200]), (2, [0, 0, 0])])
+        })?;
+        assert_eq!(
+            timeline.layers[0].screen_cells,
+            vec![(1, [10, 20, 30]), (2, [40, 50, 60])]
+        );
+        timeline.layers[0].motion.blend = 50;
+        ambient.sampled = Some(Instant::now() - Duration::from_secs(1));
+        ambient.refresh_cells_with(&mut timeline, interval, |_, _| {
+            Ok(vec![(1, [200, 200, 200]), (2, [0, 0, 0])])
+        })?;
+        assert_eq!(
+            timeline.layers[0].screen_cells,
+            vec![(1, [105, 110, 115]), (2, [20, 25, 30])]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn targeted_ambient_layer_uses_full_area_while_all_devices_layer_uses_canvas_slice()
+    -> Result<()> {
+        use crate::screencast::frame::VirtualRect;
+
+        let slice = CanvasSlice {
+            device: VirtualRect::from_center_extent([-500, 0], [400, 200]),
+            canvas: VirtualRect::from_center_extent([0, 0], [1400, 200]),
+        };
+        let mut targeted = Layer::new(Kind::Ambient, 4000);
+        targeted.target = Some(Output::Product(0x026B));
+        let all_devices = Layer::new(Kind::Ambient, 4000);
+
+        let mut timeline = Timeline {
+            level: 100,
+            length: 4000,
+            layers: vec![targeted, all_devices],
+            canvas_slice: Some(slice),
+            ..Default::default()
+        };
+
+        let mut seen_opt = Vec::new();
+        let mut ambient = Ambient::default();
+        let interval = timeline.frame_interval();
+        ambient.refresh_opt_with(&mut timeline, interval, |area, s| {
+            seen_opt.push((area, s));
+            Ok(if s.is_some() {
+                [10, 20, 30]
+            } else {
+                [200, 100, 50]
+            })
+        })?;
+        assert!(seen_opt.contains(&(Area::FULL, None)));
+        assert!(seen_opt.contains(&(Area::FULL, Some(slice))));
+        assert_eq!(timeline.layers[0].gradient(0), [200, 100, 50]);
+        assert_eq!(timeline.layers[1].gradient(0), [10, 20, 30]);
+
+        ambient.sampled = None;
+        let mut seen_cells = Vec::new();
+        ambient.refresh_cells_with(&mut timeline, interval, |area, s| {
+            seen_cells.push((area, s));
+            Ok(vec![(1, if s.is_some() { [1, 2, 3] } else { [9, 8, 7] })])
+        })?;
+        assert!(seen_cells.contains(&(Area::FULL, None)));
+        assert!(seen_cells.contains(&(Area::FULL, Some(slice))));
+        assert_eq!(timeline.layers[0].screen_cells, vec![(1, [9, 8, 7])]);
+        assert_eq!(timeline.layers[1].screen_cells, vec![(1, [1, 2, 3])]);
+        Ok(())
     }
 }
 
