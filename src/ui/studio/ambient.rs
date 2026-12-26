@@ -1,8 +1,10 @@
 //! User-started screen effects only. The editor holds percentages and
-//! physical output selections, never a screen image, permission or frame.
+//! physical output selections; an explicit preview keeps one small image in
+//! memory only while it is open and never saves it.
 use super::*;
 mod displays;
 mod entry;
+mod preview_pane;
 use crate::studio::{
     ambient::{FPS_MAX, FPS_MIN, Preset, Rate, Tuning},
     quick::Area,
@@ -24,6 +26,8 @@ pub(super) struct Controls {
     overlay: bool,
     opacity: u8,
     blend: Blend,
+    preview: Option<preview_pane::Pane>,
+    preview_notice: bool,
 }
 impl Default for Controls {
     fn default() -> Self {
@@ -39,6 +43,8 @@ impl Default for Controls {
             overlay: false,
             opacity: 50,
             blend: Blend::Normal,
+            preview: None,
+            preview_notice: false,
         }
     }
 }
@@ -340,6 +346,51 @@ impl Controls {
         }
     }
 
+    /// Explicit, in-memory preview of the selected display. Capture runs
+    /// only while the pane is open and closes when the preview is stopped,
+    /// the display changes or the editor has not drawn for a moment.
+    fn screen_preview(&mut self, ui: &mut Ui, wayland: bool) {
+        if self.preview.as_ref().is_some_and(preview_pane::Pane::stale) {
+            self.preview = None;
+        }
+        let open = self.preview.is_some();
+        let label = if open { "Stop preview" } else { "Preview" };
+        if ui.button(tr(label)).clicked() {
+            self.preview_notice = false;
+            if open {
+                self.preview = None;
+            } else {
+                let pane = preview_pane::Pane::start(self.displays.selected());
+                if pane.failed() {
+                    self.preview_notice = true;
+                } else {
+                    self.preview = Some(pane);
+                }
+            }
+        }
+        let Some(pane) = &mut self.preview else {
+            if self.preview_notice {
+                caption(
+                    ui,
+                    tr("Screen preview is unavailable. Drag to choose the region instead."),
+                );
+            }
+            return;
+        };
+        // A different display is a different capture. Close the old one
+        // rather than showing it under the new display's name.
+        if !wayland && pane.display() != self.displays.selected() {
+            self.preview = None;
+            return;
+        }
+        pane.touch();
+        pane.show(ui, self.area);
+        if pane.failed() {
+            self.preview = None;
+            self.preview_notice = true;
+        }
+    }
+
     fn draw(
         &mut self,
         ui: &mut Ui,
@@ -398,6 +449,7 @@ impl Controls {
             self.displays.selected(),
             found.then(|| (runs, self.displays.choice(wayland))),
         );
+        self.screen_preview(ui, wayland);
         if let Some(rate) = ambient_rate(ui, "Refresh Rate", Some(self.rate)) {
             self.rate = rate;
         }
@@ -1207,5 +1259,55 @@ mod tests {
             }
         }
         old.activate();
+    }
+
+    #[test]
+    fn preview_starts_only_on_request_and_reports_unavailable_capture() {
+        let ctx = Context::default();
+        let mut controls = Controls::default();
+        let draw = |state: &mut Controls, events| {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 1200.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = state.draw(
+                        ui,
+                        &BTreeMap::new(),
+                        false,
+                        false,
+                        Id::NULL,
+                        &BTreeMap::new(),
+                    );
+                },
+            )
+        };
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let frame = draw(&mut controls, vec![]);
+        assert!(
+            controls.preview.is_none(),
+            "no preview before it is requested"
+        );
+        assert!(!controls.preview_notice);
+        let pos = point(&frame, tr("Preview"));
+        draw(
+            &mut controls,
+            vec![Event::PointerMoved(pos), pointer(pos, true)],
+        );
+        let frame = draw(&mut controls, vec![pointer(pos, false)]);
+        assert!(controls.preview.is_none());
+        assert!(controls.preview_notice);
+        point(
+            &frame,
+            tr("Screen preview is unavailable. Drag to choose the region instead."),
+        );
     }
 }
