@@ -88,7 +88,11 @@ impl Editor {
                 || !p.scene_name_taken(name),
             "This name is already in use. Choose another name."
         );
-        self.draft.validate()
+        self.draft.validate()?;
+        if let Some(old) = &self.loaded {
+            p.check_preview_link(old, &self.draft)?;
+        }
+        Ok(())
     }
     fn header(&mut self, ui: &mut Ui, p: &Preferences) -> (bool, Option<Intent>) {
         let mut action = None;
@@ -383,6 +387,42 @@ mod tests {
             },
             content: Startup::fingerprint(target, &Program::Layers(Timeline::default())).unwrap(),
         }
+    }
+
+    #[test]
+    fn an_offline_only_edit_can_be_saved_as_a_copy_without_replacing_a_game_link() {
+        let mut p = Preferences::default();
+        let mut game = crate::games::Game::new_link();
+        game.scenes.insert(Output::Mouse, "Stars".into());
+        p.games.insert("game.exe".into(), game);
+        p.timelines.insert("Stars".into(), Timeline::default());
+        let before = p.clone();
+        let mut editor = Editor::default();
+        editor.load("Stars", Timeline::default());
+        let layer = &mut editor.draft.layers[0];
+        layer.target = Some(Output::Product(0x0221));
+        layer.pixels = Some(crate::studio::layout::Selection {
+            layout: 1,
+            cells: crate::studio::layout::design::find(0x0221, 1)
+                .unwrap()
+                .all(),
+        });
+        let mut live = Layer::new(crate::studio::Kind::Static, editor.draft.length);
+        live.visible = false;
+        editor.draft.layers.push(live);
+        let error = p.write_timeline(&editor).unwrap_err();
+        assert!(error.to_string().contains("Save as copy"));
+        assert!(before == p);
+        editor.draft.layers[1].visible = true;
+        assert!(editor.validate(&p).is_ok());
+        editor.draft.layers[1].visible = false;
+        editor.name = "Offline".into();
+        editor.loaded = None;
+        p.write_timeline(&editor).unwrap();
+        assert_eq!(p.timelines["Stars"], before.timelines["Stars"]);
+        assert_eq!(p.timelines["Offline"], editor.draft);
+        assert!(p.games == before.games && !p.scene_linked("Offline"));
+        assert!(p.portable_preferences().is_ok());
     }
 
     #[test]

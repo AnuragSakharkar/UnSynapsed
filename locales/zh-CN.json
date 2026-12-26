@@ -9813,6 +9813,7 @@
   "Use Move to arrange the devices. Devices limited to zones show one color.": "使用“移动”排列设备。仅支持分区控制的设备显示单一颜色。",
   "Use Onboard profiles to enable standalone switching first.": "请先在“板载配置文件”中启用独立切换。",
   "Use Razer Support to check for firmware for this model.": "请在 Razer 支持网站上查看此型号的固件。",
+  "Use Save as copy to keep the linked timeline and save this offline preview.": "选择“保存副本”即可保留关联的时间轴并保存此离线预览。",
   "Use Standard Macro for recorded and inserted delays.": "请使用“标准宏”处理录制和插入的延迟。",
   "Use Standard for the Hypershift key": "请为 Hypershift 键使用“标准”层",
   "Use Standard or Sequence Macro to insert another macro.": "要插入另一个宏，请使用“标准宏”或“序列宏”。",

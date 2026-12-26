@@ -9813,6 +9813,7 @@
   "Use Move to arrange the devices. Devices limited to zones show one color.": "「移動」でデバイスを配置します。ゾーン単位でのみ制御できるデバイスには 1 色が表示されます。",
   "Use Onboard profiles to enable standalone switching first.": "まず「オンボードプロファイル」でアプリを使わずに切り替える機能を有効にしてください。",
   "Use Razer Support to check for firmware for this model.": "このモデルのファームウェアは Razer サポートでご確認ください。",
+  "Use Save as copy to keep the linked timeline and save this offline preview.": "リンクされたタイムラインを残してこのオフラインプレビューを保存するには、「コピーを保存」を選択してください。",
   "Use Standard Macro for recorded and inserted delays.": "記録した遅延や挿入した遅延には「標準マクロ」を使用してください。",
   "Use Standard for the Hypershift key": "Hypershift キーには「標準」レイヤーを使用してください",
   "Use Standard or Sequence Macro to insert another macro.": "別のマクロを挿入するには「標準マクロ」または「シーケンスマクロ」を使用してください。",

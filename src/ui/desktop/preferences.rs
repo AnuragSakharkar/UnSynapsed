@@ -223,10 +223,13 @@ impl Preferences {
     fn scene_name_taken(&self, name: &str) -> bool {
         self.scenes.contains_key(name)
             || self.timelines.contains_key(name)
-            || self
-                .games
-                .values()
-                .any(|g| g.scenes.values().any(|n| n == name))
+            || self.scene_linked(name)
+    }
+
+    fn scene_linked(&self, name: &str) -> bool {
+        self.games
+            .values()
+            .any(|g| g.scenes.values().any(|n| n == name))
             || self.global.iter().any(|link| link.uses_scene(name))
             || self.stand.uses_scene(name)
             || self.hue.uses_scene(name)

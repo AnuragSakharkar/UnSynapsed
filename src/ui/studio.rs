@@ -71,6 +71,14 @@ pub(super) fn saved_playback(t: &crate::studio::Timeline) -> Program {
     Program::Layers(playback)
 }
 
+pub(super) fn offline_layer(layer: &crate::studio::Layer) -> bool {
+    matches!(layer.target, Some(Output::Product(model)) if crate::studio::layout::design::preview_only(model))
+}
+
+pub(super) fn offline_only(t: &crate::studio::Timeline) -> bool {
+    t.layers.iter().filter(|l| l.enabled()).all(offline_layer)
+}
+
 #[derive(Clone)]
 struct Run {
     startup: Option<Box<Startup>>,
@@ -454,7 +462,11 @@ impl App {
             v.insert(name.clone(), Program::Preset(*light));
         }
         for (name, t) in self.timelines() {
-            v.insert(name.clone(), saved_playback(t));
+            // Room shortcuts and stand actions store a name even with no
+            // device attached. Only offer timelines with a live destination.
+            if !offline_only(t) {
+                v.insert(name.clone(), saved_playback(t));
+            }
         }
         v
     }
