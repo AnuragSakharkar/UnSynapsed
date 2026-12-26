@@ -431,6 +431,15 @@ fn render_pattern(pattern: &Pattern, fields: Vec<&str>, depth: u8) -> String {
         }
         _ => (),
     }
+    // The scene worker appends an anyhow cause after the catalog model.
+    // Translate the cause separately and leave the model name untouched.
+    if pattern.key == "Stopped lighting for {0}"
+        && let Some((name, cause)) = values[0].split_once(": ")
+    {
+        let context = render(tr(pattern.key), &[name]);
+        let cause = translate(cause, depth + 1);
+        return format!("{context}: {cause}");
+    }
     // The restore worker reports a list of known control labels
     // and zone IDs, which must stay unchanged on disk.
     if matches!(
@@ -1280,5 +1289,37 @@ mod tests {
         );
         assert_eq!(pattern.captures("Other text “Save” (0D/90)!"), None);
         assert!(Pattern::parse("{0}: {1}").is_none());
+    }
+
+    #[test]
+    fn wayland_screencast_errors_translate_context_and_cause() {
+        let previous = Language::current();
+        for &language in Language::ALL {
+            language.activate();
+            for cause in [
+                "This desktop needs the ScreenCast portal",
+                "Wayland Ambient needs an unlocked, active desktop session with logind.",
+                "Wayland Ambient requires PipeWire 0.3.50 or later.",
+                "Desktop permission denied or cancelled.",
+                "The desktop closed the session.",
+                "Desktop portal disconnected",
+                "Could not read the selected screen region.",
+            ] {
+                let error = format!("Ambient screen capture failed. {cause}");
+                let translated = trf!("Ambient screen capture failed. {0}", tr(cause));
+                assert_eq!(notice(&error), translated);
+                if language != Language::English {
+                    assert_ne!(tr(cause), cause, "{language:?}");
+                }
+                let name = "Chroma Wireless ARGB Controller";
+                let context = trf!("Stopped lighting for {0}", name);
+                assert_eq!(
+                    notice(format!("Stopped lighting for {name}: {error}")),
+                    format!("{context}: {translated}"),
+                    "{language:?}"
+                );
+            }
+        }
+        previous.activate();
     }
 }
