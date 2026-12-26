@@ -5,12 +5,17 @@ use super::{
     detail::Footprints,
     frame::{self, Damage, FrameView, GridPlan},
 };
+use crate::thumbnail::{MAX_H, MAX_W, Thumbnail};
 use std::{sync::Arc, time::Instant};
+
+/// A preview only refreshes a few times a second for the editor pane.
+pub(super) const PREVIEW_RATE: Rate = Rate::FIVE;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Feed {
     Mean(Rate),
     Grid(Rate),
+    Preview,
 }
 
 #[derive(Default)]
@@ -64,10 +69,14 @@ impl Audience {
 pub(super) struct Region {
     mean: Audience,
     grids: Audience,
+    previews: Audience,
     pub(super) color: Option<Rgb>,
     pub(super) grid: Option<Arc<Grid>>,
+    pub(super) preview: Option<(u64, Arc<Thumbnail>)>,
     color_dirty: bool,
     grid_dirty: Damage,
+    preview_dirty: bool,
+    preview_gen: u64,
     plan: Option<Box<GridPlan>>,
     quota: usize,
     pub(super) detail: Footprints,
@@ -77,7 +86,9 @@ impl Region {
     // Different rates share a single grid. A legacy area mean remains an
     // independent measurement, even when it covers that same rectangle.
     pub(super) fn measurements(&self) -> usize {
-        usize::from(self.mean.users() > 0) + usize::from(self.grids.users() > 0)
+        usize::from(self.mean.users() > 0)
+            + usize::from(self.grids.users() > 0)
+            + usize::from(self.previews.users() > 0)
     }
 
     fn mean_limit(&self) -> u32 {
@@ -114,6 +125,10 @@ impl Region {
                     self.grid_dirty = Damage::Full;
                 }
             }
+            Feed::Preview => {
+                self.previews.slots[PREVIEW_RATE.slot()].users += 1;
+                self.preview_dirty |= self.preview.is_none();
+            }
         }
         self.request(feed, now);
     }
@@ -124,6 +139,7 @@ impl Region {
         match feed {
             Feed::Mean(rate) => self.mean.request(rate, now),
             Feed::Grid(rate) => self.grids.request(rate, now),
+            Feed::Preview => self.previews.request(PREVIEW_RATE, now),
         }
     }
 
@@ -135,6 +151,7 @@ impl Region {
                 self.detail.remove(tiles);
                 self.grids.release(rate);
             }
+            Feed::Preview => self.previews.release(PREVIEW_RATE),
         }
         if self.mean.users() == 0 {
             self.color = None;
@@ -145,6 +162,11 @@ impl Region {
             self.grid_dirty = Damage::Still;
             self.plan = None;
         }
+        if self.previews.users() == 0 {
+            self.preview = None;
+            self.preview_dirty = false;
+            self.preview_gen = 0;
+        }
         self.measurements() == 0
     }
 
@@ -153,11 +175,12 @@ impl Region {
             .deadline()
             .into_iter()
             .chain(self.grids.deadline())
+            .chain(self.previews.deadline())
             .min()
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.color_dirty || self.grid_dirty != Damage::Still
+        self.color_dirty || self.grid_dirty != Damage::Still || self.preview_dirty
     }
 
     pub(super) fn sample(
@@ -173,6 +196,7 @@ impl Region {
             // A faster consumer can take a frame while a slower one still
             // needs its old cache invalidated at the next eligible delivery.
             self.color_dirty |= self.mean.users() != 0;
+            self.preview_dirty |= self.previews.users() != 0;
             if self.grids.users() != 0 {
                 self.grid_dirty = self.grid_dirty.merge(damage);
             }
@@ -183,6 +207,15 @@ impl Region {
                 self.color_dirty = false;
             }
             self.mean.received(now);
+        }
+        if self.previews.deadline().is_some_and(|at| now >= at) {
+            if self.preview_dirty {
+                self.preview_gen = self.preview_gen.wrapping_add(1).max(1);
+                let image = view.thumbnail(rect, MAX_W, MAX_H)?;
+                self.preview = Some((self.preview_gen, Arc::new(image)));
+                self.preview_dirty = false;
+            }
+            self.previews.received(now);
         }
         if self.grids.deadline().is_some_and(|at| now >= at) {
             let grid_budget = self.quota - self.detail.cost();
@@ -205,7 +238,12 @@ impl Region {
 
     #[cfg(test)]
     pub(super) fn users(&self) -> usize {
-        self.mean.users() + self.grids.users()
+        self.mean.users() + self.grids.users() + self.previews.users()
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_users(&self) -> usize {
+        self.previews.users()
     }
 
     #[cfg(test)]
@@ -214,6 +252,7 @@ impl Region {
             .slots
             .iter()
             .chain(&self.mean.slots)
+            .chain(&self.previews.slots)
             .filter_map(|i| i.requested)
             .max()
     }

@@ -2,7 +2,7 @@
 //! every region and effect needed for playback and restoration. Frame-only
 //! devices with a known layout and release sequence have dedicated players.
 pub mod adaptive;
-pub(crate) mod ambient;
+pub mod ambient;
 #[cfg(target_os = "linux")]
 pub use crate::screencast::consent::{remember_display, set_remember_display};
 pub use ambient::Batch as AmbientBatch;

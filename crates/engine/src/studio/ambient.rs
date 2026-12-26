@@ -74,6 +74,7 @@ impl Rate {
         all
     };
     /// One sampler slot per picker rate plus the legacy 2 fps.
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) const SLOTS: usize = 27;
 
     /// Clamp a chosen rate into the range the picker offers.
@@ -96,6 +97,7 @@ impl Rate {
     pub fn interval(self) -> Duration {
         Duration::from_millis(u64::from(1000 / self.fps()))
     }
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn slot(self) -> usize {
         if self.0 == Self::TWO.0 {
             0

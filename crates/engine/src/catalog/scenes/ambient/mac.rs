@@ -129,6 +129,81 @@ pub(super) fn color(area: Area, grid: Option<&mut Grid>, monitor: Option<Monitor
     })
 }
 
+pub(super) fn preview_snapshot(area: Area, monitor: Option<Monitor>) -> Result<Thumbnail> {
+    monitors::guarded_capture(monitor, None, discover, guard, |screen, _| {
+        let (id, [x, y, w, h]) = screen.quartz_rect(area)?;
+        read_thumbnail(id, Rect { x, y, w, h })
+    })
+}
+
+fn read_thumbnail(id: u32, rect: Rect) -> Result<Thumbnail> {
+    crate::catalog::scenes::require_management()?;
+    let [pw, ph] = crate::thumbnail::fit(
+        rect.w as u32,
+        rect.h as u32,
+        crate::thumbnail::MAX_W,
+        crate::thumbnail::MAX_H,
+    );
+    ensure!(
+        pw > 0 && ph > 0,
+        "Could not read the selected screen region."
+    );
+    let (width, height) = (pw as usize, ph as usize);
+    // SAFETY: the checked display-local crop belongs to this display ID.
+    // The fixed RGBA buffer outlives its drawing context. Release every
+    // owned Core Graphics object before handing the result to the caller.
+    unsafe {
+        let image = CGDisplayCreateImageForRect(id, rect);
+        ensure!(
+            !image.is_null(),
+            "The display does not allow Ambient to read that region."
+        );
+        let space = CGColorSpaceCreateDeviceRGB();
+        if space.is_null() {
+            CGImageRelease(image);
+            anyhow::bail!("Missing RGB color space")
+        }
+        let mut rgba = vec![[0u8; 4]; width * height];
+        let ctx = CGBitmapContextCreate(
+            rgba.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width * 4,
+            space,
+            0x4001,
+        );
+        CGColorSpaceRelease(space);
+        if !ctx.is_null() {
+            CGContextDrawImage(
+                ctx,
+                Rect {
+                    x: 0.,
+                    y: 0.,
+                    w: width as f64,
+                    h: height as f64,
+                },
+                image,
+            );
+            CGContextRelease(ctx);
+        }
+        CGImageRelease(image);
+        ensure!(
+            !ctx.is_null(),
+            "Unable to read RGB values from this display."
+        );
+        let mut rgb = Vec::with_capacity(width * height * 3);
+        for p in &rgba {
+            rgb.extend_from_slice(&[p[0], p[1], p[2]]);
+        }
+        Ok(Thumbnail {
+            width: pw,
+            height: ph,
+            rgb,
+        })
+    }
+}
+
 fn read(id: u32, rect: Rect, grid: Option<&mut Grid>) -> Result<Rgb> {
     crate::catalog::scenes::require_management()?;
     let width = WIDTH.min(rect.w as usize);

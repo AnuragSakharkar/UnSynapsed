@@ -23,6 +23,7 @@ use crate::studio::{
     ambient::{Detail, Grid, Rate, Tile},
     quick::Area,
 };
+use crate::thumbnail::Thumbnail;
 use anyhow::{Result, ensure};
 use std::{
     collections::BTreeMap,
@@ -217,6 +218,15 @@ struct Session {
     // Dropping the last player or clearing its final region wakes the worker,
     // even if another reference to this empty session still exists.
     cancel: Mutex<Option<oneshot::Sender<()>>>,
+    // Players own the share. A preview never keeps a player's share open,
+    // and a share opened for a preview closes when its last preview leaves.
+    owners: Mutex<Owners>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Owners {
+    players: usize,
+    previews: usize,
 }
 
 impl Session {
@@ -234,6 +244,38 @@ impl Session {
             .as_ref()
             .is_none_or(oneshot::Sender::is_closed)
     }
+
+    fn owners(&self) -> Owners {
+        *self.owners.lock().unwrap()
+    }
+
+    fn attach(&self, preview: bool) {
+        let mut owners = self.owners.lock().unwrap();
+        if preview {
+            owners.previews += 1;
+        } else {
+            owners.players += 1;
+        }
+    }
+
+    fn release(&self, preview: bool) {
+        let mut owners = self.owners.lock().unwrap();
+        if preview {
+            owners.previews -= 1;
+        } else {
+            owners.players -= 1;
+        }
+        let lone_preview = preview && owners.previews == 0;
+        if owners.players == 0 && (!preview || lone_preview) {
+            drop(owners);
+            self.close();
+        }
+    }
+
+    fn close(&self) {
+        self.samples.lock().unwrap().fail(CLOSED);
+        self.cancel.lock().unwrap().take();
+    }
 }
 
 static CURRENT: Mutex<Weak<Session>> = Mutex::new(Weak::new());
@@ -248,6 +290,9 @@ pub(crate) struct Subscription {
     session: Arc<Session>,
     requests: Vec<Request>,
     changed: Instant,
+    preview: bool,
+    preview_gen: u64,
+    attached: bool,
 }
 
 pub(crate) struct SpatialColors {
@@ -279,6 +324,7 @@ impl Request {
                 grid: region.grid.clone()?,
                 detail: region.detail.colors.clone(),
             }),
+            Feed::Preview => return None,
         })
     }
 }
@@ -338,6 +384,33 @@ impl Subscription {
             ticket,
             requests(timeline).collect(),
             policy,
+            false,
+            |samples, stopped| start_worker(samples, stopped, policy),
+        )
+    }
+
+    /// Open a preview of one area for the Studio editor pane. On the shared
+    /// ScreenCast session it attaches without changing the player's policy;
+    /// when only previews are open, the session still closes with the last one.
+    pub(crate) fn preview(area: Area) -> Result<Self> {
+        ensure!(
+            !crate::TEST_SUPPORT && crate::foreground::LINUX_SESSION.wayland,
+            "{PORTAL}"
+        );
+        let policy = Policy {
+            remember: false,
+            stop_on_idle: true,
+        };
+        Self::open(
+            &CURRENT,
+            &mut StartTicket::default(),
+            vec![Request {
+                area,
+                feed: Feed::Preview,
+                cells: None,
+            }],
+            policy,
+            true,
             |samples, stopped| start_worker(samples, stopped, policy),
         )
     }
@@ -376,6 +449,7 @@ impl Subscription {
             ticket,
             test_requests(areas, rate, tiles),
             policy,
+            false,
             start,
         )
     }
@@ -385,6 +459,7 @@ impl Subscription {
         ticket: &mut StartTicket,
         requests: Vec<Request>,
         policy: Policy,
+        preview: bool,
         start: impl FnOnce(Shared, oneshot::Receiver<()>) -> Result<()>,
     ) -> Result<Self> {
         ensure!(valid(&requests), "{REGION}");
@@ -396,8 +471,19 @@ impl Subscription {
                 anyhow::bail!("{reason}");
             }
             Some(original)
-        } else {
+        } else if preview {
+            // A preview attaches to any live share without changing it.
             current.upgrade().filter(|s| s.unavailable().is_none())
+        } else {
+            match current.upgrade().filter(|s| s.unavailable().is_none()) {
+                // A share with no player belongs to a preview. Its policy is
+                // not the player's, so start the player's own share instead.
+                Some(session) if session.owners().players == 0 => {
+                    session.close();
+                    None
+                }
+                other => other,
+            }
         };
         let mut launch = None;
         let session = existing.unwrap_or_else(|| {
@@ -407,25 +493,36 @@ impl Subscription {
                 samples: Arc::new(Mutex::new(Samples::new())),
                 policy,
                 cancel: Mutex::new(Some(cancel)),
+                owners: Mutex::new(Owners::default()),
             })
         });
-        // A shared worker can be stricter than this request. Never weaken
-        // the guard of an existing user or join a less protected session.
-        ensure!(
-            policy.remember || !session.policy.remember,
-            "{PERMISSION_SETTING}"
-        );
-        ensure!(
-            !policy.stop_on_idle || session.policy.stop_on_idle,
-            "{IDLE_SETTING}"
-        );
+        if !preview {
+            // A shared worker can be stricter than this request. Never weaken
+            // the guard of an existing user or join a less protected session.
+            ensure!(
+                policy.remember || !session.policy.remember,
+                "{PERMISSION_SETTING}"
+            );
+            ensure!(
+                !policy.stop_on_idle || session.policy.stop_on_idle,
+                "{IDLE_SETTING}"
+            );
+        }
         let mut user = Self {
             session,
             requests: Vec::new(),
             changed: Instant::now(),
+            preview,
+            preview_gen: 0,
+            attached: false,
         };
         user.set_plan(requests);
-        ensure!(!user.requests.is_empty(), "{REGION}");
+        if user.requests.is_empty() {
+            drop(current);
+            return Err(anyhow::anyhow!("{REGION}"));
+        }
+        user.session.attach(preview);
+        user.attached = true;
         if let Some(stopped) = launch {
             start(Arc::clone(&user.session.samples), stopped)?;
             *current = Arc::downgrade(&user.session);
@@ -526,6 +623,26 @@ impl Subscription {
         })
     }
 
+    /// The latest preview image once per generation while a preview is open.
+    pub(crate) fn take_preview(&mut self) -> Outcome<Option<Arc<Thumbnail>>> {
+        if self.requests.len() != 1 || !matches!(self.requests[0].feed, Feed::Preview) {
+            return Err(REGION);
+        }
+        let found = self.latest(|regions| {
+            let region = regions.get(&self.requests[0].area)?;
+            let (generation, image) = region.preview.as_ref()?;
+            Some((*generation, Arc::clone(image)))
+        })?;
+        Ok(found.and_then(|(generation, image)| {
+            if generation == self.preview_gen {
+                None
+            } else {
+                self.preview_gen = generation;
+                Some(image)
+            }
+        }))
+    }
+
     #[cfg(test)]
     fn means<const N: usize>(&self) -> Outcome<Option<[Rgb; N]>> {
         if self
@@ -609,6 +726,9 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         self.set_plan(Vec::new());
+        if self.attached {
+            self.session.release(self.preview);
+        }
     }
 }
 
@@ -743,6 +863,40 @@ impl Simulated {
 
     pub(crate) fn stopped(&mut self) -> bool {
         self.stopped.try_recv() == Err(oneshot::error::TryRecvError::Closed)
+    }
+
+    pub(crate) fn preview(area: Area) -> (Subscription, Self) {
+        let mut worker = None;
+        let user = Subscription::open(
+            &Mutex::new(Weak::new()),
+            &mut StartTicket::default(),
+            vec![Request {
+                area,
+                feed: Feed::Preview,
+                cells: None,
+            }],
+            PRIVATE,
+            true,
+            |samples, stopped| {
+                worker = Some(Self { samples, stopped });
+                Ok(())
+            },
+        )
+        .unwrap();
+        (user, worker.unwrap())
+    }
+
+    pub(crate) fn preview_users(&self, area: Area) -> usize {
+        self.samples
+            .lock()
+            .unwrap()
+            .areas
+            .get(&area)
+            .map_or(0, |region| region.preview_users())
+    }
+
+    pub(crate) fn regions(&self) -> usize {
+        self.samples.lock().unwrap().areas.len()
     }
 }
 
@@ -1220,5 +1374,138 @@ mod tests {
             .is_err()
         );
         assert!(current.lock().unwrap().upgrade().is_none());
+    }
+
+    fn preview_request(area: Area) -> Vec<Request> {
+        vec![Request {
+            area,
+            feed: Feed::Preview,
+            cells: None,
+        }]
+    }
+
+    #[test]
+    fn a_preview_alone_opens_and_closes_its_own_session() -> Result<()> {
+        let (mut preview, mut worker) = Simulated::preview(FULL);
+        assert_eq!(worker.preview_users(FULL), 1);
+        worker.frame([9, 8, 7]);
+        assert_eq!(preview.take_preview().unwrap().unwrap().rgb, vec![9, 8, 7]);
+        assert!(preview.take_preview().unwrap().is_none());
+        drop(preview);
+        assert_eq!(worker.regions(), 0);
+        assert!(worker.stopped());
+        Ok(())
+    }
+
+    #[test]
+    fn a_preview_shares_a_player_session_but_never_keeps_it_open() -> Result<()> {
+        let current = Mutex::new(Weak::new());
+        let mut worker = None;
+        let player = Subscription::open(
+            &current,
+            &mut StartTicket::default(),
+            test_requests([FULL].into(), None, &[]),
+            PRIVATE,
+            false,
+            |samples, stopped| {
+                worker = Some(Simulated { samples, stopped });
+                Ok(())
+            },
+        )?;
+        let mut worker = worker.unwrap();
+        let mut preview = Subscription::open(
+            &current,
+            &mut StartTicket::default(),
+            preview_request(FULL),
+            PRIVATE,
+            true,
+            |_, _| panic!("a preview must reuse the player's share"),
+        )?;
+        assert_eq!(worker.preview_users(FULL), 1);
+        worker.frame([4, 5, 6]);
+        assert_eq!(preview.take_preview().unwrap().unwrap().rgb, vec![4, 5, 6]);
+        drop(player);
+        assert!(worker.stopped(), "the share closes with its last player");
+        assert!(preview.take_preview().is_err());
+        drop(preview);
+        Ok(())
+    }
+
+    #[test]
+    fn a_player_closes_a_preview_only_share_and_starts_its_own() -> Result<()> {
+        let current = Mutex::new(Weak::new());
+        let mut first = None;
+        let mut preview = Subscription::open(
+            &current,
+            &mut StartTicket::default(),
+            preview_request(FULL),
+            PRIVATE,
+            true,
+            |samples, stopped| {
+                first = Some(Simulated { samples, stopped });
+                Ok(())
+            },
+        )?;
+        let mut worker = first.unwrap();
+        let mut launched = false;
+        let player = Subscription::open(
+            &current,
+            &mut StartTicket::default(),
+            test_requests([FULL].into(), None, &[]),
+            Policy {
+                remember: true,
+                stop_on_idle: false,
+            },
+            false,
+            |samples, _| {
+                let samples = samples.lock().unwrap();
+                assert_eq!(samples.areas.len(), 1);
+                assert_eq!(samples.areas[&FULL].preview_users(), 0);
+                launched = true;
+                Ok(())
+            },
+        )?;
+        assert!(launched, "the player starts a share with its own policy");
+        assert!(worker.stopped(), "the preview-only share closed");
+        assert!(preview.take_preview().is_err());
+        drop(player);
+        Ok(())
+    }
+
+    #[test]
+    fn a_preview_joins_a_player_share_without_changing_its_policy() -> Result<()> {
+        let current = Mutex::new(Weak::new());
+        let mut worker = None;
+        let player = Subscription::open(
+            &current,
+            &mut StartTicket::default(),
+            test_requests([FULL].into(), None, &[]),
+            Policy {
+                remember: true,
+                stop_on_idle: false,
+            },
+            false,
+            |samples, stopped| {
+                worker = Some(Simulated { samples, stopped });
+                Ok(())
+            },
+        )?;
+        let mut worker = worker.unwrap();
+        let mut preview = Subscription::open(
+            &current,
+            &mut StartTicket::default(),
+            preview_request(FULL),
+            PRIVATE,
+            true,
+            |_, _| panic!("a preview must reuse the player's share"),
+        )?;
+        assert_eq!(worker.preview_users(FULL), 1);
+        worker.frame([1, 2, 3]);
+        assert_eq!(preview.take_preview().unwrap().unwrap().rgb, vec![1, 2, 3]);
+        drop(preview);
+        assert!(!worker.stopped(), "the player's share stays open");
+        drop(player);
+        assert!(worker.stopped());
+        Ok(())
     }
 }

@@ -1,7 +1,9 @@
 //! Volatile, opt-in screen color sampling. Only explicit live actions can
-//! construct a request. No screen images are saved, sent or returned to the UI.
+//! construct a request. No screen images are saved; a preview thumbnail is
+//! held in memory only while an explicit preview is open.
 mod monitors;
 mod plan;
+mod view;
 #[cfg(any(test, feature = "test-support"))]
 use crate::studio::ambient::TILES;
 use crate::studio::{
@@ -9,6 +11,7 @@ use crate::studio::{
     ambient::{Grid, Projection, Rate, native},
     quick::Area,
 };
+pub use crate::thumbnail::Thumbnail;
 use anyhow::{Result, ensure};
 pub use monitors::{Monitor, monitors};
 pub use plan::{Options, configured_plan, plan};
@@ -17,6 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub use view::ScreenPreview;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
