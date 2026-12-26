@@ -1570,4 +1570,67 @@ mod tests {
         }
         previous.activate();
     }
+
+    #[test]
+    fn color_picker_labels_are_translated_in_every_language() {
+        let previous = Language::current();
+        let keys = [
+            "Shade",
+            "Drag to darken or lighten the active color. 50 keeps the selected color.",
+            "Eyedropper",
+            "Click the preview to pick a color.",
+            "Open the Ambient preview to use the eyedropper.",
+            "Swatches",
+            "Save the active color as a swatch.",
+            "Click a swatch to use its color. Right-click to remove it.",
+        ];
+        for &language in Language::ALL {
+            language.activate();
+            for key in keys {
+                assert!(!tr(key).is_empty(), "{language:?} {key}");
+                if language != Language::English {
+                    assert_ne!(tr(key), key, "{language:?} {key}");
+                }
+            }
+        }
+        previous.activate();
+    }
+
+    #[test]
+    fn studio_canvas_extras_are_translated_in_every_language() {
+        let previous = Language::current();
+        let keys = [
+            "Selector",
+            "Paint Bucket",
+            "Clear Selection",
+            "Canvas shortcuts",
+            "C · Remove the applied effect from selected lights",
+            "Copy Selected Effect",
+            "Reset to Default",
+            "Make all devices repositionable. Press ESC to exit this mode.",
+            "Undo — Ctrl+Z · Redo — Ctrl+Shift+Z or Ctrl+Y",
+            "Copy — Ctrl+C · Copy all layers — Ctrl+Shift+C",
+            "Paste — Ctrl+V · Paste all layers — Ctrl+Shift+V",
+            "Duplicate layer — Ctrl+D · Delete layer — Delete",
+            "Save — Ctrl+S or Enter · Rename layer — Ctrl+E",
+            "Selector S · Pen P · Paint Bucket B · Move M · Clear Selection C",
+            "Exit Move — Esc · Fit all — Ctrl+Shift+F · Actual size — Ctrl+F",
+            "Device names — Ctrl+L · Pan — Space + drag · Zoom — Ctrl + wheel",
+            "Select lights — drag or Ctrl-click · Shift-drag adds · Alt-drag removes",
+            "Select all or invert — All and Invert above the canvas",
+            "Move device — drag the handle",
+        ];
+        for &language in Language::ALL {
+            language.activate();
+            for key in keys {
+                assert!(!tr(key).is_empty(), "{language:?} {key}");
+                if language != Language::English
+                    && !(language == Language::Spanish && key == "Selector")
+                {
+                    assert_ne!(tr(key), key, "{language:?} {key}");
+                }
+            }
+        }
+        previous.activate();
+    }
 }
