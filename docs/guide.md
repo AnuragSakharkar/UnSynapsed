@@ -151,12 +151,33 @@ Choose **…** beside the profile name to add, import, link, rename, duplicate, 
 
 Where available, **Reset** lets you clear both assignment layers or all settings for the selected local profile. Your macro library and onboard slots stay intact. **Settings > Profiles** manages local copies even when the device is disconnected.
 
+### Checking a save
+
+A named profile can save on your computer even when the device is asleep. Check the result after you release a slider or save an assignment.
+
+| Message | What it means |
+| --- | --- |
+| Saved on this computer | The change is in your local library. To run a local assignment, keep UnSynapsed open or in the tray. |
+| Active while UnSynapsed is running | The app is managing a rule, such as switching polling rates when a game opens. |
+| No device write needed | The edit only changed an app preference, or the setting already matched. |
+| Device confirmed | The device reported the requested value. |
+| Onboard slot is active | The device reported the requested slot after switching. |
+| Verified in onboard slot | The app checked the setting in the numbered slot. Other slots keep their own settings. |
+| Live change verified | The active device setting matched. Switching profiles or reconnecting can replace a live setting. |
+| Sent to the device | The command went through, but the app could not verify the value. Check the device before retrying. |
+| The requested change was not sent | A check stopped the write. Review the connection and active profile. |
+| Could not confirm the change | The outcome is uncertain. The device may have accepted a change even if the reply timed out. |
+
+If the device reports a different value, compare the requested value with the reading. For example, a receiver can be running at 500 Hz while the selected slot still holds 1,000 Hz. These are configured rates. Measuring how many movement reports reach a game requires a separate test.
+
+Choose **Read controls** where offered to check again without repeating the edit. A failed activation does not replace the profile that UnSynapsed remembers for the next launch. If you switched slots, changed a side plate or moved to a different connection, check the active device and profile first. You can also [copy a device report](#copy-a-device-report).
+
 ### What happens on reconnect
 
 UnSynapsed remembers the profile you activated on this computer. When you reopen the app or reconnect a recognized device, it checks the device and the active slot before restoring supported settings. On controllers that manage their own profiles, the controller chooses the active slot.
 
 - **Local profiles** can resume compatible live controls without taking up a slot. Imported profiles, previews and unconfirmed edits stay local until you activate or apply them.
-- **Linked profiles** can switch back to a known slot. Edits you confirmed for that slot can update it again if its contents have changed. A missing macro still needs approval to upload. A full profile transfer still needs review.
+- **Linked profiles** can switch back to a known slot. Edits you confirmed for that slot can update it again if its contents have changed. If a mouse reports a blank identifier for a named slot, UnSynapsed skips automatic replay. Check the slot before applying changes again. A missing macro still needs approval to upload. A full profile transfer still needs review.
 - **Device settings** such as an idle timer can apply across profiles. A profile switch alone does not reapply those settings. Firmware-managed controls keep their current device values.
 
 On supported dual-link receivers, waking the mouse or keyboard can reset a static color to Spectrum even though the USB receiver stayed connected. While UnSynapsed is running, it checks the receiver for sleep and wake when it has a confirmed static color for the current profile. After a verified wake, it restores only zones that returned to Spectrum. A timeout, another color or a custom lighting stream won't trigger a write. To let another app control lighting, disable lighting management in Settings.
@@ -400,6 +421,19 @@ If a profile makes your library unreadable, choose **Review recovery** at startu
 **Keep library read-only** leaves everything in place. **Back up and restore** writes and verifies a complete copy named `library-before-recovery-*.json` beside the original before replacing the library with readable entries. For incomplete JSON, restore your own known-good backup. Keep backups private.
 
 The library, button labels, desktop settings and Wi-Fi light list use separate writer locks. An empty file ending in `.lock` can remain after shutdown. Only a running writer holds the lock. If another instance changed a file, reopen the app before saving. Desktop settings retain compatible fields added by newer builds and reject unknown schema versions.
+
+### Portable backup (beta)
+
+**Keep the original workspace.** This beta exports files and previews a restore in a temporary library. It cannot replace or merge your library.
+
+1. Open **Settings > UnSynapsed > Portable backup** and choose **Review export**. The review captures this workspace’s saved profiles, macros, quick lighting scenes and Studio timelines. If you make more edits, start a new review to include them.
+2. Check **Skipped**. The app counts skipped assignments and settings separately from entire profiles and macros.
+3. Choose an existing private local folder and select **Export**. UnSynapsed verifies the file before saving it as `UnSynapsed Backup.unsynapsed-backup`. It adds a number if that name is taken. The file is unencrypted and can contain names and recorded keystrokes.
+4. Choose **Preview restore**, select a local `.unsynapsed-backup` file up to 16 MiB and click **Preview**. This checks the file and compares names with the current workspace. Previewing leaves your files, settings and devices unchanged.
+
+The preview lists duplicate names, unknown models, unsupported connections and missing macro references. Profiles on different models can share a name. A matching name in your library cannot replace a missing macro in a backup. Conflicting keypad numbers are left unassigned so both mappings can survive.
+
+The archive leaves out device slots, pairing credentials, app permissions, game links, automatic playback, launch approvals and screen captures. Macros that type text, open an app or website, run commands, or switch profiles or lighting are skipped, along with dependent calls and assignments. Supported macros keep their events, timing, loops and folders.
 
 ## Managing local profiles
 
@@ -971,6 +1005,18 @@ The portable app needs its original filename and a writable folder. The updater 
 Maintainers can find build and signing instructions in [Preparing a release](releasing.md).
 
 ### Diagnostics
+
+#### Copy a device report
+
+Choose **Copy device report** beside a failed setting. If the device won't open, try **Devices & Modules > Connected hardware** or **Settings > General > Connection status**. You can also find the report in device help or **Overview** on supported pages.
+
+Review the English report, then choose **Copy report** to put exactly that text on the clipboard. Save details shown above the report stay local. Opening or copying the report uses the current session’s information. It sends no hardware commands, runs no diagnostics and uploads nothing. To update a reading, close the preview, select **Read controls** or **Rescan USB**, then reopen the report.
+
+The report includes the build, OS family and inventory result. Where available it also includes the catalog model and connection IDs, route, active slot number, last matching operation, read counts and a numeric device status. An `unknown` field means the app could not verify it. The report omits serials, paths, usernames, profile names, macros, assignments, tokens, screen contents, raw error text and device replies.
+
+#### Run a diagnostic
+
+The report suggests a command you can run separately. Exit UnSynapsed from the tray before running a hardware check. Review any terminal output before sharing it.
 
 On Windows, the portable executable opens as a desktop application. PowerShell can return the prompt before diagnostics finish. Use a pipeline when you need to wait for output.
 
