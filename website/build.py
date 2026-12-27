@@ -11,6 +11,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 SYSTEMS = ("windows", "macos", "linux")
+UNREPORTED = object()
 LOCAL_INPUTS = {
     "pod-gesture": "pod gestures", "mouse-side-button": "side buttons",
     "cooling-button": "cooling pad buttons", "wheel": "wheel", "special": "special keys",
@@ -72,6 +73,37 @@ def pairing_features(c):
         return []
     # Earlier native inventories only identified mouse pairing.
     return ["Mouse pairing", "Keyboard pairing"] if c.get("keyboard_pairing") else ["Mouse pairing"]
+
+
+def snap_tap(names, access, backend=UNREPORTED):
+    # An omitted field belongs to an older inventory. An explicit null
+    # means the current release reports no Snap Tap backend for this PID.
+    if backend is UNREPORTED:
+        return names, access
+    names = [label for label in names if label != "Snap Tap"]
+    if backend is None:
+        return names, access
+    if backend == "firmware":
+        names.append("Snap Tap (on device)")
+    elif backend == "software":
+        names.append("Snap Tap (linked game, Linux requires X11)")
+        if access == "id":
+            access = "local"
+    else:
+        raise ValueError(f"Unknown Snap Tap backend: {backend}")
+    return names, access
+
+
+def dimming_label(connection):
+    """Qualify experimental controls without guessing from product names or PIDs."""
+    setting = connection.get("experimental_smart_dimming")
+    if setting is None:
+        return "Smart Dimming"
+    if setting["route"] == "usb-configuration":
+        return "Smart Dimming (experimental USB setup, no visible dimming observed over USB)"
+    if setting["route"] == "dock":
+        return f"Smart Dimming (experimental, {setting['name']} {setting['receiver']} only)"
+    raise ValueError("Unknown experimental Smart Dimming route")
 
 
 def route(c, model, notes):
@@ -141,9 +173,11 @@ def route(c, model, notes):
     if c["local_playback"]:
         names.append("Local playback")
     names.extend(c["separate_actions"])
+    names, access = snap_tap(names, access, c.get("snap_tap", UNREPORTED))
     if not names and ready:
         raise ValueError(f"Missing control descriptions on {pid}")
-    functions = [name + (" (read only)" if name in c["read_only"] else "")
+    functions = [(dimming_label(c) if name == "Smart Dimming" else name)
+                 + (" (read only)" if name in c["read_only"] else "")
                  for name in dict.fromkeys(names)]
     result = dict(pid=pid, kind=kind, access=access, features=functions)
     if c.get("component_ids"):
@@ -221,6 +255,14 @@ def load(source, platform, records, art, notes):
     if "additional_connections" in doc and (len(additional) != len(doc["additional_connections"])
             or set(additional) != {row[0] for row in extras}):
         raise ValueError(f"Additional connection mismatch for {platform}")
+    legacy_pairs = doc.get("legacy_software_snap_tap", [])
+    legacy_ids = {pid for pid, _, flavor, family, *_ in extras
+                  if flavor == "Other" and family in ("Keyboard", "Keypad", "Laptop")}
+    if (not isinstance(legacy_pairs, list)
+            or any(not isinstance(pid, str) or pid not in legacy_ids for pid in legacy_pairs)
+            or len(set(legacy_pairs)) != len(legacy_pairs)):
+        raise ValueError(f"Invalid legacy Snap Tap inventory for {platform}")
+    legacy_pairs = set(legacy_pairs)
     for pid, model_id, flavor, family, *_, name in extras:
         # --catalog prints the connection address first and the model ID
         # second. Multiple USB modes can have the same model and name.
@@ -234,6 +276,8 @@ def load(source, platform, records, art, notes):
         desc = re.sub(r" · \d+ inputs$", "", matches[0])
         shared = flavor == "Shared"
         path = extra_route(pid, shared, desc, record)
+        if pid in legacy_pairs:
+            path["features"], path["access"] = snap_tap(path["features"], path["access"], "software")
         models.append(dict(id=pid, name=name, family=family, art=pid in art,
                            extra="Shared ID" if shared else "Legacy", paths=[path]))
     pids = [p["pid"] for m in models for p in m["paths"]]

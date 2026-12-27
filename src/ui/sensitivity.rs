@@ -342,6 +342,57 @@ pub(super) fn preference(ui: &mut Ui, field: &Field, dpi: &mut u16) {
     }
 }
 
+// Shared catalog geometry: reserve the same action column for live DPI 0.
+fn catalog_track(width: f32, ruler: Ruler, stages: bool) -> (f32, f32) {
+    let left = if !stages {
+        88.
+    } else if width < 540. {
+        112.
+    } else if ruler.grid.is_some() {
+        132.
+    } else {
+        153.
+    };
+    (left, width - if stages { 84. } else { 48. })
+}
+
+pub(super) fn live_stage(ui: &mut Ui, field: &Field, dpi: &mut u16) {
+    let ruler = Ruler::from_field(field, field.max as u16);
+    let width = ui.available_width().max(160.);
+    let (row, _) = ui.allocate_exact_size(vec2(width, 58.), Sense::hover());
+    let left = 112.;
+    let right = (width - 8.).max(left + 24.);
+    let track = rect(
+        row.min,
+        left,
+        if ruler.grid.is_some() { 19. } else { 24. },
+        right - left,
+        20.,
+    );
+    let center = pos2(row.left() + left - 97., track.center().y);
+    ui.painter().circle_filled(center, 15., EDGE);
+    text(ui, center, Align2::CENTER_CENTER, 0, 14., INK);
+    axis(ui, track, (0, 0), dpi, ruler, false, true);
+    if ruler.grid.is_none() {
+        text(
+            ui,
+            track.left_bottom() + vec2(0., 10.),
+            Align2::LEFT_CENTER,
+            ruler.min,
+            11.,
+            INK,
+        );
+        text(
+            ui,
+            track.right_bottom() + vec2(0., 10.),
+            Align2::RIGHT_CENTER,
+            ruler.max,
+            11.,
+            INK,
+        );
+    }
+}
+
 fn xy_button(ui: &mut Ui, center: Pos2, i: usize, enabled: bool) -> bool {
     let r = Rect::from_center_size(center, Vec2::splat(32.));
     let res = hit(ui, r, ("split", i));
@@ -400,9 +451,9 @@ pub(super) fn panel(ui: &mut Ui, o: Pos2, p: &mut Profile, ruler: Ruler) {
         area,
         p,
         ruler,
-        true,
-        true,
+        (true, true, false),
         false,
+        None,
     );
 }
 
@@ -411,9 +462,9 @@ fn rows(
     area: Rect,
     p: &mut Profile,
     ruler: Ruler,
-    stages: bool,
-    resizable: bool,
-    two_way: bool,
+    (stages, resizable, two_way): (bool, bool, bool),
+    local: bool,
+    local_pid: Option<u16>,
 ) {
     let o = area.min;
     let width = area.width();
@@ -428,8 +479,18 @@ fn rows(
             let inset = if compact { 0. } else { 20. };
             label_at(ui, o, inset, 16., tr("Sensitivity Stages"));
             let mut next = multi;
-            let x = (inset + 12. + text_width(ui, tr("Sensitivity Stages"), 14.)).max(inset + 120.);
-            toggle(ui, o + vec2(x, 7.), "stages", &mut next);
+            let toggle_x = inset + (12. + text_width(ui, tr("Sensitivity Stages"), 14.)).max(120.);
+            toggle(ui, o + vec2(toggle_x, 7.), "stages", &mut next);
+            if local {
+                let at = o + vec2(toggle_x + 40., 16.);
+                // Reserve the native counter and Add stage button positions.
+                let right = if next { width - 174. } else { width - 20. };
+                let room = o.x + right - at.x;
+                local_pid
+                    .map(crate::ui::style::FeatureDisclosure::stages)
+                    .unwrap_or(crate::ui::style::FeatureDisclosure::UNOFFICIAL_SOFTWARE_BETA)
+                    .show_compact(ui, at, room, "software-stages-note");
+            }
             if next != multi {
                 toggle_stages(p);
             }
@@ -484,8 +545,15 @@ fn rows(
     } else {
         153.
     };
-    let right = (width - if can_edit { 84. } else { 48. })
-        .min(left + if ruler.grid.is_some() { 300. } else { 250. });
+    let (left, right) = if local_pid.is_some() {
+        catalog_track(width, ruler, stages)
+    } else {
+        (
+            left,
+            (width - if can_edit { 84. } else { 48. })
+                .min(left + if ruler.grid.is_some() { 300. } else { 250. }),
+        )
+    };
     let x = if compact {
         15.
     } else if ruler.grid.is_some() {
@@ -511,7 +579,21 @@ fn rows(
         if hover {
             ui.painter().rect_filled(row, 3, BG);
         }
-        let center = row.left_center() + vec2(x, 0.);
+        let separate = split(p, i);
+        let top_offset = match (ruler.grid.is_some(), separate) {
+            (true, true) => 23.,
+            (true, false) => 19.,
+            (false, true) => 29.,
+            (false, false) => 24.,
+        };
+        let center = if local_pid.is_some() {
+            pos2(
+                row.left() + left - 97.,
+                row.top() + top_offset + 10. + if separate { 18.5 } else { 0. },
+            )
+        } else {
+            row.left_center() + vec2(x, 0.)
+        };
         if stages {
             let number = Rect::from_center_size(center, Vec2::splat(30.));
             if hit(ui, number, ("stage", i)).clicked() {
@@ -522,7 +604,11 @@ fn rows(
                 .circle_filled(center, 15., if active { GREEN } else { EDGE });
             text(
                 ui,
-                center + vec2(0., 2.),
+                if local_pid.is_some() {
+                    center
+                } else {
+                    center + vec2(0., 2.)
+                },
                 Align2::CENTER_CENTER,
                 i + 1,
                 14.,
@@ -533,13 +619,6 @@ fn rows(
                     .circle_filled(center - vec2(0., 9.), 3., Color32::RED);
             }
         }
-        let separate = split(p, i);
-        let top_offset = match (ruler.grid.is_some(), separate) {
-            (true, true) => 23.,
-            (true, false) => 19.,
-            (false, true) => 29.,
-            (false, false) => 24.,
-        };
         let track = rect(o, left, y + top_offset, right - left, 20.);
         axis(
             ui,
@@ -719,9 +798,9 @@ pub(super) fn catalog(
             area,
             &mut p,
             Ruler::new(pid, limit),
-            stages,
-            resizable,
-            two_way.is_some(),
+            (stages, resizable, two_way.is_some()),
+            local,
+            Some(pid),
         );
     }
     if stages {
@@ -732,10 +811,6 @@ pub(super) fn catalog(
             options.split.pop();
         }
         if local {
-            caption(
-                ui,
-                tr("Stages are saved in this profile. Only the selected DPI is sent to the mouse."),
-            );
             let [x, y] = p.stages[p.active];
             *edit = Value::Dpi(x, y);
             if p.stages.len() > 1 {

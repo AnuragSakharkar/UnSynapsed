@@ -188,6 +188,26 @@ fn connection(p: &Product) -> Value {
         "polling_rates": rates,
         "dpi_limit": limit
     });
+    result["snap_tap"] = json!(if catalog::onboard::actuation::priority::Feature::Tap
+        .available(p.pid)
+    {
+        Some("firmware")
+    } else if crate::game_keys::software_snap_tap(p) {
+        Some("software")
+    } else {
+        None
+    });
+    if p.controls.contains(&catalog::Control::SmartDimming)
+        && let Some(route) = catalog::smart_dimming::experimental_route(p.pid)
+    {
+        use catalog::smart_dimming::ExperimentalRoute;
+        result["experimental_smart_dimming"] = match route {
+            ExperimentalRoute::UsbConfiguration => json!({"route": "usb-configuration"}),
+            ExperimentalRoute::Dock(id) => json!({
+                "route": "dock", "receiver": format!("{id:04X}"), "name": PRODUCTS[&id].name
+            }),
+        };
+    }
     let components = catalog::components::related(p.pid);
     if !components.is_empty() {
         result["component_ids"] = json!(
@@ -351,6 +371,13 @@ pub fn report() -> Value {
         .filter(|p| p.variant == "Shared")
         .map(|p| format!("{:04X}", p.pid))
         .collect::<Vec<_>>();
+    // Legacy IDs are listed by --catalog, outside the dashboard model counts.
+    // Publish their software capability without changing their hardware scope.
+    let legacy_software_snap_tap = PRODUCTS
+        .values()
+        .filter(|p| p.variant == "Other" && crate::game_keys::software_snap_tap(p))
+        .map(|p| format!("{:04X}", p.pid))
+        .collect::<Vec<_>>();
     json!({
         "products": rows.len(),
         "platform": std::env::consts::OS,
@@ -360,6 +387,7 @@ pub fn report() -> Value {
         "models_with_commands_including_sessions": actions,
         "without_hardware": rows.len() - devices,
         "shared_ids": shared_ids,
+        "legacy_software_snap_tap": legacy_software_snap_tap,
         "additional_connections": PRODUCTS.values()
             .filter(|p| matches!(p.variant,"Shared" | "Other"))
             .map(additional).collect::<Vec<_>>(),
@@ -374,6 +402,79 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn experimental_dimming_follows_the_writer_and_distinguishes_usb_from_the_dock() {
+        use crate::catalog::smart_dimming::available;
+        let usb = connection(&PRODUCTS[&0x00aa]);
+        let wireless = connection(&PRODUCTS[&0x00ab]);
+        assert_eq!(
+            usb["experimental_smart_dimming"],
+            json!({"route":"usb-configuration"})
+        );
+        assert!(available(0x00aa, None) && !available(0x00aa, Some(0x00a4)));
+        assert_eq!(
+            wireless["experimental_smart_dimming"],
+            json!({
+                "route":"dock", "receiver":"00A4", "name":"Mouse Dock Pro"
+            })
+        );
+        assert!(available(0x00ab, Some(0x00a4)));
+        assert!(!available(0x00ab, None));
+        assert!(!available(0x00ab, Some(0x00cf)));
+        assert!(
+            connection(&PRODUCTS[&0x00af])
+                .get("experimental_smart_dimming")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn snap_tap_follows_the_connection_including_legacy_ids() {
+        let audit = report();
+        let legacy = audit["legacy_software_snap_tap"].as_array().unwrap();
+        let mut routes = std::collections::BTreeMap::new();
+        for model in audit["models"].as_array().unwrap() {
+            for route in model["connections"].as_array().unwrap() {
+                let pid = route["pid"].as_str().unwrap();
+                let backend = route.get("snap_tap").expect("Missing Snap Tap capability");
+                match backend {
+                    Value::Null => {}
+                    Value::String(value) => {
+                        assert!(matches!(value.as_str(), "firmware" | "software"));
+                        assert!(routes.insert(pid, value.as_str()).is_none());
+                    }
+                    _ => panic!("Invalid Snap Tap capability for {pid}"),
+                }
+            }
+        }
+        for pid in legacy {
+            let pid = pid.as_str().unwrap();
+            assert_eq!(
+                PRODUCTS[&u16::from_str_radix(pid, 16).unwrap()].variant,
+                "Other"
+            );
+            assert!(routes.insert(pid, "software").is_none());
+        }
+        for p in PRODUCTS.values() {
+            let expected = if catalog::onboard::actuation::priority::Feature::Tap.available(p.pid) {
+                Some("firmware")
+            } else if crate::game_keys::software_keyboard(p) && p.variant != "Shared" {
+                Some("software")
+            } else {
+                None
+            };
+            let pid = format!("{:04X}", p.pid);
+            assert_eq!(routes.get(pid.as_str()).copied(), expected, "{pid}");
+        }
+        // Same keyboard over USB, receiver and Bluetooth, then a fixed native
+        // table without onboard profiles, and a legacy keypad without a map.
+        assert_eq!(routes["02D7"], "firmware");
+        assert_eq!(routes["02D5"], "firmware");
+        assert_eq!(routes["02D6"], "software");
+        assert_eq!(routes["02E3"], "firmware");
+        assert_eq!(routes["0113"], "software");
+    }
+
     #[test]
     fn dashboard_and_additional_inventory_cover_each_id_once() {
         let audit = report();

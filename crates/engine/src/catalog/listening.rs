@@ -344,6 +344,12 @@ impl Guarded {
         }
         Ok(())
     }
+    /// Verify the old rule after a rejected selection without writing.
+    pub fn verify_current(&self, session: &mut super::Session) -> Result<()> {
+        let mut copy = *self;
+        copy.set(session, self.current)
+    }
+
     pub fn transition(&mut self, session: &mut super::Session, game: bool) -> Result<()> {
         self.set(session, Mode::latency(game))
     }
@@ -361,9 +367,9 @@ mod tests {
     use crate::catalog::{Change, Session, tests::fake};
     const PID: u16 = 0x576;
     fn session() -> Session {
-        Session(
-            Some((fake(PID), vec![(LATENCY, Value::AudioMode(Mode::Always))])),
-            None,
+        Session::from_controls(
+            fake(PID),
+            vec![(LATENCY, Value::AudioMode(Mode::Always))],
             None,
         )
     }

@@ -2,6 +2,7 @@
 mod audit;
 mod i18n;
 mod instance;
+mod local_api;
 mod recorder;
 mod tray;
 mod ui;
@@ -37,6 +38,17 @@ const _: () = assert!(
 );
 
 fn main() -> eframe::Result {
+    // ShellExecuteW can inherit the process environment without going
+    // through child_command. Take the session override before launching
+    // any shell handler or worker. Unix uses per-child filtering only.
+    #[cfg(windows)]
+    {
+        local_api::Config::initial();
+        for key in launcher::API_ENV {
+            // SAFETY: Windows permits process environment changes at any time.
+            unsafe { std::env::remove_var(key) };
+        }
+    }
     // `cargo build --all-targets` builds a debug app with the test features on.
     #[cfg(not(test))]
     if unsynapsed_engine::TEST_SUPPORT {
@@ -52,6 +64,11 @@ fn main() -> eframe::Result {
         && flag == "--wheel-input"
     {
         catalog::onboard::local::raw_wheel::helper(pid);
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if args == ["--dpi-wheel-input"] {
+        catalog::sensitivity::gesture::helper();
         return Ok(());
     }
     #[cfg(windows)]

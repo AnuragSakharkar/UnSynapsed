@@ -112,6 +112,10 @@ fn move_uses_the_connected_edition_and_keeps_offline_defaults_offline() {
         canvas.arrangement_map(target, &maps, &draft),
         layout::find(0x226, 1)
     );
+    assert_eq!(
+        canvas.overview_map(target, &maps, &draft),
+        layout::find(0x226, 12)
+    );
     maps.get_mut(&target).unwrap().id = None;
     assert!(canvas.arrangement_map(target, &maps, &draft).is_none());
 }
@@ -523,6 +527,17 @@ fn arrangement_is_scoped_and_survives_saving_a_timeline() {
 }
 
 #[test]
+fn gamer_room_default_overview_cards_do_not_overlap() {
+    for extent in [220., 420., 800., 1280.] {
+        for count in 1..=4 {
+            let half = overview_half_extent(extent, count, 145.);
+            let spacing = (extent - 2. * half - 12.) / count as f32;
+            assert!(spacing >= 2. * half + 5.9);
+        }
+    }
+}
+
+#[test]
 fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instruction() {
     let ctx = Context::default();
     let mut e = keyboard();
@@ -534,4 +549,37 @@ fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instr
     click(&ctx, &mut e, label(&frame, tr("Ambient")), plain);
     assert!(e.rack.open_ambient);
     assert_eq!(e.draft, before);
+}
+
+#[test]
+fn room_overview_shows_zone_swatches_without_guessing_a_keyboard_layout() {
+    let ctx = Context::default();
+    let target = Output::Product(0x226);
+    let zones = Zones::from([(target, vec![(5, "Backlight")])]);
+    let maps = Maps::from([(
+        target,
+        StudioMap {
+            id: None,
+            frames: Ok(()),
+            ports: None,
+        },
+    )]);
+    let mut canvas = Canvas::default();
+    let t = Timeline::default();
+    assert!(canvas.overview_map(target, &maps, &t).is_none());
+    let selected = t.selected(target);
+    let rgb = selected.sample(0, 5, 0, None, 0.).unwrap();
+    let expected = swatch(rgb).gamma_multiply(selected.level as f32 / 100.);
+    let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+        ui.set_width(450.);
+        canvas.overview(ui, &t, &zones, &maps, (0, None));
+    });
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Rect(r)
+        if r.fill==expected && r.rect.width()>6. && s.clip_rect.contains_rect(r.rect)))
+    );
+    assert_eq!(t, Timeline::default());
 }

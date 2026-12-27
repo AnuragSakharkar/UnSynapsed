@@ -4,6 +4,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+mod session;
+pub use session::{GamingGate, GateLease, GateRequest, GateStatus};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Feature {
     Tap,

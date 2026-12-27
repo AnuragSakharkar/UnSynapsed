@@ -170,6 +170,21 @@ pub struct Link {
     pub io: Box<dyn Transport>,
 }
 
+// Hybrid's UI LED reader and worker-owned mode guard open separate handles
+// to the same feature-report collection. A SET/GET pair must not interleave
+// with another handle's command or the firmware's reply can be overwritten.
+// Restrict serialization to the two registered direct Hybrid connections.
+#[cfg(any(windows, test))]
+fn hybrid_report_gate(pid: u16) -> Option<&'static std::sync::Mutex<()>> {
+    static WIRED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static RECEIVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match pid {
+        0x02b3 => Some(&WIRED),
+        0x02b4 => Some(&RECEIVER),
+        _ => None,
+    }
+}
+
 /// A matching negative reply to the first page of the factory slot's
 /// name. Callers must distinguish it from a timeout or a truncated read.
 #[derive(Debug)]
@@ -191,6 +206,17 @@ impl std::fmt::Display for LivePollingUnsupported {
     }
 }
 impl std::error::Error for LivePollingUnsupported {}
+
+/// The device explicitly lacks a region table. A transport error or a
+/// malformed reply must never grant permission to use a fallback selector.
+#[derive(Debug)]
+pub(crate) struct RegionsUnavailable;
+impl std::fmt::Display for RegionsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("0F/80 unsupported")
+    }
+}
+impl std::error::Error for RegionsUnavailable {}
 impl Link {
     pub fn connect(pid: u16) -> Result<Self> {
         let r = ROUTES
@@ -246,6 +272,13 @@ impl Link {
         data[2] = row;
         data[4] = (rgb.len() / 3 - 1) as u8;
         data[5..len].copy_from_slice(rgb);
+        #[cfg(any(windows, test))]
+        let _gate = hybrid_report_gate(self.pid)
+            .map(|gate| {
+                gate.lock()
+                    .map_err(|_| anyhow::anyhow!("Keyboard report lock unavailable"))
+            })
+            .transpose()?;
         crate::catalog::scenes::require_management()?;
         self.io.send(&packet(tx, 15, 3, len as u8, &data[..len])?)?;
         thread::sleep(Duration::from_millis(1));
@@ -276,6 +309,13 @@ impl Link {
         written: Option<&std::cell::Cell<bool>>,
     ) -> Result<Vec<u8>> {
         let cmd = packet(tx, class, op, len, args)?;
+        #[cfg(any(windows, test))]
+        let _gate = hybrid_report_gate(self.pid)
+            .map(|gate| {
+                gate.lock()
+                    .map_err(|_| anyhow::anyhow!("Keyboard report lock unavailable"))
+            })
+            .transpose()?;
         // On the V3 dock, after assigning the top button the unused second
         // layer can echo layer 1 with the checksum for layer 0. Accept only
         // this exact empty frame on three separate GETs. Strict reads (in
@@ -453,6 +493,9 @@ impl Link {
                         && (b[5] == 0 || (b[5] == 2 && b[8] == 0)) =>
                     {
                         return Err(LivePollingUnsupported.into());
+                    }
+                    5 if (class, op, len) == (15, 0x80, 80) && args.is_empty() => {
+                        return Err(RegionsUnavailable.into());
                     }
                     5 => bail!("{class:02X}/{op:02X} unsupported"),
                     s => bail!("{class:02X}/{op:02X} device status {s}"),
@@ -729,6 +772,15 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn hybrid_report_gates_are_shared_per_connection_not_per_handle() {
+        let wired = hybrid_report_gate(0x02b3).unwrap();
+        let receiver = hybrid_report_gate(0x02b4).unwrap();
+        assert!(std::ptr::eq(wired, hybrid_report_gate(0x02b3).unwrap()));
+        assert!(!std::ptr::eq(wired, receiver));
+        assert!(hybrid_report_gate(0x00f1).is_none());
+    }
+
     #[test]
     fn only_the_repeated_empty_dock_layer_is_accepted_for_non_destructive_reads() {
         struct Reply([u8; 90]);

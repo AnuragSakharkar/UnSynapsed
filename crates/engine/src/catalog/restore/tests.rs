@@ -26,6 +26,68 @@ fn edit() -> Edit {
     .unwrap()
 }
 #[test]
+fn native_dimming_is_explicit_only_but_approved_motion_can_resume() {
+    use crate::product::{Preference, Profiles, preference_key};
+    let control = Control::SmartDimming;
+    let target = Value::SmartDimming(true, 25);
+    assert!(PRODUCTS[&0xb0].controls.contains(&control));
+    for p in PRODUCTS.values().filter(|p| p.controls.contains(&control)) {
+        let pid = p.pid;
+        let unit = Unit::new(pid, b"mouse", 1);
+        let change = Change {
+            pid,
+            control,
+            previous: Value::SmartDimming(false, 25),
+            next: target,
+        };
+        assert!(
+            Edit::new(unit, "Default".into(), change).is_none(),
+            "{pid:04x}"
+        );
+        let mut saved = Saved {
+            slot: multi_slot(pid).then(|| Slot::named(1, "Default")),
+            values: BTreeMap::from([(setting_key(control), Target::Setting(target))]),
+            ..Default::default()
+        };
+        let mut profiles = Profiles::default();
+        profiles
+            .settings
+            .entry(profiles.selected.clone())
+            .or_default()
+            .entry(pid)
+            .or_default()
+            .insert(setting_key(control), target);
+        let request = |saved: &Saved, profiles: &Profiles| {
+            Request::from_profile(unit, saved, Some(profiles), &[], None)
+        };
+        assert!(request(&saved, &profiles).is_none(), "{pid:04x}");
+        assert!(Request::from_device(unit, &saved).is_none(), "{pid:04x}");
+        if pid == 0xb0 {
+            let prefs = profiles
+                .preferences
+                .entry(profiles.selected.clone())
+                .or_default();
+            prefs.insert(
+                preference_key("Lighting", "Smart Dimming", "Enabled"),
+                Preference::Toggle(true),
+            );
+            prefs.insert(
+                preference_key("Lighting", "Smart Dimming", "Dimming"),
+                Preference::Choice("25%".into()),
+            );
+            assert!(request(&saved, &profiles).is_none());
+            saved.lighting = Some(adaptive::Options {
+                moving: Some(25),
+                ..Default::default()
+            });
+            let restored = request(&saved, &profiles).unwrap();
+            assert!(restored.fields.is_empty());
+            assert_eq!(restored.rules.lighting.unwrap().options.moving, Some(25));
+        }
+    }
+}
+
+#[test]
 fn deathadder_elite_effects_cannot_arm_or_replay_a_profile_receipt() -> Result<()> {
     let pid = 0x005c;
     let unit = Unit::new(pid, b"mouse", 1);
@@ -1092,7 +1154,7 @@ fn switching_eq_presets_does_not_authorize_writing_a_curve() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 #[test]
 fn sleep_rule_needs_both_a_confirmed_edit_and_the_current_profile_preference() {
     use crate::product::{Preference, Profiles, preference_key};
@@ -1123,6 +1185,38 @@ fn sleep_rule_needs_both_a_confirmed_edit_and_the_current_profile_preference() {
         .unwrap()
         .insert(key, Preference::Toggle(false));
     assert!(request(&saved, &profiles).is_none());
+}
+
+#[test]
+fn hybrid_restore_guard_detects_manual_and_automatic_gaming_settings() {
+    let unit = Unit::new(0x02b3, b"keyboard", 1);
+    let control = Control::GameMode { live: true };
+    for value in [
+        Value::Toggle(false),
+        Value::Toggle(true),
+        Value::GameOnly,
+        Value::FullscreenOnly,
+    ] {
+        let request = Request::assemble(
+            unit,
+            vec![(control, Target::Setting(value))],
+            BTreeMap::new(),
+            None,
+        )
+        .unwrap();
+        assert!(request.touches_gaming_mode());
+    }
+    let request = Request::assemble(
+        unit,
+        vec![(
+            Control::Polling(0x1f),
+            Target::Setting(Value::Polling(1000)),
+        )],
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    assert!(!request.touches_gaming_mode());
 }
 
 #[test]

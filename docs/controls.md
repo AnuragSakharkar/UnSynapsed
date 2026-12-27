@@ -17,6 +17,66 @@ Acceleration have separate switches. On five-step wheels you can enter 1–5
 in the number above the slider. Open the pairing utility to review compatible
 receivers. Scanning and pairing each require a separate action.
 
+## On-the-fly sensitivity (DPI 0)
+
+On Windows or macOS, select a supported mouse and open
+**Performance > On-the-fly Sensitivity**. Read controls for the current
+connection, enable the feature and choose a DPI step. Use the
+**DPI 0 · Live sensitivity** slider to adjust the current DPI without
+creating an additional stored hardware stage.
+
+For wheel adjustment, open **Customize**, select a mouse button, choose
+**On-the-fly Sensitivity** from the action list and save the assignment.
+If the mouse has no verified button mapping, open **App Shortcuts** and
+assign an unused function key without modifiers (F13–F24 on Windows,
+F13–F20 on macOS). Keep UnSynapsed running and hold the assigned button
+or key while scrolling.
+
+- **Windows** uses the selected mouse’s vertical wheel. When Windows can
+  identify it as the only source, holding the shortcut stops normal scrolling.
+  With other mouse inputs present, a temporary copy of UnSynapsed listens only
+  for this mouse’s wheel steps. Apps still scroll. Releasing the shortcut or
+  changing devices ends the adjustment. If a receiver combines wheel inputs,
+  use the live slider or supported DPI up/down controls instead.
+- **macOS** requires approval for each shortcut in the current session.
+  Select **Allow any mouse wheel for this shortcut in this session** only
+  if you want any mouse’s wheel to adjust the selected mouse’s DPI while
+  you hold the shortcut. Continuous and horizontal scrolling pass through.
+
+Releasing the shortcut or disabling the feature stops further adjustments.
+The last DPI stays live until another DPI change, a profile or stage switch,
+or the device itself replaces it. UnSynapsed does not write it to a saved
+stage. Whether it survives a restart or reconnect depends on the device.
+
+After restarting or reconnecting, read the assigned button again if
+prompted. Use the same mouse and active profile. Independent X/Y settings
+can prevent live adjustment.
+
+## Advanced Shortcut Control (Beta)
+
+On Windows, connect a BlackWidow V4 Pro 75% by USB or its receiver. Read the
+active profile, open **Gaming Mode** and enable **Advanced Shortcut Control**.
+This feature is off by default. Enable it separately for USB and the
+receiver. UnSynapsed saves your choices automatically. Both connections share the profile’s shortcut
+selections. Review them before starting.
+The keyboard still controls the Gaming Mode indicator and Windows key.
+Alt+Tab and Alt+F4 pass through unless you select them for blocking.
+
+Review the warning before starting a session. If you selected shortcut
+blocking, choose **Start on all keyboards**. Blocking affects every keyboard
+on the computer. Otherwise, choose **Start**. The app changes the selected
+keyboard’s device mode while Gaming Mode is active.
+
+Keep UnSynapsed running. During activation or a profile transition, wait for
+**Loading…** to finish before changing Gaming Mode or shortcut choices. If
+activation fails, review the reported error and use **Retry** when offered.
+Close other controllers before retrying.
+
+Choose **Stop Advanced Shortcut Control** before changing the receiver.
+On stop or normal exit, UnSynapsed tries to restore the original mode only
+for a session it started. Closing to the tray keeps the app running.
+Reconnect the keyboard if the app stops unexpectedly.
+
 ## Polling rates
 
 Look for **Polling Rate** under **Performance** or **Customize**. Available
@@ -49,6 +109,12 @@ shows the configured rate. To measure reports reaching Windows, see
   leave the last rate on the device.
 
 ## Lighting and displays
+
+On the original **Basilisk V3 Pro (30K)**, native Smart Dimming is
+experimental. The owner [verified the setting](basilisk-v3-pro-smart-dimming.md)
+over USB and Mouse Dock Pro but saw the lights dim only through the dock.
+The stock receiver does not offer this native control. Software dimming
+uses desktop pointer movement and requires UnSynapsed to keep running.
 
 For RGB effects sent directly by compatible games, enable [game lighting](guide.md#game-lighting). To design your own scene, use the timeline.
 

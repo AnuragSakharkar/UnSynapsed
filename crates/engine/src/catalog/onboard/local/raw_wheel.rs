@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     io::{Read, Write},
     os::windows::{io::AsRawHandle, process::CommandExt},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     ptr::{null, null_mut},
     thread,
     time::{Duration, Instant},
@@ -54,7 +54,7 @@ impl Wheel {
     pub(super) fn open(pid: u16) -> Result<Self> {
         ensure!(supported(pid), "Unsupported keyboard wheel");
         let mut worker = Self(
-            Command::new(std::env::current_exe()?)
+            unsynapsed_base::launcher::child_command(std::env::current_exe()?)
                 .args(["--wheel-input", &pid.to_string()])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdin(Stdio::piped())
@@ -148,7 +148,10 @@ pub(crate) fn mouse_paths() -> Result<Vec<(HANDLE, String)>> {
     let mut count = 0;
     let size = size_of::<RAWINPUTDEVICELIST>() as u32;
     let rc = unsafe { GetRawInputDeviceList(null_mut(), &mut count, size) };
-    ensure!(rc == 0 && count > 0, "Cannot enumerate raw input");
+    ensure!(
+        rc == 0 && (1..=16_384).contains(&count),
+        "Cannot enumerate raw input"
+    );
     let mut devices = vec![RAWINPUTDEVICELIST::default(); count as usize];
     let n = unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, size) };
     let devices = devices.get(..n as usize).context("Input devices changed")?;
@@ -157,24 +160,23 @@ pub(crate) fn mouse_paths() -> Result<Vec<(HANDLE, String)>> {
         .iter()
         .filter(|d| d.dwType == RIM_TYPEMOUSE && !d.hDevice.is_null())
     {
-        let mut path = [0_u16; 512];
-        let mut len = path.len() as u32;
-        let n = unsafe {
-            GetRawInputDeviceInfoW(
-                item.hDevice,
-                RIDI_DEVICENAME,
-                path.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
-        let Some(name) = path.get(..n as usize) else {
-            continue;
-        };
-        let name = String::from_utf16_lossy(name);
-        let name = name.trim_end_matches('\0');
-        paths.push((item.hDevice, name.to_owned()));
+        if let Some(path) = mouse_path(item.hDevice) {
+            paths.push((item.hDevice, path));
+        }
     }
     Ok(paths)
+}
+
+// Keep the same HID path lookup for enumeration and a live sender check.
+pub(crate) fn mouse_path(handle: HANDLE) -> Option<String> {
+    let mut path = [0_u16; 512];
+    let mut len = path.len() as u32;
+    let n = unsafe {
+        GetRawInputDeviceInfoW(handle, RIDI_DEVICENAME, path.as_mut_ptr().cast(), &mut len)
+    };
+    let name = String::from_utf16_lossy(path.get(..n as usize)?);
+    let name = name.trim_end_matches('\0');
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn device(pid: u16, token: [u8; 24]) -> Result<HANDLE> {
@@ -330,7 +332,7 @@ pub(crate) fn mouse_sender(input: HRAWINPUT) -> Option<HANDLE> {
     (n == hsize && header.dwType == RIM_TYPEMOUSE).then_some(header.hDevice)
 }
 
-fn delta(input: HRAWINPUT, target: HANDLE) -> Option<i16> {
+pub(crate) fn delta(input: HRAWINPUT, target: HANDLE) -> Option<i16> {
     if mouse_sender(input)? != target {
         return None;
     }

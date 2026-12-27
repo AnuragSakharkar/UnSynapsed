@@ -295,6 +295,7 @@ impl App {
             return;
         }
         self.go(Screen::GamerRoom);
+        self.desk.prefs.room_tab = super::super::RoomTab::Studio;
         let mut transfer = Transfer::picker(None);
         if let [path] = files {
             transfer.read(path.clone());

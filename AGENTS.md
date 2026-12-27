@@ -66,6 +66,11 @@ The app at the root owns the UI. Keep `import`, `runtime` and `wifi` independent
 - Keep blocking I/O off the UI thread. Recheck the target, slot, layer and old values before writing. Discard stale replies after reconnects, profile changes or plate swaps.
 - Validate lengths, echoed fields and firmware limits. Preserve unrelated register bits. Explain errors with `anyhow`, `ensure!` and `.context()`. Show failed reads as unknown and never write a fallback value.
 
+### Feature disclosures and Welcome
+
+- Share capability checks across device pages and Welcome. Reuse `FeatureDisclosure` in `src/ui/style.rs` where a label changes what users need to know. Identify the backend (device or app), platform limits, unofficial behavior and experimental status independently.
+- Discovery lists features without enabling them. Test an eligible connection, a nearby unsupported variant and the disabled state. Keep operating system calls behind platform backends.
+
 ### Profiles, macros and imports
 
 - Separate editor drafts, saved profiles, live overrides and onboard slots. Preview and refresh must leave hardware unchanged. Preserve confirmation for full writes and new onboard macro uploads. Respect the lighting opt-out.
@@ -73,6 +78,10 @@ The app at the root owns the UI. Keep `import`, `runtime` and `wifi` independent
 - Slot IDs and names can be reused. Verify macro metadata and events. Keep dedicated recovery in `crates/engine/src/device/flash.rs` separate from `crates/engine/src/catalog/onboard/macros.rs`. After [interrupted uploads](docs/guide.md#interrupted-onboard-writes), leave uncertain slots intact and report their IDs.
 - `product::preference_key` uses section, title and label text. Preserve storage keys and serialized IDs across renames or migrate them and test older files. Use `storage::persist_checked` under the file lock to catch concurrent edits.
 - Discover [installed macro libraries](docs/guide.md#supported-macro-sources) by path. Read contents only after selection. Treat files as untrusted data. Never launch a program, arm playback or write to hardware during import. Test installed libraries and exports for names, event order, delays, loops, profile references and repeated imports.
+
+### Local integrations
+
+The primary window owns the [local API](docs/local-api.md). Keep it opt-in, read-only, authenticated and bound to IPv4 loopback. Publish verified values from scoped worker replies and use null for unknowns. Never poll devices for requests, log credentials or include private paths, serial numbers, persistent hardware identifiers, macros or drafts. Keep discovery, the [OpenAPI schema](docs/local-api.openapi.json) and tests consistent.
 
 ## Run the checks
 
@@ -97,3 +106,7 @@ cargo check --locked --offline --config profile.dev.package.unsynapsed.debug-ass
 - Say what changed and what remains unverified. Distinguish simulations, cross-compilation, native tests and physical results. For live tests, report the model, connection, OS, firmware if known, and restoration outcome.
 - Remove serial numbers, personal paths, key assignments and recordings from shared logs and screenshots. Keep raw captures, vendor code, signing secrets and builds out of commits.
 - The maintainer signs releases offline. Leave versions, tags and the public verification key alone unless asked to prepare a [release](docs/releasing.md).
+
+## Release notes
+
+Follow the [changelog guide](docs/changelog-agent.md) for the offline English notes bundled at build time. Keep device matching local and use the actual connection. GitHub release text is an optional preview during a manual update check. Never use it to select or verify a download.

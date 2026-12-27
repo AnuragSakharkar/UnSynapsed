@@ -5,7 +5,9 @@ use eframe::egui::*;
 mod chart;
 mod fields;
 pub(super) use chart::frequency_chart;
-pub(super) use fields::{amount, check_option, field_switch, labeled_level, wheel_amount};
+pub(super) use fields::{
+    amount, check_option, field_switch, header_switch, labeled_level, wheel_amount,
+};
 
 const WORKSPACE_WIDTH: f32 = 1280.;
 
@@ -35,12 +37,28 @@ pub(super) fn workspace_rect(bounds: Rect) -> Rect {
 }
 
 pub(super) fn scroll_page(ui: &mut Ui, id: impl AsIdSalt, contents: impl FnOnce(&mut Ui)) {
+    scroll_page_mode(ui, id, false, contents);
+}
+
+// Gamer Room is a workspace, not a fixed-width settings form.
+pub(super) fn scroll_page_mode(
+    ui: &mut Ui,
+    id: impl AsIdSalt,
+    wide: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
     // Keep the scrollbar and scroll input at window size, even in the gutters.
     ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let bounds = workspace_rect(ui.max_rect());
+            let bounds = if wide {
+                let bounds = ui.max_rect();
+                let margin = (bounds.width() - 1880.).max(0.) * 0.5;
+                bounds.shrink2(vec2(margin, 0.))
+            } else {
+                workspace_rect(ui.max_rect())
+            };
             ui.scope_builder(UiBuilder::new().max_rect(bounds), contents);
             super::focus::reveal(ui);
         });
@@ -185,22 +203,233 @@ pub(super) fn input_line(
 }
 
 pub(super) fn card(ui: &mut Ui, inside: impl FnOnce(&mut Ui)) {
-    Frame::new()
+    card_with_margin(ui, 24, 12., inside);
+}
+
+pub(super) fn compact_card<R>(ui: &mut Ui, inside: impl FnOnce(&mut Ui) -> R) -> R {
+    card_with_margin(ui, 16, 8., inside)
+}
+
+fn card_with_margin<R>(ui: &mut Ui, margin: i8, gap: f32, inside: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = Frame::new()
         .fill(PANEL)
         .corner_radius(5)
-        .inner_margin(24)
+        .inner_margin(Margin::same(margin))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            inside(ui);
+            inside(ui)
         });
-    ui.add_space(12.);
+    ui.add_space(gap);
+    frame.inner
 }
+/// A main device card whose heading is also its disclosure control.
+pub(super) fn expandable_card(
+    ui: &mut Ui,
+    title: &str,
+    state_key: &str,
+    inside: impl FnOnce(&mut Ui),
+) {
+    card(ui, |ui| {
+        let id = ui.make_persistent_id(state_key);
+        let mut state =
+            collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::click());
+        if response.clicked() {
+            state.set_open(!state.is_open());
+        }
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), state.is_open(), title)
+        });
+        let visuals = ui.style().interact(&response);
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect, 4, visuals.bg_fill);
+        }
+        let galley = input_line(ui, &uppercase(title), 15., rect.width() - 30., GREEN);
+        ui.painter().galley(
+            pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+            galley,
+            GREEN,
+        );
+        let center = pos2(rect.right() - 12., rect.center().y);
+        let dy = if state.is_open() { -3. } else { 3. };
+        ui.painter().line(
+            vec![
+                center + vec2(-4., -dy),
+                center + vec2(0., dy),
+                center + vec2(4., -dy),
+            ],
+            Stroke::new(1.5, visuals.fg_stroke.color),
+        );
+        response.on_hover_cursor(CursorIcon::PointingHand);
+        if state.is_open() {
+            ui.add_space(6.);
+            inside(ui);
+        }
+        state.store(ui.ctx());
+    });
+}
+
+/// A compact, full-width disclosure card for nested lighting controls.
+/// Keep the body unmounted while closed, just like a collapsing header.
+pub(super) fn expandable_subcard<R>(
+    ui: &mut Ui,
+    title: &str,
+    forced_open: Option<bool>,
+    inside: impl FnOnce(&mut Ui) -> R,
+) {
+    // Keep persistent state keyed by the source even when the language changes.
+    let id = ui.make_persistent_id(title);
+    let title = tr(title);
+    let mut state = collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    if let Some(open) = forced_open {
+        state.set_open(open);
+    }
+    let depth_id = Id::new("expandable-subcard-depth");
+    let depth = ui
+        .ctx()
+        .data(|data| data.get_temp::<u8>(depth_id))
+        .unwrap_or(0);
+    let base = ui.visuals().faint_bg_color;
+    let shift = depth.min(3) * 8;
+    let channel = |value: u8| {
+        if ui.visuals().dark_mode {
+            value.saturating_add(shift)
+        } else {
+            value.saturating_sub(shift)
+        }
+    };
+    let fill = Color32::from_rgb(channel(base.r()), channel(base.g()), channel(base.b()));
+    Frame::new()
+        .fill(fill)
+        .corner_radius(5)
+        .inner_margin(if state.is_open() { 10 } else { 6 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (rect, response) = ui.allocate_exact_size(
+                vec2(
+                    ui.available_width(),
+                    if state.is_open() { 28. } else { 24. },
+                ),
+                Sense::click(),
+            );
+            if response.clicked() && forced_open.is_none() {
+                state.set_open(!state.is_open());
+            }
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), state.is_open(), title)
+            });
+            let visuals = ui.style().interact(&response);
+            if response.hovered() || response.has_focus() {
+                ui.painter().rect_filled(rect, 4, visuals.bg_fill);
+            }
+            let ink = visuals.fg_stroke.color;
+            let galley = input_line(ui, title, 14., rect.width() - 34., ink);
+            ui.painter().galley(
+                pos2(rect.left() + 4., rect.center().y - galley.size().y * 0.5),
+                galley,
+                ink,
+            );
+            let center = pos2(rect.right() - 12., rect.center().y);
+            let dy = if state.is_open() { -3. } else { 3. };
+            ui.painter().line(
+                vec![
+                    center + vec2(-4., -dy),
+                    center + vec2(0., dy),
+                    center + vec2(4., -dy),
+                ],
+                Stroke::new(1.5, ink),
+            );
+            response.on_hover_cursor(CursorIcon::PointingHand);
+            if state.is_open() {
+                ui.separator();
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(depth_id, depth.saturating_add(1)));
+                inside(ui);
+                ui.ctx().data_mut(|data| data.insert_temp(depth_id, depth));
+            }
+        });
+    state.store(ui.ctx());
+}
+
 pub(super) fn heading(ui: &mut Ui, t: &str) {
     let title = match t.strip_prefix(crate::APP_NAME) {
         Some(rest) => format!("{}{}", crate::APP_NAME, uppercase(rest)),
         None => uppercase(t),
     };
     draw_heading(ui, title);
+}
+/// Compact status text beside a card title, wrapping on narrow layouts.
+pub(super) fn header_status(ui: &mut Ui, label: &str, live: bool) -> Response {
+    let color = if live { GREEN } else { SOFT };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.), color);
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 12., 26.), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 4, ui.visuals().faint_bg_color);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2., galley, color);
+    response
+}
+pub(super) fn heading_with_status(ui: &mut Ui, title: &str, status: &str) {
+    polling_heading(ui, title, Some(status), None);
+}
+/// Keep the live readout beside the title without consuming the card height.
+pub(super) fn heading_with_live_status(
+    ui: &mut Ui,
+    title: &str,
+    saved: Option<&str>,
+    live: &str,
+    detail: &str,
+) {
+    polling_heading(ui, title, saved, Some((live, detail)));
+}
+fn polling_heading(ui: &mut Ui, title: &str, saved: Option<&str>, live: Option<(&str, &str)>) {
+    let title = uppercase(title);
+    let measure = |label: &str, size, color| {
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(size), color)
+            .size()
+            .x
+    };
+    let title_width = measure(&title, 15., GREEN);
+    let saved_width = saved.map_or(0., |s| measure(s, 12., SOFT) + 12.);
+    let live_width = live.map_or(0., |(s, _)| measure(s, 12., GREEN) + 12.);
+    let spacing = ui.spacing().item_spacing.x;
+    let width = ui.available_width();
+    let fits = title_width + saved_width + live_width + 3. * spacing <= width;
+    if fits {
+        ui.allocate_ui_with_layout(
+            vec2(width, 26.),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(RichText::new(title.as_str()).size(15.).color(GREEN));
+                if let Some((live, detail)) = live {
+                    header_status(ui, live, true).on_hover_text(detail);
+                }
+                if let Some(saved) = saved {
+                    header_status(ui, saved, false);
+                }
+            },
+        );
+    } else {
+        ui.label(RichText::new(title).size(15.).color(GREEN));
+        if let Some(saved) = saved {
+            header_status(ui, saved, false);
+        }
+        if let Some((live, detail)) = live {
+            header_status(ui, live, true).on_hover_text(detail);
+        }
+    }
+    ui.add_space(6.);
+}
+pub(super) fn software_heading(ui: &mut Ui, title: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(uppercase(title)).size(15.).color(GREEN));
+        FeatureDisclosure::software_with_origin(true, false).show(ui);
+    });
+    ui.add_space(6.);
 }
 pub(super) fn product_heading(ui: &mut Ui, name: &str) {
     draw_heading(ui, name.to_uppercase());
@@ -381,6 +610,43 @@ pub(super) fn check(ui: &mut Ui, at: Pos2, t: &str, v: &mut bool) {
 }
 /// Flow-layout version of the device page's fixed-position segment group.
 pub(super) fn option_strip(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> {
+    let index = option_strip_click(ui, names, selected);
+    index.filter(|&index| index != selected)
+}
+
+/// Keep every rate or DPI step visible. Use the same font metrics and cell
+/// padding as the strip, balancing across rows before it needs a combo box.
+pub(super) fn numeric_strip_click(
+    ui: &mut Ui,
+    names: &[&str],
+    selected: Option<usize>,
+) -> Option<usize> {
+    let bounds = Rect::from_min_size(Pos2::ZERO, vec2(ui.available_width(), 36.));
+    let columns = (1..=names.len())
+        .map(|rows| names.len().div_ceil(rows))
+        .find(|&columns| {
+            names
+                .chunks(columns)
+                .all(|row| segment_rects(ui, bounds, row).is_some())
+        })
+        .unwrap_or(1);
+    let mut clicked = None;
+    for (row, labels) in names.chunks(columns).enumerate() {
+        let start = row * columns;
+        let index = selected
+            .and_then(|i| i.checked_sub(start))
+            .unwrap_or(usize::MAX);
+        if let Some(i) = option_strip_click(ui, labels, index) {
+            clicked = Some(start + i);
+        }
+    }
+    clicked
+}
+
+fn option_strip_click(ui: &mut Ui, names: &[&str], selected: usize) -> Option<usize> {
+    if names.is_empty() {
+        return None;
+    }
     let width = 12.
         + names
             .iter()
@@ -400,14 +666,14 @@ pub(super) fn option_strip(ui: &mut Ui, names: &[&str], selected: usize) -> Opti
     );
     // Two rows can have the same labels in one editor. Scope both
     // per-cell hits and the narrow fallback combo to this allocation.
-    segments(
+    segment_click(
         ui,
         r,
         &format!("choices-{}", row.id.value()),
         names,
         &mut index,
-    );
-    (index != selected).then_some(index)
+        |_| true,
+    )
 }
 
 pub(super) fn segments(ui: &mut Ui, r: Rect, id: &str, names: &[&str], value: &mut usize) {
@@ -457,6 +723,18 @@ pub(super) fn selectable_segments(
     value: &mut usize,
     enabled: impl Fn(usize) -> bool,
 ) {
+    segment_click(ui, r, id, names, value, enabled);
+}
+
+fn segment_click(
+    ui: &mut Ui,
+    r: Rect,
+    id: &str,
+    names: &[&str],
+    value: &mut usize,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut clicked = None;
     let Some(cells) = segment_rects(ui, r, names) else {
         let mut sub = child(ui, r, id);
         ComboBox::from_id_salt(id)
@@ -466,11 +744,13 @@ pub(super) fn selectable_segments(
             .show_ui(&mut sub, |ui| {
                 for (i, name) in names.iter().enumerate() {
                     ui.add_enabled_ui(enabled(i), |ui| {
-                        ui.selectable_value(value, i, *name);
+                        if ui.selectable_value(value, i, *name).clicked() {
+                            clicked = Some(i);
+                        }
                     });
                 }
             });
-        return;
+        return clicked;
     };
     ui.painter().rect_filled(r, 18, PANEL);
     border(ui, r, 18, EDGE);
@@ -478,7 +758,8 @@ pub(super) fn selectable_segments(
         let active = enabled(i);
         let res = active.then(|| hit(ui, b, (id, i)));
         if res.as_ref().is_some_and(Response::clicked) {
-            *value = i
+            *value = i;
+            clicked = Some(i);
         }
         if *value == i || res.as_ref().is_some_and(Response::hovered) {
             ui.painter()
@@ -499,6 +780,7 @@ pub(super) fn selectable_segments(
             },
         );
     }
+    clicked
 }
 pub(super) fn rail(
     ui: &mut Ui,
@@ -603,6 +885,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn polling_status_headers_do_not_fill_vertical_space() {
+        let ctx = Context::default();
+        crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(520.);
+            let start = ui.cursor().top();
+            heading_with_live_status(
+                ui,
+                "Polling Rate",
+                Some("Slot 1 saved rate 1000 Hz."),
+                "1000 Hz now",
+                "Live",
+            );
+            assert!(ui.cursor().top() - start < 90.);
+            let start = ui.cursor().top();
+            heading_with_status(ui, "Polling Rate", "Slot 1 saved rate 1000 Hz.");
+            assert!(ui.cursor().top() - start < 90.);
+        });
+    }
+
+    #[test]
     fn product_headings_use_catalog_casing_in_turkish() {
         let ctx = Context::default();
         Language::Turkish.activate();
@@ -703,6 +1005,27 @@ mod tests {
     }
 
     #[test]
+    fn gamer_room_workspace_expands_without_changing_other_pages() {
+        let ctx = Context::default();
+        for (wide, expected) in [(false, 1280.), (true, 1880.)] {
+            let mut width = 0.;
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(2400., 1000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    scroll_page_mode(ui, ("room-width", wide), wide, |page| {
+                        width = page.max_rect().width();
+                    })
+                },
+            );
+            assert!((width - expected).abs() < 1.);
+        }
+    }
+
+    #[test]
     fn resize_preserves_native_dpi_and_only_shrinks_below_workspace_width() {
         let ctx = Context::default();
         for (width, height, zoom) in [
@@ -737,5 +1060,498 @@ mod tests {
             assert!((bounds.width() - 1280.).abs() < 0.1);
             assert!((bounds.center().x * zoom - width * 0.5).abs() < 0.1);
         }
+    }
+}
+
+/// Presentation metadata only: capability detection and backend selection belong to callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum FeatureBackend {
+    Native,
+    Software,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum FeatureOrigin {
+    Official,
+    Unofficial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum FeatureMaturity {
+    Stable,
+    Beta,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum FeaturePlatform {
+    Any,
+    Windows,
+    #[cfg(test)]
+    MacOS,
+    #[cfg(test)]
+    Linux,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum FeatureDisclosure {
+    Pending,
+    Unsupported,
+    Available {
+        backend: FeatureBackend,
+        maturity: FeatureMaturity,
+        origin: FeatureOrigin,
+        platform: FeaturePlatform,
+    },
+}
+impl FeatureDisclosure {
+    pub const NATIVE: Self = Self::native(false);
+    pub const UNOFFICIAL_SOFTWARE_BETA: Self = Self::software_with_origin(false, true);
+    pub const UNOFFICIAL_NATIVE_BETA: Self = Self::Available {
+        backend: FeatureBackend::Native,
+        maturity: FeatureMaturity::Beta,
+        origin: FeatureOrigin::Unofficial,
+        platform: FeaturePlatform::Any,
+    };
+    pub const UNOFFICIAL_WINDOWS_SOFTWARE_BETA: Self =
+        Self::software_for_platform(FeaturePlatform::Windows, false, true);
+    #[cfg(test)]
+    pub const UNOFFICIAL_MACOS_SOFTWARE_BETA: Self =
+        Self::software_for_platform(FeaturePlatform::MacOS, false, true);
+    #[cfg(test)]
+    pub const UNOFFICIAL_LINUX_SOFTWARE_BETA: Self =
+        Self::software_for_platform(FeaturePlatform::Linux, false, true);
+    pub const fn native(beta: bool) -> Self {
+        Self::available(
+            FeatureBackend::Native,
+            FeatureOrigin::Official,
+            beta,
+            FeaturePlatform::Any,
+        )
+    }
+    const fn available(
+        backend: FeatureBackend,
+        origin: FeatureOrigin,
+        beta: bool,
+        platform: FeaturePlatform,
+    ) -> Self {
+        Self::Available {
+            backend,
+            origin,
+            platform,
+            maturity: if beta {
+                FeatureMaturity::Beta
+            } else {
+                FeatureMaturity::Stable
+            },
+        }
+    }
+    pub const fn software_with_origin(official: bool, beta: bool) -> Self {
+        Self::software_for_platform(FeaturePlatform::Any, official, beta)
+    }
+    /// Platform, vendor support and maturity are independent presentation metadata.
+    pub const fn software_for_platform(
+        platform: FeaturePlatform,
+        official: bool,
+        beta: bool,
+    ) -> Self {
+        Self::available(
+            FeatureBackend::Software,
+            if official {
+                FeatureOrigin::Official
+            } else {
+                FeatureOrigin::Unofficial
+            },
+            beta,
+            platform,
+        )
+    }
+    pub const fn hybrid_gaming() -> Self {
+        Self::UNOFFICIAL_WINDOWS_SOFTWARE_BETA
+    }
+    pub const fn fly() -> Self {
+        // Windows and macOS use separate wheel interception backends.
+        Self::UNOFFICIAL_SOFTWARE_BETA
+    }
+    pub fn software_dimming(model: u16) -> Self {
+        Self::software_with_origin(
+            crate::catalog::scenes::adaptive::official_dimming(model),
+            true,
+        )
+    }
+    pub fn polling(p: &crate::catalog::Product) -> Self {
+        if p.software_switching() {
+            Self::software_with_origin(official_polling(p.model), true)
+        } else {
+            Self::NATIVE
+        }
+    }
+    pub fn stages(pid: u16) -> Self {
+        let Some(p) = crate::catalog::PRODUCTS.get(&pid) else {
+            return Self::Pending;
+        };
+        if !crate::catalog::local_stages(pid) {
+            return Self::Unsupported;
+        }
+        Self::software_with_origin(official_stages(p.model), true)
+    }
+    fn presentation(self) -> (bool, Option<&'static str>, bool) {
+        match self {
+            Self::Available {
+                backend,
+                maturity,
+                origin,
+                platform,
+            } => (
+                origin == FeatureOrigin::Unofficial,
+                match (backend, platform) {
+                    (FeatureBackend::Software, FeaturePlatform::Windows) => {
+                        Some("Software-based (Windows)")
+                    }
+                    #[cfg(test)]
+                    (FeatureBackend::Software, FeaturePlatform::MacOS) => {
+                        Some("Software-based (macOS)")
+                    }
+                    #[cfg(test)]
+                    (FeatureBackend::Software, FeaturePlatform::Linux) => {
+                        Some("Software-based (Linux)")
+                    }
+                    (FeatureBackend::Software, FeaturePlatform::Any) => Some("Software-based"),
+                    _ => None,
+                },
+                maturity == FeatureMaturity::Beta,
+            ),
+            Self::Pending | Self::Unsupported => (false, None, false),
+        }
+    }
+    fn labels(self) -> Vec<(&'static str, Option<&'static str>)> {
+        let (unofficial, software, beta) = self.presentation();
+        let mut labels = Vec::new();
+        if unofficial {
+            labels.push(("Unofficial", Some(UNOFFICIAL_TOOLTIP)));
+        }
+        if software.is_none() && beta {
+            labels.push(("Native feature", None));
+        }
+        if let Some(label) = software {
+            if unofficial {
+                labels.push(("·", None));
+            }
+            labels.push((
+                label,
+                Some(match label {
+                    "Software-based (Windows)" => WINDOWS_SOFTWARE_TOOLTIP,
+                    "Software-based (macOS)" => MACOS_SOFTWARE_TOOLTIP,
+                    "Software-based (Linux)" => LINUX_SOFTWARE_TOOLTIP,
+                    _ => SOFTWARE_TOOLTIP,
+                }),
+            ));
+        }
+        labels
+    }
+    pub fn show(self, ui: &mut Ui) {
+        let labels = self.labels();
+        let beta = self.presentation().2;
+        if labels.is_empty() && !beta {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            for (label, tooltip) in labels {
+                let response = ui.label(RichText::new(tr(label)).size(11.).color(SOFT));
+                if let Some(tooltip) = tooltip {
+                    response.on_hover_text(tr(tooltip));
+                }
+            }
+            if beta {
+                let galley = beta_galley(ui);
+                let (rect, response) = ui.allocate_exact_size(beta_size(&galley), Sense::hover());
+                paint_beta(ui, rect, galley);
+                response.on_hover_text(tr(BETA_TOOLTIP));
+            }
+        });
+    }
+    /// Fixed-height cards can’t grow a second row. Keep the full disclosure
+    /// available on the badge or help target if the labels would collide.
+    pub fn show_compact(self, ui: &mut Ui, at: Pos2, room: f32, id: &str) {
+        if self.try_inline(ui, at, room, id) || room < 16. {
+            return;
+        }
+        let beta = self.presentation().2;
+        let mut messages = Vec::new();
+        for (label, tip) in self.labels() {
+            if label != "·" {
+                messages.push(tr(label));
+            }
+            if let Some(tip) = tip {
+                messages.push(tr(tip));
+            }
+        }
+        if beta {
+            messages.push(tr(BETA_TOOLTIP));
+            let badge = beta_galley(ui);
+            let size = beta_size(&badge);
+            if size.x <= room {
+                let r = Rect::from_min_size(pos2(at.x, at.y - size.y / 2.), size);
+                paint_beta(ui, r, badge);
+                ui.interact(r, ui.id().with((id, "beta")), Sense::hover())
+                    .on_hover_text(messages.join("\n"));
+                return;
+            }
+        }
+        help(ui, at + vec2(8., 0.), &messages.join("\n"));
+    }
+
+    /// Either draw every label and tooltip or leave the row untouched.
+    pub fn try_inline(self, ui: &mut Ui, at: Pos2, room: f32, id: &str) -> bool {
+        let beta = self.presentation().2;
+        let badge = beta_galley(ui);
+        let size = beta_size(&badge);
+        let labels = self.labels();
+        let mut x = at.x;
+        let limit = at.x + room;
+        let reserve = if beta { size.x + 3. } else { 0. };
+        let galleys: Vec<_> = labels
+            .iter()
+            .map(|(label, _)| {
+                ui.painter()
+                    .layout_no_wrap(tr(label).to_string(), FontId::proportional(11.), SOFT)
+            })
+            .collect();
+        let width: f32 = galleys.iter().map(|g| g.size().x + 3.).sum();
+        if x + width + reserve > limit {
+            return false;
+        }
+        for (i, (galley, (_, tooltip))) in galleys.into_iter().zip(labels).enumerate() {
+            let rect =
+                Rect::from_min_size(Pos2::new(x, at.y - galley.size().y * 0.5), galley.size());
+            ui.painter().galley(rect.min, galley, SOFT);
+            if let Some(tooltip) = tooltip {
+                ui.interact(rect, ui.id().with((id, i)), Sense::hover())
+                    .on_hover_text(tr(tooltip));
+            }
+            x = rect.max.x + 3.;
+        }
+        if beta {
+            let rect = Rect::from_min_size(Pos2::new(x, at.y - size.y * 0.5), size);
+            paint_beta(ui, rect, badge);
+            ui.interact(rect, ui.id().with((id, "beta")), Sense::hover())
+                .on_hover_text(tr(BETA_TOOLTIP));
+        }
+        true
+    }
+}
+// Captured vendor UI metadata establishes feature origin only, not write support.
+pub(in crate::ui) fn official_polling(model: u16) -> bool {
+    crate::panels::for_tab(model, "Performance")
+        .iter()
+        .flat_map(|p| &p.fields)
+        .any(|f| f.label == "Smart Polling Rate Switcher")
+}
+pub(in crate::ui) fn official_stages(model: u16) -> bool {
+    crate::panels::for_tab(model, "Performance")
+        .iter()
+        .filter(|p| p.title == "Sensitivity")
+        .flat_map(|p| &p.fields)
+        .any(|f| f.label == "Sensitivity Stages")
+}
+pub(super) const UNOFFICIAL_TOOLTIP: &str =
+    "This feature is provided by UnSynapsed and is not officially supported by Razer.";
+pub(super) const SOFTWARE_TOOLTIP: &str = "Runs locally while UnSynapsed is open.";
+const WINDOWS_SOFTWARE_TOOLTIP: &str =
+    "This feature is implemented in software and is available on Windows only.";
+const MACOS_SOFTWARE_TOOLTIP: &str =
+    "This feature is implemented in software and is available on macOS only.";
+const LINUX_SOFTWARE_TOOLTIP: &str =
+    "This feature is implemented in software and is available on Linux only.";
+pub(super) const BETA_TOOLTIP: &str = "Experimental feature. Behavior may vary by device.";
+
+const BETA_INK: Color32 = Color32::from_rgb(223, 187, 98);
+pub(super) fn beta_galley(ui: &Ui) -> std::sync::Arc<Galley> {
+    ui.painter()
+        .layout_no_wrap(tr("BETA").to_string(), FontId::proportional(10.), BETA_INK)
+}
+pub(super) fn beta_size(galley: &Galley) -> Vec2 {
+    galley.size() + vec2(10., 4.)
+}
+pub(super) fn paint_beta(ui: &Ui, rect: Rect, galley: std::sync::Arc<Galley>) {
+    ui.painter()
+        .rect_filled(rect, 3., Color32::from_rgb(48, 41, 28));
+    ui.painter().rect_stroke(
+        rect,
+        3.,
+        Stroke::new(1., Color32::from_rgb(139, 113, 57)),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, BETA_INK);
+}
+
+#[cfg(test)]
+#[test]
+fn lighting_disclosure_survives_a_language_change() {
+    let ctx = Context::default();
+    let saved = Language::current();
+    let mut displayed = false;
+    for (language, force) in [(Language::English, Some(true)), (Language::Japanese, None)] {
+        language.activate();
+        super::offscreen_frame(&ctx, Default::default(), |ui| {
+            displayed = false;
+            expandable_subcard(ui, "Individual zone controls", force, |_| displayed = true);
+        });
+    }
+    saved.activate();
+    assert!(displayed);
+}
+
+#[cfg(test)]
+mod feature_disclosure_tests {
+    use super::FeatureDisclosure;
+
+    #[test]
+    fn backend_and_maturity_are_independent() {
+        for beta in [false, true] {
+            assert_eq!(
+                FeatureDisclosure::native(beta).presentation(),
+                (false, None, beta)
+            );
+            assert_eq!(
+                FeatureDisclosure::software_with_origin(false, beta).presentation(),
+                (true, Some("Software-based"), beta)
+            );
+        }
+    }
+
+    #[test]
+    fn official_software_does_not_claim_unofficial_origin() {
+        for beta in [false, true] {
+            let disclosure = FeatureDisclosure::software_with_origin(true, beta);
+            assert_eq!(
+                disclosure.presentation(),
+                (false, Some("Software-based"), beta)
+            );
+            assert_eq!(disclosure.labels().len(), 1);
+            assert!(
+                disclosure
+                    .labels()
+                    .iter()
+                    .all(|(label, _)| *label != "Unofficial")
+            );
+        }
+    }
+
+    #[test]
+    fn platform_origin_and_maturity_are_independent() {
+        use super::FeaturePlatform;
+        for (platform, label) in [
+            (FeaturePlatform::Any, "Software-based"),
+            (FeaturePlatform::Windows, "Software-based (Windows)"),
+            (FeaturePlatform::MacOS, "Software-based (macOS)"),
+            (FeaturePlatform::Linux, "Software-based (Linux)"),
+        ] {
+            for official in [false, true] {
+                for beta in [false, true] {
+                    let disclosure =
+                        FeatureDisclosure::software_for_platform(platform, official, beta);
+                    assert_eq!(disclosure.presentation(), (!official, Some(label), beta));
+                    let labels = disclosure.labels();
+                    assert_eq!(labels.len(), if official { 1 } else { 3 });
+                    assert_eq!(labels.last().unwrap().0, label);
+                    assert!(labels.last().unwrap().1.is_some());
+                }
+            }
+        }
+    }
+    #[test]
+    fn no_labels_or_space_for_unavailable_features() {
+        for item in [
+            FeatureDisclosure::Unsupported,
+            FeatureDisclosure::Pending,
+            FeatureDisclosure::NATIVE,
+        ] {
+            assert!(item.labels().is_empty());
+            assert!(!item.presentation().2);
+        }
+    }
+
+    #[test]
+    fn existing_special_disclosures_keep_their_labels() {
+        assert_eq!(
+            FeatureDisclosure::UNOFFICIAL_NATIVE_BETA.presentation(),
+            (true, None, true)
+        );
+        assert_eq!(
+            FeatureDisclosure::UNOFFICIAL_WINDOWS_SOFTWARE_BETA.presentation(),
+            (true, Some("Software-based (Windows)"), true)
+        );
+        assert_eq!(
+            FeatureDisclosure::UNOFFICIAL_MACOS_SOFTWARE_BETA.presentation(),
+            (true, Some("Software-based (macOS)"), true)
+        );
+        assert_eq!(
+            FeatureDisclosure::UNOFFICIAL_LINUX_SOFTWARE_BETA.presentation(),
+            (true, Some("Software-based (Linux)"), true)
+        );
+    }
+
+    #[test]
+    fn fly_and_dimming_disclosures_are_consistent() {
+        assert_eq!(
+            FeatureDisclosure::fly().presentation(),
+            (true, Some("Software-based"), true)
+        );
+        for p in crate::catalog::PRODUCTS.values() {
+            assert_eq!(
+                FeatureDisclosure::software_dimming(p.model).presentation(),
+                (
+                    !crate::catalog::scenes::adaptive::official_dimming(p.model),
+                    Some("Software-based"),
+                    true
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn existing_fallback_keeps_beta_disclosure() {
+        assert_eq!(
+            FeatureDisclosure::UNOFFICIAL_SOFTWARE_BETA.presentation(),
+            (true, Some("Software-based"), true)
+        );
+        assert_eq!(
+            FeatureDisclosure::NATIVE.presentation(),
+            (false, None, false)
+        );
+    }
+
+    #[test]
+    fn catalog_origin_is_independent_of_stage_backend() {
+        assert!(super::official_stages(203));
+        assert!(!super::official_stages(0));
+        assert!(!super::official_polling(0));
+        for p in crate::catalog::PRODUCTS
+            .values()
+            .filter(|p| crate::catalog::local_stages(p.pid))
+        {
+            assert_eq!(
+                FeatureDisclosure::stages(p.pid).presentation(),
+                (
+                    !super::official_stages(p.model),
+                    Some("Software-based"),
+                    true
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn unresolved_and_unsupported_do_not_claim_a_backend() {
+        assert_eq!(
+            FeatureDisclosure::Pending.presentation(),
+            (false, None, false)
+        );
+        assert_eq!(
+            FeatureDisclosure::Unsupported.presentation(),
+            (false, None, false)
+        );
     }
 }

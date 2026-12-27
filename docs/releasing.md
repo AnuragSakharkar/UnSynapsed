@@ -2,6 +2,10 @@
 
 [Contributing](../CONTRIBUTING.md) · [Verify a download](guide.md#verify-a-download)
 
+## Prepare release notes
+
+Write the GitHub body in Markdown using the [example](release-notes-template.md) if useful. Before building, prepare and validate the [bundled English notes](changelog-agent.md) for the same version. Device filters belong in the [JSON targets](changelog-schema.md#device-highlights). Confirm the installed notes work offline and keep GitHub previews separate from update verification.
+
 ## Build and inspect
 
 1. Match the version in `Cargo.toml` to the intended release tag. Run the native checks and collect artifacts from the same commit on all platforms.

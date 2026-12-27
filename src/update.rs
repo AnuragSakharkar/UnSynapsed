@@ -1,4 +1,5 @@
 //! Manual, public GitHub Releases only. The metadata request never fetches code.
+pub mod changelog;
 mod install;
 mod signature;
 pub use install::{Staged, ready};
@@ -151,6 +152,9 @@ fn select(
 }
 
 fn request(asset_id: Option<u64>, timeout: u64) -> Result<Response<Body>> {
+    // Tests inject their own responses. Even a regression in UI event handling
+    // must never make an external request from a simulated frame.
+    ensure!(!cfg!(test), "Tests must use simulated update responses.");
     let (repo, _) = source().context("Updates are unavailable.")?;
     let path = asset_id.map_or_else(|| "latest".to_owned(), |id| format!("assets/{id}"));
     let download = asset_id.is_some();
@@ -204,18 +208,32 @@ fn trusted_asset_url(url: &str) -> bool {
         || url.starts_with("https://objects.githubusercontent.com/")
 }
 
-pub fn check() -> Result<Option<Offer>> {
+pub fn check() -> Result<(Option<Offer>, Option<changelog::Preview>)> {
     let (_, key) = source().context("Updates are unavailable.")?;
     let name = asset_name().context("Unsupported platform.")?;
-    let data = request(None, 15)?
-        .body_mut()
+    check_with(CURRENT, name, &key, |id| Ok(request(id, 15)?.into_body()))
+}
+
+fn check_with(
+    current: &str,
+    target: &str,
+    key: &[u8; 32],
+    mut fetch: impl FnMut(Option<u64>) -> Result<Body>,
+) -> Result<(Option<Offer>, Option<changelog::Preview>)> {
+    let data = fetch(None)?
         .with_config()
         .limit(1024 * 1024)
         .read_to_vec()
         .context("Could not read the release information.")?;
-    select(&data, CURRENT, name, &key, |asset| {
-        read_metadata(request(Some(asset.id), 15)?.body_mut(), asset.size)
-    })
+    let offer = select(&data, current, target, key, |asset| {
+        read_metadata(&mut fetch(Some(asset.id))?, asset.size)
+    })?;
+    // Reuse only the response the user requested. Display text cannot veto
+    // a valid offer, change its download, or trigger another request.
+    let preview = offer
+        .as_ref()
+        .and_then(|offer| changelog::Preview::from_release(&data, &offer.version));
+    Ok((offer, preview))
 }
 
 fn read_metadata(body: &mut Body, size: u64) -> Result<Vec<u8>> {
@@ -241,3 +259,6 @@ impl Offer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::{test_offer, test_staged};

@@ -1,0 +1,30 @@
+# Application changelog schema 1
+
+The [parser](../src/update/changelog.rs) accepts a UTF-8 JSON document up to 256 KiB. The [offline validator](../tools/validate-changelog.py) checks the same limits. Use named JSON objects, distinct keys and only the fields below. Length limits count UTF-8 bytes. Omit unused fields.
+
+| Object | Required fields | Optional fields |
+| --- | --- | --- |
+| Document | `schema_version` set to `1`, `version` as a stable semantic version without the tag prefix, `sections` with 1–32 sections | `published_at` as `YYYY-MM-DD` or `null`, `contributors` with up to 32 distinct GitHub usernames without `@` |
+| Section | Unique `id`, `title` up to 120 bytes, `icon` and `changes` with 1–64 entries | None |
+| Change | `text` up to 2,048 bytes and 24 lines, `type` from the list below | `targets` describing matching connections |
+
+Use at most 256 changes overall. A section ID or icon is a sequence of lowercase ASCII letters and digits separated by single hyphens, up to 80 bytes. The viewer draws `polling`, `download`, `code`, `lighting` and `sparkles` icons and uses a generic symbol for others.
+
+Choose `new-feature`, `improvement`, `bug-fix`, `compatibility`, `breaking-change` or `information` for `type`. Use plain text. Only change text allows line feeds. The viewer also recognizes a two-column archive table. Control characters and bidirectional formatting overrides are rejected. Names, text and contributor handles cannot create clickable destinations.
+
+## Device highlights
+
+Each field in `targets` contains 1–32 distinct strings. An entry matches when **one connected catalog endpoint** matches at least one alternative from each supplied group and the current operating system matches any platform restriction. A platform alone or an empty object leaves an entry in **Full changelog** only. Invalid targets reject the document.
+
+| Field | Supported values |
+| --- | --- |
+| `categories` | `mice`, `keyboards`, `keypads`, `gamepads`, `headsets`, `mouse-docks`, `mouse-mats`, `rgb-controllers`, `accessories` |
+| `capabilities` | `polling-rate`, `high-polling-rate`, `smart-polling`, `dpi`, `sensitivity-stages`, `on-the-fly-sensitivity`, `sensitivity-clutch`, `button-mapping`, `snap-tap`, `rgb-lighting`, `lighting-effects`, `brightness`, `idle-lighting`, `smart-dimming`, `battery`, `oled`, `scroll-wheel`, `smart-reel`, `calibration` |
+| `connections` | `wired`, `receiver`, `bluetooth` |
+| `platforms` | `windows`, `macos`, `linux` |
+| `models` | Full [catalog names](../devices/catalog.tsv), up to 120 bytes each. ASCII case is ignored. |
+| `pids` | Four hexadecimal digits for each catalog connection ID. When models are supplied too, the IDs must cover exactly those models. |
+
+The aliases `wireless` and `chroma` mean `receiver` and `rgb-lighting` respectively. Bluetooth has its own group value. A generic `Main` catalog entry can be a radio-only device, so `wired` matches only explicit USB variants and known cable routes. Use `pids` for narrow fixes, especially when the same name spans multiple connections. Highlighting an entry never enables a device command.
+
+See the [example](changelog-template.json), [authoring guide](changelog-agent.md) and [matching predicates](../src/ui/updates.rs).

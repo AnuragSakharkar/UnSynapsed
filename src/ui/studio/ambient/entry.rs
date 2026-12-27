@@ -81,6 +81,7 @@ impl App {
         }
         self.go(Screen::GamerRoom);
         if self.page == Screen::GamerRoom {
+            self.open_ambient_tab();
             self.studio.ambient.focus = Some(entry);
             self.studio.ambient.checked.clear();
         }

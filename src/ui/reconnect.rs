@@ -120,7 +120,8 @@ enum Action {
         previous: Option<polling::Rule>,
         next: Option<polling::Rule>,
     },
-    Lighting(Option<adaptive::Options>),
+    Lighting(adaptive::Options),
+    StopLighting(adaptive::Options),
 }
 pub(super) struct RuleEdit {
     unit: Unit,
@@ -145,8 +146,9 @@ impl RuleEdit {
                     None => actual.is_none(),
                 }
             }
-            (Action::Lighting(rule), Reply::LightingRule(pid, Ok(active))) => {
-                *pid == self.unit.pid && *active == rule.is_some()
+            (Action::Lighting(_), Reply::LightingRule(pid, Ok(true)))
+            | (Action::StopLighting(_), Reply::LightingRule(pid, Ok(false) | Err(_))) => {
+                *pid == self.unit.pid
             }
             _ => false,
         }
@@ -277,7 +279,19 @@ impl RuleEdit {
             }
             Action::Lighting(rule) => {
                 if let Some(saved) = restore::entry(book, self.unit, self.profile, self.slot) {
-                    saved.lighting = rule;
+                    saved.lighting = Some(rule);
+                }
+            }
+            Action::StopLighting(previous) => {
+                // Stop revokes the approval even if restoring brightness
+                // failed. Never create or replace a profile while revoking.
+                if let Some(saved) = book
+                    .get_mut(&self.unit.folder())
+                    .filter(|d| d.pid == self.unit.pid)
+                    .and_then(|d| d.profiles.get_mut(&self.profile))
+                    .filter(|s| s.slot == self.slot && s.lighting == Some(previous))
+                {
+                    saved.lighting = None;
                 }
             }
             Action::Resuming(_) => {}
@@ -331,6 +345,19 @@ impl State {
             unit.pid == DOCK && self.radio.take(unit, DONGLE)
         } else {
             unit.pid == pid || self.radio.take(unit, pid)
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn select_raptor(&mut self, unit: Option<Unit>) {
+        let pid = crate::catalog::display::FAST;
+        if self.watches.get(&pid).map(|w| w.unit) == unit {
+            return;
+        }
+        self.disconnected(pid);
+        if let Some(unit) = unit.filter(|u| u.pid == pid && restore::supported(pid)) {
+            self.watches.insert(pid, Watch::new(unit));
+            // Navigation alone never authorizes replaying saved settings.
+            self.cancel_replay(unit);
         }
     }
     pub fn disconnected(&mut self, pid: u16) {
@@ -563,27 +590,50 @@ impl App {
                     action: Action::Resuming(rule),
                 });
             }
-            Job::LightingRule(r) => (
-                r.pid,
-                Action::Lighting(r.target.as_ref().map(|s| s.options)),
-            ),
+            Job::LightingRule(r) => {
+                let unit = self.reconnect.watches.get(&r.pid)?.unit;
+                #[cfg(target_os = "linux")]
+                if r.pid == crate::catalog::display::FAST
+                    && self.hardware.lighting_arrival(r.pid) != Some(unit)
+                {
+                    return None;
+                }
+                let active = r
+                    .target
+                    .as_ref()
+                    .or_else(|| self.hardware.lighting_rules.get(&r.pid))?;
+                let action = if r.target.is_some() {
+                    Action::Lighting(active.options)
+                } else {
+                    // The device can have switched banks since the start.
+                    // A capabilities change can also have disabled part of
+                    // the rule. Revoke only the exact original receipt.
+                    let previous = self
+                        .restore_settings()
+                        .get(&unit.folder())
+                        .filter(|d| d.pid == unit.pid)?
+                        .profiles
+                        .get(&active.profile)
+                        .filter(|s| s.slot == active.slot)?
+                        .lighting?;
+                    Action::StopLighting(previous)
+                };
+                return Some(RuleEdit {
+                    unit,
+                    profile: active.profile.clone(),
+                    slot: active.slot.clone(),
+                    action,
+                });
+            }
             _ => return None,
         };
         let unit = self.reconnect.watches.get(&pid)?.unit;
-        let mut profile = self.restore_profile_name(pid).to_owned();
-        let mut slot = if restore::multi_slot(pid) {
+        let profile = self.restore_profile_name(pid).to_owned();
+        let slot = if restore::multi_slot(pid) {
             Some(self.switching.identities.get(&pid)?.clone())
         } else {
             None
         };
-        if let Job::LightingRule(r) = job {
-            let active = r
-                .target
-                .as_ref()
-                .or_else(|| self.hardware.lighting_rules.get(&pid))?;
-            slot = active.slot.clone();
-            profile = active.profile.clone();
-        }
         if let Job::Polling(_, reviewed) = job
             && *reviewed != slot
         {
@@ -597,7 +647,7 @@ impl App {
         })
     }
     pub(super) fn restore_button(&self, job: &Job) -> Option<ButtonEdit> {
-        let Job::Button(target, Some(edit)) = job else {
+        let Job::Button(target, Some(edit), ..) = job else {
             return None;
         };
         let pid = target.pid;
@@ -687,7 +737,7 @@ impl App {
                 self.save_restore_settings(|book| rule.revoke(book));
             } else if rule.confirmed(reply) {
                 let current = match rule.action {
-                    Action::Polling { next: None, .. } => true,
+                    Action::Polling { next: None, .. } | Action::StopLighting(_) => true,
                     Action::Polling { next: Some(_), .. } => {
                         self.reconnect.get(rule.unit).is_some()
                             && self.restore_profile_name(rule.unit.pid) == rule.profile
@@ -695,7 +745,13 @@ impl App {
                                 self.switching.identities.get(&rule.unit.pid) == Some(key)
                             })
                     }
-                    Action::Lighting(_) => self.reconnect.get(rule.unit).is_some(),
+                    Action::Lighting(_) => {
+                        self.reconnect.get(rule.unit).is_some()
+                            && self.restore_profile_name(rule.unit.pid) == rule.profile
+                            && rule.slot.as_ref().is_none_or(|slot| {
+                                self.switching.identities.get(&rule.unit.pid) == Some(slot)
+                            })
+                    }
                     Action::Resuming(_) => false,
                 };
                 if current {
@@ -889,6 +945,7 @@ impl App {
                         )
                     })
                     .flatten();
+                let retry = Handover::Selected(name.clone(), slot.clone());
                 let Some(w) = self.reconnect.get(unit) else {
                     continue;
                 };
@@ -900,6 +957,13 @@ impl App {
                 }
                 if let Some(request) = request {
                     w.rate = Handover::Applying;
+                    self.send(Job::RestoreSettings(Box::new(request)));
+                    if self.pending.is_none() {
+                        if let Some(w) = self.reconnect.get(unit) {
+                            w.rate = retry;
+                        }
+                        return;
+                    }
                     if self.hardware.selected == Some(pid) {
                         // A stop reply must not briefly present the old
                         // rule's desktop rate as the incoming live value.
@@ -910,12 +974,6 @@ impl App {
                                 *edit = None;
                             }
                         }
-                    }
-                    self.send(Job::RestoreSettings(Box::new(request)));
-                    if self.pending.is_none()
-                        && let Some(w) = self.reconnect.get(unit)
-                    {
-                        w.rate = Handover::Done;
                     }
                     return;
                 }
@@ -951,6 +1009,10 @@ impl App {
             let shared = self
                 .shared_settings(unit)
                 .and_then(|s| Request::from_device(unit, s));
+            #[cfg(windows)]
+            let wait_for_mode = request.as_ref().is_some_and(|r| r.touches_gaming_mode())
+                && crate::catalog::gaming::hybrid::test_connection(pid)
+                && (self.hybrid_transition_busy(pid) || self.hybrid_waiting_for_off(pid));
             let Some(w) = self.reconnect.get(unit) else {
                 continue;
             };
@@ -971,19 +1033,25 @@ impl App {
             if probe && w.online != Some(true) {
                 continue;
             }
-            // A profile switch may rearm its own settings but never a
-            // device-wide sensor or screen setting. Consume before sending.
+            // Consume each approved restore once. Wait for a live handover,
+            // but a failed submission must never be retried every UI tick.
             if std::mem::take(&mut w.device_due)
                 && let Some(shared) = shared
             {
                 self.send(Job::RestoreSettings(Box::new(shared)));
                 return;
             }
-            if std::mem::take(&mut w.due)
-                && let Some(request) = request
-            {
-                self.send(Job::RestoreSettings(Box::new(request)));
-                return;
+            if w.due {
+                if let Some(request) = request {
+                    #[cfg(windows)]
+                    if wait_for_mode {
+                        continue;
+                    }
+                    w.due = false;
+                    self.send(Job::RestoreSettings(Box::new(request)));
+                    return;
+                }
+                w.due = false;
             }
         }
         if let Some((_, unit)) = color_check {
@@ -1213,6 +1281,7 @@ mod tests {
             rule,
             slot: 1,
             rate: Some(1000),
+            live_selector: true,
         };
         let job = Job::Polling(rule, Some(slot.clone()));
         app.switching.identities.insert(pid, slot.clone());
@@ -1267,6 +1336,7 @@ mod tests {
             slot: slot.id,
             rule: old,
             rate: Some(1000),
+            live_selector: true,
         };
         let mut app = App::workspace(&Context::default());
         app.reconnect.observe(&BTreeMap::from([(unit.pid, unit)]));
@@ -1435,6 +1505,7 @@ mod tests {
         let busy = polling::Status {
             slot: 0,
             rate: Some(1000),
+            live_selector: true,
             rule: previous,
         };
         assert!(!edit.stopped_on_error(&Reply::Polling(unit.pid, vec![busy], "Busy".into())));
@@ -1451,6 +1522,141 @@ mod tests {
         edit.save(&mut idle, Some(next.desktop));
         let saved = &idle[&unit.folder()].profiles["Work"];
         assert!(saved.polling.is_none() && saved.values.contains_key(&key));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn raptor_lighting_start_and_stop_belong_only_to_the_selected_stand() {
+        use crate::catalog::display::{FAST, Target};
+        let (a, b) = (Target::from("test-a"), Target::from("test-b"));
+        let mut app = App::workspace(&Context::default());
+        let dir = tempfile::tempdir().unwrap();
+        app.test_desktop(&dir);
+        app.hardware.connected = vec![FAST];
+        app.hardware.raptors.usb = vec![a.clone(), b.clone()];
+        let unit = |t: &Target| Unit::new(FAST, t.usb.as_bytes(), 0);
+        let (first, last) = (unit(&a), unit(&b));
+        // A stale discovery entry for the other USB endpoint is never
+        // evidence that this command can be saved against that endpoint.
+        app.reconnect.observe(&[(FAST, last)].into());
+        app.hardware.arrivals.insert(FAST, last);
+        app.hardware.select_raptor(a.clone());
+        let options = adaptive::Options {
+            display: true,
+            ..Default::default()
+        };
+        let active = adaptive::Settings {
+            profile: "Default".into(),
+            slot: None,
+            options,
+        };
+        let start = Job::LightingRule(adaptive::Request {
+            pid: FAST,
+            target: Some(active.clone()),
+        });
+        assert!(app.rule_edit(&start).is_none());
+        for (target, current) in [(&a, first), (&b, last)] {
+            app.raptor_selected(target.clone());
+            assert_eq!(app.hardware.arrival(FAST), Some(current));
+            let watch = &app.reconnect.watches[&FAST];
+            assert_eq!(watch.unit, current);
+            assert!(!watch.due && !watch.device_due);
+            app.reconnect.rule = app.rule_edit(&start);
+            assert_eq!(app.reconnect.rule.as_ref().unwrap().unit, current);
+            app.confirm_restore_edits(&Reply::LightingRule(FAST, Ok(true)));
+            assert_eq!(
+                app.saved_settings(current).and_then(|s| s.lighting),
+                Some(options)
+            );
+        }
+        app.raptor_selected(a);
+        app.hardware.lighting_rules.insert(FAST, active);
+        let stop = Job::LightingRule(adaptive::Request {
+            pid: FAST,
+            target: None,
+        });
+        app.reconnect.rule = app.rule_edit(&stop);
+        app.confirm_restore_edits(&Reply::LightingRule(FAST, Ok(false)));
+        assert_eq!(app.saved_settings(first).and_then(|s| s.lighting), None);
+        assert_eq!(
+            app.saved_settings(last).and_then(|s| s.lighting),
+            Some(options)
+        );
+    }
+
+    #[test]
+    fn a_lighting_stop_revokes_only_the_original_receipt_even_when_recovery_fails() {
+        let unit = Unit::new(0x2b4, b"receiver", 1);
+        let slot = Slot {
+            id: 2,
+            label: "Work".into(),
+            identity: Some([1; 16]),
+        };
+        let options = adaptive::Options {
+            display: true,
+            ..Default::default()
+        };
+        let active = adaptive::Settings {
+            profile: "Work".into(),
+            slot: Some(slot.clone()),
+            options,
+        };
+        let mut app = App::workspace(&Context::default());
+        let dir = tempfile::tempdir().unwrap();
+        app.test_desktop(&dir);
+        app.reconnect.observe(&BTreeMap::from([(unit.pid, unit)]));
+        app.hardware.lighting_rules.insert(unit.pid, active);
+        let stop = Job::LightingRule(adaptive::Request {
+            pid: unit.pid,
+            target: None,
+        });
+        // A session-only rule must not create an approval on Stop.
+        assert!(app.rule_edit(&stop).is_none());
+        app.save_restore_settings(|book| {
+            for name in ["Work", "Other"] {
+                restore::entry(book, unit, name.into(), Some(slot.clone()))
+                    .unwrap()
+                    .lighting = Some(options);
+            }
+        });
+        // No new active slot identity is required just to revoke permission.
+        let edit = app.rule_edit(&stop).unwrap();
+        assert!(!edit.confirmed(&Reply::LightingRule(unit.pid, Ok(true))));
+        assert!(!edit.confirmed(&Reply::LightingRule(0x25d, Err("Disconnected".into()))));
+        let mut replacement = app.restore_settings().clone();
+        let other = Slot {
+            identity: Some([2; 16]),
+            ..slot
+        };
+        restore::entry(&mut replacement, unit, "Work".into(), Some(other))
+            .unwrap()
+            .lighting = Some(options);
+        let before = replacement.clone();
+        edit.save(&mut replacement, None);
+        assert!(replacement == before);
+        let mut revised = app.restore_settings().clone();
+        revised
+            .get_mut(&unit.folder())
+            .unwrap()
+            .profiles
+            .get_mut("Work")
+            .unwrap()
+            .lighting = Some(adaptive::Options {
+            minutes: Some(1),
+            ..options
+        });
+        let before = revised.clone();
+        app.rule_edit(&stop).unwrap().save(&mut revised, None);
+        assert!(revised == before);
+        app.reconnect.rule = app.rule_edit(&stop);
+        app.confirm_restore_edits(&Reply::LightingRule(
+            unit.pid,
+            Err("Level unavailable".into()),
+        ));
+        let profiles = &app.restore_settings()[&unit.folder()].profiles;
+        assert_eq!(profiles["Work"].lighting, None);
+        assert_eq!(profiles["Other"].lighting, Some(options));
+        assert!(app.rule_edit(&stop).is_none());
     }
 
     #[test]
@@ -1475,6 +1681,7 @@ mod tests {
             rule,
             slot: 1,
             rate: Some(1000),
+            live_selector: true,
         };
         let mut app = App::workspace(&Context::default());
         app.reconnect.observe(&BTreeMap::from([(unit.pid, unit)]));
@@ -1540,6 +1747,7 @@ mod tests {
             slot: 0,
             rule,
             rate: Some(500),
+            live_selector: true,
         };
         let mut app = App::workspace(&Context::default());
         app.reconnect.observe(&BTreeMap::from([(unit.pid, unit)]));

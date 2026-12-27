@@ -423,6 +423,14 @@ pub struct Request {
     slot: Option<Slot>,
 }
 impl Request {
+    /// Automatic restore can contain a native indicator write or resume a
+    /// Gaming Mode rule. Both need the same worker exclusion as manual edits.
+    pub fn touches_gaming_mode(&self) -> bool {
+        let gaming = |c| matches!(c, Control::GameMode { .. } | Control::BladeGame);
+        self.fields.iter().any(|(c, _)| gaming(*c))
+            || self.rules.game.is_some_and(|(c, _)| gaming(c))
+    }
+
     /// A radio wake is not a new USB arrival. Never let it replay assignments,
     /// rates, stored slots or other settings. Check the approved setting again
     /// against the current profile and the slot pinned at the original edit.
@@ -587,13 +595,12 @@ impl Request {
             {
                 result.rules.desktop_polling = Some(rule.desktop);
             }
-            if let Some(options) = saved
-                .lighting
-                .filter(|o| o.enabled() && adaptive::candidate(unit.pid))
-            {
+            if let Some(options) = saved.lighting.filter(|o| {
+                o.enabled() && adaptive::candidate(unit.pid) && !super::system::dual_power(unit.pid)
+            }) {
                 // A direct edit may have enabled just one part of an imported
                 // lighting policy. Never arm the remaining draft switches.
-                let current = adaptive::options(p.model, prefs, true);
+                let current = adaptive::options(p.pid, prefs, true);
                 if (!options.display || current.display)
                     && (!options.sleep() || current.sleep())
                     && (options.minutes.is_none() || options.minutes == current.minutes)
@@ -656,7 +663,7 @@ impl Request {
         fields.retain(|&(c, t)| match (c, t) {
             (
                 Control::GameMode { .. } | Control::BladeGame,
-                Target::Setting(value @ Value::GameOnly),
+                Target::Setting(value @ (Value::GameOnly | Value::FullscreenOnly)),
             )
             | (
                 Control::Listening(listening::Field::Latency),
@@ -807,7 +814,10 @@ impl Request {
             if matches!(previous, Value::Effect(8, _))
                 || matches!(
                     target,
-                    Value::Effect(8, _) | Value::GameOnly | Value::UsbMode(_)
+                    Value::Effect(8, _)
+                        | Value::GameOnly
+                        | Value::FullscreenOnly
+                        | Value::UsbMode(_)
                 )
             {
                 continue;

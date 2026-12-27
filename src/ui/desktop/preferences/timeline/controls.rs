@@ -29,6 +29,12 @@ impl Preferences {
     }
     fn write_timeline(&mut self, e: &Editor) -> Result<()> {
         e.validate(self)?;
+        ensure!(
+            e.loaded
+                .as_deref()
+                .is_none_or(|old| self.timelines.contains_key(old)),
+            "The original timeline has changed."
+        );
         let name = e.name.trim();
         if let Some(old) = e.loaded.as_deref()
             && old != name
@@ -64,6 +70,20 @@ impl Preferences {
         self.timelines.insert(name.into(), e.draft.clone());
         Ok(())
     }
+
+    fn write_timeline_copy(&mut self, e: &Editor) -> Result<String> {
+        e.draft.validate()?;
+        let name = self.unique_scene(&trf!(
+            "{0} copy",
+            e.name.trim().chars().take(37).collect::<String>()
+        ));
+        ensure!(
+            !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control),
+            "Use a shorter name without control characters."
+        );
+        self.timelines.insert(name.clone(), e.draft.clone());
+        Ok(name)
+    }
 }
 impl Editor {
     fn changed(&self, p: &Preferences) -> bool {
@@ -94,9 +114,10 @@ impl Editor {
         }
         Ok(())
     }
-    fn header(&mut self, ui: &mut Ui, p: &Preferences) -> (bool, Option<Intent>) {
+    fn header(&mut self, ui: &mut Ui, p: &Preferences) -> (bool, bool, Option<Intent>) {
         let mut action = None;
         let mut save = false;
+        let mut copy = false;
         ui.horizontal_wrapped(|ui| {
             overline(ui, tr("STUDIO"));
             let width = (text_width(ui, tr("New timeline"), 14.) + 44.).max(175.);
@@ -129,17 +150,12 @@ impl Editor {
             if small(ui, tr("+ New")).clicked() {
                 action = Some(Intent::New(None));
             }
-            if ui
-                .add_enabled(self.loaded.is_some(), Button::new(tr("Save as copy")))
-                .clicked()
-            {
-                self.name = p.unique_scene(&trf!(
-                    "{0} copy",
-                    self.name.trim().chars().take(37).collect::<String>()
-                ));
-                self.loaded = None;
-                save = self.validate(p).is_ok();
-            }
+            copy = ui
+                .add_enabled(
+                    self.loaded.is_some() && self.draft.validate().is_ok(),
+                    Button::new(tr("Save as copy")),
+                )
+                .clicked();
             if let Some(name) = &self.loaded
                 && small(ui, tr("Remove")).clicked()
             {
@@ -147,7 +163,7 @@ impl Editor {
             }
             self.transfer_buttons(ui, p);
         });
-        (save, action)
+        (save, copy, action)
     }
 }
 impl App {
@@ -166,6 +182,7 @@ impl App {
             return;
         }
         self.go(Screen::GamerRoom);
+        self.desk.prefs.room_tab = super::super::RoomTab::Studio;
         let dirty = self.studio_dirty();
         let editor = &mut self.desk.prefs.studio;
         if editor.loaded.is_none() && !dirty {
@@ -174,8 +191,7 @@ impl App {
             }
             editor.origin = Some(target);
             editor.draft.layers[0].target = Some(target);
-            editor.canvas.current = Some(target);
-            editor.canvas.reset_view();
+            editor.canvas.focus_target(target);
         } else if let Some(index) = editor
             .draft
             .layers
@@ -184,8 +200,7 @@ impl App {
             .or_else(|| editor.draft.layers.iter().position(|l| l.target.is_none()))
         {
             editor.selected = index;
-            editor.canvas.current = Some(target);
-            editor.canvas.reset_view();
+            editor.canvas.focus_target(target);
         } else {
             self.studio_request(Intent::New(Some(target)));
         }
@@ -207,6 +222,25 @@ impl App {
             self.wifi.hue.retarget_scene(&old, Some(&name));
             self.retarget_stand_scene(&old, Some(&name));
         }
+        true
+    }
+    fn store_timeline_copy(&mut self) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        let name = match next.write_timeline_copy(&self.desk.prefs.studio) {
+            Ok(name) => name,
+            Err(e) => {
+                self.info(format!("{e:#}"));
+                return false;
+            }
+        };
+        // Only change the editor's identity after a successful local save.
+        // Existing shortcuts, games and Hue references still point to the original.
+        if !self.store_preferences(next) {
+            return false;
+        }
+        let editor = &mut self.desk.prefs.studio;
+        editor.loaded = Some(name.clone());
+        editor.name = name;
         true
     }
     pub(super) fn studio_request(&mut self, action: Intent) {
@@ -293,9 +327,17 @@ impl App {
                     save |= entered && valid.is_ok();
                 }
             });
-            if proceed || save && self.store_timeline() {
+            if proceed {
                 self.studio_switch(action);
-            } else if !cancel && (save || !m.should_close()) {
+            } else if save {
+                if self.store_timeline() {
+                    self.studio_switch(action);
+                } else {
+                    // A failed save must not silently cancel a pending switch/exit.
+                    // The error is shown by the normal message dialog.
+                    self.desk.prefs.studio.pending = Some(action);
+                }
+            } else if !cancel && !m.should_close() {
                 self.desk.prefs.studio.pending = Some(action);
             }
         }
@@ -326,52 +368,96 @@ impl App {
             .keys()
             .filter_map(|&t| self.studio_map(t).map(|layout| (t, layout)))
             .collect();
-        self.studio.panel_status(ui);
-        let prefs = &mut self.desk.prefs;
         let mut request = None;
         let mut save = false;
-        let state = &mut prefs.studio;
-        card(ui, |ui| {
-            (save, request) = state.header(ui, &prefs.data);
-            state.draw(ui, &zones, &maps, self.snap.battery);
-            save |= state.canvas.save && state.changed(&prefs.data);
-            if state.changed(&prefs.data)
-                && let Err(error) = state.validate(&prefs.data)
-            {
-                if state.name.trim().is_empty() {
-                    caption(ui, notice(error.to_string()));
-                } else {
-                    ui.colored_label(Color32::LIGHT_RED, notice(error.to_string()));
+        let mut copy = false;
+        let original = {
+            let prefs = &mut self.desk.prefs;
+            compact_card(ui, |ui| {
+                (save, copy, request) = prefs.studio.header(ui, &prefs.data);
+                prefs.studio.draw_toolbar(ui)
+            })
+        };
+        // Keep the stop controls reachable while editing or scrolling.
+        ScrollArea::vertical()
+            .id_salt("studio-running-and-diagnostics")
+            .max_height(144.)
+            .show(ui, |ui| {
+                self.scene_stop_controls(ui);
+                self.studio.panel_status(ui);
+            });
+        ScrollArea::both()
+            .id_salt("studio-workspace")
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                // Account for each open panel, its divider and the inner
+                // card padding. A fixed 1000-point workspace hid Properties
+                // at the app's minimum window width.
+                let min_width = self.desk.prefs.studio.workspace_min_width();
+                ui.set_width(viewport.width().max(min_width + 32.));
+                let prefs = &mut self.desk.prefs;
+                let state = &mut prefs.studio;
+                compact_card(ui, |ui| {
+                    ui.set_min_width(min_width);
+                    state.draw_workspace(
+                        ui,
+                        &zones,
+                        &maps,
+                        self.snap.battery,
+                        original,
+                        viewport.height(),
+                    );
+                    save |= state.canvas.save && state.changed(&prefs.data);
+                    if state.changed(&prefs.data)
+                        && let Err(error) = state.validate(&prefs.data)
+                    {
+                        if state.name.trim().is_empty() {
+                            caption(ui, notice(error.to_string()));
+                        } else {
+                            ui.colored_label(Color32::LIGHT_RED, notice(error.to_string()));
+                        }
+                    }
+                });
+                if let Some(model) = state.canvas.retry_lighting.take()
+                    && let Some(pid) = self.hardware.profile_connection(model)
+                {
+                    self.studio.refresh_panel(pid);
                 }
-            }
-        });
-        if let Some(model) = state.canvas.retry_lighting.take()
-            && let Some(pid) = self.hardware.profile_connection(model)
-        {
-            self.studio.refresh_panel(pid);
-        }
-        if save {
-            self.store_timeline();
-        }
-        if let Some(action) = request {
-            self.studio_request(action);
-        }
-        self.scene_stop_controls(ui);
-        let layer = std::mem::take(&mut self.desk.prefs.studio.rack.open_ambient);
+                if state.rack.open_ambient {
+                    self.open_ambient_tab();
+                    ui.ctx().request_repaint();
+                }
+                let saved = if copy {
+                    self.store_timeline_copy()
+                } else if save {
+                    self.store_timeline()
+                } else {
+                    true
+                };
+                if saved && let Some(action) = request {
+                    self.studio_request(action);
+                }
+                let state = &self.desk.prefs.studio;
+                if state.draft.validate().is_ok() {
+                    let name = if state.name.is_empty() {
+                        tr("Timeline").to_owned()
+                    } else {
+                        state.name.clone()
+                    };
+                    let program = crate::ui::studio::saved_playback(&state.draft);
+                    let saved = state.loaded.clone().filter(|_| !self.studio_dirty());
+                    self.scene_play_controls(ui, &name, &program);
+                    self.startup_lighting_controls(ui, saved.as_deref(), &program);
+                }
+                crate::ui::focus::reveal(ui);
+            });
+    }
+
+    pub(in super::super) fn room_ambient(&mut self, ui: &mut Ui) {
+        let zones = self.studio_zones();
         let state = &self.desk.prefs.studio;
         let positions = state.canvas.origins(&state.draft, &zones);
-        if state.draft.validate().is_ok() {
-            let name = if state.name.is_empty() {
-                tr("Timeline").to_owned()
-            } else {
-                state.name.clone()
-            };
-            let program = crate::ui::studio::saved_playback(&state.draft);
-            // Only a saved timeline can be found again at the next start.
-            let saved = state.loaded.clone().filter(|_| !self.studio_dirty());
-            self.scene_play_controls(ui, &name, &program);
-            self.startup_lighting_controls(ui, saved.as_deref(), &program);
-        }
+        let layer = std::mem::take(&mut self.desk.prefs.studio.rack.open_ambient);
         self.studio_ambient(ui, &positions, layer);
     }
 }
@@ -379,6 +465,47 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_overview_keeps_the_properties_visible_at_minimum_width() {
+        let mut missing = vec![];
+        let old = Language::current();
+        for &language in Language::ALL {
+            language.activate();
+            let ctx = Context::default();
+            crate::ui::style::configure(&ctx);
+            let mut app = App::workspace(&ctx);
+            let size = vec2(920., 630.);
+            for _ in 0..2 {
+                let frame = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| app.gamer_room(ui),
+                );
+                for name in ["Brightness", "Opacity", "Visible"] {
+                    let visible = frame.shapes.iter().any(|s| {
+                        let Shape::Text(text) = &s.shape else {
+                            return false;
+                        };
+                        text.galley.text() == tr(name)
+                            && !text.galley.elided
+                            && s.clip_rect
+                                .expand(1.)
+                                .contains_rect(text.visual_bounding_rect())
+                    });
+                    if !visible {
+                        missing.push((language, name));
+                    }
+                }
+            }
+            assert!(!app.studio_dirty());
+        }
+        old.activate();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
     fn grant(target: Output, name: &str) -> Startup {
         Startup {
             name: name.into(),
@@ -689,6 +816,70 @@ mod tests {
         assert!(app.desk.prefs.studio.pending.is_none());
         assert_eq!(app.desk.prefs.studio.origin, Some(Output::Dock));
         assert_eq!(app.desk.prefs.studio.draft.level, 88);
+    }
+
+    #[test]
+    fn gamer_room_copy_does_not_rename_or_retarget_original() {
+        let mut p = Preferences::default();
+        let mut e = Editor {
+            name: "Original".into(),
+            ..Default::default()
+        };
+        p.write_timeline(&e).unwrap();
+        p.games
+            .entry("game.exe".into())
+            .or_default()
+            .scenes
+            .insert(Output::Mouse, "Original".into());
+        e.load("Original", p.timelines["Original"].clone());
+        e.draft.level = 77;
+        let copy = p.write_timeline_copy(&e).unwrap();
+        assert_ne!(copy, "Original");
+        assert_eq!(p.timelines[&copy].level, 77);
+        assert_ne!(p.timelines["Original"].level, 77);
+        assert_eq!(p.games["game.exe"].scenes[&Output::Mouse], "Original");
+        assert_eq!(e.loaded.as_deref(), Some("Original"));
+        assert_eq!(e.name, "Original");
+        let before = p.clone();
+        e.draft.layers.clear();
+        assert!(p.write_timeline_copy(&e).is_err());
+        assert!(p == before);
+    }
+
+    #[test]
+    fn gamer_room_failed_copy_save_keeps_original_editor_identity() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        // No test desktop path: persistence is deliberately unavailable.
+        let draft = Timeline::default();
+        let prefs = &mut app.desk.prefs;
+        prefs
+            .data
+            .timelines
+            .insert("Original".into(), draft.clone());
+        prefs.studio.load("Original", draft);
+        prefs.studio.draft.level = 72;
+        assert!(!app.store_timeline_copy());
+        let prefs = &app.desk.prefs;
+        assert_eq!(prefs.studio.loaded.as_deref(), Some("Original"));
+        assert_eq!(prefs.studio.name, "Original");
+        assert_eq!(prefs.studio.draft.level, 72);
+        assert_eq!(prefs.data.timelines.len(), 1);
+        assert_ne!(prefs.data.timelines["Original"].level, 72);
+    }
+
+    #[test]
+    fn gamer_room_missing_original_cannot_be_recreated_by_stale_editor() {
+        let mut p = Preferences::default();
+        let mut e = Editor {
+            name: "Original".into(),
+            ..Default::default()
+        };
+        p.write_timeline(&e).unwrap();
+        e.load("Original", p.timelines["Original"].clone());
+        p.remove_timeline("Original");
+        assert!(p.write_timeline(&e).is_err());
+        assert!(!p.timelines.contains_key("Original"));
     }
 
     #[test]
