@@ -132,6 +132,10 @@ struct Preferences {
     tested_switches: BTreeMap<String, std::collections::BTreeSet<u8>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     local_playback: BTreeMap<u16, crate::catalog::onboard::local::Automatic>,
+    // An imported profile can describe the Fn layout. Only a choice made
+    // on this computer may reserve desktop F keys.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    media_rows: BTreeMap<u16, std::collections::BTreeSet<String>>,
     #[serde(alias = "headset_restore", skip_serializing_if = "BTreeMap::is_empty")]
     device_restore: crate::catalog::restore::Book,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -214,6 +218,7 @@ impl Default for Preferences {
             hue: Default::default(),
             tested_switches: Default::default(),
             local_playback: Default::default(),
+            media_rows: Default::default(),
             device_restore: Default::default(),
             active_profiles: Default::default(),
             mouse_settings: Default::default(),
@@ -941,6 +946,28 @@ impl App {
         let mut next = self.desk.prefs.data.clone();
         edit(&mut next.device_restore);
         self.store_preferences(next);
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(in crate::ui) fn media_approved(&self, pid: u16, profile: &str) -> bool {
+        self.desk
+            .prefs
+            .data
+            .media_rows
+            .get(&pid)
+            .is_some_and(|names| names.contains(profile))
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(in crate::ui) fn approve_media(&mut self, pid: u16, profile: String, allow: bool) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        if allow {
+            next.media_rows.entry(pid).or_default().insert(profile);
+        } else if let Some(names) = next.media_rows.get_mut(&pid) {
+            names.remove(&profile);
+            if names.is_empty() {
+                next.media_rows.remove(&pid);
+            }
+        }
+        self.store_preferences(next)
     }
     pub(in crate::ui) fn local_approvals(
         &self,

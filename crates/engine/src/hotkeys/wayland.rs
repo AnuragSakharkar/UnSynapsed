@@ -32,16 +32,23 @@ type Path = OwnedObjectPath;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Kind {
     Macro,
+    Media,
     Profile,
     Lighting,
 }
 impl Kind {
+    pub(super) fn remote(self) -> bool {
+        matches!(self, Self::Macro | Self::Media)
+    }
     pub fn accepts(self, key: Chord) -> bool {
-        key.valid() && (self != Self::Macro || key.mods == 0)
+        key.valid()
+            && (!self.remote() || key.mods == 0)
+            && (self != Self::Media || (58..=68).contains(&key.usage))
     }
     fn id(self, key: Chord) -> String {
         match self {
             Self::Macro => key.label(),
+            Self::Media => format!("media_{}", key.usage),
             Self::Profile => format!("profile_{}_{}", key.mods, key.usage),
             Self::Lighting => format!("lighting_{}_{}", key.mods, key.usage),
         }
@@ -49,6 +56,7 @@ impl Kind {
     fn description(self) -> &'static str {
         match self {
             Self::Macro => "macro",
+            Self::Media => "multimedia key",
             Self::Profile => "profile shortcut",
             Self::Lighting => "lighting shortcut",
         }
@@ -209,6 +217,20 @@ mod tests {
         assert!(listener.error(profile).is_some());
     }
 
+    #[test]
+    fn media_shortcuts_cannot_inherit_macro_or_lighting_grants() {
+        let f1 = Chord { usage: 58, mods: 0 };
+        assert!(Kind::Media.accepts(f1));
+        assert!(Kind::Media.remote());
+        assert!(!Kind::Media.accepts(Chord { usage: 58, mods: 1 }));
+        assert!(!Kind::Media.accepts(Chord {
+            usage: 104,
+            mods: 0
+        }));
+        for other in [Kind::Macro, Kind::Profile, Kind::Lighting] {
+            assert_ne!(Kind::Media.id(f1), other.id(f1));
+        }
+    }
     #[test]
     fn modified_shortcuts_match_exactly_across_desktop_formats() {
         let map = Keymap::default();
@@ -388,11 +410,11 @@ impl State {
         // Stop existing workers and queued macro starts, preserve approved
         // device actions and their repeat suppression. Never prompt again.
         self.playback_ended.store(true, Ordering::SeqCst);
-        enabled.retain(|_, key| keys.get(key) != Some(&Kind::Macro));
+        enabled.retain(|_, key| !keys.get(key).is_some_and(|kind| kind.remote()));
         self.held
             .lock()
             .unwrap()
-            .retain(|key, _| keys.get(key) != Some(&Kind::Macro));
+            .retain(|key, _| !keys.get(key).is_some_and(|kind| kind.remote()));
         if let Some(Ok(grant)) = &mut *self.status.lock().unwrap() {
             grant.playback =
                 Err("Desktop access ended. Enable the shortcut again to reconnect.".into());
@@ -461,7 +483,7 @@ impl Listener {
             Some(Ok(a))
                 if a.bound.contains(&chord) && !self.state.closed.load(Ordering::SeqCst) =>
             {
-                if self.keys.get(&chord) == Some(&Kind::Macro) {
+                if self.keys.get(&chord).is_some_and(|kind| kind.remote()) {
                     a.playback.as_ref().err().cloned()
                 } else {
                     None
@@ -481,7 +503,7 @@ impl Listener {
         let access = grant.playback.as_ref().ok()?.as_ref()?;
         (access.active()
             && grant.bound.contains(&chord)
-            && self.keys.get(&chord) == Some(&Kind::Macro))
+            && self.keys.get(&chord).is_some_and(|kind| kind.remote()))
         .then(|| access.clone())
     }
 }
@@ -874,7 +896,9 @@ async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
 }
 
 fn needs_playback(keys: &Routes, bound: &BTreeSet<Chord>) -> bool {
-    bound.iter().any(|c| keys.get(c) == Some(&Kind::Macro))
+    bound
+        .iter()
+        .any(|c| keys.get(c).is_some_and(|kind| kind.remote()))
 }
 
 fn proposals(keys: &Routes, map: &Keymap, state: &State) -> Vec<(String, String, String)> {
@@ -963,7 +987,7 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
     let mut enabled: BTreeMap<_, _> = review
         .bound
         .iter()
-        .filter(|&&c| keys[&c] != Kind::Macro || remote.is_some())
+        .filter(|&&c| !keys[&c].remote() || remote.is_some())
         .map(|&c| (keys[&c].id(c), c))
         .collect();
     *state.status.lock().unwrap() = Some(Ok(Grant {

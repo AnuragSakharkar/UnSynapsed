@@ -348,6 +348,10 @@ If a save fails, read the button again before retrying. A timeout can leave a fu
 
 #### Other buttons and controls
 
+**Blade function row** · In **Customize > Function Key Primary**, recent Blades can switch the row in hardware. On older models with a software row, choosing **Multimedia Keys** on a connected laptop registers unmodified F1–F11 across keyboards on Windows or Linux while UnSynapsed runs. Use **Enable multimedia shortcuts** for an existing or imported selection. Use **Pause multimedia shortcuts** to stop or choose **Function Keys** to return to normal. Only the local choice authorizes shortcuts.
+
+F1–F3 control mute and volume. F4 sends Super+P for projection. F5–F7 control playback. F8 and F9 adjust the laptop display if the OS supports it. F10 and F11 adjust keyboard brightness when lighting management is enabled. Fn, F12 and modified combinations such as Alt+F4 keep their usual behavior. The software option cannot invert the physical Fn layer. Existing shortcuts take priority. Linked input sessions can temporarily take over. On Wayland, approve the shortcuts and playback in the desktop portals.
+
 **Mouse Button 6** · On macOS and X11, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. Games that only accept physical mouse input may ignore the click.
 
 For a Windows or Linux shortcut with the Windows key, capture the other keys first and click **+ Super (Win)**. Capturing a new shortcut replaces the previous combination.

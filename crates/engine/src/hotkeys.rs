@@ -271,7 +271,7 @@ impl Registry {
         self.portal.as_ref().is_some_and(|listener| {
             listener.keys.get(&chord) == Some(&kind)
                 && listener.error(chord).is_none()
-                && (kind != wayland::Kind::Macro || listener.access(chord).is_some())
+                && (!kind.remote() || listener.access(chord).is_some())
         })
     }
     pub fn set(&mut self, wake: &Wake, keys: BTreeSet<Chord>) {

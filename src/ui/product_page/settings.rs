@@ -1511,6 +1511,50 @@ impl App {
         }
         if section == "Customize" && g.name == "Function Key Primary" && g.hardware.is_none() {
             let current = self.function_row(p, None);
+            #[cfg(any(windows, target_os = "linux"))]
+            if crate::product::function_row::software_media(p) {
+                let labels = ["Function Keys", "Multimedia Keys"];
+                let k = key(section, g.name, g.name);
+                let idx = usize::from(current.multimedia);
+                let choice = option_strip(ui, &labels.map(tr), idx);
+                caption(
+                    ui,
+                    tr(
+                        "Multimedia Keys registers F1–F11 without modifiers on all keyboards while UnSynapsed runs. Existing shortcuts take priority. Fn and F12 keep their normal behavior.",
+                    ),
+                );
+                if let Some(choice) = choice {
+                    form.set(k.clone(), Preference::Choice(labels[choice].into()));
+                    if self.save_completed_preferences(p, form, &[k])
+                        && !self.product.preview
+                        && self.hardware.arrival(p.pid).is_some()
+                        && let Some(s) = self.library.products.get(&p.model)
+                    {
+                        self.approve_media(p.pid, s.selected.clone(), choice == 1);
+                    }
+                } else if current.multimedia
+                    && !self.product.preview
+                    && let Some(s) = self.library.products.get(&p.model)
+                {
+                    let approved = self.media_approved(p.pid, &s.selected);
+                    let label = if approved {
+                        tr("Pause multimedia shortcuts")
+                    } else {
+                        tr("Enable multimedia shortcuts")
+                    };
+                    if command(ui, label).clicked() {
+                        self.approve_media(p.pid, s.selected.clone(), !approved);
+                    }
+                    let unavailable = self.media_unavailable(p.pid);
+                    if !unavailable.is_empty() {
+                        caption(
+                            ui,
+                            trf!("Unavailable shortcuts · {0}", unavailable.join(", ")),
+                        );
+                    }
+                }
+                return;
+            }
             self.local_gesture(ui, p, form, |ui, form| {
                 let labels = ["Function Keys", "Multimedia Keys"];
                 let k = key(section, g.name, g.name);

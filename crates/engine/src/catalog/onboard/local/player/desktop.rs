@@ -62,6 +62,65 @@ pub fn horizontal_scroll(
     output.send(key, true)
 }
 
+/// A fixed factory action approved with the laptop function row. It may
+/// never contain a user macro, text, a program or an arbitrary shortcut.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn multimedia(
+    pid: u16,
+    usage: u8,
+    #[cfg(target_os = "linux")] portal: Option<crate::hotkeys::wayland::Access>,
+) -> Result<()> {
+    use crate::product::function_row::{self, Media};
+    let p = crate::catalog::PRODUCTS
+        .get(&pid)
+        .context("Unknown device")?;
+    ensure!(
+        !crate::TEST_SUPPORT && function_row::software_media(p),
+        "Unsupported media control"
+    );
+    let action =
+        function_row::media_shortcut(p.model, usage).context("Unsupported media control")?;
+    #[cfg(windows)]
+    let output = desktop_output(&Program::Disabled)?;
+    #[cfg(target_os = "linux")]
+    let output = if crate::hotkeys::wayland::session() {
+        LinuxOutput::Portal(portal.context(crate::hotkeys::wayland::REQUIREMENTS)?)
+    } else {
+        LinuxOutput::X11(Box::new(desktop_output(&Program::Disabled)?))
+    };
+    match action {
+        Media::Keyboard(_) => bail!("Unsupported media control"),
+        Media::Screen(up) => {
+            #[cfg(windows)]
+            return crate::catalog::system::screen::step_brightness(pid, up);
+            #[cfg(target_os = "linux")]
+            {
+                // KEY_BRIGHTNESSUP / DOWN. Keep these out of arbitrary
+                // consumer-key bindings and the user macro vocabulary.
+                let code = if up { 225 } else { 224 };
+                let send = |down| match &output {
+                    LinuxOutput::Portal(a) => a.key(code, down),
+                    LinuxOutput::X11(x) => x.keyboard(Some(code), down),
+                };
+                send(true)?;
+                send(false)
+            }
+        }
+        Media::Consumer(_) | Media::Project => {
+            let mut player = Player::new(output, 1);
+            if let Media::Consumer(value) = action {
+                player.change(0, Key::Media(value), true)?;
+            } else {
+                // Projection settings (Super + P). Player owns both keys
+                // and unwinds in reverse order even on an output failure.
+                player.change(0, Key::Keyboard(0xe3), true)?;
+                player.change(0, Key::Keyboard(19), true)?;
+            }
+            player.release(0)
+        }
+    }
+}
+
 /// Keyboard-only voices for dynamic strokes. Reuse shared modifier ownership
 /// and the player's unconditional release on error, disconnect and shutdown.
 pub fn key_voices(

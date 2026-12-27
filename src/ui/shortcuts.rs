@@ -9,6 +9,8 @@ mod assignments;
 mod brightness;
 pub(super) mod combined;
 pub(super) mod keymaps;
+#[cfg(any(windows, target_os = "linux"))]
+mod media_row;
 use crate::bindings::combined::Combined;
 mod controls;
 pub(super) mod dials;
@@ -213,6 +215,8 @@ pub(super) fn macro_notice(ui: &mut Ui) {
 #[derive(Default)]
 pub(super) struct State {
     pub registry: Registry,
+    #[cfg(any(windows, target_os = "linux"))]
+    media_row: media_row::State,
     sensitivity: BTreeMap<Chord, sensitivity::Registration>,
     wheel_readings: sensitivity::WheelReadings,
     #[cfg(target_os = "macos")]
@@ -506,6 +510,14 @@ impl App {
             self.active_shortcuts()
         };
         self.shortcuts.sensitivity = held;
+        #[cfg(any(windows, target_os = "linux"))]
+        let keys = if !capturing || portal {
+            keys.union(&self.shortcuts.media_row.keys)
+                .copied()
+                .collect()
+        } else {
+            keys
+        };
         (keys, capturing)
     }
 
@@ -1021,6 +1033,8 @@ impl App {
         self.refresh_wheel_readings();
         #[cfg(target_os = "macos")]
         self.refresh_wheel_access();
+        #[cfg(any(windows, target_os = "linux"))]
+        self.refresh_media_row();
         let (keys, capturing) = self.shortcut_requests(ctx, portal);
         #[cfg(target_os = "linux")]
         let keys = if portal {
@@ -1033,6 +1047,7 @@ impl App {
                 .filter(|l| l.enabled && keys.contains(&l.chord))
                 .filter_map(|l| Some((l.chord, l.action.portal_kind()?)))
                 .collect();
+            routes.extend(self.shortcuts.media_row.routes());
             for l in self
                 .shortcuts
                 .inline
@@ -1137,6 +1152,11 @@ impl App {
                 break;
             };
             let (key, at) = (press.key, press.at);
+            #[cfg(any(windows, target_os = "linux"))]
+            if self.shortcuts.media_row.keys.contains(&key) {
+                self.run_media_shortcut(ctx, key, at);
+                continue;
+            }
             if let Some(link) = self
                 .global_links()
                 .iter()

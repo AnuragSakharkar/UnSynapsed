@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::brightness::step as step_brightness;
 
 pub mod report;
 pub const MONITOR_RATE: &str = "Refresh Rate";
