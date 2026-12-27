@@ -218,15 +218,6 @@ struct Session {
     // Dropping the last player or clearing its final region wakes the worker,
     // even if another reference to this empty session still exists.
     cancel: Mutex<Option<oneshot::Sender<()>>>,
-    // Players own the share. A preview never keeps a player's share open,
-    // and a share opened for a preview closes when its last preview leaves.
-    owners: Mutex<Owners>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Owners {
-    players: usize,
-    previews: usize,
 }
 
 impl Session {
@@ -245,31 +236,8 @@ impl Session {
             .is_none_or(oneshot::Sender::is_closed)
     }
 
-    fn owners(&self) -> Owners {
-        *self.owners.lock().unwrap()
-    }
-
-    fn attach(&self, preview: bool) {
-        let mut owners = self.owners.lock().unwrap();
-        if preview {
-            owners.previews += 1;
-        } else {
-            owners.players += 1;
-        }
-    }
-
-    fn release(&self, preview: bool) {
-        let mut owners = self.owners.lock().unwrap();
-        if preview {
-            owners.previews -= 1;
-        } else {
-            owners.players -= 1;
-        }
-        let lone_preview = preview && owners.previews == 0;
-        if owners.players == 0 && (!preview || lone_preview) {
-            drop(owners);
-            self.close();
-        }
+    fn preview_only(&self) -> bool {
+        self.samples.lock().unwrap().measurements() == 0
     }
 
     fn close(&self) {
@@ -292,7 +260,6 @@ pub(crate) struct Subscription {
     changed: Instant,
     preview: bool,
     preview_gen: u64,
-    attached: bool,
 }
 
 pub(crate) struct SpatialColors {
@@ -478,7 +445,7 @@ impl Subscription {
             match current.upgrade().filter(|s| s.unavailable().is_none()) {
                 // A share with no player belongs to a preview. Its policy is
                 // not the player's, so start the player's own share instead.
-                Some(session) if session.owners().players == 0 => {
+                Some(session) if session.preview_only() => {
                     session.close();
                     None
                 }
@@ -493,7 +460,6 @@ impl Subscription {
                 samples: Arc::new(Mutex::new(Samples::new())),
                 policy,
                 cancel: Mutex::new(Some(cancel)),
-                owners: Mutex::new(Owners::default()),
             })
         });
         if !preview {
@@ -514,15 +480,17 @@ impl Subscription {
             changed: Instant::now(),
             preview,
             preview_gen: 0,
-            attached: false,
         };
         user.set_plan(requests);
         if user.requests.is_empty() {
             drop(current);
             return Err(anyhow::anyhow!("{REGION}"));
         }
-        user.session.attach(preview);
-        user.attached = true;
+        // A concurrent stop can win between finding the session and
+        // registering the first region. Never return an already closed share.
+        if launch.is_none() {
+            user.status().map_err(anyhow::Error::msg)?;
+        }
         if let Some(stopped) = launch {
             start(Arc::clone(&user.session.samples), stopped)?;
             *current = Arc::downgrade(&user.session);
@@ -588,14 +556,18 @@ impl Subscription {
             if !requests.is_empty() {
                 samples.last_poll = now;
             }
-            if samples.areas.is_empty() {
+            // Update subscriptions and lifetime under the same lock. Even
+            // with a preview attached, clearing the last playing region must
+            // release the player's original portal grant immediately.
+            let last_player_left = !self.preview && !self.requests.is_empty() && count == 0;
+            if samples.areas.is_empty() || last_player_left {
                 samples.fail(CLOSED);
                 self.session.cancel.lock().unwrap().take();
             } else {
                 // Rebalance only when registrations change. Which monitor
                 // regions were damaged or due never affects spatial detail.
                 for region in samples.areas.values_mut() {
-                    region.resize(MAX_POINTS / count);
+                    region.resize(MAX_POINTS / count.max(1));
                 }
                 samples.requested = samples.areas.values().filter_map(Region::deadline).min();
                 if samples.received && samples.areas.values().any(Region::pending) {
@@ -740,9 +712,6 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         self.set_plan(Vec::new());
-        if self.attached {
-            self.session.release(self.preview);
-        }
     }
 }
 
@@ -1442,6 +1411,30 @@ mod tests {
         assert!(worker.stopped(), "the share closes with its last player");
         assert!(preview.take_preview().is_err());
         drop(preview);
+        Ok(())
+    }
+
+    #[test]
+    fn preview_does_not_steal_samples_or_hold_a_share_after_the_last_region_is_removed() -> Result<()> {
+        let (mut player, mut worker) = Simulated::start_with(FULL, Some(Rate::FIVE));
+        let current = Mutex::new(Arc::downgrade(&player.session));
+        let mut preview = Subscription::open(
+            &current,
+            &mut StartTicket::default(),
+            preview_request(LEFT),
+            PRIVATE,
+            true,
+            |_, _| panic!("player already granted a share"),
+        )?;
+        assert_eq!(worker.samples.lock().unwrap().measurements(), 1);
+        preview.preview_area(FULL)?;
+        assert_eq!(worker.samples.lock().unwrap().measurements(), 1);
+        worker.frame([12, 31, 73]);
+        assert!(preview.take_preview().unwrap().is_some());
+        player.set_areas(BTreeSet::new(), None);
+        assert!(worker.stopped());
+        assert_eq!(worker.regions(), 0);
+        assert_eq!(preview.take_preview().unwrap_err(), CLOSED);
         Ok(())
     }
 

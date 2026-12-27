@@ -85,10 +85,10 @@ pub(super) struct Region {
 impl Region {
     // Different rates share a single grid. A legacy area mean remains an
     // independent measurement, even when it covers that same rectangle.
+    // The preview has a separate, bounded thumbnail. Opening one must not
+    // reduce the sampling budget of an already playing effect.
     pub(super) fn measurements(&self) -> usize {
-        usize::from(self.mean.users() > 0)
-            + usize::from(self.grids.users() > 0)
-            + usize::from(self.previews.users() > 0)
+        usize::from(self.mean.users() > 0) + usize::from(self.grids.users() > 0)
     }
 
     fn mean_limit(&self) -> u32 {
@@ -167,7 +167,7 @@ impl Region {
             self.preview_dirty = false;
             self.preview_gen = 0;
         }
-        self.measurements() == 0
+        self.measurements() == 0 && self.previews.users() == 0
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
