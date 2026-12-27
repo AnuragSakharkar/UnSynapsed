@@ -331,13 +331,14 @@ impl Link {
         let mut empty_reads = 0;
         // Only GETs may be reissued on timeout. A flash write is ambiguous.
         let mut busy_retries = 2;
-        for _ in 0..if op == 0x8c || (class == 4 && op == 0x86) {
+        let attempts = if op == 0x8c || (class == 4 && op == 0x86) {
             10
         } else if op >= 128 {
             4
         } else {
             1
-        } {
+        };
+        for attempt in 1..=attempts {
             // A live lighting job may lose permission during a preceding
             // read. Never interrupt a GET, an acknowledgement or readback.
             if op < 128 {
@@ -486,6 +487,13 @@ impl Link {
                             return Err(DefaultNameRejected.into());
                         }
                         bail!("05/88 device status 3")
+                    }
+                    // rzDevice25 reports USB IN timeouts as status 4, including
+                    // 05/84 on the wired Basilisk V3 Pro 35K. Spend only the
+                    // remaining GET budget. Never resend an ambiguous SET.
+                    4 if op >= 128 && attempt < attempts => {
+                        empty_reads = 0;
+                        break;
                     }
                     5 if self.pid == DOCK
                         && (tx, class, op, len) == (MOUSE, 0, 0xc0, 2)
@@ -812,6 +820,31 @@ mod tests {
         raw[11] = 3;
         assert!(read(DOCK, raw, false).is_err());
     }
+    #[test]
+    fn timeouts_never_repeat_a_set_or_turn_rejections_into_retries() {
+        struct Rejected(u8, [u8; 90]);
+        impl Transport for Rejected {
+            fn send(&mut self, cmd: &[u8; 90]) -> Result<()> {
+                assert_eq!(self.1[0], 0, "unexpected second transfer");
+                self.1 = *cmd;
+                self.1[0] = self.0;
+                Ok(())
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                Ok(self.1)
+            }
+        }
+        for (op, status) in [(4, 4), (0x84, 3), (0x84, 5)] {
+            let mut link = Link {
+                pid: WIRED,
+                io: Box::new(Rejected(status, [0; 90])),
+            };
+            let args: &[u8] = if op == 4 { &[1] } else { &[] };
+            let err = link.request(MOUSE, 5, op, 1, args).unwrap_err();
+            assert!(err.to_string().starts_with(&format!("05/{op:02X} ")));
+        }
+    }
+
     #[test]
     fn reject_other_mice() {
         assert!(alone(&[1, 1, 0, 232], DONGLE));
