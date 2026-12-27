@@ -147,6 +147,10 @@ pub struct Layer {
     #[serde(skip)]
     pub(crate) display: crate::catalog::scenes::AmbientDisplay,
     pub visible: bool,
+    /// Clearing selects no lights. Keep `visible` false on disk so older versions
+    /// cannot interpret the empty zone mask as an instruction to light every zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleared_visibility: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<Folder>,
     pub opacity: u8,
@@ -178,6 +182,7 @@ impl Layer {
             ambient_average: None,
             display: Default::default(),
             visible: true,
+            cleared_visibility: None,
             folder: None,
             target: None,
             pixels: None,
@@ -213,8 +218,42 @@ impl Layer {
             },
         }
     }
+    pub fn selection_cleared(&self) -> bool {
+        self.cleared_visibility.is_some()
+    }
+    pub fn editor_visible(&self) -> bool {
+        self.cleared_visibility.unwrap_or(self.visible)
+    }
+    pub fn editor_visible_mut(&mut self) -> &mut bool {
+        self.cleared_visibility
+            .as_mut()
+            .unwrap_or(&mut self.visible)
+    }
+    pub fn clear_selection(&mut self) {
+        self.mask.clear();
+        self.pixels = None;
+        self.cleared_visibility.get_or_insert(self.visible);
+        self.visible = false;
+    }
+    pub fn select_all(&mut self) {
+        self.mask.clear();
+        self.pixels = None;
+        if let Some(visible) = self.cleared_visibility.take() {
+            self.visible = visible;
+        }
+    }
+    pub fn copy_selection(&mut self, from: &Self) {
+        self.target = from.target;
+        if from.selection_cleared() {
+            self.clear_selection();
+        } else {
+            self.select_all();
+            self.mask.clone_from(&from.mask);
+            self.pixels.clone_from(&from.pixels);
+        }
+    }
     pub fn enabled(&self) -> bool {
-        self.visible && self.folder.as_ref().is_none_or(|f| f.visible)
+        self.visible && !self.selection_cleared() && self.folder.as_ref().is_none_or(|f| f.visible)
     }
     pub fn contains(&self, zone: u8) -> bool {
         self.enabled() && (self.mask.is_empty() || self.mask.contains(&zone))
@@ -361,6 +400,10 @@ impl Timeline {
                 && self.level <= 100
                 && (1..=32).contains(&self.layers.len()),
             "Choose a duration of 0.1 to 300 seconds and 1 to 32 layers."
+        );
+        ensure!(
+            self.layers.iter().any(|layer| !layer.selection_cleared()),
+            "Select one or more lights on the device map."
         );
         ensure!(
             self.layers.iter().any(Layer::enabled),

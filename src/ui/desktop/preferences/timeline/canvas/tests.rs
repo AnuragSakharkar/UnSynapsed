@@ -648,9 +648,13 @@ fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
     click(&ctx, &mut e, w, plain);
     let layer = &e.draft.layers[e.selected];
     assert!(layer.pixels.is_none());
-    assert_eq!(layer.mask, BTreeSet::from([CLEARED_ZONE]));
+    assert!(layer.selection_cleared());
+    assert!(!layer.contains(0));
     assert!(!layer.contains(5));
-    e.draft.validate().unwrap();
+    assert_eq!(
+        e.draft.validate().unwrap_err().to_string(),
+        "Select one or more lights on the device map."
+    );
     // The existing Selector shortcut still works.
     run(&ctx, &mut e, vec![key(Key::S, plain)], plain);
     assert_eq!(e.canvas.tool, Tool::Select);
@@ -728,7 +732,11 @@ fn context_menu_actions_copy_paste_reset_clear_and_refresh() {
     menu_action(&ctx, &mut e, "Clear Selection");
     let layer = &e.draft.layers[e.selected];
     assert!(layer.pixels.is_none());
-    assert_eq!(layer.mask, BTreeSet::from([CLEARED_ZONE]));
+    assert!(layer.selection_cleared());
+    assert!(!layer.contains(0));
+    menu_action(&ctx, &mut e, "Paste");
+    assert!(e.draft.layers[e.selected].selection_cleared());
+    e.draft.layers[e.selected].select_all();
     e.draft.validate().unwrap();
 
     menu_action(&ctx, &mut e, "Refresh");
@@ -810,4 +818,57 @@ fn shade_slider_changes_the_active_color_live() {
         "{darker:?} {shaded_color:?}"
     );
     e.draft.validate().unwrap();
+}
+
+#[test]
+fn clear_is_distinct_from_a_real_zone_zero_in_the_editor_and_saved_scenes() {
+    let target = Output::Product(0x007e);
+    let zones = offline_zones(target).unwrap();
+    assert_eq!(zones, [(0, "All zones")]);
+    let board = Board {
+        target,
+        id: 0,
+        layout: layout::find(0x007e, 0).unwrap(),
+        pixels: false,
+        zones: &zones,
+    };
+    let mut t = Editor::default().draft;
+    let l = &mut t.layers[0];
+    board.set(l, board.layout.all());
+    assert_eq!(l.mask, [0].into());
+    assert!(l.contains(0));
+    assert_eq!(board.selection(l), board.layout.all());
+    let live = l.clone();
+    board.set(l, Set::new());
+    assert!(board.selection(l).is_empty());
+    assert!(!l.contains(0));
+    assert!(l.editor_visible());
+    // A second, active layer still lets the user play and save this scene.
+    t.layers.push(live.clone());
+    t.validate().unwrap();
+    let mut saved = serde_json::to_value(&t).unwrap();
+    assert_eq!(saved["layers"][0]["visible"], false);
+    assert!(saved["layers"][1].get("cleared_visibility").is_none());
+    let mut loaded: Timeline = serde_json::from_value(saved.clone()).unwrap();
+    loaded.validate().unwrap();
+    assert_eq!(loaded.layers[1], live);
+    let l = &mut loaded.layers[0];
+    assert!(board.selection(l).is_empty());
+    assert!(!l.enabled());
+    board.set(l, board.layout.all());
+    assert_eq!(*l, live);
+    *l.editor_visible_mut() = false;
+    l.clear_selection();
+    l.clear_selection();
+    l.select_all();
+    assert!(!l.enabled());
+    // Older readers ignore the new field. They must never illuminate all zones.
+    saved["layers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("cleared_visibility");
+    let old: Timeline = serde_json::from_value(saved).unwrap();
+    assert!(!old.layers[0].contains(0));
+    assert!(!old.layers[0].contains(5));
+    assert!(old.layers[1].contains(0));
 }

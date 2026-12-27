@@ -88,7 +88,9 @@ fn review_layers(ui: &mut Ui, timeline: &Timeline) {
                 caption(ui, format!("{name} · {}", tr("Disabled")));
             }
             let device = layer.target.map_or(tr("All devices"), output_name);
-            let region = if let Some(pixels) = &layer.pixels {
+            let region = if layer.selection_cleared() {
+                tr("None").to_owned()
+            } else if let Some(pixels) = &layer.pixels {
                 trf!("{0} LEDs", pixels.cells.len())
             } else if layer.mask.is_empty() {
                 tr("All zones").to_owned()

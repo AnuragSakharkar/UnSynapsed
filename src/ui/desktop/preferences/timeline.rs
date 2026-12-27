@@ -578,7 +578,7 @@ impl Editor {
                 });
         });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut l.visible, tr("Visible"));
+            ui.checkbox(l.editor_visible_mut(), tr("Visible"));
             if small(ui, tr("Reset effect")).clicked() {
                 l.reset();
             }
@@ -632,11 +632,13 @@ impl Editor {
             }
             ui.label(tr("Zones"));
             if ui
-                .selectable_label(l.mask.is_empty() && l.pixels.is_none(), tr("All zones"))
+                .selectable_label(
+                    !l.selection_cleared() && l.mask.is_empty() && l.pixels.is_none(),
+                    tr("All zones"),
+                )
                 .clicked()
             {
-                l.mask.clear();
-                l.pixels = None;
+                l.select_all();
             }
             let available: BTreeMap<_, _> = zones
                 .iter()
@@ -650,10 +652,17 @@ impl Editor {
                 if ui
                     .selectable_label(l.mask.contains(&id), tr(label))
                     .clicked()
-                    && !l.mask.remove(&id)
                 {
-                    l.pixels = None;
-                    l.mask.insert(id);
+                    if l.mask.remove(&id) {
+                        if l.mask.is_empty() {
+                            l.clear_selection();
+                        }
+                    } else {
+                        if l.selection_cleared() || l.pixels.is_some() {
+                            l.select_all();
+                        }
+                        l.mask.insert(id);
+                    }
                 }
             }
         });

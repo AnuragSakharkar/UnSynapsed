@@ -12,9 +12,6 @@ type Set = BTreeSet<u16>;
 mod arrange;
 #[cfg(test)]
 mod tests;
-/// Zone 0 is not a device zone. A mask containing only this value means the
-/// layer is not applied to any light: an empty mask selects every zone.
-const CLEARED_ZONE: u8 = 0;
 /// Canvas shortcut rows, listed on hover over the toolbar's shortcuts icon.
 const SHORTCUTS: [&str; 11] = [
     "Undo — Ctrl+Z · Redo — Ctrl+Shift+Z or Ctrl+Y",
@@ -346,9 +343,7 @@ impl Canvas {
             return;
         }
         let dst_folder = t.layers[active].folder.clone();
-        let dst_target = t.layers[active].target;
-        let dst_mask = t.layers[active].mask.clone();
-        let dst_pixels = t.layers[active].pixels.clone();
+        let destination = &t.layers[active];
         let length = t.length;
         let layers = self
             .clipboard
@@ -357,22 +352,13 @@ impl Canvas {
             .cloned()
             .map(|mut l| {
                 l.folder.clone_from(&dst_folder);
-                match target {
-                    Some(id) => {
-                        l.target = Some(id);
-                        if dst_target == Some(id) {
-                            l.mask.clone_from(&dst_mask);
-                            l.pixels.clone_from(&dst_pixels);
-                        } else {
-                            l.mask.clear();
-                            l.pixels = None;
-                        }
-                    }
-                    None => {
-                        l.target = dst_target;
-                        l.mask.clone_from(&dst_mask);
-                        l.pixels.clone_from(&dst_pixels);
-                    }
+                if let Some(id) = target
+                    && destination.target != Some(id)
+                {
+                    l.target = Some(id);
+                    l.select_all();
+                } else {
+                    l.copy_selection(destination);
                 }
                 l.end = l.end.min(length);
                 l.start = l.start.min(l.end - 1);
@@ -415,8 +401,7 @@ impl Canvas {
                 let layer = &mut t.layers[active];
                 if layer.target.is_none_or(|t| t == target) {
                     layer.target = Some(target);
-                    layer.pixels = None;
-                    layer.mask = BTreeSet::from([CLEARED_ZONE]);
+                    layer.clear_selection();
                 }
             }
             CanvasAction::Refresh => self.retry_lighting = Some(model(target)),
@@ -636,7 +621,9 @@ impl Board<'_> {
         }
     }
     fn selection(&self, l: &Layer) -> Set {
-        if l.mask.is_empty() && l.pixels.is_none() {
+        if l.selection_cleared() {
+            Set::new()
+        } else if l.mask.is_empty() && l.pixels.is_none() {
             self.layout.all()
         } else if !l.mask.is_empty() {
             self.layout
@@ -649,42 +636,32 @@ impl Board<'_> {
         }
     }
     fn set(&self, l: &mut Layer, cells: Set) {
-        if self.pixels
-            && !self.layout.preview_only()
-            && l.kind == Kind::Reactive
-            && !cells.is_empty()
-            && cells == self.layout.all()
-        {
-            // Selecting All should restore the native preset path.
-            l.pixels = None;
-            l.mask.clear();
-        } else if self.pixels {
-            if cells.is_empty() {
-                l.pixels = None;
-                l.mask = BTreeSet::from([CLEARED_ZONE]);
-            } else {
+        l.target = Some(self.target);
+        if cells.is_empty() || (!self.pixels && self.zones.is_empty()) {
+            l.clear_selection();
+            return;
+        }
+        l.select_all();
+        if self.pixels {
+            // Selecting All should restore the native reactive preset path.
+            if self.layout.preview_only() || l.kind != Kind::Reactive || cells != self.layout.all()
+            {
                 l.pixels = Some(Selection {
                     layout: self.id,
                     cells,
                 });
-                l.mask.clear();
             }
         } else {
-            let mask = self
+            l.mask = self
                 .layout
                 .visible()
                 .filter(|c| cells.contains(&c.id))
                 .map(|c| zone(c, self.zones))
-                .filter(|&id| id != 0)
-                .collect::<BTreeSet<_>>();
-            l.pixels = None;
-            l.mask = if mask.is_empty() {
-                BTreeSet::from([CLEARED_ZONE])
-            } else {
-                mask
-            };
+                .collect();
+            if l.mask.is_empty() {
+                l.clear_selection();
+            }
         }
-        l.target = Some(self.target);
     }
     fn quick(&self, ui: &mut Ui, l: &mut Layer) {
         let bits = self.layout.visible().fold(0, |bits, c| bits | c.groups);
@@ -1171,7 +1148,8 @@ impl Canvas {
             self.drawing = None;
         }
         let selected = b.selection(layer);
-        let explicit = layer.pixels.is_some() || !layer.mask.is_empty();
+        let explicit =
+            layer.selection_cleared() || layer.pixels.is_some() || !layer.mask.is_empty();
         let scene = t.selected(b.target);
         let next = hot
             .filter(|_| enabled && scene.reactive())
