@@ -152,6 +152,7 @@ impl Memory {
                 Value::Brightness(next),
                 slot,
                 None,
+                &mut None,
             )?;
             onboard::guard(l, slot)?;
             if next == 0 {

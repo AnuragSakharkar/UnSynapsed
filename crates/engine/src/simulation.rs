@@ -256,6 +256,7 @@ pub fn dimming_mouse(
         let data = match (d[6], d[7]) {
             (5, 0x84) => vec![key.id],
             (5, 0x88) => header_page(d, &key),
+            (4, 0x85) if d[8] == 0 => vec![0, 3, 32, 3, 32, 0, 0], // 800 DPI
             (7, 0x93) => vec![key.id, u8::from(enabled), 1],
             (7, 0x13) => {
                 assert_eq!([d[1], d[8], d[10]], [0x1f, key.id, 1]);

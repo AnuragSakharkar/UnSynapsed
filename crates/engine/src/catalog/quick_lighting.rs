@@ -392,6 +392,26 @@ impl Plan {
             control.change(l, old, new)
         }
     }
+    /// The reviewed gesture may be a preview that differs from what is on
+    /// disk. This compares the intended values only, never device readback.
+    pub fn matches_preferences(&self, level: Option<u8>, effect: Option<Value>) -> bool {
+        if let Some(action) = &self.write_only {
+            return effect
+                == Some(match action {
+                    WriteOnly::Static(frame) => Value::Effect(1, frame.color),
+                    WriteOnly::Standard(command) => command.effect,
+                });
+        }
+        !self.edits.is_empty()
+            && self.edits.iter().all(|edit| match edit.next {
+                Value::Brightness(raw) => level == Some(raw),
+                Value::Effect(id, _) if monochrome(self.pid) => {
+                    matches!(effect, Some(Value::Effect(saved, _)) if saved == id)
+                }
+                value => effect == Some(value),
+            })
+    }
+
     pub fn write_only(&self) -> bool {
         self.write_only.is_some()
     }
@@ -533,6 +553,14 @@ impl Session {
     }
 
     pub fn apply_quick_lighting(&mut self, plan: Plan) -> Result<()> {
+        self.apply_quick_lighting_observed(plan, &mut None)
+    }
+    pub fn apply_quick_lighting_observed(
+        &mut self,
+        plan: Plan,
+        evidence: &mut Option<super::WriteEvidence>,
+    ) -> Result<()> {
+        *evidence = Some(super::WriteEvidence::NotSent);
         ensure!(
             plan.stored.as_ref().is_none_or(|s| s.approved),
             "Review and confirm the onboard color before saving"
@@ -549,6 +577,7 @@ impl Session {
         );
         plan.guard(&mut l, slot)?;
         if let Some(action) = &plan.write_only {
+            *evidence = None;
             return match action {
                 WriteOnly::Static(frame) => frame.apply(&mut l, &allowed),
                 WriteOnly::Standard(command) => command.apply(&mut l, &allowed),
@@ -587,6 +616,9 @@ impl Session {
                     );
                 }
                 plan.change(&mut l, slot, c.control, c.previous, c.next, || {
+                    // A later failure can trigger a partial rollback. Do not
+                    // describe a transient value from before that rollback.
+                    *evidence = None;
                     attempted.push(*c)
                 })?;
             }
@@ -621,6 +653,7 @@ impl Session {
             );
             return Err(e);
         }
+        *evidence = None;
         Ok(())
     }
 }

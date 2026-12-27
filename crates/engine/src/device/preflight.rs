@@ -26,6 +26,9 @@ pub struct Fields {
     pub speed: bool,
     pub zones: u32,
     pub dim: bool,
+    /// Host timers are independent of any zone or native dimming change.
+    pub display: bool,
+    pub idle: bool,
     pub baseline: Option<[(u8, Light); 4]>,
     pub native_dim: Option<(bool, usize)>,
 }
@@ -49,6 +52,8 @@ impl Fields {
             accel: wheel,
             speed: wheel,
             dim: matches!(area, Area::Lights | Area::All),
+            display: matches!(area, Area::Lights | Area::All),
+            idle: matches!(area, Area::Lights | Area::All),
             ..Self::default()
         }
     }
@@ -57,7 +62,7 @@ impl Fields {
         if self.reselect && (!self.rate || area != Area::Sensor) {
             return false;
         }
-        if area != Area::Lights && (self.zones != 0 || self.dim) {
+        if area != Area::Lights && (self.zones != 0 || self.dim || self.display || self.idle) {
             return false;
         }
         let sensor = self.dpi || self.rate || self.policy;
@@ -198,7 +203,9 @@ impl Link {
             "Device connection changed. Refresh the mouse"
         );
         ensure!(
-            (1..=5).contains(&slot),
+            (1..=5).contains(&slot)
+                && !(fields.restoring
+                    && matches!(target, EditTarget::Stored(key) if !key.identifies_bank())),
             "Refresh the current onboard profile"
         );
         ensure!(fields.valid_edit(area), "Invalid settings edit");

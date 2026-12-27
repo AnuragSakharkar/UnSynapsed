@@ -138,6 +138,22 @@ impl Control {
         })
     }
 
+    // Discovery can fall back to a stored GET even after a live selector
+    // fails. Any observed, variable bank must agree with the enclosing read.
+    // Fixed polling addresses are independent of the active profile.
+    pub(super) fn observed_polling_bank(self) -> Option<u8> {
+        match self {
+            Self::ProfilePolling(Profile {
+                fixed: false, slot, ..
+            }) => slot,
+            Self::FastPolling {
+                query: Query::Profile { slot, .. } | Query::Both { slot, .. },
+                ..
+            } => Some(slot),
+            _ => None,
+        }
+    }
+
     pub fn profile_polling_slot(self) -> Option<u8> {
         match self {
             Self::FastPolling {
@@ -1099,7 +1115,7 @@ impl Switcher {
         } else if matches!(self.control, Control::FastPolling { .. }) && profile_keyboard(link.pid)
         {
             ensure!(
-                self.control.read(link)? == Value::Polling(self.rule.desktop),
+                self.control.read_checked(link, self.slot)? == Value::Polling(self.rule.desktop),
                 "Saved polling rate changed. Read controls again"
             );
         }
@@ -1167,7 +1183,7 @@ impl Switcher {
             "Unsupported polling rate on this connection"
         );
         ensure!(
-            control.read(link)? == observed,
+            control.read_checked(link, session.2)? == observed,
             "Rate changed. Read controls again"
         );
         let live = if matches!(control, Control::FastPolling { .. }) && profile_keyboard(link.pid) {
@@ -1410,7 +1426,7 @@ impl Guarded {
         {
             let (link, _) = session.0.as_mut().context("Device no longer open")?;
             let c = p.control.observe_polling(link)?;
-            let slot = c.edit_slot(link)?;
+            let slot = c.checked_edit_slot(link, p.slot)?;
             let saved = c.read_at(link, slot)?;
             if let Some((id, hz)) = c.saved_polling() {
                 ensure!(
@@ -1713,7 +1729,7 @@ impl Guarded {
             // During a full-screen override the active rate, last desktop
             // choice and stored slot can all be different. Verify the exact
             // slot that was read, and leave selector zero to step_now.
-            let slot = prior.edit_slot(link)?;
+            let slot = prior.checked_edit_slot(link, policy.slot)?;
             let (expected_slot, saved) =
                 prior.saved_polling().unwrap_or((slot, policy.rule.desktop));
             let old = Value::Polling(saved);
@@ -1832,6 +1848,7 @@ mod tests {
     #[derive(Default)]
     struct Device {
         slot: u8,
+        active_replies: std::collections::VecDeque<u8>,
         identity: u8,
         divisor: u8,
         receiver: Option<(u16, bool)>,
@@ -1868,7 +1885,7 @@ mod tests {
             let r = &mut self.1;
             r[0] = 2;
             match (r[6], r[7]) {
-                (5, 0x84) => r[8] = d.slot,
+                (5, 0x84) => r[8] = d.active_replies.pop_front().unwrap_or(d.slot),
                 (0, 0x84) => {
                     d.mode_queries += 1;
                     r[8..10].fill(0);
@@ -1985,6 +2002,57 @@ mod tests {
             io: Box::new(Wire(d.clone(), [0; 90])),
         };
         (link, d)
+    }
+
+    #[test]
+    fn polling_cannot_follow_another_bank_between_matching_outer_reads() {
+        // Ordinary profile polling and both receiver selectors sample
+        // their own banks. Even a failed fallback GET can expose drift.
+        for (pid, receiver, live) in [
+            (0xcc, None, 8),
+            (0xab, Some((DOCK, false)), 8),
+            (0xab, Some((DOCK, false)), 0),
+        ] {
+            let original = &PRODUCTS[&pid];
+            let polling = Product {
+                pid,
+                model: original.model,
+                variant: original.variant,
+                family: original.family,
+                name: original.name,
+                bluetooth: false,
+                interface: original.interface,
+                controls: vec![control(pid)],
+            };
+            for inner in [1, 2] {
+                let mut fast = [8; 6];
+                fast[0] = live;
+                let (mut link, trace) = fixture(
+                    pid,
+                    Device {
+                        slot: 1,
+                        active_replies: [1, inner, inner, 1].into(),
+                        divisor: 1,
+                        receiver,
+                        firmware: [2, 0, 2, 0],
+                        fast,
+                        ..Default::default()
+                    },
+                );
+                let data = super::super::verified_controls(&polling, &mut link);
+                if inner == 1 {
+                    let (_, readings, _) = data.unwrap();
+                    assert!(
+                        matches!(readings.as_slice(), [(_, Ok(Value::Polling(1000)))]),
+                        "{pid:04X} live={live}: {readings:?}"
+                    );
+                } else {
+                    assert!(data.is_err(), "{pid:04X} live={live}");
+                }
+                let d = trace.borrow();
+                assert!(d.writes.is_empty() && d.standard_writes.is_empty());
+            }
+        }
     }
 
     #[test]

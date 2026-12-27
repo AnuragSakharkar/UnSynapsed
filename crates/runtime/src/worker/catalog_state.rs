@@ -11,19 +11,22 @@ use actuation::priority::{GamingGate, GateRequest, GateStatus};
 mod power_tests;
 
 impl Session {
-    pub(super) fn dispatch_editor(&mut self, job: Job, send: &impl Fn(Reply)) -> Result<Reply> {
+    pub(super) fn dispatch_editor(&mut self, job: Job, send: &impl Fn(Reply)) -> Dispatch {
         // The post-write panel opens a fresh connection. If it observes
         // a different slot, the next physical-switch poll already sees
         // that slot as current and cannot notify the editor of the change.
-        let before = match &job {
-            Job::Change(c) => self.extra.get(c.pid).observed_panel(),
-            Job::QuickLighting(p) => self.extra.get(p.pid).observed_panel(),
+        let panel = match &job {
+            Job::Change(c) | Job::ManualRate(c, _) => Some(c.pid),
+            Job::QuickLighting(p) => Some(p.pid),
             _ => None,
         };
+        let before = panel
+            .and_then(|pid| self.extra.get(pid).observed_panel())
+            .filter(|(pid, _, _)| Some(*pid) == panel);
         // An opt-out can arrive during preflight GETs, long before the
         // next worker message. Keep the same permission through each SET.
         // Mixed reconnect requests scope it to individual fields instead.
-        let mut reply = if matches!(
+        let (mut result, status, write) = if matches!(
             job,
             Job::Backlight(_)
                 | Job::Emote(Some(_))
@@ -37,27 +40,38 @@ impl Session {
         {
             let blocked = self.lighting_revoked.clone();
             if self.lighting_disabled || blocked.load(Ordering::Acquire) {
-                return Ok(aborted(job, scenes::MANAGEMENT_DISABLED.into()));
+                return (
+                    Ok(aborted(job, scenes::MANAGEMENT_DISABLED.into())),
+                    None,
+                    Some(WriteEvidence::NotSent),
+                );
             }
-            scenes::with_management(&blocked, || self.dispatch(job))
+            scenes::with_management(&blocked, || self.dispatch_report(job))
         } else {
-            self.dispatch(job)
-        }?;
+            self.dispatch_report(job)
+        };
         if let Some((pid, reviewed, prior)) = before
-            && let Reply::Controls(_, rows)
-            | Reply::QuickLighting(_, _, rows)
-            | Reply::UnverifiedLighting(_, rows) = &mut reply
-            && rows.is_ok()
-            && let Some((_, slot, key)) = self.extra.get(pid).observed_panel()
+            && let Some((current, slot, key)) = self.extra.get(pid).observed_panel()
+            && current == pid
             && (reviewed != slot || matches!((&prior, &key), (Some(a), Some(b)) if a != b))
         {
             self.extra.get(pid).invalidate_controls();
             // Some panels report the bank identity themselves. For the
             // others the queued inspection will read it, if available.
             self.extra.switched(pid, slot, key, send);
-            *rows = Err("The active profile changed. Read controls again.".into());
+            match &mut result {
+                Ok(
+                    Reply::Controls(_, rows)
+                    | Reply::QuickLighting(_, _, rows)
+                    | Reply::UnverifiedLighting(_, rows),
+                ) if rows.is_ok() => {
+                    *rows = Err("The active profile changed. Read controls again.".into());
+                }
+                Ok(Reply::RefreshedAfterError(_, rows, _)) => rows.clear(),
+                _ => {}
+            }
         }
-        Ok(reply)
+        (result, status, write)
     }
 
     pub(super) fn replace_turns(
@@ -544,12 +558,15 @@ impl Devices {
                 .copied()
                 .context("Read the current game setting before resuming")?;
             if previous != next {
-                self.select_audio(Change {
-                    pid,
-                    control,
-                    previous,
-                    next,
-                })?;
+                self.select_audio(
+                    Change {
+                        pid,
+                        control,
+                        previous,
+                        next,
+                    },
+                    &mut None,
+                )?;
             }
         }
         Ok(count)
@@ -640,7 +657,47 @@ impl Devices {
         }))
     }
 
-    pub fn select_audio(&mut self, change: crate::catalog::Change) -> Result<()> {
+    /// These controls use Link for every SET. A rule selection can
+    /// succeed with a GET alone, and stages check a fresh table before
+    /// sending. Observe only the edit, never the following panel read.
+    pub(super) fn observed_change(
+        &mut self,
+        change: crate::catalog::Change,
+        write: &mut Option<WriteEvidence>,
+    ) -> Result<()> {
+        use crate::catalog::Control;
+        use crate::link::EditWrite;
+        let stored_eq = change.control == Control::PlaybackEq
+            && crate::catalog::bands::order::supports(change.pid);
+        if !stored_eq
+            && !matches!(
+                change.control,
+                Control::GameMode { .. }
+                    | Control::BladeGame
+                    | Control::Listening(Audio::Latency)
+                    | Control::SmartDimming
+                    | Control::Stages { .. }
+            )
+        {
+            return self.select_audio(change, write);
+        }
+        let (result, transfer) = crate::link::observe_edit(|| self.select_audio(change, write));
+        match transfer {
+            EditWrite::NotSent => *write = Some(WriteEvidence::NotSent),
+            // An EQ rollback can acknowledge its own command after failure.
+            EditWrite::Acknowledged if !stored_eq && result.is_err() && write.is_none() => {
+                *write = Some(WriteEvidence::Sent);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    fn select_audio(
+        &mut self,
+        change: crate::catalog::Change,
+        write: &mut Option<crate::catalog::WriteEvidence>,
+    ) -> Result<()> {
         if matches!(
             change.control,
             crate::catalog::Control::GameMode { .. } | crate::catalog::Control::BladeGame
@@ -677,7 +734,7 @@ impl Devices {
             }
         }
         if change.control != crate::catalog::Control::Listening(Audio::Latency) {
-            self.get(change.pid).apply(change)?;
+            self.get(change.pid).apply_observed(change, write)?;
             self.presets.manual(change.pid, change.control);
             return Ok(());
         }

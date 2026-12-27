@@ -26,11 +26,8 @@ impl ConfirmedButton {
         if target.id == 1
             || !Plan::available(product)
             || super::super::mouse_dpi(product).is_none()
-            || edit.old[0] == 22
-            || matches!(
-                edit.binding.kind,
-                ActionKind::Perfect180 | ActionKind::SavedSetting
-            )
+            || edit.touches_turn()
+            || edit.binding.kind == ActionKind::SavedSetting
         {
             return None;
         }

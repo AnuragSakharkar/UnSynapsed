@@ -424,14 +424,16 @@ impl Link {
         Ok(before)
     }
 
-    pub(super) fn apply_lights(&mut self, p: &Profile, check: &ApplyCheck) -> Result<()> {
+    pub(super) fn apply_lights(&mut self, p: &Profile, check: &ApplyCheck) -> Result<bool> {
         if check.local_lighting {
             // The worker starts the reversible live scene after this check.
-            return check.verify(self);
+            check.verify(self)?;
+            return Ok(false);
         }
         let slot = check.slot.context("Missing profile")?;
         let pending = self.stored_changes(p, check)?;
-        if let Some(before) = self.dim_before(p, check)? {
+        let native = self.dim_before(p, check)?;
+        if let Some(before) = native {
             self.set_smart_dim(slot, before, &p.options, check)?;
         }
         for Change {
@@ -453,12 +455,11 @@ impl Link {
             let level = ((u16::from(l.brightness()) * 255 + 50) / 100) as u8;
             check.verify_profile(self)?;
             cmd::BRIGHTNESS.write_on(self, tx, 3, &[store, id, level])?;
-            self.confirm(
-                |link| Ok(l.matches_device(&link.read_light(id, slot)?)),
-                "Lighting",
-            )?;
+            self.confirm_setting("Lighting", |link| {
+                Ok(Difference::light(l, link.read_light(id, slot)?))
+            })?;
         }
-        Ok(())
+        Ok(native.is_some())
     }
 }
 

@@ -60,6 +60,22 @@ impl Script {
     }
 
     pub fn deliver(&self, completed: Option<RequestId>, reply: Reply) {
-        self.replies.send(Delivery { completed, reply }).unwrap();
+        self.deliver_with(completed, reply, None);
+    }
+
+    pub fn deliver_with(
+        &self,
+        completed: Option<RequestId>,
+        reply: Reply,
+        write: Option<WriteEvidence>,
+    ) {
+        self.replies
+            .send(Delivery {
+                completed,
+                reply,
+                status: None,
+                write,
+            })
+            .unwrap();
     }
 }

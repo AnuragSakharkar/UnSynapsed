@@ -89,7 +89,7 @@ fn opt_out_during_reconnect_cancels_the_pending_backlight_write() -> Result<()> 
         let job = restore_level(unit, false);
         state.before_lighting_change(&job)?;
         let reply = with_control_links(vec![link], || {
-            state.dispatch_editor(job, &|_| unreachable!())
+            state.dispatch_editor(job, &|_| unreachable!()).0
         })?;
         assert!(state.lighting_revoked.load(Ordering::Acquire));
         let Reply::SettingsRestored(u, result, None) = reply else {
@@ -119,7 +119,8 @@ fn a_lighting_opt_out_preserves_the_nonlighting_part_of_a_reconnect() -> Result<
             .collect();
         let job = restore_level(unit, mixed);
         state.before_lighting_change(&job)?;
-        let reply = with_control_links(links, || state.dispatch_editor(job, &|_| unreachable!()))?;
+        let reply =
+            with_control_links(links, || state.dispatch_editor(job, &|_| unreachable!()).0)?;
         assert!(matches!(reply, Reply::SettingsRestored(u, Ok(0), None) if u == unit));
         assert!(state.lighting_disabled);
     }
@@ -148,7 +149,7 @@ fn opt_out_during_editor_preflight_cancels_direct_and_quick_lighting_writes() ->
             };
             state.before_lighting_change(&job)?;
             armed.set(true);
-            let reply = state.dispatch_editor(job, &|_| unreachable!())?;
+            let reply = state.dispatch_editor(job, &|_| unreachable!()).0?;
             assert!(state.lighting_revoked.load(Ordering::Acquire));
             assert!(matches!(
                 reply,
@@ -172,7 +173,7 @@ fn opt_out_during_shortcut_read_cancels_the_toggle() -> Result<()> {
     });
     state.before_lighting_change(&job)?;
     let reply = with_control_links(vec![link], || {
-        state.dispatch_editor(job, &|_| unreachable!())
+        state.dispatch_editor(job, &|_| unreachable!()).0
     })?;
     assert!(state.lighting_revoked.load(Ordering::Acquire));
     assert!(matches!(reply, Reply::Backlight(KEYBOARD, Err(_))));
@@ -192,7 +193,8 @@ fn a_reconnect_honors_the_windows_owner_without_opening_a_lighting_connection() 
         state.owners.insert(pid, owner);
         let job = restore_level(unit, false);
         state.before_lighting_change(&job)?;
-        let reply = with_control_links(vec![], || state.dispatch_editor(job, &|_| unreachable!()))?;
+        let reply =
+            with_control_links(vec![], || state.dispatch_editor(job, &|_| unreachable!()).0)?;
         assert!(matches!(reply, Reply::SettingsRestored(u, Ok(0), None) if u == unit));
         assert_eq!(state.owners[&pid], owner);
     }
@@ -215,12 +217,13 @@ fn lighting_handoff_rejects_display_pushes_but_allows_stopping() -> Result<()> {
     ];
     state.lighting_revoked.store(true, Ordering::Release);
     for job in jobs {
-        let reply = state.dispatch_editor(job, &|_| unreachable!());
+        let (reply, _, progress) = state.dispatch_editor(job, &|_| unreachable!());
+        assert_eq!(progress, Some(WriteEvidence::NotSent));
         assert!(matches!(reply?,
             Reply::Emote(Err(e)) | Reply::Switchblade(_, Err(e))
                 if e == scenes::MANAGEMENT_DISABLED));
     }
-    let reply = state.dispatch_editor(Job::Emote(None), &|_| unreachable!());
+    let (reply, _, _) = state.dispatch_editor(Job::Emote(None), &|_| unreachable!());
     assert!(matches!(reply?, Reply::Emote(Ok(false))));
     Ok(())
 }

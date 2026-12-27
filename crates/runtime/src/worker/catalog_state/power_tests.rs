@@ -83,7 +83,7 @@ fn stopping_a_laptop_idle_rule_respects_a_lighting_handoff() -> Result<()> {
                     };
                     let panel = blade_backlight(level, |d| assert!(d[7] >= 128));
                     let reply =
-                        with_control_links(vec![panel], || state.dispatch_editor(job, &quiet))?;
+                        with_control_links(vec![panel], || state.dispatch_editor(job, &quiet).0)?;
                     assert!(matches!(reply, Reply::Controls(p, Ok(_)) if p == pid));
                 }
                 End::Wake => state.update_power(

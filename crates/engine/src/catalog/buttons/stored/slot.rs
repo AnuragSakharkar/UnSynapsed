@@ -6,7 +6,7 @@ use crate::{
     bindings::{ActionKind, Binding, key_action},
     catalog::{
         Session, Value,
-        buttons::{Target, live, mouse_dpi, physical},
+        buttons::{Target, live, mouse_dpi},
         onboard, units,
     },
     model::{Library, MOUSE, Slot},
@@ -175,13 +175,7 @@ impl Session {
             "Use the full onboard profile review for this assignment"
         );
         let p = &PRODUCTS[&target.pid];
-        let mut inputs = p.layout().buttons.iter().filter(|input| {
-            input.assignment_allowed(p)
-                && input.layer_editable(p, target.shift)
-                && physical(p, &input.input, &input.view) == Some(target.id)
-        });
-        let input = inputs.next().context("Unavailable mouse input")?.id.clone();
-        ensure!(inputs.next().is_none(), "Ambiguous mouse input");
+        let input = target.input_id(p)?.to_owned();
         let layer = usize::from(target.shift);
         let mut layers = Layers::default();
         layers[layer].insert(

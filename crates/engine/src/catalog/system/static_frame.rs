@@ -8,7 +8,7 @@ const BACKLIGHT: Control = Control::Zone { tx: 31, zone: 5 };
 
 pub(in crate::catalog) struct Frame {
     guard: (Control, Value),
-    color: [u8; 3],
+    pub(in crate::catalog) color: [u8; 3],
 }
 
 // A readable keyboard endpoint is required even if effect discovery failed.

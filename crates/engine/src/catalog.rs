@@ -54,6 +54,8 @@ pub mod power;
 pub mod presets;
 pub mod prompts;
 pub mod quick_lighting;
+mod readback;
+pub use readback::{Readback, WriteEvidence};
 pub mod restore;
 pub mod room_lights;
 pub mod saved;
@@ -508,6 +510,49 @@ pub struct Product {
     pub controls: Vec<Control>,
 }
 impl Product {
+    /// Private diagnostics may name a catalog control or a known child of
+    /// an advertised endpoint. Never format device bytes, masks or errors.
+    /// A label is not permission to operate the control.
+    pub fn diagnostic_label(&self, control: Control) -> Option<&'static str> {
+        if let Control::Gamepad(bound) = control {
+            // Reads bind the slot, peer and alternate trigger state. Match only
+            // the advertised field for diagnostics, never for a device write.
+            return self.controls.iter().find_map(|c| match c {
+                Control::Gamepad(template) if template.same_field(bound) => Some(template.label()),
+                _ => None,
+            });
+        }
+        if self.controls.contains(&control)
+            || control.polling_control() && self.controls.iter().any(|c| c.polling_control())
+        {
+            return Some(control.label());
+        }
+        let (Control::Zone { tx, zone } | Control::Effect { tx, zone, .. }) = control else {
+            return None;
+        };
+        if self.controls.contains(&Control::Chroma(tx)) {
+            let allowed = if let Some(matrix) = legacy_matrix::find(self.pid) {
+                matrix.accepts(tx, zone)
+            } else if let Some((expected, _)) = keyboard_backlight(self.pid) {
+                expected == tx && zone == 5
+            } else {
+                supported_region(self.pid, tx, zone)
+            };
+            return allowed.then(|| control.label());
+        }
+        (matches!(control, Control::Effect { .. })
+            && self.controls.iter().any(|&c| {
+                quick_lighting::fixed_effect(self.pid, c) == Some(control)
+                    || self.pid == elite_lighting::PID
+                        && c == Control::Brightness {
+                            tx,
+                            zone,
+                            extended: true,
+                        }
+            }))
+        .then(|| control.label())
+    }
+
     pub fn open_controls(&self) -> Result<Link> {
         ensure!(
             kraken::route(self.pid).is_none(),
@@ -2065,7 +2110,7 @@ impl Control {
         })
     }
     fn change(self, l: &mut Link, old: Value, new: Value) -> Result<()> {
-        self.change_from(l, old, new, None, None)
+        self.change_from(l, old, new, None, None, &mut None)
     }
     fn change_from(
         self,
@@ -2074,6 +2119,7 @@ impl Control {
         new: Value,
         reviewed: Option<u8>,
         review: Option<smart_dimming::Review>,
+        evidence: &mut Option<WriteEvidence>,
     ) -> Result<()> {
         // One field per confirmation. Never retry an ambiguous write.
         ensure!(
@@ -2092,7 +2138,9 @@ impl Control {
             };
             return review.change(l, old, new);
         }
+        *evidence = Some(WriteEvidence::NotSent);
         let slot = self.checked_edit_slot(l, reviewed)?;
+        *evidence = None;
         if self == Self::Ports {
             return strips::Ports::change(l, old, new);
         }
@@ -2200,10 +2248,12 @@ impl Control {
         }
         // Stages must patch the current report and check it in the same step.
         if !matches!(self, Self::Stages { .. }) {
+            *evidence = Some(WriteEvidence::NotSent);
             ensure!(
                 self.read_checked(l, Some(slot))? == old && self.edit_slot(l)? == slot,
                 "Device setting changed. Read controls again"
             );
+            *evidence = None;
         }
         match (self, new) {
             (Self::Sound(sound::Setting::Cosplay), v) if l.pid == 0x5b6 => {
@@ -2355,6 +2405,9 @@ impl Control {
             }
             _ => bail!("Invalid or read-only setting"),
         }
+        // A SET timeout is ambiguous. Only reaching the verification read
+        // proves that the command completed, even if the GET then fails.
+        *evidence = Some(WriteEvidence::Sent);
         let actual = match self {
             Self::Polling(_)
             | Self::ProfilePolling(_)
@@ -2371,6 +2424,7 @@ impl Control {
             )
         }
         let actual = actual?;
+        *evidence = (actual != new).then_some(WriteEvidence::Different(actual));
         if actual != new && matches!(self, Self::Threshold(_) | Self::Sleep(_)) {
             bail!(
                 "{} returned {} after requesting {}. Refresh to check the device.",
@@ -2402,6 +2456,33 @@ fn settled_value(previous: Value, mut read: impl FnMut() -> Result<Value>) -> Re
 }
 
 pub type Readings = Vec<(Control, Result<Value, String>)>;
+
+/// A partial inspection still has useful controls. Keep the first unavailable
+/// row's typed rejection before its error is rendered for the UI. Neither a
+/// later row nor a successful fallback may stand in for that rejection.
+#[derive(Default)]
+pub struct ReadFailure(Option<(Control, Option<crate::link::DeviceStatus>)>);
+
+impl ReadFailure {
+    fn capture<'a>(&mut self, control: Control, error: &'a anyhow::Error) -> &'a anyhow::Error {
+        self.0
+            .get_or_insert_with(|| (control, error.downcast_ref().copied()));
+        error
+    }
+
+    fn message(&mut self, control: Control, error: &anyhow::Error) -> String {
+        format!("{:#}", self.capture(control, error))
+    }
+
+    /// Overlays may have removed the unavailable control. Only attach its
+    /// status when it still corresponds to the first failure shown.
+    pub fn status(self, rows: &Readings) -> Option<crate::link::DeviceStatus> {
+        let (control, status) = self.0?;
+        let (shown, _) = rows.iter().find(|(_, value)| value.is_err())?;
+        if *shown == control { status } else { None }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Change {
     pub pid: u16,
@@ -2467,6 +2548,24 @@ fn keyboard_backlight(pid: u16) -> Option<(u8, [u8; 2])> {
     }
 }
 
+fn supported_region(pid: u16, tx: u8, zone: u8) -> bool {
+    match pid {
+        // Indicator brightness uses a stored switch, while its single
+        // static color is on live profile zero. Keep it out of RGB scenes.
+        0x68 | 0x69 if matches!(zone, 22 | 23) => false,
+        // The detachable thumb grid shares the backlight. A receiver's
+        // underglow cannot be treated as part of the mouse.
+        0xa7 | 0xa8 => tx == 0x1f && matches!(zone, 4 | 5),
+        // Only the linker's own underglow. The mouse has another address.
+        0xa4 => tx == 0xff && matches!(zone, 10 | 15),
+        0xf1f => tx == 0x3f && matches!(zone, 26..=31),
+        // The wireless controller has three ports. Use only the
+        // protocol 2.5 interface, never the separate frame interface.
+        0xf2c => tx == 0x1f && matches!(zone, 26..=28),
+        _ => matches!(zone, 1 | 4 | 5 | 10 | 11 | 16..=18 | 22 | 23),
+    }
+}
+
 fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
     if let Some(legacy) = legacy_matrix::find(l.pid) {
         return Ok(vec![legacy.region(l, tx)?.0]);
@@ -2494,22 +2593,7 @@ fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
     let mut found = vec![];
     for r in data.chunks_exact(5) {
         let zone = r[0];
-        let supported = match l.pid {
-            // Indicator brightness uses a stored switch, while its single
-            // static color is on live profile zero. Keep it out of RGB scenes.
-            0x68 | 0x69 if matches!(zone, 22 | 23) => false,
-            // The detachable thumb grid shares the backlight. A receiver's
-            // underglow cannot be treated as part of the mouse.
-            0xa7 | 0xa8 => tx == 0x1f && matches!(zone, 4 | 5),
-            // Only the linker's own underglow. The mouse has another address.
-            0xa4 => tx == 0xff && matches!(zone, 10 | 15),
-            0xf1f => tx == 0x3f && matches!(zone, 26..=31),
-            // The wireless controller has three ports. Use only the
-            // protocol 2.5 interface, never the separate frame interface.
-            0xf2c => tx == 0x1f && matches!(zone, 26..=28),
-            _ => matches!(zone, 1 | 4 | 5 | 10 | 11 | 16..=18 | 22 | 23),
-        };
-        if !supported {
+        if !supported_region(l.pid, tx, zone) {
             continue;
         }
         let c = Control::Zone { tx, zone };
@@ -2582,6 +2666,7 @@ fn fan_speed(link: &mut Link, port: u8, ports: &[u8]) -> Result<Value> {
     Ok(Value::FanSpeed(rpm))
 }
 
+#[cfg(test)]
 fn read_controls(p: &Product, link: &mut Link) -> Readings {
     read_controls_with(p, link, Control::read)
 }
@@ -2590,10 +2675,18 @@ fn verified_controls(
     p: &Product,
     link: &mut Link,
 ) -> Result<(Option<u8>, Readings, Option<smart_dimming::Review>)> {
+    verified_controls_observed(p, link, &mut ReadFailure::default())
+}
+
+fn verified_controls_observed(
+    p: &Product,
+    link: &mut Link,
+    failure: &mut ReadFailure,
+) -> Result<(Option<u8>, Readings, Option<smart_dimming::Review>)> {
     let receiver = link.io.paired_receiver();
     let slot = onboard::baseline(link)?;
     let mut dimming = None;
-    let mut values = read_controls_with(p, link, |control, link| {
+    let mut values = read_controls_observed(p, link, failure, |control, link| {
         if control == Control::SmartDimming {
             let (review, value) = smart_dimming::Review::read(link)?;
             ensure!(
@@ -2603,13 +2696,23 @@ fn verified_controls(
             dimming = Some(review);
             Ok(value)
         } else {
-            control.read(link)
+            // The outer bank checks alone cannot catch a temporary switch
+            // between individual GETs. Check each active-slot selector too.
+            control.read_checked(link, slot)
         }
     });
     for (control, reading) in &mut values {
         if matches!(reading, Ok(Value::Polling(_))) {
             // A missing stored response does not invalidate a valid live GET.
             *control = control.observe_polling(link).unwrap_or(*control);
+        }
+        // A profile-only fallback can identify a replacement bank and
+        // then fail its GET. Do not admit the rest of that panel either.
+        if let (Some(expected), Some(actual)) = (slot, control.observed_polling_bank()) {
+            ensure!(
+                actual == expected,
+                "Profile switched during read. Refresh the device."
+            );
         }
     }
     ensure!(
@@ -2653,13 +2756,23 @@ pub(crate) fn paired_readings(
     polling::diagnostic::read(p, link)
 }
 
+#[cfg(test)]
 fn read_controls_with(
     p: &Product,
     link: &mut Link,
+    read: impl FnMut(Control, &mut Link) -> Result<Value>,
+) -> Readings {
+    read_controls_observed(p, link, &mut ReadFailure::default(), read)
+}
+
+fn read_controls_observed(
+    p: &Product,
+    link: &mut Link,
+    failure: &mut ReadFailure,
     mut read: impl FnMut(Control, &mut Link) -> Result<Value>,
 ) -> Readings {
     if gamepad::layout(p.pid).is_some() {
-        return gamepad::read_controls(p, link);
+        return gamepad::read_controls_observed(p, link, failure);
     }
     if p.pid == 0xf3c {
         let ports = fan_ports(link);
@@ -2670,11 +2783,11 @@ fn read_controls_with(
                 let value = match (c, &ports) {
                     (Control::Vent(port), Ok(list)) => vent::pwm(link, port, list)
                         .map(Value::Vent)
-                        .map_err(|e| e.to_string()),
+                        .map_err(|e| failure.capture(c, &e).to_string()),
                     (Control::Fan(port), Ok(list)) => {
-                        fan_speed(link, port, list).map_err(|e| e.to_string())
+                        fan_speed(link, port, list).map_err(|e| failure.capture(c, &e).to_string())
                     }
-                    (_, Err(e)) => Err(e.to_string()),
+                    (_, Err(e)) => Err(failure.capture(c, e).to_string()),
                     _ => Err("Unknown fan controller command".into()),
                 };
                 (c, value)
@@ -2689,11 +2802,11 @@ fn read_controls_with(
         }
         if let Control::ProfilePolling(profile) = c {
             match profile.bind(link) {
-                Ok(bound) => readings.push((
-                    Control::ProfilePolling(bound),
-                    bound.read(link).map_err(|e| format!("{e:#}")),
-                )),
-                Err(e) => readings.push((c, Err(format!("{e:#}")))),
+                Ok(bound) => {
+                    let c = Control::ProfilePolling(bound);
+                    readings.push((c, bound.read(link).map_err(|e| failure.message(c, &e))));
+                }
+                Err(e) => readings.push((c, Err(failure.message(c, &e)))),
             }
             continue;
         }
@@ -2701,7 +2814,8 @@ fn read_controls_with(
             match regions(link, tx) {
                 Ok(zones) => {
                     for zone in zones {
-                        readings.push((zone, zone.read(link).map_err(|e| format!("{e:#}"))));
+                        readings
+                            .push((zone, zone.read(link).map_err(|e| failure.message(zone, &e))));
                         // Only enable effects when this zone advertises the
                         // command and its active effect can be represented.
                         if let Control::Zone { tx, zone } = zone
@@ -2710,15 +2824,18 @@ fn read_controls_with(
                             // Keep a failed read visible alongside a working
                             // brightness control. Only successful reads are
                             // admitted to the session's write allowlist.
-                            readings.push((c, c.read(link).map_err(|e| format!("{e:#}"))));
+                            readings.push((c, c.read(link).map_err(|e| failure.message(c, &e))));
                         }
                     }
                 }
-                Err(e) => readings.push((c, Err(format!("{e:#}")))),
+                Err(e) => readings.push((c, Err(failure.message(c, &e)))),
             }
         } else {
             if let Some(effect) = quick_lighting::fixed_effect(p.pid, c) {
-                readings.push((effect, read(effect, link).map_err(|e| format!("{e:#}"))));
+                readings.push((
+                    effect,
+                    read(effect, link).map_err(|e| failure.message(effect, &e)),
+                ));
             }
             let result = read(c, link);
             if result.is_err()
@@ -2726,7 +2843,7 @@ fn read_controls_with(
             {
                 readings.push((control, Ok(value)));
             } else {
-                readings.push((c, result.map_err(|e| format!("{e:#}"))));
+                readings.push((c, result.map_err(|e| failure.message(c, &e))));
             }
         }
     }
@@ -2827,6 +2944,16 @@ impl Session {
         pid: u16,
         routes: &crate::pairing::radio::Routes,
     ) -> Result<Readings> {
+        self.read_via_observed(pid, routes, &mut ReadFailure::default())
+    }
+
+    pub fn read_via_observed(
+        &mut self,
+        pid: u16,
+        routes: &crate::pairing::radio::Routes,
+        failure: &mut ReadFailure,
+    ) -> Result<Readings> {
+        *failure = ReadFailure::default();
         if pid == hanbo::PID
             && let Some(SpecialSession::Hanbo(c)) = &mut self.1
             && c.reusable()
@@ -2886,7 +3013,7 @@ impl Session {
             };
             match p.open_controls() {
                 Ok(mut link) => {
-                    let usb = read_controls(p, &mut link);
+                    let usb = read_controls_observed(p, &mut link, failure, Control::read);
                     let allowed = usb
                         .iter()
                         .filter_map(|(c, v)| v.as_ref().ok().map(|&v| (*c, v)))
@@ -2914,7 +3041,7 @@ impl Session {
             return Ok(rows);
         }
         let mut link = crate::pairing::radio::controls(pid, routes)?;
-        let (slot, values, dimming) = verified_controls(p, &mut link)?;
+        let (slot, values, dimming) = verified_controls_observed(p, &mut link, failure)?;
         self.2 = slot;
         self.3 = dimming;
         let allowed = values
@@ -2925,6 +3052,16 @@ impl Session {
         Ok(values)
     }
     pub fn apply(&mut self, c: Change) -> Result<()> {
+        self.apply_observed(c, &mut None)
+    }
+    /// A failed edit can still have reached the hardware. Preserve the normal
+    /// error and its entire source chain independently of any known progress.
+    pub fn apply_observed(
+        &mut self,
+        c: Change,
+        evidence: &mut Option<WriteEvidence>,
+    ) -> Result<()> {
+        *evidence = None;
         if let Some(SpecialSession::Hanbo(s)) = &mut self.1 {
             return s.apply(c);
         }
@@ -2956,6 +3093,7 @@ impl Session {
                 SpecialSession::Display(_) => bail!("Read the display again"),
             };
         }
+        *evidence = Some(WriteEvidence::NotSent);
         let (mut l, allowed) = self.0.take().context("Read controls first")?;
         let slot = self.2.take();
         onboard::guard(&mut l, slot)?;
@@ -2972,6 +3110,7 @@ impl Session {
                 "Unsupported effect options for this device"
             );
             if c.pid == elite_lighting::PID {
+                *evidence = None;
                 return elite_lighting::apply(&mut l, &allowed, c);
             }
         }
@@ -2984,8 +3123,9 @@ impl Session {
                 "Read controls first"
             );
         }
+        *evidence = None;
         c.control
-            .change_from(&mut l, c.previous, c.next, slot, review)
+            .change_from(&mut l, c.previous, c.next, slot, review, evidence)
     }
 }
 
@@ -5824,6 +5964,43 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn recalling_custom_speaker_eq_confirms_a_selector_not_a_curve_upload() -> Result<()> {
+        use speakers::Curve;
+        let control = Control::PlaybackEq;
+        for pid in [0x570, 0x5a2, 0xf66] {
+            let mut sim = speaker();
+            sim.values
+                .insert((8, 4, 0, 0), vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+            let writes = sim.writes.clone();
+            let mut link = Link {
+                pid,
+                io: Box::new(sim),
+            };
+            let change = Change {
+                pid,
+                control,
+                previous: control.read(&mut link)?,
+                next: Value::SpeakerEq(Curve::RecallCustom),
+            };
+            control.change(&mut link, change.previous, change.next)?;
+            let rows = vec![(control, Ok(control.read(&mut link)?))];
+            assert_eq!(writes.borrow().as_slice(), [vec![31, 8, 2, 0, 16]]);
+            assert_eq!(change.readback(&rows), Readback::Confirmed, "{pid:04X}");
+            assert!(matches!(
+                change.readback(&vec![(control, Ok(change.previous))]),
+                Readback::Different { .. }
+            ));
+            let upload = Change {
+                next: Value::SpeakerEq(Curve::Custom([0; 10])),
+                ..change
+            };
+            assert!(matches!(upload.readback(&rows), Readback::Different { .. }));
+        }
+        Ok(())
+    }
+
     #[test]
     fn speaker_changes_guard_profile_preset_band_range_and_readback() -> Result<()> {
         use speakers::Curve;
@@ -6083,6 +6260,74 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn distinguish_check_failure_lost_ack_failed_read_and_reported_value() {
+        use WriteEvidence::*;
+        #[derive(Clone, Copy)]
+        enum Stop {
+            Preflight,
+            Ack,
+            Verify,
+            Ignore,
+            None,
+        }
+        struct Response(Simulated, Stop);
+        impl crate::link::Transport for Response {
+            fn send(&mut self, data: &[u8; 90]) -> Result<()> {
+                self.0.send(data)
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                let sent = !self.0.writes.borrow().is_empty();
+                let op = self.0.last[7];
+                if matches!(
+                    (self.1, sent, op),
+                    (Stop::Preflight, false, 0x84)
+                        | (Stop::Ack, true, 4)
+                        | (Stop::Verify, true, 0x84)
+                ) {
+                    bail!("Synthetic device timeout");
+                }
+                self.0.recv()
+            }
+        }
+        let change = Change {
+            pid: 0x0228,
+            control: Control::Brightness {
+                tx: 31,
+                extended: true,
+                zone: 5,
+            },
+            previous: Value::Brightness(127),
+            next: Value::Brightness(56),
+        };
+        for (stop, evidence, count) in [
+            (Stop::Preflight, Some(NotSent), 0),
+            (Stop::Ack, None, 1),
+            (Stop::Verify, Some(Sent), 1),
+            (Stop::Ignore, Some(Different(change.previous)), 1),
+            (Stop::None, None, 1),
+        ] {
+            let mut sim = Simulated {
+                ignore_write: matches!(stop, Stop::Ignore),
+                ..Simulated::default()
+            };
+            sim.values.insert((5, 4, 0, 0), vec![1]);
+            sim.values.insert((15, 4, 1, 5), vec![1, 5, 127]);
+            let writes = sim.writes.clone();
+            let link = Link {
+                pid: change.pid,
+                io: Box::new(Response(sim, stop)),
+            };
+            let mut editor =
+                Session::from_controls(link, vec![(change.control, change.previous)], Some(1));
+            let mut seen = Some(Different(Value::Toggle(false)));
+            let result = editor.apply_observed(change, &mut seen);
+            assert_eq!(result.is_ok(), matches!(stop, Stop::None), "{result:?}");
+            assert_eq!(writes.borrow().len(), count);
+            assert_eq!(seen, evidence, "{result:?}");
+        }
     }
 
     // A physical switch can happen between any two replies.
@@ -6459,6 +6704,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn failed_profile_polling_keeps_the_rejection_for_the_bound_slot() {
+        struct RejectPolling(Box<dyn crate::link::Transport>);
+        impl crate::link::Transport for RejectPolling {
+            fn send(&mut self, request: &[u8; 90]) -> Result<()> {
+                assert!(request[7] >= 128);
+                self.0.send(request)
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                let mut response = self.0.recv()?;
+                if response[6..8] == [0, 0x8e] {
+                    response[0] = 5;
+                }
+                Ok(response)
+            }
+        }
+        let pid = 0xcc;
+        let mut link = fake(pid);
+        link.io = Box::new(RejectPolling(link.io));
+        let mut failure = ReadFailure::default();
+        let readings =
+            read_controls_observed(&PRODUCTS[&pid], &mut link, &mut failure, Control::read);
+        let (control, _) = readings.iter().find(|(_, v)| v.is_err()).unwrap();
+        assert_eq!(control.observed_polling_bank(), Some(1));
+        assert_eq!(
+            failure.status(&readings).and_then(|s| s.code_for(pid)),
+            Some(5)
+        );
+    }
+
     fn simulated_controls(p: &Product, l: &mut Link) -> Readings {
         read_controls_with(p, l, |c, l| match c {
             Control::Laptop(field) => field.simulated(l),
@@ -6619,6 +6894,17 @@ mod tests {
                 c.change(&mut l, old, new).unwrap();
                 assert!(c.change(&mut l, old, new).is_err());
                 assert_eq!(c.read(&mut l).unwrap(), new);
+                let change = Change {
+                    pid,
+                    control: c,
+                    previous: old,
+                    next: new,
+                };
+                assert_eq!(
+                    change.readback(&simulated_controls(p, &mut l)),
+                    Readback::Confirmed,
+                    "{pid:04X} {c:?} {new:?}"
+                );
             }
         }
     }

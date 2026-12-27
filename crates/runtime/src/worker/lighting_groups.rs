@@ -544,12 +544,21 @@ impl Session {
         self.panels.stop(None, None, Some(pid))
     }
     pub(super) fn read_base_controls(&mut self, pid: u16) -> Result<crate::catalog::Readings> {
+        self.inspect_controls(pid, &mut None)
+    }
+    pub(super) fn inspect_controls(
+        &mut self,
+        pid: u16,
+        status: &mut Option<DeviceStatus>,
+    ) -> Result<crate::catalog::Readings> {
         let editor = self.extra.get(pid);
-        let mut rows = editor.read_via(pid, &self.radios)?;
+        let mut failure = crate::catalog::ReadFailure::default();
+        let mut rows = editor.read_via_observed(pid, &self.radios, &mut failure)?;
         self.adaptive.overlay(pid, editor, &mut rows);
         self.panels.overlay(pid, editor, &mut rows);
         self.headset_lights.overlay(pid, editor, &mut rows);
         self.extra.overlay_audio(pid, &mut rows);
+        *status = failure.status(&rows);
         Ok(rows)
     }
 }

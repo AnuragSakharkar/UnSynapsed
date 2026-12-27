@@ -40,6 +40,13 @@ pub enum Property {
     View,
 }
 impl Property {
+    pub(super) fn confirms(self, actual: Dial, request: Dial) -> bool {
+        match self {
+            Self::Isp(f) => f.confirms(actual, request),
+            _ => actual.same(request),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         use Property::*;
         match self {
@@ -363,10 +370,7 @@ impl Session {
     fn confirm(&self, p: Property, v: Dial) -> Result<()> {
         let actual = self.get(p)?;
         ensure!(
-            match p {
-                Property::Isp(f) => f.confirms(actual, v),
-                _ => actual.same(v),
-            },
+            p.confirms(actual, v),
             "{} changed or was not confirmed. Read again.",
             p.label()
         );

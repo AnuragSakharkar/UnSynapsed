@@ -4,6 +4,7 @@ use super::{
     Change, Control, PRODUCTS, Readings, Session, Value, bands,
     buttons::live,
     listening, polling,
+    readback::reading,
     saved::{compatible, setting_key},
     scenes::{self, adaptive},
     sound,
@@ -211,6 +212,39 @@ impl Edit {
         }
     }
 
+    /// A successful manual selection stops the host rule independently
+    /// of the subsequent panel read. Never authorize an unverified value.
+    pub fn revoke_stopped_rule(&self, book: &mut Book) {
+        let c = self.change;
+        if !c.previous.app_rule() || c.next.app_rule() {
+            return;
+        }
+        let Some(d) = book
+            .get_mut(&self.unit.folder())
+            .filter(|d| d.pid == self.unit.pid)
+        else {
+            return;
+        };
+        let key = setting_key(c.control);
+        let remove = |saved: &mut Saved| {
+            if saved.values.get(&key) == Some(&Target::Setting(c.previous)) {
+                saved.values.remove(&key);
+            }
+        };
+        if self.shared() {
+            // Include legacy headset approvals kept in individual profiles.
+            for saved in d.shared.iter_mut().chain(d.profiles.values_mut()) {
+                remove(saved);
+            }
+        } else if let Some(saved) = d
+            .profiles
+            .get_mut(&self.profile)
+            .filter(|s| s.slot == self.slot)
+        {
+            remove(saved);
+        }
+    }
+
     pub fn confirm(self, rows: &Readings, book: &mut Book) {
         let control = self.change.control;
         if multi_slot(self.unit.pid)
@@ -219,44 +253,15 @@ impl Edit {
         {
             return;
         }
-        let Some((fresh, actual)) = reading(rows, control) else {
-            return;
-        };
-        if let Some((_, hz)) = fresh.saved_polling()
-            && self.change.next != Value::Polling(hz)
+        if !self
+            .change
+            .refreshed(rows)
+            .is_some_and(|(fresh, actual)| self.change.matches_setting(fresh, actual))
         {
+            self.revoke_stopped_rule(book);
             return;
         }
-        // A selector is distinct from a preset upload. Never recreate a
-        // firmware bank, replay an ordering command or replace an unedited curve.
-        let target = match (self.change.next, actual) {
-            (Value::Dynamic(want), Value::Dynamic(have)) if have.matches(want) => self.change.next,
-            (Value::Threshold(want), Value::Threshold(have))
-                if same_threshold(self.unit.pid, want, have) =>
-            {
-                self.change.next
-            }
-            (Value::StoreEq(bands::order::Edit::Activate(id)), Value::StoredEq(board))
-                if board.active == id =>
-            {
-                self.change.next
-            }
-            (Value::BandEq(v), Value::BandEq(bank))
-                if v.gains.is_none() && bank.selection() == v =>
-            {
-                self.change.next
-            }
-            (Value::HeadphoneEq(v), Value::HeadphoneEq(bank))
-                if v.gains.is_none() && bank.selection() == v =>
-            {
-                self.change.next
-            }
-            (Value::MicEq(v), Value::MicEq(bank)) if v.gains.is_none() && bank.selection() == v => {
-                self.change.next
-            }
-            (desired, value) if value == desired => value,
-            _ => return,
-        };
+        let target = self.change.next;
         let saved = if self.shared() {
             let key = setting_key(control);
             let p = &PRODUCTS[&self.unit.pid];
@@ -360,28 +365,6 @@ impl Edit {
             };
         saved.values.insert(key, confirmed);
     }
-}
-
-fn reading(rows: &Readings, control: Control) -> Option<(Control, Value)> {
-    // A new read carries the *new* stored rate. The slot, protocol, receiver
-    // and live query size must still match. Never treat a fallback profile
-    // query as confirmation of a live receiver write.
-    let mut matches = rows.iter().filter(|(c, _)| {
-        let mut actual = *c;
-        if let (
-            Some((_, old)),
-            Control::FastPolling {
-                query: polling::Query::Both { saved, .. },
-                ..
-            },
-        ) = (control.saved_polling(), &mut actual)
-        {
-            *saved = old;
-        }
-        actual == control
-    });
-    let (c, v) = matches.next()?;
-    matches.next().is_none().then_some((*c, *v.as_ref().ok()?))
 }
 
 #[derive(Default, Clone)]
@@ -734,6 +717,21 @@ impl Request {
                 && routes.get(&unit.pid).copied().unwrap_or(unit.pid) == master.pid,
             "Device connection changed"
         );
+        // Some mice support the live DPI and profile queries without a
+        // device mode reply. Only an exact match on the first read, with
+        // no other settings or rules, can use the control identity check.
+        let passive_dpi = match self.fields.as_slice() {
+            &[(c @ Control::Dpi { .. }, Target::Setting(v @ Value::Dpi(..)))]
+                if self.buttons.is_none()
+                    && self.zones.is_empty()
+                    && !self.rules.any()
+                    && !self.rules.activate_polling
+                    && self.rules.desktop_polling.is_none() =>
+            {
+                Some((c, v))
+            }
+            _ => None,
+        };
         let lighting_blocked = || lighting.is_none_or(|flag| flag.load(Ordering::Acquire));
         if lighting_blocked() {
             self.skip_lighting();
@@ -779,8 +777,15 @@ impl Request {
                 }
                 let rows = session.read_via(unit.pid, routes)?;
                 if let Some(key) = &slot {
+                    let observed = if edit.is_none()
+                        && passive_dpi.is_some_and(|pair| reading(&rows, pair.0) == Some(pair))
+                    {
+                        session.observed_control_key()
+                    } else {
+                        session.observed_key()
+                    };
                     ensure!(
-                        session.observed_key().as_ref() == Some(key),
+                        observed.as_ref() == Some(key),
                         "The active slot no longer matches this profile"
                     );
                 }
@@ -879,15 +884,17 @@ impl Request {
                 let Some(next) = difference(pid, control, previous, target)? else {
                     break;
                 };
-                rows = exchange(Some(Change {
+                let change = Change {
                     pid,
                     control,
                     previous,
                     next,
-                }))
-                .with_context(|| format!("Could not restore {}", control.label()))?;
+                };
+                rows = exchange(Some(change))
+                    .with_context(|| format!("Could not restore {}", control.label()))?;
                 writes += 1;
-                let (fresh, actual) = reading(&rows, control)
+                let (fresh, actual) = change
+                    .refreshed(&rows)
                     .with_context(|| format!("Cannot verify {}", control.label()))?;
                 control = fresh;
                 ensure!(
@@ -912,6 +919,8 @@ impl Request {
     }
 }
 
+// Already displaying the saved percentage is enough to skip a restore.
+// It cannot confirm that a newly requested raw byte reached the device.
 fn same_threshold(pid: u16, want: u8, have: u8) -> bool {
     use super::power::*;
     writable_threshold(pid, want)
