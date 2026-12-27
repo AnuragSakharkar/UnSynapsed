@@ -35,6 +35,8 @@ use std::{
 };
 pub mod keymaps;
 pub mod profiles;
+#[cfg(any(test, feature = "test-support"))]
+pub mod script;
 use profiles::RatePolicy;
 pub enum Job {
     #[cfg(target_os = "linux")]
@@ -1380,6 +1382,7 @@ impl Worker {
                         }
                         if let Err(e) = state.extra.stop_all(
                             None,
+                            &state.lighting_revoked,
                             &protected_hybrid(&state.arrivals, &state.radios, &input_modes),
                             &send,
                         ) {
@@ -1626,7 +1629,7 @@ impl Worker {
                         let inspecting = matches!(job, Job::Inspect(_));
                         let gaming_changed = matches!(&job, Job::Change(c)
                             if matches!(c.control, crate::catalog::Control::GameMode { .. } | crate::catalog::Control::BladeGame));
-                        let result = on_unit(arrival, || state.dispatch(job));
+                        let result = on_unit(arrival, || state.dispatch_editor(job, &send));
                         if matches!(&result, Ok(Reply::Switched(Err(_)))) && state.link.is_some() {
                             // Physical selection may have succeeded while
                             // the complete snapshot failed. Read the active
@@ -1715,7 +1718,9 @@ impl Worker {
                         }
                         let now = Instant::now();
                         state.shows.tick(now, &state.usb, |e| send(Reply::Error(e)));
-                        if let Err(e) = state.emote.tick(now) {
+                        if state.emote.deadline().is_some_and(|due| now >= due)
+                            && let Some(Err(e)) = state.managed_lighting(|s| s.emote.tick(now))
+                        {
                             send(Reply::Emote(Err(format!(
                                 "Microphone display stopped. {e:#}"
                             ))));
@@ -1787,6 +1792,7 @@ impl Worker {
                             send(Reply::Products(scan.map_err(|e| e.to_string()), false));
                         }
                         input_modes.forget_replaced_hybrid(|pid| state.arrival(pid));
+                        state.tick_power(&send);
                         state.extra.tick(
                             &hybrid_automatic_scope(&state.arrivals, &state.radios, &input_modes),
                             &send,
@@ -2655,7 +2661,11 @@ impl Session {
             Job::Memory(request) => {
                 use crate::catalog::onboard::Response;
                 let pid = request.pid();
-                let result = self.extra.get(pid).memory(&self.radios, request);
+                let result = self.extra.get(pid).memory_with_lighting(
+                    &self.radios,
+                    request,
+                    Some(&self.lighting_revoked),
+                );
                 if matches!(&result, Ok(Response::Switched(_)))
                     || matches!(&result, Ok(Response::Stored(inv, _, slot, _)) if *slot == inv.active)
                 {
@@ -2861,11 +2871,18 @@ impl Session {
             }
             Job::PowerLight(r) => {
                 let pid = r.pid;
-                let result = self
-                    .extra
-                    .power_edit(*r)
-                    .and_then(|()| self.read_base_controls(pid))
-                    .map_err(|e| format!("Read system lighting again. {e:#}"));
+                // Stopping is always possible. Only restore the temporary
+                // brightness while this worker still owns lighting.
+                let result = if r.action == crate::catalog::system::follow::Action::Stop
+                    && crate::catalog::system::dual_power(pid)
+                {
+                    self.managed_lighting(|s| s.extra.stop_power(pid))
+                        .unwrap_or(Ok(()))
+                } else {
+                    self.extra.power_edit(*r)
+                }
+                .and_then(|()| self.read_base_controls(pid))
+                .map_err(|e| format!("Read system lighting again. {e:#}"));
                 return Ok(Reply::Controls(pid, result));
             }
             Job::WirelessPresence(unit) => {
@@ -2891,6 +2908,7 @@ impl Session {
                 let receiver = self.radios.get(&pid).copied().unwrap_or(pid);
                 let result = if let Some(&master) = self.arrivals.get(&receiver) {
                     let lighting = !self.lighting_disabled
+                        && !self.lighting_revoked.load(Ordering::Acquire)
                         && !self.adaptive.recovering(pid)
                         && !self.games.owns_pid(pid)
                         && !crate::catalog::PRODUCTS.get(&pid).is_some_and(|p| {
@@ -2925,23 +2943,26 @@ impl Session {
                     let dim = dim.filter(|settings| {
                         settings.options.enabled() && active.get(&pid) != Some(settings)
                     });
-                    let lighting = lighting && !active.contains_key(&pid);
+                    let lighting =
+                        (lighting && !active.contains_key(&pid)).then_some(&self.lighting_revoked);
                     self.extra
                         .restore_settings(*request, master, &self.radios, lighting, &mut activated)
                         .and_then(|count| {
                             if let Some(settings) = dim {
                                 crate::catalog::units::Scope::Device(master).run(|| {
-                                    // Rule::start binds the full slot and mode on the
-                                    // scoped lighting link. The profile editor accepts
-                                    // a narrower set of mode replies than lighting.
-                                    self.adaptive.change(
-                                        scenes::adaptive::Request {
-                                            pid,
-                                            target: Some(settings),
-                                        },
-                                        &mut self.panels,
-                                        &self.radios,
-                                    )
+                                    self.lighting_request(|state| {
+                                        // Rule::start binds the full slot and mode on the
+                                        // scoped lighting link. The profile editor accepts
+                                        // a narrower set of mode replies than lighting.
+                                        state.adaptive.change(
+                                            scenes::adaptive::Request {
+                                                pid,
+                                                target: Some(settings),
+                                            },
+                                            &mut state.panels,
+                                            &state.radios,
+                                        )
+                                    })
                                 })?;
                             }
                             Ok(count)
@@ -4032,20 +4053,9 @@ mod delivery_tests {
         assert!(!state.current_request(&request));
     }
     fn queued_worker() -> (Worker, Receiver<Message>) {
-        // Inspect the queue without starting a thread or opening a device.
-        let (tx, commands) = channel();
-        let worker = Worker {
-            tx,
-            rx: channel().1,
-            chroma: Default::default(),
-            monitor_dpi: Default::default(),
-            gaming_watch: Default::default(),
-            hybrid_automatic: Default::default(),
-            lighting_disabled: Default::default(),
-            last_id: u64::MAX,
-            handle: None,
-        };
-        (worker, commands)
+        let (mut worker, script) = Worker::scripted();
+        worker.last_id = u64::MAX;
+        (worker, script.commands)
     }
     #[cfg(windows)]
     #[test]

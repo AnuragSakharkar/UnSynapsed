@@ -6,6 +6,8 @@ use crate::{
     worker::Assignment,
 };
 use std::collections::VecDeque;
+#[cfg(test)]
+mod reconnect_workflows;
 pub(super) mod remember;
 
 #[derive(Default)]

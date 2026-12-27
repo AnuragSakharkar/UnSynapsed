@@ -7,7 +7,10 @@ use crate::{bindings::Sequence, device::onboard_meta, link::Link, product::Layer
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub mod actuation;
@@ -774,7 +777,21 @@ impl Review {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn store(&self, l: &mut Link) -> Result<Inventory> {
+        self.store_managed(l, None)
+    }
+
+    fn store_managed(&self, l: &mut Link, revoked: Option<&Arc<AtomicBool>>) -> Result<Inventory> {
+        let lighting = revoked.filter(|_| self.settings.has_lighting());
+        let check_lighting = || -> Result<()> {
+            ensure!(
+                !lighting.is_some_and(|flag| flag.load(Ordering::Acquire)),
+                super::scenes::MANAGEMENT_DISABLED
+            );
+            Ok(())
+        };
+        check_lighting()?;
         let temporary = self.address.is_some_and(|a| a.temporary());
         if let Some(map) = self.address {
             self.inventory.recheck(l)?;
@@ -793,6 +810,7 @@ impl Review {
             *self == current,
             "The device changed after review. Read the profiles again."
         );
+        check_lighting()?;
         let plan = if self.inventory.slots.contains_key(&self.slot) {
             current
         } else {
@@ -819,6 +837,7 @@ impl Review {
         };
         let inv = &plan.inventory;
         inv.recheck(l)?;
+        check_lighting()?;
         let ids = plan.uploads.resolve(l, inv)?;
         if !ids.is_empty() {
             let verified = macros::Plan::review(l, plan.keys.macro_names(), &plan.source.macros)?;
@@ -828,7 +847,8 @@ impl Review {
             );
         }
         inv.recheck(l)?;
-        onboard_settings::store(l, &plan.settings, |l| inv.check(l))?;
+        check_lighting()?;
+        onboard_settings::store_managed(l, &plan.settings, lighting, |l| inv.check(l))?;
         if let Some(dial) = &plan.dial {
             dial.commit(l, |l| inv.check(l))?;
         }
@@ -952,6 +972,12 @@ impl super::Session {
     pub fn observed(&self) -> Option<(u16, u8)> {
         Some((self.0.as_ref()?.0.pid, self.2?))
     }
+    /// Native Smart Dimming reads the profile header with the other
+    /// controls. Reuse it on refresh without querying another bank or mode.
+    pub fn observed_panel(&self) -> Option<(u16, u8, Option<crate::model::Slot>)> {
+        let (pid, slot) = self.observed()?;
+        Some((pid, slot, self.3.as_ref().map(|r| r.key.clone())))
+    }
     pub fn observed_key(&mut self) -> Option<crate::model::Slot> {
         let (_, slot) = self.observed()?;
         active_key(&mut self.0.as_mut()?.0, slot)
@@ -971,20 +997,37 @@ impl super::Session {
     }
     pub fn physical_switch(&mut self) -> Option<(u16, u8)> {
         let (pid, slot) = self.observed()?;
-        let (link, allowed) = self.0.as_mut()?;
-        let current = active(link).ok()?;
+        let current = active(&mut self.0.as_mut()?.0).ok()?;
         if slot == current {
             return None;
         }
-        // Discard old read authorizations before notifying the editor.
-        allowed.clear();
+        self.invalidate_controls();
         self.2 = Some(current);
         Some((pid, current))
+    }
+    /// Keep monitoring the profile while discarding authorizations for
+    /// rows that no longer belong to the panel shown by the editor.
+    pub fn invalidate_controls(&mut self) {
+        if let Some((_, allowed)) = &mut self.0 {
+            allowed.clear();
+        }
+        self.3 = None;
     }
     pub fn memory(
         &mut self,
         routes: &crate::pairing::radio::Routes,
         request: Request,
+    ) -> Result<Response> {
+        self.memory_with_lighting(routes, request, None)
+    }
+
+    /// Keep the worker's original lighting permission through a stored
+    /// profile's final writes without interrupting macro or keymap cleanup.
+    pub fn memory_with_lighting(
+        &mut self,
+        routes: &crate::pairing::radio::Routes,
+        request: Request,
+        revoked: Option<&Arc<AtomicBool>>,
     ) -> Result<Response> {
         let pid = request.pid();
         if bluetooth(pid) {
@@ -1035,7 +1078,7 @@ impl super::Session {
             }
             Request::Store(plan) => {
                 let now = plan
-                    .store(l)
+                    .store_managed(l, revoked)
                     .context("Profile storage could not be verified. Partial changes may remain. Refresh before retrying")?;
                 let keymap = plan.keymap();
                 Response::Stored(now, plan.source.name, plan.slot, keymap)

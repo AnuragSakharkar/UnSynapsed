@@ -817,3 +817,37 @@ fn stored_headset_effect_uses_its_own_selector_and_confirms() {
     assert!(!cosplay::valid(Value::Effect(8, [0; 3])));
     assert!(!cosplay::valid(Value::Preset(Preset::Spectrum(2))));
 }
+
+#[test]
+fn lighting_handoff_skips_headset_brightness_and_stored_effects() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let blocked = Arc::new(AtomicBool::new(true));
+    for (pid, setting) in [
+        (0x521, Setting::Light),
+        (0x521, Setting::Cosplay),
+        (0x51a, Setting::Light),
+    ] {
+        let mut io = Script::default();
+        let (old, new) = if setting == Setting::Cosplay {
+            io.expect(&[64, 129, 0, 1], 37);
+            io.respond(&[65, 129, 0, 1, 3, 0], 33);
+            (Value::Effect(3, [0; 3]), Value::Effect(1, [16; 3]))
+        } else {
+            if pid == 0x51a {
+                io.avnera_link(1);
+                io.expect(&[255, 10, 0, 253, 4, 18, 241, 2, 113], 64);
+                io.respond(&[255, 10, 0, 254, 18, 4, 31, 3, 113, 9], 64);
+            } else {
+                io.expect(&[64, 130, 4], 37);
+                io.respond(&[65, 130, 0, 4, 9], 33);
+            }
+            (Value::Brightness(9), Value::Brightness(62))
+        };
+        let result =
+            crate::catalog::scenes::with_management(&blocked, || io.run(pid, setting, old, new));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            crate::catalog::scenes::MANAGEMENT_DISABLED
+        );
+    }
+}

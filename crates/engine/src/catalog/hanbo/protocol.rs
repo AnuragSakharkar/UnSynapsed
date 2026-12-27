@@ -1,6 +1,12 @@
 use super::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 struct Sim {
     level: [u8; 2],
+    handoff: Option<(usize, Arc<AtomicBool>)>,
     fail: bool,
     modes: [u8; 2],
     delayed: Option<[u8; 2]>,
@@ -18,7 +24,14 @@ impl Wire for Sim {
             self.writes.push(packet);
         }
         match (cmd, args) {
-            (0x72, []) => out[2..4].copy_from_slice(&self.level),
+            (0x72, []) => {
+                out[2..4].copy_from_slice(&self.level);
+                if let Some((after, flag)) = &self.handoff
+                    && self.writes.len() == *after
+                {
+                    flag.store(true, Ordering::Release);
+                }
+            }
             (0x70, [i, n]) => {
                 if !(self.fail && *i == 1) {
                     self.level[usize::from(*i)] = *n;
@@ -53,6 +66,7 @@ fn new() -> Controller<Sim> {
     Controller::new(Sim {
         fail: false,
         level: [25, 75],
+        handoff: None,
         writes: vec![],
         modes: [2; 2],
         delayed: None,
@@ -162,5 +176,35 @@ fn idle_and_global_brightness_respect_the_two_distinct_levels() -> Result<()> {
     levels.session.device.level[1] = 65;
     assert!(levels.release().is_err());
     assert_eq!(levels.session.device.level, [26, 65]);
+    Ok(())
+}
+
+#[test]
+fn lighting_handoff_cancels_the_next_cooler_channel_or_rollback() -> Result<()> {
+    for done in [0, 1, 2] {
+        let blocked = Arc::<AtomicBool>::default();
+        let mut controller = new();
+        controller.readings();
+        controller.device.handoff = Some((done, blocked.clone()));
+        controller.device.fail = true;
+        let change = Change {
+            pid: PID,
+            control: Control::CoolingLights,
+            previous: Value::CoolingLights(25, 75),
+            next: Value::CoolingLights(50, 50),
+        };
+        crate::catalog::scenes::with_management(&blocked, || -> Result<()> {
+            let result = controller.apply(change);
+            assert!(blocked.load(Ordering::Acquire));
+            assert_eq!(controller.device.writes.len(), done);
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                crate::catalog::scenes::MANAGEMENT_DISABLED
+            );
+            let old = controller.preset(Part::Fan)?;
+            controller.send_preset(Part::Fan, old, Setting::new(Part::Fan, Mode::Quiet))
+        })?;
+        assert_eq!(controller.device.writes.len(), done + 1);
+    }
     Ok(())
 }

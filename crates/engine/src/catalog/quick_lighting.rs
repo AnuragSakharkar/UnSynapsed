@@ -349,11 +349,11 @@ impl Plan {
         }
         Ok(())
     }
-    fn read(&self, l: &mut Link, control: Control) -> Result<Value> {
+    fn read(&self, l: &mut Link, control: Control, baseline: Option<u8>) -> Result<Value> {
         if let Some(request) = self.storage() {
             control.read_at(l, request.slot.id)
         } else {
-            control.read(l)
+            control.read_checked(l, baseline)
         }
     }
     fn change(
@@ -558,12 +558,13 @@ impl Session {
         for c in &plan.edits {
             let live = plan.stored.as_ref().map_or(c.previous, |s| s.live);
             ensure!(
-                allowed.contains(&(c.control, live)) && c.control.read(&mut l)? == live,
+                allowed.contains(&(c.control, live))
+                    && c.control.read_checked(&mut l, slot)? == live,
                 "Lighting changed since the last read"
             );
             if plan.stored.is_some() {
                 ensure!(
-                    plan.read(&mut l, c.control)? == c.previous,
+                    plan.read(&mut l, c.control, slot)? == c.previous,
                     "Stored lighting changed since review"
                 );
             }
@@ -580,7 +581,7 @@ impl Session {
                 plan.guard(&mut l, slot)?;
                 if let Some(stored) = &plan.stored {
                     ensure!(
-                        plan.read(&mut l, c.control)? == c.previous
+                        plan.read(&mut l, c.control, slot)? == c.previous
                             && c.control.read(&mut l)? == stored.live,
                         "Stored or live color changed. Review again."
                     );
@@ -591,7 +592,7 @@ impl Session {
             }
             for c in &plan.edits {
                 ensure!(
-                    plan.read(&mut l, c.control)? == c.next,
+                    plan.read(&mut l, c.control, slot)? == c.next,
                     "Lighting changed during verification"
                 );
             }
@@ -602,7 +603,7 @@ impl Session {
             for c in attempted.iter().rev() {
                 let restore = (|| -> Result<()> {
                     plan.guard(&mut l, slot)?;
-                    let actual = plan.read(&mut l, c.control)?;
+                    let actual = plan.read(&mut l, c.control, slot)?;
                     if actual == c.previous {
                         return Ok(());
                     }

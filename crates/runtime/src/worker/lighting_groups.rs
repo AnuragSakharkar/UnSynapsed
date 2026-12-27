@@ -982,6 +982,43 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_lighting_yields_to_ambient_then_honors_an_opt_out() -> Result<()> {
+        let (mut session, group) = ambient_pair()?;
+        let arrivals = session.arrivals.clone();
+        let mut batch = AmbientBatch::solid(group.token, SCREEN, [73; 3]);
+        session.play_group_in(group.clone(), &arrivals, &mut batch)?;
+        let playing = session.scene_tokens();
+        for target in [Target::Mouse, Target::Dock] {
+            let job = Job::Edit(
+                DOCK,
+                EditTarget::Live(group.slot),
+                Area::Lights,
+                Box::new(Profile {
+                    target,
+                    ..Default::default()
+                }),
+                Fields {
+                    restoring: true,
+                    ..Default::default()
+                },
+            );
+            assert!(session.before_lighting_change(&job).is_err());
+            assert_eq!(session.scene_tokens(), playing);
+        }
+        session.manage_lighting(false);
+        assert!(session.scene_tokens().is_empty());
+        session.arrivals.insert(DOCK, Unit::new(DOCK, b"dock", 2));
+        let request = Job::StartupScene(group, session.arrivals.clone(), None);
+        assert!(session.before_lighting_change(&request).is_err());
+        session.restore()?;
+        for id in [1, DOCK_ZONE] {
+            let light = session.link.as_mut().unwrap().read_light_raw(id, 0)?;
+            assert_eq!(light.0.rgb, [73; 3]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn opt_out_during_dedicated_scene_stop_does_not_restore_either_live_zone() -> Result<()> {
         use crate::link::Transport;
         struct RevokeOnRead(Box<dyn Transport>, Arc<AtomicBool>);

@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod radio;
+#[cfg(test)]
+pub(super) mod workflows;
 
 // A rule may be paused while another physical slot or local profile is
 // selected. Stopping it must revoke the original approval, not the selection.
@@ -776,7 +778,14 @@ impl App {
             self.save_restore_settings(|book| first.revoke_rate(book));
             return;
         }
-        if first.profile != self.restore_profile_name(unit.pid) {
+        // A physical switch can arrive before this completion. The new
+        // bank can have the same local name and even the same setting.
+        if self.hardware.inventory_failed()
+            || first.profile != self.restore_profile_name(unit.pid)
+            || first
+                .slot()
+                .is_some_and(|slot| self.switching.identities.get(&unit.pid) != Some(slot))
+        {
             return;
         }
         let Some(w) = self.reconnect.get(unit) else {

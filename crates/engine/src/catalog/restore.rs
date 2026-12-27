@@ -5,7 +5,7 @@ use super::{
     buttons::live,
     listening, polling,
     saved::{compatible, setting_key},
-    scenes::adaptive,
+    scenes::{self, adaptive},
     sound,
     units::{Scope, Unit},
 };
@@ -13,6 +13,10 @@ use crate::model::Slot;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 mod scope;
 pub mod wireless;
@@ -157,6 +161,9 @@ pub struct Edit {
     slot: Option<Slot>,
 }
 impl Edit {
+    pub fn slot(&self) -> Option<&Slot> {
+        self.slot.as_ref()
+    }
     pub fn shared(&self) -> bool {
         device_setting(self.unit.pid, self.change.control)
     }
@@ -718,6 +725,7 @@ impl Request {
         mut self,
         master: Unit,
         routes: &crate::pairing::radio::Routes,
+        lighting: Option<&Arc<AtomicBool>>,
         busy: impl Fn(Control) -> bool,
     ) -> Result<usize> {
         let unit = self.unit;
@@ -726,17 +734,22 @@ impl Request {
                 && routes.get(&unit.pid).copied().unwrap_or(unit.pid) == master.pid,
             "Device connection changed"
         );
+        let lighting_blocked = || lighting.is_none_or(|flag| flag.load(Ordering::Acquire));
+        if lighting_blocked() {
+            self.skip_lighting();
+        }
+        let unavailable = |c: Control| busy(c) || c.device_lighting() && lighting_blocked();
         let slot = self.slot.clone();
         let buttons = self
             .buttons
             .take()
-            .filter(|b| b.button_control().is_some_and(|c| !busy(c)));
+            .filter(|b| b.button_control().is_some_and(|c| !unavailable(c)));
         Scope::Device(master).run(|| {
             // Never consume another editor's connection or its read baseline.
             let mut session = Session::default();
             let p = &PRODUCTS[&unit.pid];
             let selected = self.fields.iter().map(|&(c, _)| c).collect::<Vec<_>>();
-            let count = self.run(busy, |edit| {
+            let count = self.run(unavailable, |edit| {
                 if let Some(change) = edit {
                     if let Some(key) = &slot {
                         ensure!(
@@ -744,7 +757,18 @@ impl Request {
                             "Profile changed before restoring settings"
                         );
                     }
-                    session.apply(change)?;
+                    // A mixed restore may include unrelated buttons, audio
+                    // or polling settings. Bind only the lighting operation
+                    // to the permission that was active when it started.
+                    if change.control.device_lighting() {
+                        let flag = lighting.context(scenes::MANAGEMENT_DISABLED)?;
+                        scenes::with_management(flag, || {
+                            scenes::require_management()?;
+                            session.apply(change)
+                        })?;
+                    } else {
+                        session.apply(change)?;
+                    }
                 }
                 // Avnera needs two feature transactions per field. Do not
                 // query unrelated lights or timers on every gain change.

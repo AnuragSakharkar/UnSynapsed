@@ -514,6 +514,10 @@ impl Product {
             "Use the headset output and input reports"
         );
         let interface = self.interface.context("No registered controls")?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(link) = crate::simulation::next_control_link(self.pid) {
+            return Ok(link);
+        }
         let io = if self.pid == 0x53e {
             mixer::open(self.pid, interface)?
         } else if let Some(layout) = gamepad::layout(self.pid) {
@@ -1763,6 +1767,9 @@ impl Control {
         }
     }
     fn read(self, l: &mut Link) -> Result<Value> {
+        self.read_checked(l, None)
+    }
+    fn read_checked(self, l: &mut Link, reviewed: Option<u8>) -> Result<Value> {
         if audio::headset_receiver(l.pid) {
             ensure!(
                 l.request(0x1f, 0, 0xb8, 1, &[])?.as_slice() == [1],
@@ -1840,7 +1847,7 @@ impl Control {
             | Self::Scroll(_)
             | Self::Acceleration
             | Self::SmartReel => {
-                let slot = self.edit_slot(l)?;
+                let slot = self.checked_edit_slot(l, reviewed)?;
                 self.read_at(l, slot)?
             }
             // Carol uses the speaker's live selector. The third byte is the
@@ -1959,7 +1966,7 @@ impl Control {
             Self::FastPolling { .. }
                 if polling::profile_keyboard(l.pid) || self.profile_polling_slot().is_some() =>
             {
-                let slot = self.edit_slot(l)?;
+                let slot = self.checked_edit_slot(l, reviewed)?;
                 self.read_at(l, slot)?
             }
             Self::Dpi { .. }
@@ -2058,13 +2065,14 @@ impl Control {
         })
     }
     fn change(self, l: &mut Link, old: Value, new: Value) -> Result<()> {
-        self.change_from(l, old, new, None)
+        self.change_from(l, old, new, None, None)
     }
     fn change_from(
         self,
         l: &mut Link,
         old: Value,
         new: Value,
+        reviewed: Option<u8>,
         review: Option<smart_dimming::Review>,
     ) -> Result<()> {
         // One field per confirmation. Never retry an ambiguous write.
@@ -2084,7 +2092,7 @@ impl Control {
             };
             return review.change(l, old, new);
         }
-        let slot = self.edit_slot(l)?;
+        let slot = self.checked_edit_slot(l, reviewed)?;
         if self == Self::Ports {
             return strips::Ports::change(l, old, new);
         }
@@ -2193,7 +2201,7 @@ impl Control {
         // Stages must patch the current report and check it in the same step.
         if !matches!(self, Self::Stages { .. }) {
             ensure!(
-                self.read(l)? == old && self.edit_slot(l)? == slot,
+                self.read_checked(l, Some(slot))? == old && self.edit_slot(l)? == slot,
                 "Device setting changed. Read controls again"
             );
         }
@@ -2354,8 +2362,8 @@ impl Control {
             | Self::Threshold(_)
             | Self::Sleep(_)
             | Self::Brightness { extended: true, .. }
-            | Self::Zone { .. } => settled_value(old, || self.read(l)),
-            _ => self.read(l),
+            | Self::Zone { .. } => settled_value(old, || self.read_checked(l, Some(slot))),
+            _ => self.read_checked(l, Some(slot)),
         };
         if self == Self::Listening(listening::Field::BluetoothSwitch) && actual.is_err() {
             bail!(
@@ -2976,7 +2984,8 @@ impl Session {
                 "Read controls first"
             );
         }
-        c.control.change_from(&mut l, c.previous, c.next, review)
+        c.control
+            .change_from(&mut l, c.previous, c.next, slot, review)
     }
 }
 
@@ -6076,22 +6085,183 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn smart_dimming_cannot_follow_a_slot_switch_after_the_session_check() {
-        struct Switched(Simulated);
-        impl crate::link::Transport for Switched {
+    // A physical switch can happen between any two replies.
+    fn after_reply(
+        sim: Simulated,
+        hook: impl FnMut(&mut Simulated) + 'static,
+    ) -> Box<dyn crate::link::Transport> {
+        struct Endpoint<F>(Simulated, F);
+        impl<F: FnMut(&mut Simulated)> crate::link::Transport for Endpoint<F> {
             fn send(&mut self, data: &[u8; 90]) -> Result<()> {
                 self.0.send(data)
             }
             fn recv(&mut self) -> Result<[u8; 90]> {
                 let reply = self.0.recv()?;
-                if self.0.last[6..8] == [5, 0x84] {
-                    self.0.values.insert((5, 4, 0, 0), vec![2]);
-                }
+                self.1(&mut self.0);
                 Ok(reply)
             }
         }
+        Box::new(Endpoint(sim, hook))
+    }
+    fn switched(sim: Simulated, trigger: [u8; 2]) -> Box<dyn crate::link::Transport> {
+        after_reply(sim, move |s| {
+            if s.last[6..8] == trigger {
+                s.values.insert((5, 4, 0, 0), vec![2]);
+            }
+        })
+    }
 
+    #[test]
+    fn a_slot_switch_after_the_session_check_cannot_retarget_an_edit() {
+        for p in PRODUCTS
+            .values()
+            .filter(|p| onboard::spec(p.pid).is_some_and(|s| s.slots > 1))
+        {
+            for &control in &p.controls {
+                let (previous, next) = match control {
+                    Control::Brightness { extended: true, .. } => {
+                        (Value::Brightness(127), Value::Brightness(56))
+                    }
+                    Control::Dpi { .. } => (Value::Dpi(800, 800), Value::Dpi(1600, 1600)),
+                    _ => continue,
+                };
+                let mut sim = Simulated::default();
+                sim.values.insert((5, 4, 0, 0), vec![1]);
+                let writes = sim.writes.clone();
+                let pid = p.pid;
+                let link = Link {
+                    pid,
+                    io: switched(sim, [5, 0x84]),
+                };
+                let mut editor = Session::from_controls(link, vec![(control, previous)], Some(1));
+                let result = editor.apply(Change {
+                    pid,
+                    control,
+                    previous,
+                    next,
+                });
+                assert!(
+                    writes.borrow().is_empty(),
+                    "{pid:04X} {control:?} {:?}",
+                    writes.borrow()
+                );
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "The active profile changed. Read controls again.",
+                    "{pid:04X} {control:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_backlight_shortcut_cannot_follow_a_switch_after_its_last_guard() {
+        use backlight::{Action, Memory, Request};
+        for reviewed in [1, 2] {
+            // Capture the active bank, read its level and check it again.
+            // The next GET inside change now sees slot 2, at the same level.
+            let mut sim = Simulated::default();
+            sim.values.insert((5, 4, 0, 0), vec![reviewed]);
+            let writes = sim.writes.clone();
+            let pid = 0x0228;
+            let mut read = false;
+            let io = after_reply(sim, move |s| {
+                if s.last[6..8] == [15, 0x84] {
+                    read = true;
+                } else if read && s.last[6..8] == [5, 0x84] {
+                    s.values.insert((5, 4, 0, 0), vec![2]);
+                }
+            });
+            let link = Link { pid, io };
+            let request = Request {
+                pid,
+                action: Action::Toggle,
+                expected: Some(reviewed),
+            };
+            let outcome = crate::simulation::with_control_links(vec![link], || {
+                Memory::default().apply(request, &Default::default())
+            });
+            if reviewed == 1 {
+                assert!(outcome.is_err());
+                assert!(writes.borrow().is_empty(), "{:?}", writes.borrow());
+            } else {
+                assert_eq!(outcome.unwrap(), 0);
+                assert_eq!(*writes.borrow(), [vec![0x1f, 15, 4, 2, 5, 0]]);
+            }
+        }
+    }
+
+    #[test]
+    fn quick_lighting_cannot_verify_a_level_from_a_transient_profile() -> Result<()> {
+        let pid = 0x0228;
+        let fixed = Control::Brightness {
+            tx: 0x1f,
+            extended: true,
+            zone: 5,
+        };
+        let live = Control::Zone { tx: 0x1f, zone: 5 };
+        let allowed = vec![
+            (fixed, Value::Brightness(127)),
+            (live, Value::Brightness(255)),
+        ];
+        let plan = quick_lighting::Plan::build(pid, &allowed, Some(56), None)?;
+        let mut sim = Simulated::default();
+        sim.values.insert((15, 0, 0, 0), vec![5, 0, 3, 6, 22]);
+        sim.values.insert((15, 4, 2, 5), vec![2, 5, 56]);
+        let writes = sim.writes.clone();
+        let io = after_reply(sim, |s| {
+            // After the first verified read, the physical keyboard changes
+            // its level and briefly selects another bank at the target level.
+            if s.last[6..10] == [15, 0x84, 1, 5] && !s.writes.borrow().is_empty() {
+                s.values.insert((15, 4, 1, 5), vec![1, 5, 80]);
+                s.values.insert((5, 4, 0, 0), vec![2]);
+            } else if s.last[6..8] == [5, 0x84] {
+                s.values.insert((5, 4, 0, 0), vec![1]);
+            }
+        });
+        let mut session = Session::from_controls(Link { pid, io }, allowed, Some(1));
+        let result = session.apply_quick_lighting(plan);
+        assert_eq!(*writes.borrow(), [vec![0x1f, 15, 4, 1, 5, 56]]);
+        assert!(
+            result.is_err(),
+            "Slot 1 is now at 80. Only slot 2 is at 56."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_different_slot_cannot_confirm_a_matching_backlight_after_the_write() {
+        let pid = 0x0228;
+        let control = Control::Brightness {
+            tx: 0x1f,
+            extended: true,
+            zone: 5,
+        };
+        let previous = Value::Brightness(127);
+        for slot in [1, 2] {
+            let mut sim = Simulated::default();
+            sim.values.insert((5, 4, 0, 0), vec![slot]);
+            sim.values.insert((15, 4, 2, 5), vec![2, 5, 56]);
+            sim.values.insert((15, 4, slot, 5), vec![slot, 5, 127]);
+            let writes = sim.writes.clone();
+            let link = Link {
+                pid,
+                io: switched(sim, [15, 4]),
+            };
+            let mut editor = Session::from_controls(link, vec![(control, previous)], Some(slot));
+            let result = editor.apply(Change {
+                pid,
+                control,
+                previous,
+                next: Value::Brightness(56),
+            });
+            assert_eq!(*writes.borrow(), [vec![0x1f, 15, 4, slot, 5, 56]]);
+            assert_eq!(result.is_ok(), slot == 2, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn smart_dimming_cannot_follow_a_slot_switch_after_the_session_check() {
         let mut sim = Simulated::default();
         let writes = sim.writes.clone();
         sim.values.insert((5, 4, 0, 0), vec![1]);
@@ -6103,7 +6273,7 @@ mod tests {
         let previous = Value::SmartDimming(false, 25);
         let link = Link {
             pid,
-            io: Box::new(Switched(sim)),
+            io: switched(sim, [5, 0x84]),
         };
         let mut session = Session::from_controls(link, vec![(control, previous)], Some(1));
         session.3 = Some(smart_dimming::Review::read(&mut fake(pid)).unwrap().0);

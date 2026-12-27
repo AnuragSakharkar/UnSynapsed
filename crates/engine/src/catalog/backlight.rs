@@ -129,7 +129,7 @@ impl Memory {
             Route::Level(c) => c,
             Route::Reported(tx) => zone(&regions(l, tx)?)?,
         };
-        let Value::Brightness(before) = c.read(l)? else {
+        let Value::Brightness(before) = c.read_checked(l, slot)? else {
             bail!("No readable keyboard brightness")
         };
         let key = (r.pid, slot);
@@ -146,7 +146,13 @@ impl Memory {
         let next = r.action.target(steps, before, old);
         onboard::guard(l, slot)?;
         if before != next {
-            c.change(l, Value::Brightness(before), Value::Brightness(next))?;
+            c.change_from(
+                l,
+                Value::Brightness(before),
+                Value::Brightness(next),
+                slot,
+                None,
+            )?;
             onboard::guard(l, slot)?;
             if next == 0 {
                 self.0.insert(key, (c, before));

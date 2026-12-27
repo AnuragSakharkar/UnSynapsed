@@ -292,6 +292,7 @@ impl Link {
             self.lighting_row(0x3f, row as u8, pair.as_flattened().as_flattened())?;
             thread::sleep(Duration::from_millis(4));
         }
+        crate::catalog::scenes::require_management()?;
         self.io.send(&packet(0x3f, 0x0f, 2, 12, &[0, 0, 8])?)?;
         thread::sleep(Duration::from_millis(5));
         Ok(())

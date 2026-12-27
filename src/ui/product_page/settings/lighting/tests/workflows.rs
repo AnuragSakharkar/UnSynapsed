@@ -1,0 +1,233 @@
+//! Exercise the real lighting card, persisted profile and worker queue.
+use super::*;
+use crate::catalog::{Readings, Session, units::Unit};
+use crate::ui::reconnect::workflows::editor;
+use crate::worker::{Reply, script::Script};
+use unsynapsed_engine::simulation::{keyboard, with_control_links, with_library_root};
+
+fn lighting(ctx: &Context, app: &mut App, pid: u16, events: Vec<Event>) -> FullOutput {
+    crate::ui::offscreen_frame(
+        ctx,
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 1800.))),
+            events,
+            ..Default::default()
+        },
+        |ui| app.setting_cards(ui, &PRODUCTS[&pid], "Lighting", false),
+    )
+}
+
+fn choose_brightness(ctx: &Context, app: &mut App, pid: u16, percent: u8) {
+    let frame = lighting(ctx, app, pid, Vec::new());
+    let bar = frame
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Rect(r) if r.rect.height() == 6. && r.rect.width() > 150. => Some(r.rect),
+            _ => None,
+        })
+        .expect("brightness slider");
+    let pos = pos2(
+        bar.left() + 8. + (bar.width() - 16.) * f32::from(percent) / 100.,
+        bar.center().y,
+    );
+    for pressed in [true, false] {
+        lighting(
+            ctx,
+            app,
+            pid,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::default(),
+                },
+            ],
+        );
+        if pressed {
+            assert!(app.pending.is_none());
+        }
+    }
+}
+
+fn inspect(
+    ctx: &Context,
+    app: &mut App,
+    script: &Script,
+    unit: Unit,
+    slot: Option<Slot>,
+    rows: Readings,
+) {
+    app.poll_controls(ctx);
+    let Some((id, Job::Inspect(pid), arrival)) = script.next_request() else {
+        panic!("Expected a fresh control read")
+    };
+    assert_eq!((pid, arrival), (unit.pid, Some(unit)));
+    if let Some(key) = slot {
+        script.deliver(None, Reply::CatalogSlot(pid, key.id, Some(key)));
+    }
+    script.deliver(Some(id), Reply::Controls(pid, Ok(rows)));
+    app.replies();
+}
+
+#[test]
+fn keyboard_gesture_survives_delayed_confirmation_refresh_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    with_library_root(dir.path(), || {
+        let ctx = Context::default();
+        let pid = 0x0228;
+        let keyboard_at = |arrival| Unit::new(pid, b"desk keyboard", arrival);
+        let unit = keyboard_at(1);
+        let (mut app, script) = editor(&ctx, &dir, unit);
+        let mut device = Session::default();
+        let panel = |session: &mut Session, raw| {
+            with_control_links(vec![keyboard(2, raw, |_| {})], || {
+                session.read_via(pid, &Default::default()).unwrap()
+            })
+        };
+        let initial = panel(&mut device, 127);
+        let slot = device.observed_control_key().unwrap();
+        app.open_product(pid);
+        inspect(&ctx, &mut app, &script, unit, Some(slot.clone()), initial);
+        choose_brightness(&ctx, &mut app, pid, 22);
+        let Some((id, Job::QuickLighting(plan), arrival)) = script.next_request() else {
+            panic!("Expected one completed brightness edit")
+        };
+        assert_eq!(arrival, Some(unit));
+        let [change] = plan.live_edits() else {
+            panic!("Expected one backlight")
+        };
+        assert!(matches!(
+            change.control,
+            Control::Brightness { zone: 5, .. }
+        ));
+        assert_eq!(change.previous, Value::Brightness(127));
+        assert_eq!(change.next, Value::Brightness(56));
+        assert!(app.saved_settings(unit).is_none());
+        app.hardware.queue_read(pid);
+        app.poll_controls(&ctx);
+        lighting(&ctx, &mut app, pid, Vec::new());
+        assert!(script.next_request().is_none());
+        device.apply_quick_lighting(plan).unwrap();
+        let fresh = panel(&mut device, 56);
+        script.deliver(Some(id), Reply::QuickLighting(pid, None, Ok(fresh.clone())));
+        app.replies();
+        assert_eq!(app.saved_settings(unit).unwrap().slot.as_ref(), Some(&slot));
+        inspect(&ctx, &mut app, &script, unit, Some(slot), fresh);
+        let mut form = Form::default();
+        app.prepare_quick_lighting(pid, &mut form);
+        assert_eq!(form.live_level(), Some(56));
+        assert!(script.next_request().is_none());
+        drop(app);
+
+        let unit = keyboard_at(2);
+        let (mut app, script) = editor(&ctx, &dir, unit);
+        app.set_library(Library::load(route(app.pid).model));
+        let book = &app.library.products[&PRODUCTS[&pid].model];
+        let saved = &book.preferences[&book.selected];
+        assert_eq!(saved[&brightness("Brightness")], Preference::Number(22));
+        app.poll_restores(&ctx);
+        let Some((id, Job::RestoreSettings(request), arrival)) = script.next_request() else {
+            panic!("Missing approved reconnect check")
+        };
+        assert_eq!(arrival, Some(unit));
+        let writes = with_control_links(vec![keyboard(2, 56, |d| assert!(d[7] >= 128))], || {
+            request.restore(unit, &Default::default(), Some(&Default::default()), |_| {
+                false
+            })
+        })
+        .unwrap();
+        assert_eq!(writes, 0);
+        script.deliver(Some(id), Reply::SettingsRestored(unit, Ok(writes), None));
+        app.replies();
+        app.poll_restores(&ctx);
+        assert!(script.next_request().is_none());
+    });
+}
+
+#[test]
+fn a_linked_mouse_gesture_keeps_independent_zone_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    with_library_root(dir.path(), || {
+        let ctx = Context::default();
+        let pid = 0xa7;
+        let unit = Unit::new(pid, b"two zones", 1);
+        let (mut app, script) = editor(&ctx, &dir, unit);
+        let rows = |levels| zones(levels).into_iter().map(|(c, v)| (c, Ok(v))).collect();
+        app.open_product(pid);
+        inspect(
+            &ctx,
+            &mut app,
+            &script,
+            unit,
+            Some(Slot::named(1, "Default")),
+            rows([127, 127]),
+        );
+        choose_brightness(&ctx, &mut app, pid, 22);
+        let Some((id, Job::QuickLighting(plan), arrival)) = script.next_request() else {
+            panic!("Expected the linked zone edit")
+        };
+        assert_eq!(arrival, Some(unit));
+        let changes = plan.live_edits();
+        assert_eq!(changes.len(), 2);
+        for zone in [4, 5] {
+            assert!(
+                changes
+                    .iter()
+                    .any(|c| c.control == Control::Zone { tx: 0x1f, zone }
+                        && c.previous == Value::Brightness(127)
+                        && c.next == Value::Brightness(56))
+            );
+        }
+        // The new panel confirms the logo only. The backlight came back
+        // at another level and must not inherit the logo's approval.
+        script.deliver(
+            Some(id),
+            Reply::QuickLighting(pid, None, Ok(rows([56, 127]))),
+        );
+        app.replies();
+        let receipts = &app.saved_settings(unit).unwrap().values;
+        assert!(receipts.contains_key("zone-4"));
+        assert!(!receipts.contains_key("zone-5"));
+        let live = Live::read(pid, &app.live_rows(pid)).unwrap();
+        assert_eq!(
+            live.levels.iter().map(|(_, raw)| *raw).collect::<Vec<_>>(),
+            [56, 127]
+        );
+        assert!(script.next_request().is_none());
+    });
+}
+
+#[test]
+fn lighting_handoff_survives_a_keyboard_reconnect_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let pid = 0x0228;
+    let unit = |epoch| Unit::new(pid, b"keyboard", epoch);
+    let (mut app, _script) = editor(&ctx, &dir, unit(1));
+    app.set_lighting_management(false);
+    assert!(app.save_lighting_management(false));
+    drop(app);
+
+    let (mut app, script) = editor(&ctx, &dir, unit(2));
+    assert!(app.hardware.lighting_disabled && !app.game_lighting_enabled());
+    app.open_product(pid);
+    let frame = lighting(&ctx, &mut app, pid, Vec::new());
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t)
+        if t.galley.text() == tr("Open device lighting settings")))
+    );
+    assert!(
+        !frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t)
+        if t.galley.text() == tr("BRIGHTNESS")))
+    );
+    assert!(script.next_request().is_none());
+}

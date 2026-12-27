@@ -988,10 +988,13 @@ impl Headset {
     fn exchange(&mut self, cmd: Request, value: Option<u16>) -> Result<u16> {
         self.seq = self.seq % 31 + 1;
         let sent = self.model.frame(cmd, value, self.seq);
-        let wire = self.transfer(&sent)?;
+        let wire = self.transfer_checked(&sent, value.is_some())?;
         self.model.decode(cmd, &sent, &wire)
     }
     fn transfer(&self, sent: &Frame) -> Result<Frame> {
+        self.transfer_checked(sent, false)
+    }
+    fn transfer_checked(&self, sent: &Frame, writing: bool) -> Result<Frame> {
         let mut wire = [0; 64];
         wire[0] = self.model.report_id();
         thread::sleep(Duration::from_millis(if self.model.feature() {
@@ -999,6 +1002,9 @@ impl Headset {
         } else {
             10
         }));
+        if writing {
+            crate::catalog::scenes::require_management()?;
+        }
         #[cfg(not(target_os = "macos"))]
         let n = if self.model.feature() {
             self.device.send_feature_report(sent)?;
@@ -1039,6 +1045,15 @@ impl Model {
         mut exchange: impl FnMut(Request, Option<u16>) -> Result<u16>,
     ) -> Result<[u8; 90]> {
         let (cmd, value) = self.parse(p)?;
+        // One canonical SET can require a radio check, a switch and
+        // several separate level or recovery transfers. Never interrupt
+        // an in-flight response or block a verification read.
+        let mut exchange = |request, next: Option<u16>| {
+            if next.is_some() {
+                crate::catalog::scenes::require_management()?;
+            }
+            exchange(request, next)
+        };
         // The OLED and dial belong to the USB hub, even while the headset
         // is cabled or off. Battery and charging are themselves direct
         // read-only queries. Never gate any of these on a separate probe.

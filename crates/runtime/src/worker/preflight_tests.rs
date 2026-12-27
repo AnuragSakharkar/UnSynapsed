@@ -3,7 +3,10 @@
 use super::*;
 use crate::link::{ReadOnly, Transport};
 use crate::simulation::PollingProfiles;
+mod catalog_refresh;
+mod lighting_reconnect;
 mod polling_owner;
+mod profile_timeout;
 use std::{cell::RefCell, rc::Rc};
 
 type Writes = Rc<RefCell<Vec<[u8; 2]>>>;

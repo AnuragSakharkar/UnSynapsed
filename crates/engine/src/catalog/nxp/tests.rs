@@ -203,3 +203,35 @@ fn external_meter_interval_can_be_replaced_but_not_injected() {
         );
     }
 }
+
+#[test]
+fn lighting_handoff_preserves_headset_brightness_and_allows_haptics() -> Result<()> {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let blocked = Arc::new(AtomicBool::new(true));
+    let mut script = Script::default();
+    let mut device = headset();
+    device.values.push((Query::Level, State::Level(127)));
+    script.prepare();
+    script.reply(64, false, &[143, 1, 0, 0, 127]);
+    script.prepare();
+    script.reply(64, false, &[139, 1, 0, 1, 2]);
+    script.reply(64, true, &[138, 1]);
+    script.reply(64, false, &[139, 1, 0, 1, 3]);
+    crate::catalog::scenes::with_management(&blocked, || {
+        let level = Change {
+            control: Control::Sound(Light),
+            previous: Value::Brightness(127),
+            next: Value::Brightness(56),
+            ..action()
+        };
+        let error = device.change(&mut script, level).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            crate::catalog::scenes::MANAGEMENT_DISABLED
+        );
+        device.change(&mut script, action())
+    })?;
+    assert_eq!(script.sent.len(), 8);
+    assert!(script.input.is_empty());
+    Ok(())
+}

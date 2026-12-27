@@ -18,6 +18,8 @@ mod claims;
 pub mod hybrid;
 mod pointer;
 pub mod quick;
+#[cfg(feature = "test-support")]
+pub mod script;
 mod stream;
 pub mod typing;
 pub use stream::{Rule as TravelRule, Tester};
@@ -481,6 +483,8 @@ impl Session {
         let Some((target, guard)) = self.active.take() else {
             return Ok(None);
         };
+        #[cfg(feature = "test-support")]
+        script::finish(&self.profile)?;
         if let Some(mut guard) = guard {
             guard.finish().map_err(ReleaseError)?;
         }
@@ -571,6 +575,10 @@ impl Session {
         result
     }
     fn poll_inner(&mut self, gaming_active: bool) -> Result<()> {
+        #[cfg(feature = "test-support")]
+        if let Some(result) = script::poll(self) {
+            return result;
+        }
         let fullscreen = self.config.fullscreen_shortcuts
             && if self.config.local_gaming == Some(crate::catalog::Value::FullscreenOnly) {
                 // Both features use the same fullscreen observation.

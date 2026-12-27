@@ -82,6 +82,7 @@ impl Session {
                 self.release_receiver_lighting(pid)?;
                 self.extra.stop_all(
                     Some(pid),
+                    &self.lighting_revoked,
                     &protected_hybrid(&self.arrivals, &self.radios, modes),
                     send,
                 )?;

@@ -197,6 +197,9 @@ impl Transport for Feature {
         self.tx = (self.tx + 1) % 31;
         let bytes = encode(self.route, self.tx, packet)?;
         thread::sleep(self.delay);
+        if packet[7] < 128 {
+            crate::catalog::scenes::require_management()?;
+        }
         #[cfg(target_os = "macos")]
         self.device.send(&bytes)?;
         #[cfg(not(target_os = "macos"))]

@@ -7,6 +7,63 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+thread_local! {
+    static CONTROL_LINKS: std::cell::RefCell<Option<std::vec::IntoIter<Link>>> = const {
+        std::cell::RefCell::new(None)
+    };
+    static LIBRARY_ROOT: std::cell::RefCell<Option<PathBuf>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// Isolate both the main library and per-device copies on this thread.
+pub fn with_library_root<T>(dir: &Path, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<PathBuf>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LIBRARY_ROOT.set(self.0.take());
+        }
+    }
+    assert!(dir.is_absolute() && dir.is_dir());
+    let _reset = Reset(LIBRARY_ROOT.replace(Some(dir.to_owned())));
+    run()
+}
+
+pub(crate) fn library_root() -> Result<PathBuf> {
+    LIBRARY_ROOT
+        .with_borrow(Clone::clone)
+        .map_or_else(crate::storage::directory, Ok)
+}
+
+/// Supply each direct catalog connection opened by a synchronous workflow.
+/// An extra open must fail in the test before reaching the USB backend.
+pub fn with_control_links<T>(links: Vec<Link>, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CONTROL_LINKS.set(None);
+        }
+    }
+    CONTROL_LINKS.with_borrow_mut(|queue| {
+        assert!(queue.is_none());
+        *queue = Some(links.into_iter());
+    });
+    let _reset = Reset;
+    let result = run();
+    CONTROL_LINKS.with_borrow(|queue| assert_eq!(queue.as_ref().unwrap().len(), 0));
+    result
+}
+
+pub(crate) fn next_control_link(pid: u16) -> Option<Link> {
+    CONTROL_LINKS.with_borrow_mut(|queue| {
+        let link = queue.as_mut()?.next().expect("Unexpected catalog open");
+        assert_eq!(link.pid, pid);
+        Some(link)
+    })
+}
+
 type Record = (u8, u8, u8, Vec<u8>);
 #[derive(Default)]
 struct Image {
@@ -158,20 +215,118 @@ impl Transport for Mouse {
         } else if (c, op) == (4, 0x85) {
             result[0] = data[0];
         }
-        self.reply = vec![0; 90];
-        self.reply[0] = 2;
-        self.reply[1] = tx;
-        self.reply[5] = result.len() as u8;
-        self.reply[6] = c;
-        self.reply[7] = op;
-        self.reply[8..8 + result.len()].copy_from_slice(&result);
-        self.reply[88] = checksum(&self.reply);
+        self.reply = response(d, &result);
         Ok(())
     }
     fn recv(&mut self) -> Result<[u8; 90]> {
         Ok(self.reply.as_slice().try_into()?)
     }
 }
+fn response(d: &[u8; 90], data: &[u8]) -> Vec<u8> {
+    let mut reply = vec![0; 90];
+    reply[0] = 2;
+    reply[1] = d[1];
+    reply[5] = data.len() as u8;
+    reply[6..8].copy_from_slice(&d[6..8]);
+    reply[8..8 + data.len()].copy_from_slice(data);
+    reply[88] = checksum(&reply);
+    reply
+}
+
+fn header_page(d: &[u8; 90], slot: &Slot) -> Vec<u8> {
+    assert_eq!(d[8], slot.id);
+    let mut page = d[8..8 + usize::from(d[5])].to_vec();
+    if d[9..11] == [0, 0] {
+        page[5..21].copy_from_slice(&slot.identity.unwrap());
+        page[21..21 + slot.label.len()].copy_from_slice(slot.label.as_bytes());
+    }
+    page
+}
+
+/// A Basilisk V3 Pro 35K reports the profile header as part of
+/// reading its native Smart Dimming setting, even on a panel refresh.
+pub fn dimming_mouse(
+    key: Slot,
+    mut enabled: bool,
+    mut observe: impl FnMut(&[u8; 90]) + 'static,
+) -> Link {
+    let mut link = intercept(move |endpoint, d| {
+        assert_eq!(d[88], checksum(d));
+        observe(d);
+        let data = match (d[6], d[7]) {
+            (5, 0x84) => vec![key.id],
+            (5, 0x88) => header_page(d, &key),
+            (7, 0x93) => vec![key.id, u8::from(enabled), 1],
+            (7, 0x13) => {
+                assert_eq!([d[1], d[8], d[10]], [0x1f, key.id, 1]);
+                enabled = d[9] != 0;
+                d[8..11].to_vec()
+            }
+            (_, op) if op >= 128 => vec![],
+            _ => panic!("Unexpected mouse write"),
+        };
+        endpoint.reply = response(d, &data);
+        Ok(())
+    });
+    link.pid = 0xcd;
+    link
+}
+
+/// BlackWidow Elite. Selector zero keeps reporting 100% independently
+/// of the adjustable backlight in the active profile.
+pub fn keyboard(slot: u8, mut level: u8, mut observe: impl FnMut(&[u8; 90]) + 'static) -> Link {
+    let key = Slot {
+        id: slot,
+        label: "Work".into(),
+        identity: Some([slot; 16]),
+    };
+    let mut link = intercept(move |endpoint, d| {
+        assert_eq!(d[88], checksum(d));
+        observe(d);
+        let data = match (d[6], d[7]) {
+            (5, 0x84) => vec![slot],
+            (5, 0x88) => header_page(d, &key),
+            (0, 0x84) => vec![0, 0],
+            (3, 0x80) => vec![d[8], d[9], 0],
+            (15, 0x80) => vec![5, 0, 3, 6, 22],
+            (15, 0x84) => vec![d[8], d[9], if d[8] == 0 { 255 } else { level }],
+            (15, 4) => {
+                assert_eq!([d[1], d[8], d[9]], [0x1f, slot, 5]);
+                level = d[10];
+                d[8..11].to_vec()
+            }
+            (_, op) if op >= 128 => vec![],
+            _ => panic!("Unexpected keyboard write"),
+        };
+        endpoint.reply = response(d, &data);
+        Ok(())
+    });
+    link.pid = 0x0228;
+    link
+}
+
+/// The Blade power rule darkens the live selector, never the stored one.
+pub fn blade_backlight(mut live: u8, mut observe: impl FnMut(&[u8; 90]) + 'static) -> Link {
+    let mut link = intercept(move |endpoint, d| {
+        assert_eq!(d[88], checksum(d));
+        observe(d);
+        let data = match (d[6], d[7]) {
+            (3, 0x83) if d[9] == 5 => vec![d[8], 5, if d[8] == 0 { live } else { 127 }],
+            (3, 3) => {
+                assert_eq!([d[1], d[8], d[9]], [0x1f, 0, 5]);
+                live = d[10];
+                d[8..11].to_vec()
+            }
+            (_, op) if op >= 128 => vec![],
+            _ => panic!("Unexpected laptop write"),
+        };
+        endpoint.reply = response(d, &data);
+        Ok(())
+    });
+    link.pid = 0x02c7;
+    link
+}
+
 pub fn mock(fail: bool) -> Link {
     Link {
         pid: DOCK,

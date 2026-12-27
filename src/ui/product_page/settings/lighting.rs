@@ -912,6 +912,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod workflows;
+
     fn zones(levels: [u8; 2]) -> Vec<(Control, Value)> {
         [4, 5]
             .into_iter()

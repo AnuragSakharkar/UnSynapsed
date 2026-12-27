@@ -110,8 +110,13 @@ pub fn selected() -> Option<Unit> {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use crate::simulation::library_root;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use crate::storage::directory as library_root;
+
 pub fn directory() -> Result<PathBuf> {
-    let root = crate::storage::directory()?;
+    let root = library_root()?;
     Ok(selected().map_or_else(|| root.clone(), |u| root.join("devices").join(u.folder())))
 }
 
@@ -276,7 +281,7 @@ pub fn discover() -> Result<Discovery> {
             let mut physical = physical()?;
             classify_usb(&mut usb, &physical, false);
             physical.extend(super::ble::known_units());
-            let saved = crate::storage::directory().ok().map(|p| p.join("devices"));
+            let saved = library_root().ok().map(|p| p.join("devices"));
             let mut pinned = split
                 .write()
                 .map_err(|_| anyhow::anyhow!("USB inventory unavailable"))?;

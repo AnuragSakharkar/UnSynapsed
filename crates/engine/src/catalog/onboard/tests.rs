@@ -1542,3 +1542,81 @@ fn only_the_visible_function_bank_can_be_saved_and_must_stay_selected() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn lighting_handoff_during_a_profile_store_stops_the_next_brightness_write() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Handoff {
+        io: Box<dyn Transport>,
+        revoked: Arc<AtomicBool>,
+        remaining: usize,
+        state: Rc<RefCell<State>>,
+    }
+    impl Transport for Handoff {
+        fn send(&mut self, packet: &[u8; 90]) -> Result<()> {
+            match (packet[6], packet[7]) {
+                (15, 0x84) if packet[9] == 17 && self.remaining > 0 => {
+                    self.remaining -= 1;
+                    if self.remaining == 0 {
+                        self.revoked.store(true, Ordering::Release);
+                    }
+                }
+                (15, 4) => {
+                    self.state.borrow_mut().writes.push((15, 4));
+                    bail!("Unexpected brightness write");
+                }
+                _ => {}
+            }
+            self.io.send(packet)
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            self.io.recv()
+        }
+    }
+
+    // Trinity reads three zones when repeating the review, checking the
+    // settings and finally rechecking the master level inside write_at.
+    for remaining in [1, 3, 0] {
+        let (mut link, state) = device(0x67);
+        state.borrow_mut().driver = false;
+        let mut source = sample(link.pid);
+        if remaining > 0 {
+            source
+                .settings
+                .insert("Brightness".into(), Value::Brightness(56));
+        }
+        let plan = Review::read(&mut link, source, 1)?;
+        assert_eq!(plan.settings.has_lighting(), remaining > 0);
+        let revoked = Arc::new(AtomicBool::new(remaining == 0));
+        link.io = Box::new(Handoff {
+            io: link.io,
+            revoked: revoked.clone(),
+            remaining,
+            state: state.clone(),
+        });
+        let request = Request::Store(Box::new(plan));
+        let result = crate::simulation::with_control_links(vec![link], || {
+            crate::catalog::Session::default().memory_with_lighting(
+                &Default::default(),
+                request,
+                Some(&revoked),
+            )
+        });
+        assert!(revoked.load(Ordering::Acquire));
+        if remaining == 0 {
+            assert!(matches!(result?, Response::Stored(..)));
+            assert_eq!(state.borrow().writes, [(4, 5)]);
+        } else {
+            assert!(state.borrow().writes.is_empty());
+            let Err(err) = result else {
+                panic!("Expected a handoff error")
+            };
+            assert!(format!("{err:#}").contains(crate::catalog::scenes::MANAGEMENT_DISABLED));
+        }
+    }
+    Ok(())
+}

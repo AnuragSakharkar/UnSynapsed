@@ -5837,14 +5837,10 @@ mod tests {
     fn simulated_scans(
         app: &mut App,
     ) -> impl Fn(&mut App, Result<crate::worker::Inventory, String>) + use<> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.worker.rx = rx;
+        let (worker, script) = Worker::scripted();
+        app.worker = worker;
         move |app, result| {
-            tx.send(crate::worker::Delivery {
-                completed: None,
-                reply: Reply::Products(result, false),
-            })
-            .unwrap();
+            script.deliver(None, Reply::Products(result, false));
             app.replies();
         }
     }

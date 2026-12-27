@@ -584,7 +584,7 @@ impl Library {
         if data.is_none() && crate::catalog::units::selected().is_some() {
             // Copy local drafts once. Onboard slot numbers and verification
             // records are evidence about an individual device, never a model.
-            let source = Self::path_in(&crate::storage::directory()?, model)?;
+            let source = Self::path_in(&crate::catalog::units::library_root()?, model)?;
             let mut lib = Self::decode(model, read_optional(&source)?.as_deref())?;
             lib.clear_hardware_history();
             lib.save_at(&path, model, &Self::default())?;

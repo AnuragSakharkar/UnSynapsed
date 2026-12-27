@@ -1,7 +1,14 @@
 //! A complete simulated NXP child. All access goes through the same HCI
 //! decoder and command builder as ordinary headset settings.
 use super::*;
-use std::{collections::VecDeque, io};
+use std::{
+    collections::VecDeque,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 const FIRST: Effect = Effect::Frame([1, 2, 3], [4, 5, 6]);
 const BASE: Effect = Effect::Breathing(Palette::Pair([12, 34, 56], [25, 99, 200]));
@@ -35,6 +42,7 @@ struct Wire {
     lose_ack: bool,
     ignore_once: bool,
     foreign: bool,
+    handoff: Option<Arc<AtomicBool>>,
 }
 impl Default for Wire {
     fn default() -> Self {
@@ -49,6 +57,7 @@ impl Default for Wire {
             lose_ack: false,
             ignore_once: false,
             foreign: false,
+            handoff: None,
         }
     }
 }
@@ -94,6 +103,9 @@ impl Write for Wire {
             [32, 33, 0] => self.serial.to_vec(),
             [32, 64, 143] => vec![143, 1, 0, 0, self.level],
             [32, 64, 141] => {
+                if let Some(flag) = &self.handoff {
+                    flag.store(true, Ordering::Release);
+                }
                 let mut b = vec![141, 1, 0, 0];
                 b.extend(self.color);
                 b
@@ -368,6 +380,30 @@ fn overlay_only_substitutes_the_owned_color_without_changing_slots_or_status() -
         } else {
             assert_eq!(rows, old);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn lighting_handoff_blocks_a_game_frame_and_its_restoration() -> Result<()> {
+    for stopping in [false, true] {
+        let mut wire = Wire::default();
+        let mut game = GameLights::default();
+        if stopping {
+            wire.play(&mut game, 0x52c, &paint(), true)?;
+        }
+        let blocked = Arc::<AtomicBool>::default();
+        wire.handoff = Some(blocked.clone());
+        let result = crate::catalog::scenes::with_management(&blocked, || {
+            if stopping {
+                wire.stop(&mut game)
+            } else {
+                wire.play(&mut game, 0x52c, &paint(), true)
+            }
+        });
+        assert!(blocked.load(Ordering::Acquire));
+        assert_eq!(wire.writes.len(), usize::from(stopping));
+        assert!(result.is_err() && game.0.is_none());
     }
     Ok(())
 }

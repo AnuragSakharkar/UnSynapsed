@@ -211,6 +211,7 @@ impl StaticColor {
         packet[5..8].copy_from_slice(&color_order(next, self.swap));
         packet[8] = self.speed;
         packet[9] = 0xff;
+        crate::catalog::scenes::require_management()?;
         let ack = device.exchange(&packet)?;
         ensure!(
             ack[..4] == [0xa6, 0, 0, 7] && ack[4] == 0,
@@ -277,7 +278,14 @@ pub(super) fn open() -> Result<(Session, Readings)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
 
     #[test]
     fn shared_polychrome_controller_requires_exact_board() {
@@ -300,6 +308,7 @@ mod tests {
         swap: u8,
         zones: [[u8; 64]; 2],
         writes: Vec<[u8; 65]>,
+        handoff: Option<Arc<AtomicBool>>,
         ignore: bool,
     }
 
@@ -314,6 +323,7 @@ mod tests {
                 r
             }),
             writes: Vec::new(),
+            handoff: None,
             ignore: false,
         }))
     }
@@ -330,7 +340,12 @@ mod tests {
                 [0, 0x14, 0, 1] => r[4] = board.available,
                 [0, 0x14, 0, 2] => r[4..12].copy_from_slice(&board.counts),
                 [0, 0x14, 0, 3] => r[4] = board.swap,
-                [0, 0x11, 0, zone @ (2 | 3)] => r = board.zones[usize::from(zone - 2)],
+                [0, 0x11, 0, zone @ (2 | 3)] => {
+                    r = board.zones[usize::from(zone - 2)];
+                    if let Some(flag) = &board.handoff {
+                        flag.store(true, Ordering::Release);
+                    }
+                }
                 [0, 0x10, 0, zone @ (2 | 3)] => {
                     board.writes.push(*packet);
                     if !board.ignore {
@@ -436,6 +451,19 @@ mod tests {
             assert!(session.apply(change(2)).is_err());
             assert!(device.borrow().writes.is_empty());
         }
+    }
+
+    #[test]
+    fn lighting_handoff_during_the_board_recheck_skips_the_color_write() -> Result<()> {
+        let device = board();
+        let (session, _) = Session::read(Box::new(device.clone()))?;
+        let blocked = Arc::<AtomicBool>::default();
+        device.borrow_mut().handoff = Some(blocked.clone());
+        let result = crate::catalog::scenes::with_management(&blocked, || session.apply(change(2)));
+        assert!(blocked.load(Ordering::Acquire));
+        assert!(device.borrow().writes.is_empty());
+        assert!(result.is_err());
+        Ok(())
     }
 
     #[test]

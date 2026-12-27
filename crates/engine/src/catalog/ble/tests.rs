@@ -196,3 +196,31 @@ fn kitty_v2_requires_edition_for_scale() {
         assert!(io.0.borrow().is_empty());
     }
 }
+
+#[test]
+fn lighting_handoff_skips_only_the_kitty_brightness_command() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let io = Fake(RefCell::new(VecDeque::from([
+        (vec![65, 0, 0], vec![65, 1, 1, 100]),
+        (vec![167, 0, 1, 1], vec![167, 1, 1, 0]),
+    ])));
+    let blocked = Arc::<AtomicBool>::default();
+    crate::catalog::scenes::with_management(&blocked, || {
+        assert_eq!(
+            read(&io, 0x530, Control::BluetoothLight)?,
+            Value::Brightness(100)
+        );
+        blocked.store(true, Ordering::Release);
+        let error = kitty(&io, KITTY_SET_BRIGHTNESS, Some(51), 1).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            crate::catalog::scenes::MANAGEMENT_DISABLED
+        );
+        set_kitty_timer(&io, 5)
+    })?;
+    assert!(io.0.borrow().is_empty());
+    Ok(())
+}
