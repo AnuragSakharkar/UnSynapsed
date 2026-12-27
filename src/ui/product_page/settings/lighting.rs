@@ -420,21 +420,10 @@ impl App {
         } else {
             matrix::mask(p.pid, &actual)
         };
-        if level
-            && !preview
-            && let Some(state) = &live
-        {
-            if state.levels.is_empty() {
-                ui.add_enabled_ui(false, |ui| form.level_fields(ui));
-                caption(ui, tr("Read the live brightness levels first"));
-                return;
-            }
-            if state.keyboard_level {
-                caption(
-                    ui,
-                    tr("Brightness changes apply to the keyboard’s active profile."),
-                );
-            }
+        if level && !preview && live.as_ref().is_some_and(|state| state.levels.is_empty()) {
+            ui.add_enabled_ui(false, |ui| form.level_fields(ui));
+            caption(ui, tr("Read the live brightness levels first"));
+            return;
         }
         let can_write = (live.is_some() || frame || standard.is_some()) && !preview;
         let extras = g
@@ -525,6 +514,13 @@ impl App {
         let show = |ui: &mut Ui, form: &mut Form| {
             if level {
                 form.level_fields(ui);
+                // Keep the slider in place while a pending read hides live details.
+                if !preview && live.as_ref().is_some_and(|state| state.keyboard_level) {
+                    caption(
+                        ui,
+                        tr("Brightness changes apply to the keyboard’s active profile."),
+                    );
+                }
             } else {
                 form.effect_fields(ui, "Lighting", g, mask);
                 if battery_effect(p.pid, form.get(&effects("Quick Effect"))) {
@@ -1052,7 +1048,8 @@ mod tests {
         assert_eq!(plan.live_edits()[0].previous, Value::Brightness(56));
         form.set(brightness("Enabled"), Preference::Toggle(true));
         assert_eq!(form.live_level(), Some(56));
-        for pending in [false, true] {
+        let mut position = None;
+        for pending in [false, true, false] {
             app.hardware.reading = pending.then_some(p.pid);
             let group = groups(&app, p, "Lighting")
                 .into_iter()
@@ -1072,6 +1069,19 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(labels.contains(&"BRIGHTNESS"), "{labels:?}");
             assert!(!labels.contains(&"Live backlight brightness"));
+            let heading = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == "BRIGHTNESS" => Some(t.pos),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                *position.get_or_insert(heading),
+                heading,
+                "pending={pending}"
+            );
         }
         assert!(app.pending.is_none() && app.confirmation.is_none());
     }
