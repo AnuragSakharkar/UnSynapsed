@@ -673,7 +673,7 @@ Gamer Room separates Studio, Quick Effects, Lighting Scenes, Ambient and Wi-Fi L
 
 ### Import Studio lighting
 
-1. In **Gamer Room > Studio**, choose **Import** and select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
+1. In **Gamer Room > Studio**, choose **Import** and select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. To review several packs together, drop them on the app or the import window. Each file has its own heading. A batch starts with nothing selected and shares the 16 MiB file and XML limits, with up to 32 files and 256 timelines in all. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
 2. Choose **Review**. Expand the layer count to see groups, effects, devices, opacity and LED counts or zone IDs. Check the warnings for skipped lights and effects. If a scene exceeds 32 layers, Studio separates it by device and splits larger groups into numbered timelines. Each timeline plays separately.
 3. Synapse 3 timelines start unchecked. Pick the ones you want or choose **Select all**, then **Import selected**. Studio skips identical copies and gives different timelines with the same name unique names. Import saves your choices locally without starting playback or changing the hardware.
 
