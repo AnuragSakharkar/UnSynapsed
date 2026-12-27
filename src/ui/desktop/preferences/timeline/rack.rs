@@ -30,6 +30,23 @@ fn choices() -> impl Iterator<Item = Kind> {
         .into_iter()
         .filter(|&k| k != Kind::Audio || crate::meter::AVAILABLE)
 }
+/// Synapse's ADD EFFECT tile order. `None` is the live Ambient tile: it opens
+/// the Ambient editor and is never a persisted `Kind`.
+const TILES: [Option<Kind>; 11] = [
+    None,
+    Some(Kind::Audio),
+    Some(Kind::Breathing),
+    Some(Kind::Fire),
+    Some(Kind::Reactive),
+    Some(Kind::Ripple),
+    Some(Kind::Spectrum),
+    Some(Kind::Starlight),
+    Some(Kind::Static),
+    Some(Kind::Wave),
+    Some(Kind::Wheel),
+];
+/// Effects outside Synapse's eleven, kept behind the More effects disclosure.
+const MORE: [Kind; 3] = [Kind::Gradient, Kind::Tidal, Kind::Battery];
 fn badge(ui: &Ui, center: Pos2, kind: Kind) {
     let p = ui.painter();
     let col = match kind {
@@ -497,61 +514,76 @@ impl Editor {
         ui.add_enabled_ui(self.draft.layers.len() < 32, |ui| {
             let col = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).floor() - 1.;
             ui.horizontal_wrapped(|ui| {
-                // Ambient is a live layer, never a serialized instruction to
-                // capture a display. Its editor lives below the timeline.
-                for kind in choices().map(Some).chain([None]) {
-                    let (r, response) = ui.allocate_exact_size(vec2(col, 31.), Sense::click());
-                    if response.hovered() {
-                        ui.painter().rect_filled(r, 2, Color32::from_gray(46));
-                    }
-                    let center = r.left_center() + vec2(10., 0.);
-                    let label = if let Some(kind) = kind {
-                        badge(ui, center, kind);
-                        tr(kind.label())
-                    } else {
-                        let stroke = Stroke::new(1.4, GREEN);
-                        ui.painter().rect_stroke(
-                            Rect::from_center_size(center - vec2(0., 2.), vec2(14., 10.)),
-                            1,
-                            stroke,
-                            StrokeKind::Inside,
-                        );
-                        ui.painter()
-                            .line_segment([center + vec2(-4., 6.), center + vec2(4., 6.)], stroke);
-                        tr("Ambient")
-                    };
-                    fit_label(
-                        ui,
-                        Rect::from_min_max(r.min + vec2(22., 0.), r.max),
-                        Align::LEFT,
-                        label,
-                        13.,
-                        INK,
-                    );
-                    if response
-                        .on_hover_text(if kind.is_none() {
-                            tr("Blend Ambient over this timeline").to_owned()
-                        } else {
-                            trf!("Add {0}", label)
-                        })
-                        .clicked()
+                for kind in TILES {
+                    if let Some(kind) = kind
+                        && !choices().any(|k| k == kind)
                     {
-                        let Some(kind) = kind else {
-                            self.rack.open_ambient = true;
-                            continue;
-                        };
-                        let mut l = Layer::new(kind, self.draft.length);
-                        let current = &self.draft.layers[self.selected];
-                        l.copy_selection(current);
-                        l.folder = current.folder.clone();
-                        if let Some(f) = &l.folder {
-                            self.rack.closed.remove(&f.name);
-                        }
-                        self.draft.layers.insert(self.selected, l);
+                        continue;
                     }
+                    self.effect_tile(ui, kind, col);
                 }
             });
+            CollapsingHeader::new(tr("More effects"))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for kind in MORE {
+                            self.effect_tile(ui, Some(kind), col);
+                        }
+                    });
+                });
         });
+    }
+    fn effect_tile(&mut self, ui: &mut Ui, kind: Option<Kind>, col: f32) {
+        let (r, response) = ui.allocate_exact_size(vec2(col, 31.), Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(r, 2, Color32::from_gray(46));
+        }
+        let center = r.left_center() + vec2(10., 0.);
+        let label = if let Some(kind) = kind {
+            badge(ui, center, kind);
+            tr(kind.label())
+        } else {
+            let stroke = Stroke::new(1.4, GREEN);
+            ui.painter().rect_stroke(
+                Rect::from_center_size(center - vec2(0., 2.), vec2(14., 10.)),
+                1,
+                stroke,
+                StrokeKind::Inside,
+            );
+            ui.painter()
+                .line_segment([center + vec2(-4., 6.), center + vec2(4., 6.)], stroke);
+            tr("Ambient Awareness")
+        };
+        fit_label(
+            ui,
+            Rect::from_min_max(r.min + vec2(22., 0.), r.max),
+            Align::LEFT,
+            label,
+            13.,
+            INK,
+        );
+        if response
+            .on_hover_text(if kind.is_none() {
+                tr("Blend Ambient over this timeline").to_owned()
+            } else {
+                trf!("Add {0}", label)
+            })
+            .clicked()
+        {
+            let Some(kind) = kind else {
+                self.rack.open_ambient = true;
+                return;
+            };
+            let mut l = Layer::new(kind, self.draft.length);
+            let current = &self.draft.layers[self.selected];
+            l.copy_selection(current);
+            l.folder = current.folder.clone();
+            if let Some(f) = &l.folder {
+                self.rack.closed.remove(&f.name);
+            }
+            self.draft.layers.insert(self.selected, l);
+        }
     }
 }
 
@@ -601,6 +633,108 @@ mod tests {
         e.act(layer, Action::Rename);
         assert!(e.canvas.rename);
         e.draft.validate().unwrap();
+    }
+    const GUIDE_TILES: [&str; 11] = [
+        "Ambient Awareness",
+        "Audio Meter",
+        "Breathing",
+        "Fire",
+        "Reactive",
+        "Ripple",
+        "Spectrum Cycling",
+        "Starlight",
+        "Static",
+        "Wave",
+        "Wheel",
+    ];
+    const EXTRA_TILES: [&str; 3] = ["Gradient", "Tidal", "Battery Level"];
+    fn all_texts(frame: &FullOutput) -> Vec<String> {
+        frame
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+    /// Tile labels drawn between the ADD EFFECT heading and the More effects
+    /// disclosure, in render order.
+    fn visible_tiles(frame: &FullOutput, names: &[&str]) -> Vec<String> {
+        let texts = all_texts(frame);
+        let start = texts
+            .iter()
+            .position(|t| t == "ADD EFFECT")
+            .expect("ADD EFFECT heading");
+        let end = texts[start..]
+            .iter()
+            .position(|t| t == "More effects")
+            .map_or(texts.len(), |n| start + n);
+        texts[start..end]
+            .iter()
+            .filter(|t| names.contains(&t.as_str()))
+            .cloned()
+            .collect()
+    }
+    #[test]
+    fn add_effect_tiles_follow_the_guide_order_and_hide_the_extras() {
+        let ctx = Context::default();
+        let mut e = Editor::default();
+        let width = 320.;
+        let draw = |e: &mut Editor, events: Vec<Event>| {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    e.layer_panel(ui, 900.);
+                },
+            )
+        };
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let frame = draw(&mut e, vec![]);
+        let expected: Vec<&str> = GUIDE_TILES
+            .into_iter()
+            .filter(|name| *name != "Audio Meter" || crate::meter::AVAILABLE)
+            .collect();
+        assert_eq!(visible_tiles(&frame, &GUIDE_TILES), expected);
+        // Gradient, Tidal and Battery Level stay out of the grid until asked.
+        assert!(visible_tiles(&frame, &EXTRA_TILES).is_empty());
+        assert_eq!(row_rects(&frame, "More effects").len(), 1);
+        // Opening More effects reveals the three extra tiles.
+        let at = row_rects(&frame, "More effects")[0].center();
+        draw(&mut e, vec![Event::PointerMoved(at), pointer(at, true)]);
+        draw(&mut e, vec![pointer(at, false)]);
+        let open = draw(&mut e, vec![]);
+        let texts = all_texts(&open);
+        let more = texts
+            .iter()
+            .position(|t| t == "More effects")
+            .expect("More effects");
+        let extras: Vec<String> = texts[more..]
+            .iter()
+            .filter(|t| EXTRA_TILES.contains(&t.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(extras, EXTRA_TILES);
+        // The 32-layer ceiling still disables every tile.
+        e.draft.layers = (0..32)
+            .map(|_| Layer::new(Kind::Static, e.draft.length))
+            .collect();
+        let full = draw(&mut e, vec![]);
+        let at = row_rects(&full, "Wheel")[0].center();
+        draw(&mut e, vec![Event::PointerMoved(at), pointer(at, true)]);
+        draw(&mut e, vec![pointer(at, false)]);
+        assert_eq!(e.draft.layers.len(), 32);
     }
     #[test]
     fn each_layer_row_has_a_misc_button_right_of_the_name_inside_the_panel() {

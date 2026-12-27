@@ -117,7 +117,7 @@ impl Kind {
             Self::Gradient => "Gradient",
             Self::Static => "Static",
             Self::Breathing => "Breathing",
-            Self::Spectrum => "Spectrum",
+            Self::Spectrum => "Spectrum Cycling",
             Self::Wave => "Wave",
             Self::Wheel => "Wheel",
             Self::Reactive => "Reactive",

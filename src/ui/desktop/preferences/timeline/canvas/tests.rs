@@ -583,7 +583,7 @@ fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instr
     let frame = run(&ctx, &mut e, vec![], plain);
     let before = e.draft.clone();
     assert!(!e.rack.open_ambient);
-    click(&ctx, &mut e, label(&frame, tr("Ambient")), plain);
+    click(&ctx, &mut e, label(&frame, tr("Ambient Awareness")), plain);
     assert!(e.rack.open_ambient);
     assert_eq!(e.draft, before);
 }
