@@ -71,6 +71,7 @@ fn a_mouse_and_dock_wait_for_their_shared_sample_until_interrupted() -> Result<(
     let req = request(&mut l)?;
     let start = Instant::now();
     live.preview_in(&mut l, req, None, &mut sample([21; 3]))?;
+    assert_eq!(live.frame_interval(), Rate::default().interval());
     let next = live.frame_deadline(start).at;
     assert!(next >= start + Rate::default().interval());
     let busy = next + Duration::from_millis(1);

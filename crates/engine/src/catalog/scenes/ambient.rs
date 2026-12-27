@@ -802,7 +802,7 @@ mod tests {
     fn a_group_reuses_its_sample_and_observes_the_selected_limit() -> Result<()> {
         use crate::studio::ambient::Rate;
         let area = Area([10, 0, 60, 95]);
-        for rate in [Rate::TWO, Rate::FIVE, Rate::TEN] {
+        for rate in Rate::ALL {
             let mut a = Ambient::default();
             let mut b = Ambient::default();
             let mut program = spatial_sample(area, rate);

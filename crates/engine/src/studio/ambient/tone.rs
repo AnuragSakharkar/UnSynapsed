@@ -43,7 +43,7 @@ impl Tuning {
         );
         Ok(())
     }
-    // An exponential response keeps the same feel across the 5-30 fps range,
+    // An exponential response keeps the same feel across the 2-30 fps range,
     // delayed writes and skipped frames. One coefficient for every LED.
     pub(super) fn response(self, elapsed: Option<Duration>) -> u32 {
         let Some(gap) = elapsed.filter(|_| self.smoothing_ms > 0) else {

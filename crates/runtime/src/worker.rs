@@ -3529,11 +3529,17 @@ mod delivery_tests {
         };
         assert_eq!(
             wake(30),
-            (Duration::from_millis(33), Duration::from_millis(33) * 4 / 5)
+            (
+                Duration::from_nanos(33_333_334),
+                Duration::from_nanos(33_333_334) * 4 / 5
+            )
         );
         assert_eq!(
             wake(15),
-            (Duration::from_millis(66), Duration::from_millis(66) * 4 / 5)
+            (
+                Duration::from_nanos(66_666_667),
+                Duration::from_nanos(66_666_667) * 4 / 5
+            )
         );
         // At five frames per second the frame interval still dominates a
         // transfer that ends well before it.

@@ -45,11 +45,11 @@ impl Preset {
 
 /// Picker limits. The lighting worker can skip a sample or run more slowly
 /// when profile checks and USB transfers need the time.
-pub const FPS_MIN: u8 = 5;
+pub const FPS_MIN: u8 = 2;
 pub const FPS_MAX: u8 = 30;
-pub const FPS_DEFAULT: u8 = 15;
+pub const FPS_DEFAULT: u8 = 5;
 
-/// A maximum sampling rate in frames per second. The picker offers 5-30 fps.
+/// A maximum sampling rate in frames per second. The picker offers 2-30 fps.
 /// Timelines saved with the earlier named presets keep their 2, 5 or 10 fps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rate(u8);
@@ -63,9 +63,12 @@ impl Rate {
     pub const TWO: Self = Self(2);
     pub const FIVE: Self = Self(5);
     pub const TEN: Self = Self(10);
-    /// Every rate the picker offers, from 5 to 30.
-    pub const ALL: [Self; 26] = {
-        let mut all = [Self(0); 26];
+    // Wayland shares one slot for each supported rate in a region.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) const SLOTS: usize = (FPS_MAX - FPS_MIN + 1) as usize;
+    #[cfg(test)]
+    pub const ALL: [Self; Self::SLOTS] = {
+        let mut all = [Self(FPS_MIN); Self::SLOTS];
         let mut i = 0;
         while i < all.len() {
             all[i] = Self(FPS_MIN + i as u8);
@@ -73,9 +76,6 @@ impl Rate {
         }
         all
     };
-    /// One sampler slot per picker rate plus the legacy 2 fps.
-    #[cfg(any(target_os = "linux", test))]
-    pub(crate) const SLOTS: usize = 27;
 
     /// Clamp a chosen rate into the range the picker offers.
     pub fn new(fps: u8) -> Self {
@@ -84,8 +84,7 @@ impl Rate {
 
     pub fn from_fps(fps: i32) -> Result<Self> {
         ensure!(
-            fps == i32::from(Self::TWO.0)
-                || (i32::from(FPS_MIN)..=i32::from(FPS_MAX)).contains(&fps),
+            (i32::from(FPS_MIN)..=i32::from(FPS_MAX)).contains(&fps),
             "Invalid lighting frame rate"
         );
         Ok(Self(fps as u8))
@@ -95,15 +94,11 @@ impl Rate {
         u32::from(self.0)
     }
     pub fn interval(self) -> Duration {
-        Duration::from_millis(u64::from(1000 / self.fps()))
+        Duration::from_nanos(1_000_000_000u64.div_ceil(u64::from(self.0)))
     }
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn slot(self) -> usize {
-        if self.0 == Self::TWO.0 {
-            0
-        } else {
-            usize::from(self.0 - FPS_MIN) + 1
-        }
+        usize::from(self.0 - FPS_MIN)
     }
 }
 impl serde::Serialize for Rate {
@@ -111,7 +106,13 @@ impl serde::Serialize for Rate {
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_u32(self.fps())
+        // Keep previously supported rates byte-compatible with saved timelines.
+        match *self {
+            Self::TWO => serializer.serialize_str("Two"),
+            Self::FIVE => serializer.serialize_str("Five"),
+            Self::TEN => serializer.serialize_str("Ten"),
+            _ => serializer.serialize_u8(self.0),
+        }
     }
 }
 impl<'de> serde::Deserialize<'de> for Rate {
@@ -125,7 +126,7 @@ struct RateVisitor;
 impl<'de> serde::de::Visitor<'de> for RateVisitor {
     type Value = Rate;
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a lighting frame rate from 5 to 30")
+        f.write_str("a lighting frame rate from 2 to 30")
     }
     fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Rate, E> {
         let fps = i32::try_from(value).map_err(|_| E::custom("Invalid lighting frame rate"))?;
@@ -589,24 +590,20 @@ mod tests {
 
     #[test]
     fn rate_clamps_to_the_picker_range_and_keeps_every_picker_value() -> Result<()> {
-        assert_eq!(Rate::default().fps(), 15);
-        assert_eq!(Rate::new(0), Rate::new(5));
-        assert_eq!(Rate::new(4), Rate::new(5));
+        assert_eq!(Rate::default().fps(), 5);
+        assert_eq!(Rate::new(0), Rate::TWO);
+        assert_eq!(Rate::new(4).fps(), 4);
         assert_eq!(Rate::new(31), Rate::new(30));
         assert_eq!(Rate::new(u8::MAX), Rate::new(30));
         let fps: Vec<u32> = Rate::ALL.iter().map(|rate| rate.fps()).collect();
-        assert_eq!(fps, (5..=30).collect::<Vec<_>>());
-        let mut slots: Vec<usize> = Rate::ALL
-            .iter()
-            .map(|rate| rate.slot())
-            .chain([Rate::TWO.slot()])
-            .collect();
+        assert_eq!(fps, (2..=30).collect::<Vec<_>>());
+        let mut slots: Vec<usize> = Rate::ALL.iter().map(|rate| rate.slot()).collect();
         slots.sort_unstable();
         assert_eq!(slots, (0..Rate::SLOTS).collect::<Vec<_>>());
         assert_eq!(Rate::from_fps(2)?, Rate::TWO);
         assert_eq!(Rate::from_fps(15)?, Rate::new(15));
         assert_eq!(Rate::from_fps(30)?, Rate::new(30));
-        for bad in [-1, 0, 1, 3, 4, 31, i32::MAX] {
+        for bad in [-1, 0, 1, 31, i32::MAX] {
             assert!(Rate::from_fps(bad).is_err(), "{bad}");
         }
         Ok(())
@@ -636,16 +633,25 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("missing preset"))?
                 .rate;
             assert_eq!(rate.fps(), fps, "{name}");
+            assert_eq!(serde_json::to_value(rate)?, name);
             let again: Timeline = serde_json::from_value(serde_json::to_value(&loaded)?)?;
             assert_eq!(again.ambient.map(|p| p.rate), Some(rate));
         }
-        for rate in Rate::ALL.into_iter().chain([Rate::TWO]) {
+        for rate in Rate::ALL {
+            let fps = rate.fps();
+            assert!(rate.interval() * fps >= Duration::from_secs(1));
+            assert!(rate.interval() * fps < Duration::from_nanos(1_000_000_030));
+            assert_eq!(
+                serde_json::from_value::<Rate>(serde_json::json!(fps))?,
+                rate
+            );
             let text = serde_json::to_string(&rate)?;
             assert_eq!(serde_json::from_str::<Rate>(&text)?, rate, "{text}");
         }
         for bad in [
             serde_json::json!("Seven"),
-            serde_json::json!(3),
+            serde_json::json!(1),
+            serde_json::json!(2.5),
             serde_json::json!(31),
             serde_json::json!(-2),
             serde_json::json!(true),

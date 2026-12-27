@@ -744,7 +744,7 @@ mod tests {
         assert!(!click(&mut controls, current, true, "Start Ambient"));
         assert!(!click(&mut controls, current, true, output_name(target)));
         assert_eq!(controls.checked.get(&target), Some(&current));
-        assert_eq!(controls.rate.fps(), 15);
+        assert_eq!(controls.rate.fps(), 5);
         let frame = draw(&mut controls, current, true, vec![]).0;
         let rail = frame
             .shapes

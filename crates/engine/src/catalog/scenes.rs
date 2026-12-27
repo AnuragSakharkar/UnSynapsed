@@ -820,22 +820,21 @@ impl Bank {
             }
         });
         let players = self.0.values().filter_map(|p| {
-            let game =
-                p.game.is_some() || p.nommo.is_some() || p.kraken.is_some() || p.stream.is_some();
-            let animated = game || matches!(&p.program, Program::Layers(t) if !t.reactive());
-            animated.then(|| {
-                if game {
-                    crate::live_effects::FRAME
-                } else {
-                    p.program.frame_interval()
-                }
-            })
+            // A matrix stream can itself be the Ambient player.
+            // Only a game override replaces its timeline.
+            if p.game.is_some() {
+                Some(crate::live_effects::FRAME)
+            } else if p.nommo.is_some()
+                || p.kraken.is_some()
+                || p.stream.is_some()
+                || matches!(&p.program, Program::Layers(t) if !t.reactive())
+            {
+                Some(p.program.frame_interval())
+            } else {
+                None
+            }
         });
-        cooler
-            .into_iter()
-            .chain(players)
-            .min()
-            .unwrap_or(crate::live_effects::FRAME)
+        FrameDeadline::interval(cooler.into_iter().chain(players))
     }
 
     /// A native read starts after verification. Waking a full interval

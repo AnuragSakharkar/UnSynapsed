@@ -29,6 +29,20 @@ pub(crate) struct FrameDeadline {
     shared: Option<(u64, Instant)>,
 }
 impl FrameDeadline {
+    /// A tick services every program on this controller. Only shorten its
+    /// usual USB pause if every active output requested a faster rate.
+    pub(crate) fn interval(periods: impl Iterator<Item = Duration>) -> Duration {
+        periods
+            .reduce(|a, b| {
+                if (a < FRAME) != (b < FRAME) {
+                    FRAME
+                } else {
+                    a.min(b)
+                }
+            })
+            .unwrap_or(FRAME)
+    }
+
     pub(crate) fn ordinary(at: Instant) -> Self {
         Self { at, shared: None }
     }
@@ -413,14 +427,15 @@ impl LiveEffects {
     /// Ambient asks for its selected rate. A game overlay or a profile program
     /// keeps the default interval.
     pub fn frame_interval(&self) -> Duration {
-        if !self.games.is_empty() || !self.scenes.is_empty() {
+        if !self.games.is_empty() || self.scenes.keys().any(|t| !self.previews.contains_key(t)) {
             return FRAME;
         }
-        self.previews
-            .values()
-            .filter_map(|(_, scene)| scene.program.as_ref().map(Program::frame_interval))
-            .min()
-            .unwrap_or(FRAME)
+        FrameDeadline::interval(self.previews.values().map(|(_, scene)| {
+            scene
+                .program
+                .as_ref()
+                .map_or(FRAME, Program::frame_interval)
+        }))
     }
     /// Previewed targets suppress their previous scene. Other live scenes
     /// and game effects must keep their own cadence.

@@ -342,11 +342,15 @@ impl Timeline {
         !self.extents.is_empty() || self.ambient.is_some()
     }
 
-    /// Shortest sampling interval the enabled screen layers ask for.
+    /// A slow screen layer must not slow down a normal animation underneath.
     pub fn frame_interval(&self) -> std::time::Duration {
         self.layers
             .iter()
-            .filter_map(|l| l.screen().map(|(_, rate)| rate.interval()))
+            .filter(|l| l.enabled())
+            .map(|l| {
+                l.screen()
+                    .map_or(crate::live_effects::FRAME, |(_, rate)| rate.interval())
+            })
             .min()
             .unwrap_or(crate::live_effects::FRAME)
     }
