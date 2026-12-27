@@ -14,6 +14,7 @@ GROUPS = {
     "capabilities": (
         "polling-rate high-polling-rate smart-polling dpi sensitivity-stages on-the-fly-sensitivity "
         "sensitivity-clutch button-mapping snap-tap rgb-lighting chroma lighting-effects brightness "
+        "software-snap-tap studio-lighting ambient-lighting sleep-lighting "
         "idle-lighting smart-dimming battery oled scroll-wheel smart-reel calibration"
     ).split(),
     "connections": ["receiver", "wireless", "wired", "bluetooth"],

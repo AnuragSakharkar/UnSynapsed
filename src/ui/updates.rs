@@ -207,7 +207,7 @@ impl State {
 // A target matches one actual connected catalog entry. Do not combine a
 // capability from one endpoint with a transport or model from another.
 fn relevant(p: &Product, t: &Targets) -> bool {
-    use crate::catalog::Control as C;
+    use crate::catalog::{Control as C, scenes};
     let has = |f: fn(&C) -> bool| p.controls.iter().any(f);
     let category = |c: &Category| match c {
         Category::Mice => p.family == "Mouse",
@@ -237,6 +237,14 @@ fn relevant(p: &Product, t: &Targets) -> bool {
         Capability::SnapTap => {
             crate::catalog::onboard::actuation::priority::Feature::Tap.available(p.pid)
                 || App::software_snap_tap_available(p)
+        }
+        Capability::SoftwareSnapTap => App::software_snap_tap_available(p),
+        // Match the editor's candidate routes. A live session still needs
+        // its own zone, power listener and connection checks.
+        Capability::StudioLighting => p.dedicated() || scenes::candidate(p.pid),
+        Capability::AmbientLighting => p.dedicated() || scenes::ambient_candidate(p.pid),
+        Capability::SleepLighting => {
+            cfg!(any(windows, target_os = "macos")) && scenes::adaptive::idle_range(p.pid).is_some()
         }
         Capability::RgbLighting => {
             has(|c| matches!(c, C::Chroma(_) | C::Zone { .. } | C::Effect { .. }))
@@ -880,10 +888,11 @@ mod tests {
             0xf1,
             targets(json!({"categories":["mouse-docks"],"capabilities":["smart-polling"]}))
         ));
-        let preview = highlights(
-            changelog::current().unwrap(),
-            &[&products[&0xe8], &products[&0xe8]],
-        );
+        // This release includes a receiver-specific Naga change. Later
+        // releases can cover other devices without changing this fixture.
+        let notes: Document =
+            serde_json::from_slice(include_bytes!("../../assets/changelog/v0.4.0.json")).unwrap();
+        let preview = highlights(&notes, &[&products[&0xe8], &products[&0xe8]]);
         assert!(preview.keys().all(|names| names.len() == 1));
         assert!(
             preview
@@ -891,8 +900,39 @@ mod tests {
                 .flatten()
                 .any(|(_, change)| change.text.starts_with("Naga V3 Pro"))
         );
-        let bluetooth = highlights(changelog::current().unwrap(), &[&products[&0xe9]]);
+        let bluetooth = highlights(&notes, &[&products[&0xe9]]);
         assert!(bluetooth.is_empty());
+    }
+
+    #[test]
+    fn feature_highlights_use_the_specific_connection_and_playback_mode() {
+        let matches = |pid, capability| {
+            let targets = Targets {
+                capabilities: vec![capability],
+                ..Targets::default()
+            };
+            relevant(&crate::catalog::PRODUCTS[&pid], &targets)
+        };
+        for feature in [Capability::StudioLighting, Capability::AmbientLighting] {
+            assert!(!matches(0xe9, feature));
+        }
+        assert!(matches(0xe8, Capability::AmbientLighting));
+        assert!(matches(0x0568, Capability::AmbientLighting));
+        assert!(!matches(0x0568, Capability::SleepLighting));
+        assert!(matches(0x055a, Capability::StudioLighting));
+        assert!(!matches(0x055a, Capability::AmbientLighting));
+        assert!(matches(0x0f2c, Capability::AmbientLighting));
+        assert!(!matches(0x0f2d, Capability::AmbientLighting));
+        assert!(matches(0x02d1, Capability::SnapTap));
+        assert!(!matches(0x02d1, Capability::SoftwareSnapTap));
+        assert_eq!(
+            matches(0x0228, Capability::SoftwareSnapTap),
+            App::software_snap_tap_available(&crate::catalog::PRODUCTS[&0x0228])
+        );
+        assert_eq!(
+            matches(0x0228, Capability::SleepLighting),
+            cfg!(any(windows, target_os = "macos"))
+        );
     }
 
     #[test]
