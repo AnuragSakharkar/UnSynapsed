@@ -189,6 +189,41 @@ fn panel(
     }
 }
 
+/// The COLOR section of the right column (overline, stops editor and the
+/// Ambient eyedropper). Split out so narrow windows can draw it after the
+/// core properties, keeping Visible and Opacity above the fold.
+fn color_section(
+    ui: &mut Ui,
+    l: &mut Layer,
+    colors: &mut colors::Stops,
+    position: u32,
+    selected: usize,
+    ambient: Option<crate::studio::ambient::Preset>,
+    palette: &mut Palette<'_>,
+) {
+    if panel::spec(l.kind).color(l.motion.palette) == panel::ColorMode::None {
+        return;
+    }
+    overline(ui, &crate::i18n::uppercase(tr("Color")));
+    ui.add_space(4.);
+    colors.show(
+        ui,
+        l,
+        position,
+        selected,
+        palette.swatches,
+        palette.studio.ambient_preview_open(),
+    );
+    if colors.active_color(l).is_some()
+        && let Some(rgb) = palette
+            .studio
+            .color_preview(ui, ambient, colors.eyedropper_armed())
+    {
+        colors.apply_picked(l, rgb);
+    }
+    ui.add_space(6.);
+}
+
 fn workspace_height(available: f32) -> f32 {
     // Allow a compact but usable editor on short windows; the outer
     // workspace can scroll if even that minimum does not fit.
@@ -616,27 +651,17 @@ impl Editor {
                     }
                 });
         });
-        if spec.color(l.motion.palette) != panel::ColorMode::None {
-            overline(ui, &crate::i18n::uppercase(tr("Color")));
-            ui.add_space(4.);
-            self.colors.show(
+        let narrow = studio_narrow(ui);
+        if !narrow {
+            color_section(
                 ui,
                 l,
+                &mut self.colors,
                 self.position,
                 self.selected,
-                palette.swatches,
-                palette.studio.ambient_preview_open(),
+                self.draft.ambient,
+                palette,
             );
-            if self.colors.active_color(l).is_some()
-                && let Some(rgb) = palette.studio.color_preview(
-                    ui,
-                    self.draft.ambient,
-                    self.colors.eyedropper_armed(),
-                )
-            {
-                self.colors.apply_picked(l, rgb);
-            }
-            ui.add_space(6.);
         }
         overline(ui, tr("PROPERTIES"));
         ui.add_space(4.);
@@ -710,6 +735,17 @@ impl Editor {
                 }
             }
         });
+        if narrow {
+            color_section(
+                ui,
+                l,
+                &mut self.colors,
+                self.position,
+                self.selected,
+                self.draft.ambient,
+                palette,
+            );
+        }
         effect::properties(ui, l, &mut self.canvas.center);
         overline(ui, tr("PLAYBACK"));
         ui.add_space(4.);
@@ -968,8 +1004,16 @@ impl Editor {
                         self.properties_width =
                             Some((side - ui.input(|i| i.pointer.delta().x)).clamp(254., 410.));
                     }
-                    panel(ui, "properties-panel", side, height, true, |ui| {
-                        self.properties(ui, zones, &mut palette);
+                    panel(ui, "properties-panel", side, height, false, |ui| {
+                        let footer = ui.spacing().interact_size.y + 12.;
+                        let scroll = (ui.available_height() - footer).max(80.);
+                        ScrollArea::vertical()
+                            .id_salt("panel-scroll")
+                            .max_height(scroll)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                self.properties(ui, zones, &mut palette);
+                            });
                         ui.separator();
                         save |= self.save_button(ui, p);
                     });
@@ -996,12 +1040,13 @@ impl Editor {
                         ui.set_width(side - 20.);
                         ScrollArea::vertical()
                             .id_salt("studio-drawer")
-                            .max_height((height - 40.).max(160.))
+                            .max_height((height - 70.).max(160.))
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 self.properties(ui, zones, &mut palette);
-                                ui.separator();
-                                save |= self.save_button(ui, p);
                             });
+                        ui.separator();
+                        save |= self.save_button(ui, p);
                     });
             });
         }
@@ -1245,6 +1290,14 @@ mod tests {
         "Add color at playhead",
     ];
     const COLOR_SOLID: &[&str] = &["COLOR", "Color", "Shade", "Swatches", "Eyedropper"];
+    const COLOR_PAIR: &[&str] = &[
+        "COLOR",
+        "Color 1",
+        "Color 2",
+        "Shade",
+        "Swatches",
+        "Eyedropper",
+    ];
     const PLAYBACK_ROWS: &[&str] = &["Duration", "Fit clip", "Playback", "Loop"];
     const TRACKED: &[&str] = &[
         "COLOR",
@@ -1261,6 +1314,8 @@ mod tests {
         "Start time",
         "End time",
         "Color",
+        "Color 1",
+        "Color 2",
         "Shade",
         "Swatches",
         "Eyedropper",
@@ -1352,7 +1407,6 @@ mod tests {
         "Edit region",
         "Blend",
         "Advanced",
-        "Preview",
         "Map colors to LEDs",
         "One color",
         "Start Ambient",
@@ -1431,13 +1485,13 @@ mod tests {
             ),
             (
                 Some(Fire),
-                &[COMMON, COLOR_SOLID, &["Reverse", "Angle"], PLAYBACK_ROWS],
+                &[COMMON, COLOR_PAIR, &["Reverse", "Angle"], PLAYBACK_ROWS],
             ),
             (
                 Some(Tidal),
                 &[
                     COMMON,
-                    COLOR_SOLID,
+                    COLOR_PAIR,
                     &["Reverse", "Angle", "Speed", "Split"],
                     PLAYBACK_ROWS,
                 ],
@@ -1445,7 +1499,7 @@ mod tests {
             (Some(Battery), &[COMMON]),
             (
                 Some(Audio),
-                &[COMMON, COLOR_SOLID, &["Gain", "Custom gradient"]],
+                &[COMMON, COLOR_PAIR, &["Gain", "Custom gradient"]],
             ),
             (None, &[AMBIENT]),
         ];

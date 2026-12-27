@@ -35,6 +35,9 @@ pub(super) struct Stops {
     layer: Option<(usize, Kind, bool)>,
     shades: BTreeMap<u16, Shade>,
     eyedropper: bool,
+    /// The calling Ui's id, kept so the HEX field's focus id stays stable
+    /// inside the enabled/disabled scope the solid color row adds.
+    hex_root: Option<Id>,
 }
 impl Stops {
     pub(super) fn eyedropper_armed(&self) -> bool {
@@ -192,7 +195,10 @@ impl Stops {
         let mut value = self.sync_shade(key, *rgb);
         let mut changed = false;
         let layer = self.layer.map_or(0, |(layer, _, _)| layer);
-        let hex_id = ui.id().with(("stop-hex", layer, key));
+        let hex_id = self
+            .hex_root
+            .unwrap_or_else(|| ui.id())
+            .with(("stop-hex", layer, key));
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Shade"));
             ui.spacing_mut().slider_width = ui
@@ -352,6 +358,7 @@ impl Stops {
                 ..Self::default()
             };
         }
+        self.hex_root = Some(ui.id());
         use super::panel::ColorMode;
         match super::panel::spec(l.kind).color(l.motion.palette) {
             ColorMode::None => return,
