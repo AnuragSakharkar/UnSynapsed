@@ -1,12 +1,12 @@
 //! Per-effect properties and playback rows, dispatched from the shared
-//! right-column table so each Kind keeps its timing semantics.
+//! right-column controls so each Kind keeps its timing semantics.
 use super::panel;
 use super::*;
 
 pub(super) fn properties(ui: &mut Ui, l: &mut Layer, center: &mut bool) {
     let k = l.kind;
     let spec = panel::spec(k);
-    if spec.reactive {
+    if k == Kind::Reactive {
         ui.label(tr("Fade duration"));
         ui.horizontal_wrapped(|ui| {
             for (ms, name) in crate::studio::REACTIVE_DURATIONS.into_iter().zip([
@@ -23,9 +23,7 @@ pub(super) fn properties(ui: &mut Ui, l: &mut Layer, center: &mut bool) {
         ui.weak(tr("Layered effects sample selected keys while playing."));
         return;
     }
-    if spec.speed
-        && let Some(range) = k.speed()
-    {
+    if let Some(range) = k.speed() {
         let mut speed = l.motion.speed.unwrap_or_else(|| k.base_speed());
         if labeled_slider(ui, Slider::new(&mut speed, range), tr("Speed")).changed() {
             l.motion.speed = Some(speed);
@@ -42,7 +40,7 @@ pub(super) fn properties(ui: &mut Ui, l: &mut Layer, center: &mut bool) {
         if spec.split {
             ui.checkbox(&mut l.motion.split, tr("Split"));
         }
-        if spec.pause {
+        if k == Kind::Wave {
             let mut pause = l.motion.pause as f32 / 1000.;
             ui.horizontal(|ui| {
                 ui.label(tr("Pause"));
@@ -60,7 +58,7 @@ pub(super) fn properties(ui: &mut Ui, l: &mut Layer, center: &mut bool) {
             });
         }
     }
-    if spec.center && l.pixels.is_some() {
+    if k.has_center() && l.pixels.is_some() {
         ui.horizontal_wrapped(|ui| {
             ui.toggle_value(center, tr("Set center"))
                 .on_hover_text(tr("Select a point on the device canvas"));
@@ -70,17 +68,21 @@ pub(super) fn properties(ui: &mut Ui, l: &mut Layer, center: &mut bool) {
             }
         });
     }
-    if spec.gain {
+    if k == Kind::Audio {
         labeled_slider(
             ui,
             Slider::new(&mut l.motion.gain, 1..=200).suffix("%"),
             tr("Gain"),
         );
     }
-    if spec.density {
-        ui.add(Slider::new(&mut l.motion.density, 1..=10).text(tr("Density")));
+    if k == Kind::Starlight {
+        labeled_slider(
+            ui,
+            Slider::new(&mut l.motion.density, 1..=10),
+            tr("Density"),
+        );
     }
-    if spec.custom_gradient {
+    if k.has_gradient() || k == Kind::Audio {
         ui.checkbox(&mut l.motion.palette, tr("Custom gradient"));
     }
 }
@@ -88,7 +90,7 @@ pub(super) fn properties(ui: &mut Ui, l: &mut Layer, center: &mut bool) {
 pub(super) fn playback(ui: &mut Ui, l: &mut Layer) {
     let k = l.kind;
     let spec = panel::spec(k);
-    if spec.duration {
+    if spec.timed {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Duration"));
             let mut p = l.period().max(1);
@@ -109,8 +111,7 @@ pub(super) fn playback(ui: &mut Ui, l: &mut Layer) {
                 l.motion.speed = None;
             }
         });
-    }
-    if spec.playback {
+
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Playback"));
             let mut repeat = l.motion.cycles == 0;

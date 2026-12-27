@@ -429,41 +429,51 @@ impl Canvas {
     pub(super) fn choose(&mut self, ui: &mut Ui, l: &mut Layer, zones: &Zones) -> Option<Output> {
         let old = l.target;
         {
-            ui.label(tr("Device"));
-            ComboBox::from_id_salt("layer-output")
-                .width(230.)
-                .truncate()
-                .selected_text(l.target.map_or(tr("All devices"), output_name))
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_value(&mut l.target, None, tr("All devices"))
-                        .clicked()
-                    {
-                        self.single_preview = false;
-                    }
-                    if l.target.is_none() && zones.len() > 1 {
-                        ui.menu_button(tr("Show on canvas"), |ui| {
+            // A combo can expand after egui wraps only its label. Reserve
+            // the whole selector so it cannot widen the workspace.
+            let width = 230.;
+            let row = text_width(ui, tr("Device"), 14.) + width + ui.spacing().item_spacing.x + 6.;
+            ui.allocate_ui_with_layout(
+                vec2(row, ui.spacing().interact_size.y),
+                eframe::egui::Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.label(tr("Device"));
+                    ComboBox::from_id_salt("layer-output")
+                        .width(width)
+                        .truncate()
+                        .selected_text(l.target.map_or(tr("All devices"), output_name))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(&mut l.target, None, tr("All devices"))
+                                .clicked()
+                            {
+                                self.single_preview = false;
+                            }
+                            if l.target.is_none() && zones.len() > 1 {
+                                ui.menu_button(tr("Show on canvas"), |ui| {
+                                    for &t in zones.keys() {
+                                        if layout::variants(model(t)).next().is_some()
+                                            && ui
+                                                .selectable_value(
+                                                    &mut self.current,
+                                                    Some(t),
+                                                    output_name(t),
+                                                )
+                                                .clicked()
+                                        {
+                                            self.single_preview = true;
+                                            self.reset_view();
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
                             for &t in zones.keys() {
-                                if layout::variants(model(t)).next().is_some()
-                                    && ui
-                                        .selectable_value(
-                                            &mut self.current,
-                                            Some(t),
-                                            output_name(t),
-                                        )
-                                        .clicked()
-                                {
-                                    self.single_preview = true;
-                                    self.reset_view();
-                                    ui.close();
-                                }
+                                ui.selectable_value(&mut l.target, Some(t), output_name(t));
                             }
                         });
-                    }
-                    for &t in zones.keys() {
-                        ui.selectable_value(&mut l.target, Some(t), output_name(t));
-                    }
-                });
+                },
+            );
             crate::ui::style::editable_menu(ui, tr("Design offline"), |ui| {
                 ui.add(
                     TextEdit::singleline(&mut self.search)
@@ -529,89 +539,89 @@ impl Canvas {
         target
     }
 
+    fn overview_visible(&self, all_devices: bool) -> bool {
+        all_devices && self.tool == Tool::Select && !self.single_preview
+    }
+
     pub(super) fn tools(&mut self, ui: &mut Ui, all_devices: bool) {
-        ui.horizontal_wrapped(|ui| {
-            for (tool, name, tip) in [
-                (
-                    Tool::Select,
-                    tr("Selector"),
-                    tr("S · Drag a box or Ctrl-click individual lights"),
-                ),
-                (
-                    Tool::Pen,
-                    tr("Pen"),
-                    tr("P · Draw onto lights. Alt-drag to erase"),
-                ),
-                (
-                    Tool::Bucket,
-                    tr("Paint Bucket"),
-                    tr("B · Fill the highlighted group"),
-                ),
-                (
-                    Tool::Move,
-                    tr("Move"),
-                    tr("M · Arrange devices to direct traveling effects"),
-                ),
-                (
-                    Tool::Clear,
-                    tr("Clear Selection"),
-                    tr("C · Remove the applied effect from selected lights"),
-                ),
-            ] {
-                if ui
-                    .selectable_label(!self.hand && self.tool == tool, name)
-                    .on_hover_text(shortcut_label(tip))
-                    .clicked()
-                {
-                    self.tool = tool;
-                    self.hand = false;
-                }
-            }
-            ui.separator();
-            if self.tool != Tool::Move
-                && !(all_devices && self.tool == Tool::Select && !self.single_preview)
+        for (tool, name, tip) in [
+            (
+                Tool::Select,
+                tr("Selector"),
+                tr("S · Drag a box or Ctrl-click individual lights"),
+            ),
+            (
+                Tool::Pen,
+                tr("Pen"),
+                tr("P · Draw onto lights. Alt-drag to erase"),
+            ),
+            (
+                Tool::Bucket,
+                tr("Paint Bucket"),
+                tr("B · Fill the highlighted group"),
+            ),
+            (
+                Tool::Move,
+                tr("Move"),
+                tr("M · Arrange devices to direct traveling effects"),
+            ),
+            (
+                Tool::Clear,
+                tr("Clear Selection"),
+                tr("C · Remove the applied effect from selected lights"),
+            ),
+        ] {
+            if ui
+                .selectable_label(!self.hand && self.tool == tool, name)
+                .on_hover_text(shortcut_label(tip))
+                .clicked()
             {
-                let zoom = if self.zoom > 0. {
-                    self.zoom
-                } else {
-                    self.fit.max(0.1)
-                };
-                let steps = [0.1, 0.25, 0.5, 1., 2., 3., 4.];
-                if small(ui, "−").clicked() {
-                    self.zoom = steps
-                        .into_iter()
-                        .rev()
-                        .find(|&s| s < zoom - 0.001)
-                        .unwrap_or(0.1);
-                }
-                if ui
-                    .small_button(format!("{:.0}%", zoom * 100.))
-                    .on_hover_text(shortcut_label(tr("Actual size · Ctrl + F")))
-                    .clicked()
-                {
-                    self.reset_view();
-                    self.zoom = 1.;
-                }
-                if small(ui, "+").clicked() {
-                    self.zoom = steps.into_iter().find(|&s| s > zoom + 0.001).unwrap_or(4.);
-                }
-                if small(ui, tr("Fit"))
-                    .on_hover_text(shortcut_label(tr("Fit to canvas · Ctrl + Shift + F")))
-                    .clicked()
-                {
-                    self.reset_view();
-                }
-                ui.toggle_value(&mut self.hand, tr("Pan"))
-                    .on_hover_text(shortcut_label(tr(
-                        "Space + drag to pan · Ctrl + wheel to zoom",
-                    )));
+                self.tool = tool;
+                self.hand = false;
             }
-            ui.separator();
-            small(ui, "?").on_hover_ui(shortcuts_panel);
-            if !self.notice.is_empty() && ui.small_button(notice(&self.notice)).clicked() {
-                self.notice.clear();
+        }
+        ui.separator();
+        if self.tool != Tool::Move && !self.overview_visible(all_devices) {
+            let zoom = if self.zoom > 0. {
+                self.zoom
+            } else {
+                self.fit.max(0.1)
+            };
+            let steps = [0.1, 0.25, 0.5, 1., 2., 3., 4.];
+            if small(ui, "−").clicked() {
+                self.zoom = steps
+                    .into_iter()
+                    .rev()
+                    .find(|&s| s < zoom - 0.001)
+                    .unwrap_or(0.1);
             }
-        });
+            if ui
+                .small_button(format!("{:.0}%", zoom * 100.))
+                .on_hover_text(shortcut_label(tr("Actual size · Ctrl + F")))
+                .clicked()
+            {
+                self.reset_view();
+                self.zoom = 1.;
+            }
+            if small(ui, "+").clicked() {
+                self.zoom = steps.into_iter().find(|&s| s > zoom + 0.001).unwrap_or(4.);
+            }
+            if small(ui, tr("Fit all"))
+                .on_hover_text(shortcut_label(tr("Fit to canvas · Ctrl + Shift + F")))
+                .clicked()
+            {
+                self.reset_view();
+            }
+            ui.toggle_value(&mut self.hand, tr("Pan"))
+                .on_hover_text(shortcut_label(tr(
+                    "Space + drag to pan · Ctrl + wheel to zoom",
+                )));
+        }
+        ui.separator();
+        small(ui, "?").on_hover_ui(shortcuts_panel);
+        if !self.notice.is_empty() && ui.small_button(notice(&self.notice)).clicked() {
+            self.notice.clear();
+        }
     }
 }
 pub(super) struct Board<'a> {
@@ -694,7 +704,7 @@ impl Board<'_> {
             if bits != 0 {
                 ui.menu_button(tr("Quick selections"), |ui| {
                     for (i, &label) in GROUPS.iter().enumerate() {
-                        if bits & (1 << i) != 0 && ui.button(label).clicked() {
+                        if bits & (1 << i) != 0 && ui.button(tr(label)).clicked() {
                             let hits = self
                                 .layout
                                 .visible()
@@ -851,7 +861,13 @@ impl Canvas {
     pub(super) fn display_height(&self, ui: &Ui) -> f32 {
         // Reserve room for the divider, timeline ruler and at least one clip
         // inside the actual center panel, not the entire window.
-        let limit = (ui.available_height() - 112.).clamp(80., 640.);
+        // Leave room for the transport controls, ruler and first track.
+        let reserve = if ui.available_width() >= 625. {
+            144.
+        } else {
+            184.
+        };
+        let limit = (ui.available_height() - reserve).clamp(80., 640.);
         self.preview_height
             .unwrap_or(limit.min(520.))
             .clamp(80., limit)
@@ -1423,9 +1439,15 @@ impl Editor {
         zones: &'a Zones,
         maps: &'a Maps,
     ) -> Option<Board<'a>> {
-        let target = self
-            .canvas
-            .locate(&self.draft.layers[self.selected], zones)?;
+        let layer = &self.draft.layers[self.selected];
+        let target = self.canvas.locate(layer, zones)?;
+        if self.canvas.tool == Tool::Move
+            || self
+                .canvas
+                .overview_visible(layer.target.is_none() && zones.len() > 1)
+        {
+            return None;
+        }
         let snap = snapshot(&self.canvas, &self.draft, zones, maps, target)?;
         snap.board(snap.id, self.canvas.offline_keys)
     }
@@ -1441,10 +1463,8 @@ impl Editor {
             );
             return;
         }
-        let overview = self.draft.layers[self.selected].target.is_none()
-            && zones.len() > 1
-            && c.tool == Tool::Select
-            && !c.single_preview;
+        let overview = c
+            .overview_visible(self.draft.layers[self.selected].target.is_none() && zones.len() > 1);
         if c.tool == Tool::Move {
             c.arrange(ui, &mut self.draft, zones, maps);
             return;

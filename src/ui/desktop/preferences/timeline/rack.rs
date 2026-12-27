@@ -151,7 +151,7 @@ fn row_menu(
         ui.menu_button(tr("Change effect"), |ui| {
             for kind in choices() {
                 if ui
-                    .selectable_label(kind == layer.kind, tr(kind.label()))
+                    .selectable_label(kind == layer.kind, effect_label(kind))
                     .clicked()
                 {
                     *action = Some(Action::Change(kind));
@@ -441,7 +441,6 @@ impl Editor {
         }
     }
     pub(super) fn layer_panel(&mut self, ui: &mut Ui, height: f32) {
-        let n = self.draft.layers.len();
         ui.horizontal(|ui| {
             let (title, _) =
                 ui.allocate_exact_size(vec2(ui.available_width().max(1.), 32.), Sense::hover());
@@ -485,6 +484,7 @@ impl Editor {
             self.act(item, a);
         }
         ui.horizontal_wrapped(|ui| {
+            let n = self.draft.layers.len();
             let active = Entry {
                 index: self.selected,
                 folder: false,
@@ -511,38 +511,51 @@ impl Editor {
         });
         ui.separator();
         overline(ui, tr("ADD EFFECT"));
-        ui.add_enabled_ui(self.draft.layers.len() < 32, |ui| {
-            let col = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).floor() - 1.;
-            ui.horizontal_wrapped(|ui| {
-                for kind in TILES {
-                    if let Some(kind) = kind
-                        && !choices().any(|k| k == kind)
-                    {
-                        continue;
-                    }
-                    self.effect_tile(ui, kind, col);
+        ui.horizontal_wrapped(|ui| {
+            for kind in TILES {
+                if kind.is_none_or(|kind| choices().any(|k| k == kind)) {
+                    self.effect_tile(ui, kind);
                 }
-            });
-            CollapsingHeader::new(tr("More effects"))
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for kind in MORE {
-                            self.effect_tile(ui, Some(kind), col);
-                        }
-                    });
-                });
+            }
         });
+        CollapsingHeader::new(tr("More effects"))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for kind in MORE {
+                        self.effect_tile(ui, Some(kind));
+                    }
+                });
+            });
     }
-    fn effect_tile(&mut self, ui: &mut Ui, kind: Option<Kind>, col: f32) {
-        let (r, response) = ui.allocate_exact_size(vec2(col, 31.), Sense::click());
+    fn effect_tile(&mut self, ui: &mut Ui, kind: Option<Kind>) {
+        // Ambient opens a separate editor and does not consume a layer.
+        let enabled = kind.is_none() || self.draft.layers.len() < 32;
+        let label = kind.map_or(tr("Ambient Awareness"), effect_label);
+        let width = ((ui.max_rect().width() - ui.spacing().item_spacing.x) * 0.5)
+            .floor()
+            .max(36.);
+        let galley = ui.painter().layout(
+            label.into(),
+            FontId::proportional(12.),
+            if enabled { INK } else { SOFT },
+            (width - 22.).max(1.),
+        );
+        let size = vec2(width, (galley.size().y + 3.).max(31.));
+        let (r, response) = ui.allocate_exact_size(
+            size,
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
         if response.hovered() {
             ui.painter().rect_filled(r, 2, Color32::from_gray(46));
         }
         let center = r.left_center() + vec2(10., 0.);
-        let label = if let Some(kind) = kind {
+        if let Some(kind) = kind {
             badge(ui, center, kind);
-            tr(kind.label())
         } else {
             let stroke = Stroke::new(1.4, GREEN);
             ui.painter().rect_stroke(
@@ -553,16 +566,15 @@ impl Editor {
             );
             ui.painter()
                 .line_segment([center + vec2(-4., 6.), center + vec2(4., 6.)], stroke);
-            tr("Ambient Awareness")
-        };
-        fit_label(
-            ui,
-            Rect::from_min_max(r.min + vec2(22., 0.), r.max),
-            Align::LEFT,
-            label,
-            13.,
+        }
+        ui.painter().galley(
+            r.left_center() + vec2(22., -galley.size().y * 0.5),
+            galley,
             INK,
         );
+        if !enabled {
+            return;
+        }
         if response
             .on_hover_text(if kind.is_none() {
                 tr("Blend Ambient over this timeline").to_owned()

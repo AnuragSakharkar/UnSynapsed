@@ -413,8 +413,7 @@ impl App {
                 // Account for each open panel, its divider and the inner
                 // card padding. A fixed 1000-point workspace hid Properties
                 // at the app's minimum window width.
-                let narrow = studio_narrow(ui);
-                let min_width = self.desk.prefs.studio.workspace_min_width(narrow);
+                let min_width = self.desk.prefs.studio.workspace_min_width();
                 ui.set_width(viewport.width().max(min_width + 32.));
                 let prefs = &mut self.desk.prefs;
                 let state = &mut prefs.studio;

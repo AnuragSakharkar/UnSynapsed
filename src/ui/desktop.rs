@@ -1418,8 +1418,10 @@ fn page_tabs(
     let total = tabs.iter().map(|t| t.2 + 20.).sum::<f32>() - 20.;
     let start = ((w - total) / 2.).max(min_x);
     let right = (w - 16.).max(start);
+    // Each tab below includes its trailing gap. Only spend that gap
+    // when the overflow menu is actually needed.
     let room = if start + total <= right {
-        right - start
+        right - start + 20.
     } else {
         (right - start - 46.).max(0.)
     };
@@ -1759,7 +1761,7 @@ mod tests {
             if language == Language::Japanese {
                 for source in [
                     "Add Group",
-                    "Adjust how accurate the averaged color will be.",
+                    "Higher values smooth color changes over a longer time.",
                     "Ambient Awareness",
                     "Blend",
                     "Edit region",

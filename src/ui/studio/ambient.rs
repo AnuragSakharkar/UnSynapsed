@@ -229,7 +229,7 @@ fn slider_rail(ui: &Ui, label: &str, value: &str) -> f32 {
     let spacing = ui.spacing().item_spacing.x;
     let padding = ui.spacing().button_padding.x * 2.;
     let reserve = text_width(tr(label)) + text_width(value) + padding + spacing * 2. + 2.;
-    (ui.available_width() - reserve).clamp(24., ui.spacing().slider_width)
+    (ui.available_width() - reserve).clamp(24., ui.spacing().slider_width.max(24.))
 }
 
 pub(in crate::ui) fn ambient_rate(
@@ -358,27 +358,41 @@ impl Controls {
 
     fn adjust(&mut self, ui: &mut Ui) {
         {
+            // Advanced labels have their own line. Size each rail for the value
+            // independently rather than shrinking every following control.
+            fn adjust_value(ui: &mut Ui, label: &str, slider: Slider<'_>) -> Response {
+                let caption = ui.label(tr(label));
+                ui.scope(|ui| {
+                    ui.spacing_mut().slider_width = ui
+                        .spacing()
+                        .slider_width
+                        .min((ui.available_width() - 88.).max(24.));
+                    ui.add(slider).labelled_by(caption.id)
+                })
+                .inner
+            }
             let tone = &mut self.tuning;
             for (label, field) in [
                 ("Brightness", &mut tone.brightness),
                 ("Saturation", &mut tone.saturation),
             ] {
-                ui.label(tr(label));
-                ui.spacing_mut().slider_width = slider_rail(ui, label, "200%");
-                ui.add(Slider::new(field, 0..=200).suffix("%"));
+                adjust_value(ui, label, Slider::new(field, 0..=200).suffix("%"));
             }
             let mut gamma = f32::from(tone.gamma) / 100.;
-            ui.label(tr("Gamma"));
-            ui.spacing_mut().slider_width = slider_rail(ui, "Gamma", "2.50");
-            if ui
-                .add(Slider::new(&mut gamma, 0.5..=2.5).fixed_decimals(2))
-                .changed()
+            if adjust_value(
+                ui,
+                "Gamma",
+                Slider::new(&mut gamma, 0.5..=2.5).fixed_decimals(2),
+            )
+            .changed()
             {
                 tone.gamma = (gamma * 100.).round() as u16;
             }
-            ui.label(tr("Smoothing"));
-            ui.spacing_mut().slider_width = slider_rail(ui, "Smoothing", "2000 ms");
-            ui.add(Slider::new(&mut tone.smoothing_ms, 0..=2000).suffix(" ms"));
+            adjust_value(
+                ui,
+                "Smoothing",
+                Slider::new(&mut tone.smoothing_ms, 0..=2000).suffix(" ms"),
+            );
             ui.checkbox(&mut tone.linear, tr("Average tile colors in linear light"));
             let mut threshold = tone.black.is_some();
             if ui
@@ -388,9 +402,7 @@ impl Controls {
                 tone.black = threshold.then_some(8);
             }
             if let Some(level) = &mut tone.black {
-                ui.label(tr("Black threshold"));
-                ui.spacing_mut().slider_width = slider_rail(ui, "Black threshold", "64");
-                ui.add(Slider::new(level, 0..=64));
+                adjust_value(ui, "Black threshold", Slider::new(level, 0..=64));
             }
             if ui.button(tr("Reset")).clicked() {
                 *tone = Tuning::default();
@@ -458,7 +470,6 @@ impl Controls {
             }
         }
         let Some(pane) = &mut self.preview else {
-            preview_pane::placeholder(ui, self.area);
             if self.preview_notice {
                 caption(
                     ui,
@@ -597,7 +608,7 @@ impl Controls {
                         .suffix("%")
                         .text(tr("Blend")),
                 )
-                .on_hover_text(tr("Adjust how accurate the averaged color will be."))
+                .on_hover_text(tr("Higher values smooth color changes over a longer time."))
                 .changed()
             })
             .inner;

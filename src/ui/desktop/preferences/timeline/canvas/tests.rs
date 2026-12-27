@@ -622,6 +622,19 @@ fn room_overview_shows_zone_swatches_without_guessing_a_keyboard_layout() {
 }
 
 #[test]
+fn quick_selections_follow_the_single_device_visible_on_the_canvas() {
+    let mut editor = keyboard();
+    let zones = Zones::from([(Output::Product(619), vec![]), (Output::Mouse, vec![])]);
+    let maps = Maps::new();
+    assert!(editor.quick_board(&zones, &maps).is_some());
+    editor.canvas.tool = Tool::Move;
+    assert!(editor.quick_board(&zones, &maps).is_none());
+    editor.canvas.tool = Tool::Select;
+    editor.draft.layers[0].target = None;
+    assert!(editor.quick_board(&zones, &maps).is_none());
+}
+
+#[test]
 fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
     let ctx = Context::default();
     let mut e = keyboard();
@@ -634,7 +647,7 @@ fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
         "Paint Bucket",
         "Move",
         "Clear Selection",
-        "Fit",
+        "Fit all",
     ] {
         let _ = label(&frame, name);
     }

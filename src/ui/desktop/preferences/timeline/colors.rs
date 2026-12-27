@@ -358,11 +358,14 @@ impl Stops {
                 ..Self::default()
             };
         }
-        self.hex_root = Some(ui.id());
+        if !preview_open || self.color_key(l).is_none() {
+            self.eyedropper = false;
+        }
+        self.hex_root = Some(ui.id().with((layer, l.kind.label(), l.motion.palette)));
         use super::panel::ColorMode;
-        match super::panel::spec(l.kind).color(l.motion.palette) {
+        match super::panel::color(l.kind, l.motion.palette) {
             ColorMode::None => return,
-            ColorMode::Reactive | ColorMode::Solid => {
+            ColorMode::Solid => {
                 let pair =
                     matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette;
                 ui.add_enabled_ui(self.color_key(l).is_some(), |ui| {
@@ -812,7 +815,12 @@ mod tests {
                 ui.set_width(300.);
                 if focus {
                     ui.memory_mut(|m| {
-                        m.request_focus(ui.id().with(("stop-hex", 0usize, 0u16)).with("input"));
+                        m.request_focus(
+                            ui.id()
+                                .with((0usize, layer.kind.label(), layer.motion.palette))
+                                .with(("stop-hex", 0usize, 0u16))
+                                .with("input"),
+                        );
                     });
                 }
                 stops.show(ui, layer, 0, 0, swatches, false);

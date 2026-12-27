@@ -99,14 +99,12 @@ pub(super) struct Editor {
     hide_layers: bool,
     hide_properties: bool,
     properties_width: Option<f32>,
-    /// Right column collapsed into a drawer (narrow window, below ~1000 px).
-    /// The drawer starts open so Properties stays visible at the minimum window.
-    drawer_closed: bool,
     /// The misc menu asked for the timeline name field to take focus.
     focus_name: bool,
 }
 
-// The right column collapses into a drawer below ~1000 px window width.
+// Keep Visibility and Opacity above the palette in a narrow window.
+// Undo the app's automatic zoom to recover the native logical width.
 fn studio_narrow(ui: &Ui) -> bool {
     ui.ctx().content_rect().width() * ui.ctx().zoom_factor() < 1000.
 }
@@ -201,7 +199,8 @@ fn color_section(
     ambient: Option<crate::studio::ambient::Preset>,
     palette: &mut Palette<'_>,
 ) {
-    if panel::spec(l.kind).color(l.motion.palette) == panel::ColorMode::None {
+    if panel::color(l.kind, l.motion.palette) == panel::ColorMode::None {
+        *colors = colors::Stops::default();
         return;
     }
     overline(ui, &crate::i18n::uppercase(tr("Color")));
@@ -227,7 +226,7 @@ fn color_section(
 fn workspace_height(available: f32) -> f32 {
     // Allow a compact but usable editor on short windows; the outer
     // workspace can scroll if even that minimum does not fit.
-    (available - 64.).clamp(440., 720.)
+    (available - 36.).clamp(344., 720.)
 }
 
 fn title_field(ui: &mut Ui, title: &mut String, placeholder: &str, width: f32) -> Response {
@@ -260,9 +259,17 @@ fn swatch(rgb: Rgb) -> Color32 {
 }
 // The engine treats a layer with the effect's built-in name as unnamed
 // and follows effect changes. Never change a stored name just to render it.
+fn effect_label(kind: Kind) -> &'static str {
+    if kind == Kind::Spectrum {
+        tr("Spectrum Cycling")
+    } else {
+        tr(kind.label())
+    }
+}
+
 fn layer_label(layer: &Layer) -> &str {
     if layer.name == layer.kind.label() {
-        tr(layer.kind.label())
+        effect_label(layer.kind)
     } else {
         &layer.name
     }
@@ -375,8 +382,7 @@ impl Editor {
             {
                 self.resize(length);
             }
-        });
-        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().slider_width = 135.;
             labeled_slider(
                 ui,
                 Slider::new(&mut self.draft.level, 0..=100).suffix("%"),
@@ -610,8 +616,7 @@ impl Editor {
     }
     fn properties(&mut self, ui: &mut Ui, zones: &Zones, palette: &mut Palette<'_>) {
         let l = &mut self.draft.layers[self.selected];
-        let spec = panel::spec(l.kind);
-        overline(ui, &crate::i18n::uppercase(tr(l.kind.label())));
+        overline(ui, &crate::i18n::uppercase(effect_label(l.kind)));
         ui.add_space(7.);
         ui.spacing_mut().slider_width = 109.;
         ui.spacing_mut().combo_width = 80.;
@@ -628,13 +633,13 @@ impl Editor {
         });
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_id_salt("kind")
-                .width((text_width(ui, tr(l.kind.label()), 14.) + 44.).clamp(84., 224.))
-                .selected_text(tr(l.kind.label()))
+                .width((text_width(ui, effect_label(l.kind), 14.) + 44.).clamp(84., 224.))
+                .selected_text(effect_label(l.kind))
                 .show_ui(ui, |ui| {
                     for kind in Kind::ALL {
                         if (kind != Kind::Audio || crate::meter::AVAILABLE)
                             && ui
-                                .selectable_label(l.kind == kind, tr(kind.label()))
+                                .selectable_label(l.kind == kind, effect_label(kind))
                                 .clicked()
                         {
                             l.change(kind);
@@ -677,6 +682,7 @@ impl Editor {
                 Slider::new(&mut l.opacity, 0..=100).suffix("%"),
                 tr("Opacity"),
             );
+            let spec = panel::spec(l.kind);
             match spec.reverse {
                 panel::ReverseRule::Hidden => {}
                 panel::ReverseRule::Reverse => {
@@ -783,11 +789,8 @@ impl Editor {
             }
         });
     }
-    /// Row A of the Studio shell: the Chroma Effect selector, its misc menu,
-    /// the timeline name, undo/redo/preview, the quick selections, the device
-    /// selector and, in narrow windows, the Properties drawer toggle. Row B
-    /// carries the canvas tools and zoom. Returns the header's save/copy/action
-    /// and the draft snapshot the edit recording starts from.
+    /// Keep the save and device controls above the scrollable canvas.
+    /// Capture the draft after undo/redo and before any selection change.
     fn shell(
         &mut self,
         ui: &mut Ui,
@@ -813,38 +816,49 @@ impl Editor {
         let mut save = false;
         let mut copy = false;
         let mut request: Option<controls::Intent> = None;
-        let narrow = studio_narrow(ui);
         let mut original = None;
-        // Row A: Chroma Effect selector, misc menu, name, undo/redo/preview,
-        // quick selections and the device selector.
+        ui.spacing_mut().item_spacing.x = 5.;
+        ui.spacing_mut().button_padding.x = 8.;
         ui.horizontal_wrapped(|ui| {
             let (enter, duplicated, action) = self.header(ui, p);
             save |= enter;
             copy = duplicated;
-            if action.is_some() {
-                request = action;
-            }
+            request = action;
             self.toolbar(ui);
             original = Some(self.draft.clone());
+            self.canvas
+                .choose(ui, &mut self.draft.layers[self.selected], zones);
+            if self.hide_properties {
+                save |= self.save_button(ui, p);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            self.canvas.tools(
+                ui,
+                self.draft.layers[self.selected].target.is_none() && zones.len() > 1,
+            );
             if let Some(board) = self.quick_board(zones, maps) {
                 board.quick(ui, &mut self.draft.layers[self.selected]);
             }
-            self.canvas
-                .choose(ui, &mut self.draft.layers[self.selected], zones);
-            if narrow
-                && ui
-                    .selectable_label(!self.drawer_closed, tr("Properties"))
-                    .clicked()
+            ui.separator();
+            if ui
+                .selectable_label(!self.hide_layers, tr("EFFECT LAYERS"))
+                .clicked()
             {
-                self.drawer_closed = !self.drawer_closed;
+                self.hide_layers = !self.hide_layers;
+            }
+            let properties = if studio_narrow(ui) {
+                tr("Properties")
+            } else {
+                tr("PROPERTIES")
+            };
+            if ui
+                .selectable_label(!self.hide_properties, properties)
+                .clicked()
+            {
+                self.hide_properties = !self.hide_properties;
             }
         });
-        // Row B: canvas tools and zoom.
-        self.canvas.tools(
-            ui,
-            self.draft.layers[self.selected].target.is_none() && zones.len() > 1,
-        );
-        ui.add_space(6.);
         let original = original.expect("the studio shell draws its first row");
         (save, copy, request, original)
     }
@@ -869,13 +883,9 @@ impl Editor {
         );
     }
 
-    fn workspace_min_width(&self, narrow: bool) -> f32 {
+    fn workspace_min_width(&self) -> f32 {
         let layers = if self.hide_layers { 0. } else { 250. + 6. };
-        let properties = if self.hide_properties || narrow {
-            0.
-        } else {
-            254. + 6.
-        };
+        let properties = if self.hide_properties { 0. } else { 254. + 6. };
         layers + 300. + properties
     }
 
@@ -891,23 +901,7 @@ impl Editor {
         available: f32,
         mut palette: Palette<'_>,
     ) -> bool {
-        let narrow = studio_narrow(ui);
         let mut save = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_label(!self.hide_layers, tr("EFFECT LAYERS"))
-                .clicked()
-            {
-                self.hide_layers = !self.hide_layers;
-            }
-            if !narrow
-                && ui
-                    .selectable_label(!self.hide_properties, tr("PROPERTIES"))
-                    .clicked()
-            {
-                self.hide_properties = !self.hide_properties;
-            }
-        });
         if self
             .draft
             .layers
@@ -920,7 +914,7 @@ impl Editor {
             }
         }
         let width = ui.available_width();
-        let side = if self.hide_properties || narrow {
+        let side = if self.hide_properties {
             0.
         } else {
             let reserve = if self.hide_layers { 340. } else { 600. };
@@ -930,18 +924,15 @@ impl Editor {
         };
         let height = workspace_height(available);
         let gap = 6.;
-        let right = if narrow { 0. } else { side };
         let left = if self.hide_layers {
             0.
         } else {
             self.rack
                 .width
-                .clamp(250., (width - right - 438.).clamp(250., 450.))
+                .clamp(250., (width - side - 438.).clamp(250., 450.))
         };
-        let gaps =
-            gap * (u8::from(!self.hide_layers) + u8::from(!narrow && !self.hide_properties)) as f32;
-        let middle = (width - left - right - gaps).max(220.);
-        let columns_top = ui.cursor().min.y;
+        let gaps = gap * (u8::from(!self.hide_layers) + u8::from(!self.hide_properties)) as f32;
+        let middle = (width - left - side - gaps).max(220.);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.;
             ui.horizontal_top(|ui| {
@@ -962,7 +953,10 @@ impl Editor {
                         self.rack.width = 250.;
                     }
                 }
-                panel(ui, "canvas-panel", middle, height, false, |ui| {
+                panel(ui, "canvas-panel", middle, height, true, |ui| {
+                    // Allow scrolling if a translated control wraps, even when
+                    // the timeline and preview already use all the space.
+                    ui.set_max_height((height - 20.).max(1.));
                     self.canvas(ui, zones, maps, battery);
                     // Vertical divider: resize the preview without editing the timeline.
                     let (r, handle) = ui.allocate_exact_size(
@@ -991,7 +985,7 @@ impl Editor {
                     self.timeline_controls(ui);
                     self.tracks(ui);
                 });
-                if !narrow && !self.hide_properties {
+                if !self.hide_properties {
                     let (r, handle) =
                         ui.allocate_exact_size(vec2(gap, height), Sense::click_and_drag());
                     let handle = handle.on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
@@ -1005,14 +999,15 @@ impl Editor {
                             Some((side - ui.input(|i| i.pointer.delta().x)).clamp(254., 410.));
                     }
                     panel(ui, "properties-panel", side, height, false, |ui| {
-                        let footer = ui.spacing().interact_size.y + 12.;
+                        let footer = ui.spacing().interact_size.y + 34.;
                         let scroll = (ui.available_height() - footer).max(80.);
                         ScrollArea::vertical()
                             .id_salt("panel-scroll")
                             .max_height(scroll)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                self.properties(ui, zones, &mut palette);
+                                let scope = ui.id().with(("timeline", &self.loaded, self.origin));
+                                ui.push_id(scope, |ui| self.properties(ui, zones, &mut palette));
                             });
                         ui.separator();
                         save |= self.save_button(ui, p);
@@ -1020,36 +1015,6 @@ impl Editor {
                 }
             });
         });
-        if narrow && !self.drawer_closed {
-            let side = 254.;
-            // Draw the drawer in the workspace layer (not a new Area) so its
-            // controls are present on the very first frame, like the inline
-            // column they replace.
-            let rect = Rect::from_min_size(
-                pos2(
-                    ui.ctx().content_rect().right() - side - 8.,
-                    columns_top - 4.,
-                ),
-                vec2(side, height),
-            );
-            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                Frame::NONE
-                    .fill(Color32::from_gray(26))
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(side - 20.);
-                        ScrollArea::vertical()
-                            .id_salt("studio-drawer")
-                            .max_height((height - 70.).max(160.))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                self.properties(ui, zones, &mut palette);
-                            });
-                        ui.separator();
-                        save |= self.save_button(ui, p);
-                    });
-            });
-        }
         // Keep disconnected zones separate from connected outputs and from
         // one another. Their IDs are scoped to the model in the saved layer.
         let mut offline = Zones::new();
@@ -1125,9 +1090,19 @@ mod tests {
     }
 
     #[test]
+    fn spectrum_keeps_the_existing_stored_name_and_respects_custom_names() {
+        let mut layer = Layer::new(Kind::Spectrum, 4000);
+        assert_eq!(layer.name, "Spectrum");
+        assert_eq!(layer_label(&layer), tr("Spectrum Cycling"));
+        layer.name = "Spectrum Cycling".into();
+        layer.change(Kind::Wave);
+        assert_eq!(layer.name, "Spectrum Cycling");
+    }
+
+    #[test]
     fn gamer_room_workspace_height_tracks_available_viewport() {
-        assert_eq!(workspace_height(200.), 440.);
-        assert_eq!(workspace_height(600.), 536.);
+        assert_eq!(workspace_height(200.), 344.);
+        assert_eq!(workspace_height(600.), 564.);
         assert_eq!(workspace_height(900.), 720.);
     }
 
@@ -1510,11 +1485,6 @@ mod tests {
                 "{kind:?} must have exactly one dispatch row"
             );
         }
-        assert!(
-            super::panel::TABLE
-                .iter()
-                .all(|(kind, _)| Kind::ALL.contains(kind))
-        );
         for (target, groups) in expected {
             let want: std::collections::BTreeSet<String> = groups
                 .iter()

@@ -13,7 +13,7 @@ const SWATCHES: [(&str, [u8; 3]); 8] = [
     ("White", [255, 255, 255]),
 ];
 
-pub(in crate::ui) fn parse_hex(text: &str) -> Option<[u8; 3]> {
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
     let text = text.trim();
     let text = text.strip_prefix('#').unwrap_or(text);
     if text.len() != 6 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {

@@ -76,7 +76,7 @@ fn review_layers(ui: &mut Ui, timeline: &Timeline) {
             }
         }
         let details = |ui: &mut Ui| {
-            let label = tr(layer.kind.label());
+            let label = effect_label(layer.kind);
             let name = if layer.name == label {
                 label.to_owned()
             } else {
