@@ -191,6 +191,8 @@ impl Stops {
     fn shade_slider(&mut self, ui: &mut Ui, key: u16, rgb: &mut Rgb) -> bool {
         let mut value = self.sync_shade(key, *rgb);
         let mut changed = false;
+        let layer = self.layer.unwrap_or(0);
+        let hex_id = ui.id().with(("stop-hex", layer, key));
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Shade"));
             ui.spacing_mut().slider_width = ui
@@ -206,6 +208,13 @@ impl Stops {
             {
                 self.selected = key;
                 changed = self.set_shade(key, rgb, value);
+            }
+            if let Some(next) = crate::ui::preset::colors::hex_field(ui, hex_id, Some(*rgb))
+                && *rgb != next
+            {
+                *rgb = next;
+                self.shades.remove(&key);
+                changed = true;
             }
         });
         changed
@@ -775,5 +784,122 @@ mod tests {
         assert_eq!(l.stops[&710], c);
         assert!(!l.stops.contains_key(&250));
         assert!(l.stops.contains_key(&1000));
+    }
+
+    fn hex_frame(
+        ctx: &Context,
+        stops: &mut Stops,
+        layer: &mut Layer,
+        swatches: &mut Vec<Rgb>,
+        focus: bool,
+        events: Vec<Event>,
+    ) {
+        crate::ui::offscreen_frame(
+            ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 700.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(300.);
+                if focus {
+                    ui.memory_mut(|m| {
+                        m.request_focus(ui.id().with(("stop-hex", 0usize, 0u16)).with("input"));
+                    });
+                }
+                stops.show(ui, layer, 0, 0, swatches, false);
+            },
+        );
+    }
+
+    #[test]
+    fn hex_entry_sets_the_active_stop_and_invalid_text_commits_nothing() {
+        let ctx = Context::default();
+        let mut stops = Stops::default();
+        let mut layer = Layer::new(Kind::Static, 4000);
+        layer.stops = BTreeMap::from([(0, [10, 20, 30]), (1000, [10, 20, 30])]);
+        let mut swatches: Vec<Rgb> = Vec::new();
+        let enter = |pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let select_all = |pressed| Event::Key {
+            key: Key::A,
+            physical_key: Some(Key::A),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        hex_frame(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        hex_frame(&ctx, &mut stops, &mut layer, &mut swatches, true, vec![]);
+        hex_frame(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            vec![
+                select_all(true),
+                select_all(false),
+                Event::Paste("#12ABEF".into()),
+            ],
+        );
+        hex_frame(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        hex_frame(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            vec![enter(true)],
+        );
+        hex_frame(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            vec![enter(false)],
+        );
+        hex_frame(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        assert_eq!(layer.stops[&0], [0x12, 0xAB, 0xEF]);
+        // Invalid text commits nothing, and the colour stays unchanged.
+        let before = layer.stops.clone();
+        hex_frame(&ctx, &mut stops, &mut layer, &mut swatches, true, vec![]);
+        hex_frame(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            vec![
+                select_all(true),
+                select_all(false),
+                Event::Paste("not-hex".into()),
+            ],
+        );
+        hex_frame(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        hex_frame(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            vec![enter(true)],
+        );
+        hex_frame(
+            &ctx,
+            &mut stops,
+            &mut layer,
+            &mut swatches,
+            false,
+            vec![enter(false)],
+        );
+        hex_frame(&ctx, &mut stops, &mut layer, &mut swatches, false, vec![]);
+        assert_eq!(layer.stops, before);
     }
 }
