@@ -191,7 +191,7 @@ impl Stops {
     fn shade_slider(&mut self, ui: &mut Ui, key: u16, rgb: &mut Rgb) -> bool {
         let mut value = self.sync_shade(key, *rgb);
         let mut changed = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr("Shade"));
             ui.spacing_mut().slider_width = ui
                 .spacing()
@@ -343,28 +343,28 @@ impl Stops {
                 ..Self::default()
             };
         }
-        if !preview_open || self.color_key(l).is_none() {
-            self.eyedropper = false;
-        }
-        if l.kind == Kind::Battery || l.kind.has_gradient() && !l.motion.palette {
-            return;
-        }
-        let pair = matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette;
-        if pair || matches!(l.kind, Kind::Static | Kind::Reactive) {
-            ui.add_enabled_ui(self.color_key(l).is_some(), |ui| {
-                self.solid(ui, l, 0, pair);
-                if pair {
-                    if l.stops.len() < 64 || l.stops.contains_key(&500) {
-                        self.solid(ui, l, 500, true);
-                    } else {
-                        self.selected = 0;
-                        caption(ui, tr("Too many color stops."));
+        use super::panel::ColorMode;
+        match super::panel::spec(l.kind).color(l.motion.palette) {
+            ColorMode::None => return,
+            ColorMode::Reactive | ColorMode::Solid => {
+                let pair =
+                    matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette;
+                ui.add_enabled_ui(self.color_key(l).is_some(), |ui| {
+                    self.solid(ui, l, 0, pair);
+                    if pair {
+                        if l.stops.len() < 64 || l.stops.contains_key(&500) {
+                            self.solid(ui, l, 500, true);
+                        } else {
+                            self.selected = 0;
+                            caption(ui, tr("Too many color stops."));
+                        }
                     }
-                }
-                self.swatch_row(ui, l, swatches);
-                self.eyedropper_row(ui, preview_open);
-            });
-            return;
+                    self.swatch_row(ui, l, swatches);
+                    self.eyedropper_row(ui, preview_open);
+                });
+                return;
+            }
+            ColorMode::Gradient => {}
         }
         if !l.stops.contains_key(&self.selected) {
             self.selected = 0;

@@ -15,6 +15,7 @@ struct Palette<'a> {
 mod controls;
 mod effect;
 mod files;
+mod panel;
 mod rack;
 use crate::studio::{Blend, Kind, Layer, Output, Program, Rgb, Timeline};
 use std::time::Instant;
@@ -574,6 +575,7 @@ impl Editor {
     }
     fn properties(&mut self, ui: &mut Ui, zones: &Zones, palette: &mut Palette<'_>) {
         let l = &mut self.draft.layers[self.selected];
+        let spec = panel::spec(l.kind);
         overline(ui, &crate::i18n::uppercase(tr(l.kind.label())));
         ui.add_space(7.);
         ui.spacing_mut().slider_width = 109.;
@@ -614,6 +616,30 @@ impl Editor {
                     }
                 });
         });
+        if spec.color(l.motion.palette) != panel::ColorMode::None {
+            overline(ui, &crate::i18n::uppercase(tr("Color")));
+            ui.add_space(4.);
+            self.colors.show(
+                ui,
+                l,
+                self.position,
+                self.selected,
+                palette.swatches,
+                palette.studio.ambient_preview_open(),
+            );
+            if self.colors.active_color(l).is_some()
+                && let Some(rgb) = palette.studio.color_preview(
+                    ui,
+                    self.draft.ambient,
+                    self.colors.eyedropper_armed(),
+                )
+            {
+                self.colors.apply_picked(l, rgb);
+            }
+            ui.add_space(6.);
+        }
+        overline(ui, tr("PROPERTIES"));
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(l.editor_visible_mut(), tr("Visible"));
             if small(ui, tr("Reset effect")).clicked() {
@@ -626,38 +652,19 @@ impl Editor {
                 Slider::new(&mut l.opacity, 0..=100).suffix("%"),
                 tr("Opacity"),
             );
-            if !matches!(
-                l.kind,
-                Kind::Static | Kind::Battery | Kind::Audio | Kind::Reactive
-            ) {
-                ui.checkbox(
-                    &mut l.reverse,
-                    if l.kind == Kind::Wheel {
-                        tr("Counterclockwise")
-                    } else {
-                        tr("Reverse")
-                    },
-                );
+            match spec.reverse {
+                panel::ReverseRule::Hidden => {}
+                panel::ReverseRule::Reverse => {
+                    ui.checkbox(&mut l.reverse, tr("Reverse"));
+                }
+                panel::ReverseRule::Counterclockwise => {
+                    ui.checkbox(&mut l.reverse, tr("Counterclockwise"));
+                }
             }
-            if matches!(l.kind, Kind::Wave | Kind::Tidal | Kind::Fire) {
+            if spec.angle {
                 ui.label(tr("Angle"));
                 ui.add(DragValue::new(&mut l.angle).range(0..=359).suffix("°"));
             }
-        });
-        Grid::new("layer-time").num_columns(2).show(ui, |ui| {
-            ui.label(tr("Start time"));
-            ui.add(
-                DragValue::new(&mut l.start)
-                    .range(0..=l.end - 1)
-                    .suffix(" ms"),
-            );
-            ui.end_row();
-            ui.label(tr("End time"));
-            ui.add(
-                DragValue::new(&mut l.end)
-                    .range(l.start + 1..=self.draft.length)
-                    .suffix(" ms"),
-            );
         });
         ui.horizontal_wrapped(|ui| {
             if let Some(Output::Product(model)) = l.target
@@ -703,22 +710,32 @@ impl Editor {
                 }
             }
         });
-        effect::motion(ui, l, &mut self.canvas.center);
-        self.colors.show(
-            ui,
-            l,
-            self.position,
-            self.selected,
-            palette.swatches,
-            palette.studio.ambient_preview_open(),
-        );
-        if self.colors.active_color(l).is_some()
-            && let Some(rgb) =
-                palette
-                    .studio
-                    .color_preview(ui, self.draft.ambient, self.colors.eyedropper_armed())
-        {
-            self.colors.apply_picked(l, rgb);
+        effect::properties(ui, l, &mut self.canvas.center);
+        overline(ui, tr("PLAYBACK"));
+        ui.add_space(4.);
+        Grid::new("layer-time").num_columns(2).show(ui, |ui| {
+            ui.label(tr("Start time"));
+            ui.add(
+                DragValue::new(&mut l.start)
+                    .range(0..=l.end - 1)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+            ui.label(tr("End time"));
+            ui.add(
+                DragValue::new(&mut l.end)
+                    .range(l.start + 1..=self.draft.length)
+                    .suffix(" ms"),
+            );
+        });
+        effect::playback(ui, l);
+    }
+    /// Apply a color sampled from the Ambient preview to the selected layer.
+    pub(super) fn pick_color(&mut self, rgb: Rgb) {
+        let old = self.draft.clone();
+        let l = &mut self.draft.layers[self.selected];
+        if self.colors.apply_picked(l, rgb) {
+            self.remember(old);
         }
     }
     fn zone_preview(&self, ui: &mut Ui, target: Output, items: &[(u8, &str)], battery: Option<u8>) {
@@ -1214,5 +1231,257 @@ mod tests {
         assert_eq!(s.draft.layers[1].start, 99);
         s.remember(old);
         assert_eq!(s.history.len(), 1);
+    }
+    const COMMON: &[&str] = &[
+        "PROPERTIES",
+        "PLAYBACK",
+        "Visible",
+        "Reset effect",
+        "Opacity",
+        "Zones",
+        "All zones",
+        "Start time",
+        "End time",
+    ];
+    const COLOR_GRADIENT: &[&str] = &[
+        "COLOR",
+        "Color",
+        "Shade",
+        "Swatches",
+        "Eyedropper",
+        "Remove",
+        "Add color at playhead",
+    ];
+    const COLOR_SOLID: &[&str] = &["COLOR", "Color", "Shade", "Swatches", "Eyedropper"];
+    const PLAYBACK_ROWS: &[&str] = &["Duration", "Fit clip", "Playback", "Loop"];
+    const TRACKED: &[&str] = &[
+        "COLOR",
+        "PROPERTIES",
+        "PLAYBACK",
+        "Visible",
+        "Reset effect",
+        "Opacity",
+        "Reverse",
+        "Counterclockwise",
+        "Angle",
+        "Zones",
+        "All zones",
+        "Start time",
+        "End time",
+        "Color",
+        "Shade",
+        "Swatches",
+        "Eyedropper",
+        "Remove",
+        "Add color at playhead",
+        "Fade duration",
+        "Fast",
+        "Medium",
+        "Slow",
+        "Random color",
+        "Speed",
+        "Width",
+        "Split",
+        "Pause",
+        "Gain",
+        "Density",
+        "Custom gradient",
+        "Duration",
+        "Fit clip",
+        "Playback",
+        "Loop",
+        "Region",
+        "Presets",
+        "Edit region",
+        "Blend",
+        "Advanced",
+        "Preview",
+        "Map colors to LEDs",
+        "One color",
+        "Start Ambient",
+        "Left edge",
+        "Top edge",
+        "Right edge",
+        "Bottom edge",
+        "Refresh Rate",
+        "Brightness",
+        "Saturation",
+        "Gamma",
+        "Smoothing",
+        "Ambient colors",
+        "Blend Ambient over this timeline",
+        "Include Ambient settings when saving the timeline",
+        "Screen region",
+    ];
+
+    fn panel_labels(target: Option<Kind>) -> std::collections::BTreeSet<String> {
+        let ctx = Context::default();
+        let out = crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(320., 1800.))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(300.);
+                if let Some(kind) = target {
+                    let mut e = Editor::default();
+                    let length = e.draft.length;
+                    e.draft.layers[0] = Layer::new(kind, length);
+                    let mut swatches = Vec::new();
+                    let mut studio = crate::ui::studio::State::default();
+                    e.properties(
+                        ui,
+                        &Zones::new(),
+                        &mut Palette {
+                            swatches: &mut swatches,
+                            studio: &mut studio,
+                        },
+                    );
+                } else {
+                    crate::ui::studio::ambient_panel_for_test(ui);
+                }
+            },
+        );
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if TRACKED.contains(&t.galley.text()) => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    const AMBIENT: &[&str] = &[
+        "Region",
+        "Presets",
+        "Edit region",
+        "Blend",
+        "Advanced",
+        "Preview",
+        "Map colors to LEDs",
+        "One color",
+        "Start Ambient",
+        "Left edge",
+        "Top edge",
+        "Right edge",
+        "Bottom edge",
+    ];
+
+    #[test]
+    fn right_column_dispatches_one_label_set_per_kind_and_the_ambient_tile() {
+        use Kind::*;
+        let expected: [(Option<Kind>, &[&[&str]]); 14] = [
+            (
+                Some(Gradient),
+                &[COMMON, COLOR_GRADIENT, &["Reverse"], PLAYBACK_ROWS],
+            ),
+            (Some(Static), &[COMMON, COLOR_SOLID]),
+            (
+                Some(Breathing),
+                &[COMMON, COLOR_GRADIENT, &["Reverse"], PLAYBACK_ROWS],
+            ),
+            (
+                Some(Spectrum),
+                &[COMMON, &["Custom gradient", "Reverse"], PLAYBACK_ROWS],
+            ),
+            (
+                Some(Wave),
+                &[
+                    COMMON,
+                    &[
+                        "Custom gradient",
+                        "Reverse",
+                        "Angle",
+                        "Speed",
+                        "Width",
+                        "Split",
+                        "Pause",
+                    ],
+                    PLAYBACK_ROWS,
+                ],
+            ),
+            (
+                Some(Wheel),
+                &[
+                    COMMON,
+                    &["Custom gradient", "Counterclockwise", "Speed"],
+                    PLAYBACK_ROWS,
+                ],
+            ),
+            (
+                Some(Reactive),
+                &[
+                    COMMON,
+                    COLOR_SOLID,
+                    &["Fade duration", "Fast", "Medium", "Slow", "Random color"],
+                ],
+            ),
+            (
+                Some(Ripple),
+                &[
+                    COMMON,
+                    COLOR_GRADIENT,
+                    &["Reverse", "Speed", "Width"],
+                    PLAYBACK_ROWS,
+                ],
+            ),
+            (
+                Some(Starlight),
+                &[
+                    COMMON,
+                    COLOR_GRADIENT,
+                    &["Reverse", "Density"],
+                    PLAYBACK_ROWS,
+                ],
+            ),
+            (
+                Some(Fire),
+                &[COMMON, COLOR_SOLID, &["Reverse", "Angle"], PLAYBACK_ROWS],
+            ),
+            (
+                Some(Tidal),
+                &[
+                    COMMON,
+                    COLOR_SOLID,
+                    &["Reverse", "Angle", "Speed", "Split"],
+                    PLAYBACK_ROWS,
+                ],
+            ),
+            (Some(Battery), &[COMMON]),
+            (
+                Some(Audio),
+                &[COMMON, COLOR_SOLID, &["Gain", "Custom gradient"]],
+            ),
+            (None, &[AMBIENT]),
+        ];
+        for kind in Kind::ALL {
+            assert_eq!(
+                expected.iter().filter(|(k, _)| *k == Some(kind)).count(),
+                1,
+                "{kind:?} must have exactly one dispatch row"
+            );
+        }
+        assert!(
+            super::panel::TABLE
+                .iter()
+                .all(|(kind, _)| Kind::ALL.contains(kind))
+        );
+        for (target, groups) in expected {
+            let want: std::collections::BTreeSet<String> = groups
+                .iter()
+                .flat_map(|group| group.iter())
+                .map(|s| (*s).to_owned())
+                .collect();
+            let got = panel_labels(target);
+            let missing: Vec<_> = want.difference(&got).collect();
+            let extra: Vec<_> = got.difference(&want).collect();
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "{target:?}: missing {missing:?} extra {extra:?}"
+            );
+        }
     }
 }
