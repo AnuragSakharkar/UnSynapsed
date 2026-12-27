@@ -19,7 +19,7 @@ fn wayland_hint(ui: &mut Ui) {
     caption(
         ui,
         tr(
-            "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.",
+            "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. GNOME and KDE need the optional UnSynapsed Focus helper for focus detection.",
         ),
     );
 }
@@ -46,8 +46,6 @@ pub(super) struct State {
     monitor: Monitor,
     active: Vec<String>,
     focus_poll: Option<Instant>,
-    #[cfg(target_os = "linux")]
-    wayland: crate::games::wayland::Focus,
     pub(super) focus: Option<std::path::PathBuf>,
     audio_game: bool,
     presets: crate::catalog::game_audio::Request,
@@ -73,12 +71,15 @@ impl State {
             .any(|g| !g.removed && (g.while_focused || g.local_inputs().next().is_some()));
         #[cfg(target_os = "linux")]
         if crate::foreground::LINUX_SESSION.wayland {
-            // Compositor events select saved output links only. They cannot
-            // validate the window on each local input event like native X11.
-            self.focus = None;
-            // Keep one last cleanup pass when the final link is removed.
             self.focus_poll = needed.then(Instant::now);
-            self.active = self.wayland.active(_wake, games, &self.monitor.running);
+            if needed {
+                ctx.request_repaint_after(Duration::from_secs(1));
+                (self.active, self.focus) =
+                    crate::games::wayland::links(_wake, games, &self.monitor.running);
+            } else {
+                self.focus = None;
+                self.active = crate::games::effective(games, &self.monitor.running, None);
+            }
             return;
         }
         if needed {
@@ -816,7 +817,7 @@ mod tests {
                 for name in [
                     tr("While focused"),
                     tr("While running"),
-                    "X11",
+                    "UnSynapsed Focus",
                     "Sway",
                     "niri",
                 ] {

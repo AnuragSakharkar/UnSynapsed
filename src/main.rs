@@ -57,7 +57,9 @@ fn main() -> eframe::Result {
     }
     // wayland-client removes WAYLAND_SOCKET when the event loop connects.
     #[cfg(target_os = "linux")]
-    std::sync::LazyLock::force(&foreground::LINUX_SESSION);
+    if foreground::LINUX_SESSION.wayland {
+        games::wayland::install();
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     #[cfg(windows)]
     if let [flag, pid] = args.as_slice()
@@ -91,6 +93,16 @@ fn main() -> eframe::Result {
             eprintln!("Device check stopped: {e:#}");
             std::process::exit(1)
         });
+        #[cfg(target_os = "linux")]
+        if let [flag, dir] = args.as_slice()
+            && flag == "--export-wayland-focus"
+        {
+            if let Err(e) = games::wayland::export(std::path::Path::new(dir)) {
+                eprintln!("Could not export the Wayland helpers: {e:#}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         if matches!(args[0].as_str(), "--check-macros" | "--import-macros") {
             if let Err(e) = import_macros(&args) {
                 eprintln!("Macro import stopped: {e:#}");
@@ -362,7 +374,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         eprintln!(
-            "{APP_NAME} [--inventory | --status | --probe | --check-device PID | --catalog [FILTER] | --check-catalog [FILE] | --audit-catalog | --read-controls PID [--via RECEIVER] | --test-polling PID (Windows) | --check-buttons PID [DB] | --import-buttons PID [DB] | --check-profiles [DB] | --import-profiles [DB] | --check-drafts FILE | --check-macros [PATH...] | --import-macros [PATH...]]"
+            "{APP_NAME} [--inventory | --status | --probe | --export-wayland-focus NEW_DIR (Linux) | --check-device PID | --catalog [FILTER] | --check-catalog [FILE] | --audit-catalog | --read-controls PID [--via RECEIVER] | --test-polling PID (Windows) | --check-buttons PID [DB] | --import-buttons PID [DB] | --check-profiles [DB] | --import-profiles [DB] | --check-drafts FILE | --check-macros [PATH...] | --import-macros [PATH...]]"
         );
         return Ok(());
     }

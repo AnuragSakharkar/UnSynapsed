@@ -5807,7 +5807,7 @@
   "On Press": "누를 때",
   "On Release": "뗄 때",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "Wayland에서는 제안된 프로필, 조명 또는 매크로 단축키를 승인하세요. 키보드와 포인터 제어 권한은 매크로에만 필요합니다. 창을 전환해도 재생은 포커스가 있는 창을 따라갑니다.",
-  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "Wayland에서 Sway, Hyprland 또는 niri를 사용하는 경우 ‘활성 창일 때’를 선택하세요. 프로그램을 식별할 수 없으면 ‘실행 중’을 선택하세요. 로컬 입력 프로필에는 X11이 필요합니다.",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. GNOME and KDE need the optional UnSynapsed Focus helper for focus detection.": "Wayland에서 Sway, Hyprland 또는 niri를 사용하는 경우 ‘활성 창일 때’를 선택하세요. 프로그램을 식별할 수 없으면 ‘실행 중’을 선택하세요. GNOME과 KDE에서 활성 창을 감지하려면 선택 구성 요소인 UnSynapsed Focus가 필요합니다.",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "Wayland에서 ‘반응형’ 효과를 레이어에 사용하려면 선택한 키보드 입력을 읽을 권한이 필요합니다",
   "On device": "장치 현재 설정",
   "On device  ·  {0}": "장치 현재 설정  ·  {0}",

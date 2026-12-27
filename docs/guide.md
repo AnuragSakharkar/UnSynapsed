@@ -462,7 +462,7 @@ Use a different set of buttons in each program, even if your device has no free 
 
 On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including native and Flatpak installations. For Wine or Proton, select the game’s `.exe`. Matching requires a single identifiable game executable.
 
-**Wayland** · On Sway, Hyprland and niri, **While focused** can switch onboard profiles, audio and lighting. For a Naga V3 Pro, save each profile to a different mouse slot first. In **Linked Games**, choose the game’s full executable path and the saved slot under **Onboard profiles, audio and lighting**. Choose **While focused** and save. Switching to an unrelated window restores the previous slot unless you switched manually.
+**Wayland** · On Sway, Hyprland and niri, **While focused** can switch onboard profiles, audio and lighting. On GNOME Shell and KDE Plasma, enable the [optional focus helper](../integrations/wayland/README.md) for the same behavior. For a Naga V3 Pro, save each profile to a different mouse slot first. In **Linked Games**, choose the game’s full executable path and the saved slot under **Onboard profiles, audio and lighting**. Choose **While focused** and save. Switching to an unrelated window restores the previous slot unless you switched manually.
 
 UnSynapsed uses the compositor’s local connection to identify the focused process. If that connection is unavailable, the desktop reports no usable process ID, or you use another Wayland compositor, choose **While running** to switch on launch and restore on exit. Local key and mouse remapping on Linux still requires X11.
 

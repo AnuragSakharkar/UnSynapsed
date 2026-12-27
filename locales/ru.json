@@ -5807,7 +5807,7 @@
   "On Press": "При нажатии",
   "On Release": "При отпускании",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "В Wayland разрешите предложенные сочетания клавиш для профилей, подсветки или макросов. Только макросам нужен доступ к управлению клавиатурой и указателем. При переключении окон воспроизведение следует за фокусом ввода.",
-  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "В Wayland с Sway, Hyprland или niri выберите «На переднем плане». Если не удаётся определить программу, выберите «Пока запущено». Для локальных профилей ввода требуется X11.",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. GNOME and KDE need the optional UnSynapsed Focus helper for focus detection.": "В Wayland с Sway, Hyprland или niri выберите «На переднем плане». Если не удаётся определить программу, выберите «Пока запущено». Для определения активного окна в GNOME и KDE нужен дополнительный модуль UnSynapsed Focus.",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "В Wayland для эффекта «Реакция» на слое нужен доступ к чтению ввода с выбранной клавиатуры",
   "On device": "На устройстве",
   "On device  ·  {0}": "На устройстве  ·  {0}",

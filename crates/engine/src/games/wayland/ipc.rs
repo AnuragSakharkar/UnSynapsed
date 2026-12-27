@@ -1,5 +1,5 @@
-//! Read-only compositor protocols. Deserialize only focus, visibility and
-//! PID fields. Never match, log or persist titles, app IDs or command lines.
+//! Read only the active window, PID, visibility and fullscreen flags.
+//! Never match, log or persist titles, app IDs or command lines.
 use super::*;
 use anyhow::bail;
 use serde::{Deserialize, de::IgnoredAny};
@@ -32,8 +32,12 @@ async fn sway_frame(socket: &mut (impl AsyncRead + Unpin)) -> Result<(u32, Vec<u
 
 #[derive(Deserialize)]
 struct Node {
+    #[serde(rename = "type")]
+    kind: Option<String>,
     focused: bool,
     visible: Option<bool>,
+    id: Option<u64>,
+    fullscreen_mode: Option<u8>,
     pid: Option<i32>,
     #[serde(default)]
     nodes: Vec<Node>,
@@ -41,7 +45,12 @@ struct Node {
     floating_nodes: Vec<Node>,
 }
 impl Node {
-    fn focus(&self, found: &mut Option<i32>) -> Result<()> {
+    fn focus(&self, found: &mut Option<View>, parent_full: bool) -> Result<()> {
+        // A parent container can be fullscreen with keyboard focus on a leaf.
+        // Sway reports fullscreen_mode=1 for ordinary workspaces too.
+        let container = matches!(self.kind.as_deref(), Some("con" | "floating_con"));
+        let full = parent_full
+            || ((container || self.focused) && matches!(self.fullscreen_mode, Some(1 | 2)));
         if self.focused {
             // An empty workspace, a hidden view or multiple focused nodes
             // must never pick an arbitrary child.
@@ -51,10 +60,18 @@ impl Node {
                     && self.nodes.is_empty()
                     && self.floating_nodes.is_empty()
             );
-            *found = Some(self.pid.context("No focused PID")?);
+            *found = Some(View {
+                pid: self.pid.context("No focused PID")?,
+                id: self.id.filter(|&id| id > 0),
+                fullscreen: if full {
+                    Some(true)
+                } else {
+                    self.fullscreen_mode.filter(|&n| n == 0).map(|_| false)
+                },
+            });
         }
         for child in self.nodes.iter().chain(&self.floating_nodes) {
-            child.focus(found)?;
+            child.focus(found, full)?;
         }
         Ok(())
     }
@@ -62,12 +79,33 @@ impl Node {
 
 #[derive(Deserialize)]
 struct HyprWindow {
+    address: Option<String>,
+    fullscreen: Option<HyprMode>,
     mapped: Option<bool>,
     hidden: Option<bool>,
     pid: Option<i32>,
 }
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum HyprMode {
+    Legacy(bool),
+    Mode(u8),
+}
+impl HyprMode {
+    fn full(self) -> Option<bool> {
+        match self {
+            Self::Legacy(full) => Some(full),
+            // The internal state is a bit mask. Maximized is 1. A client
+            // may deliberately see a different state in fullscreenClient.
+            Self::Mode(n @ 0..=3) => Some(n & 2 != 0),
+            _ => None,
+        }
+    }
+}
+#[derive(Deserialize)]
 struct NiriWindow {
+    id: Option<u64>,
+    is_fullscreen: Option<bool>,
     is_focused: bool,
     pid: Option<i32>,
 }
@@ -113,15 +151,15 @@ impl Desktop {
         Ok(BufReader::new(stream))
     }
 
-    pub(super) async fn focused_pid(self, mut socket: UnixStream) -> Result<Option<i32>> {
-        let pid = match self {
+    pub(super) async fn focused(self, mut socket: UnixStream) -> Result<Option<View>> {
+        let view = match self {
             Self::Sway => {
                 sway_request(&mut socket, 4, &[]).await?;
                 let (kind, bytes) = sway_frame(&mut socket).await?;
                 ensure!(kind == 4);
                 let tree: Node = serde_json::from_slice(&bytes)?;
                 let mut found = None;
-                if tree.focus(&mut found).is_err() {
+                if tree.focus(&mut found, false).is_err() {
                     return Ok(None);
                 }
                 found
@@ -137,6 +175,21 @@ impl Desktop {
                 window
                     .pid
                     .filter(|_| window.mapped == Some(true) && window.hidden == Some(false))
+                    .map(|pid| View {
+                        pid,
+                        id: window
+                            .address
+                            .as_deref()
+                            .and_then(|s| s.strip_prefix("0x"))
+                            .filter(|s| {
+                                !s.is_empty()
+                                    && s.len() <= 16
+                                    && s.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                            .and_then(|s| u64::from_str_radix(s, 16).ok())
+                            .filter(|&id| id != 0),
+                        fullscreen: window.fullscreen.and_then(HyprMode::full),
+                    })
             }
             Self::Niri => {
                 socket.write_all(b"\"FocusedWindow\"\n").await?;
@@ -144,16 +197,27 @@ impl Desktop {
                 let NiriResponse::FocusedWindow(window) = niri_response(&bytes)? else {
                     bail!("Missing niri focus reply")
                 };
-                window.filter(|w| w.is_focused).and_then(|w| w.pid)
+                window.filter(|w| w.is_focused).and_then(|w| {
+                    Some(View {
+                        pid: w.pid?,
+                        id: w.id,
+                        // Older niri releases don't publish this property.
+                        fullscreen: w.is_fullscreen,
+                    })
+                })
             }
         };
-        Ok(pid.filter(|&p| p > 0))
+        Ok(view.filter(|v| v.pid > 0))
     }
 
-    pub(super) async fn wait_for_focus(self, events: &mut Events) -> Result<()> {
-        let until = Instant::now() + REFRESH;
+    pub(super) async fn wait_for_focus(
+        self,
+        events: &mut Events,
+        refresh: Duration,
+    ) -> Result<bool> {
+        let until = Instant::now() + refresh;
         while Instant::now() < until {
-            // An idle stream is fine. A truncated frame is not.
+            // An idle stream is fine. Do not reuse a target after a partial event.
             let Ok(available) = timeout(
                 until.saturating_duration_since(Instant::now()),
                 events.fill_buf(),
@@ -164,16 +228,19 @@ impl Desktop {
             };
             ensure!(!available?.is_empty());
             if timeout(REQUEST_TIMEOUT, self.next_event(events)).await?? {
-                // A single switch can produce several notifications.
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                for _ in 0..32 {
-                    if events.buffer().is_empty() {
-                        break;
-                    }
-                    timeout(REQUEST_TIMEOUT, self.next_event(events)).await??;
-                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) async fn drain(self, events: &mut Events) -> Result<()> {
+        // Drain a bounded burst only after revoking the old input lease.
+        for _ in 0..32 {
+            if events.buffer().is_empty() {
                 break;
             }
+            timeout(REQUEST_TIMEOUT, self.next_event(events)).await??;
         }
         Ok(())
     }
@@ -188,7 +255,10 @@ impl Desktop {
                 let (kind, bytes) = sway_frame(events).await?;
                 ensure!(matches!(kind, 0x8000_0000 | 0x8000_0003));
                 let event: Event<'_> = serde_json::from_slice(&bytes)?;
-                Ok(matches!(event.change, "focus" | "close" | "empty"))
+                Ok(matches!(
+                    event.change,
+                    "focus" | "close" | "empty" | "fullscreen_mode" | "move"
+                ))
             }
             Self::Hyprland => {
                 let bytes = line(events).await?;
@@ -200,6 +270,10 @@ impl Desktop {
                             | b"closewindow"
                             | b"focusedmon"
                             | b"workspacev2"
+                            | b"fullscreen"
+                            | b"minimize"
+                            | b"activespecial"
+                            | b"lockgroups"
                     )
                 ))
             }
@@ -209,7 +283,8 @@ impl Desktop {
                     #[serde(
                         rename = "WindowFocusChanged",
                         alias = "WindowClosed",
-                        alias = "WindowsChanged"
+                        alias = "WindowsChanged",
+                        alias = "WindowOpenedOrChanged"
                     )]
                     focus: Option<IgnoredAny>,
                 }

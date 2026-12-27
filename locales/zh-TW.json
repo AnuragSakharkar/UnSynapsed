@@ -5807,7 +5807,7 @@
   "On Press": "按下時",
   "On Release": "放開時",
   "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.": "在 Wayland 下，請允許建議的設定檔、燈光或巨集快捷鍵。只有巨集需要控制鍵盤和指標。即使切換視窗，播放也會跟隨目前的焦點。",
-  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. Local input profiles require X11.": "在 Wayland 上使用 Sway、Hyprland 或 niri 時，請選擇「在前景時」。若無法辨識程式，請選擇「執行時」。本機輸入設定檔需要 X11。",
+  "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. GNOME and KDE need the optional UnSynapsed Focus helper for focus detection.": "在 Wayland 上使用 Sway、Hyprland 或 niri 時，請選擇「在前景時」。若無法辨識程式，請選擇「執行時」。GNOME 和 KDE 需要安裝選用的 UnSynapsed Focus 擴充功能才能偵測作用中視窗。",
   "On Wayland, layered Reactive needs read access to the selected keyboard's input": "在 Wayland 下，分層的「反應」效果需要讀取所選鍵盤輸入的權限",
   "On device": "裝置目前設定",
   "On device  ·  {0}": "裝置目前設定  ·  {0}",

@@ -1,0 +1,35 @@
+# Wayland focus helpers
+
+These optional helpers let **Linked Games** follow the focused window and let fullscreen rules follow the active application on GNOME Shell and KDE Plasma. Sway, Hyprland and niri provide their own window information. You can skip the helpers on any desktop if you only want **While running** to switch profiles when a game starts and closes.
+
+## Get the files
+
+Run this command as your normal desktop user from the folder containing UnSynapsed. For an AppImage, substitute its filename.
+
+```sh
+./UnSynapsed --export-wayland-focus ./focus-helpers
+cd ./focus-helpers
+```
+
+Choose a new directory. The command copies the bundled files locally. It leaves your desktop configuration alone. A source checkout has the same two folders under `integrations/wayland/`.
+
+## GNOME Shell 45 and newer
+
+From the folder containing `gnome/`, use GNOME’s own extension tool.
+
+```sh
+gnome-extensions pack ./gnome
+gnome-extensions install ./focus@unsynapsed.remesis.github.io.shell-extension.zip
+```
+
+Sign out and back in, then enable **UnSynapsed Focus** in Extensions. You can also run `gnome-extensions enable focus@unsynapsed.remesis.github.io`. GNOME checks compatibility with your Shell version. Use the same extension manager to disable or remove it.
+
+## KDE Plasma 5.27 or 6
+
+Run `kpackagetool6 --type KWin/Script --install ./kwin` from the folder containing `kwin/`. On Plasma 5.27, use `kpackagetool5`. Open **System Settings**, search for **KWin Scripts**, enable **UnSynapsed Focus** and apply. Disable it there to stop sharing. Remove it with `kpackagetool6 --type KWin/Script --remove unsynapsed-focus` or its Plasma 5 equivalent.
+
+## Check a link
+
+In **Linked Games**, select the game executable, choose **While focused** and choose a profile. Switch between the game and another window. A game that hides its process identity may need **While running** for output changes. Focus-dependent input requires a verified executable and an active, unlocked login session. External shortcuts, input permissions and screen sharing have their own approvals.
+
+The helpers run inside the shell. They send the focused process ID, a temporary focus counter and fullscreen state over the local session bus only when a listener is present. They never send titles, document names, keystrokes or screen contents. UnSynapsed verifies the shell against the Wayland display and resolves the executable locally. Closing UnSynapsed stops the listener. On KDE the installed script periodically checks whether the listener is present.
