@@ -673,7 +673,7 @@ fn canvas_shortcuts_icon_shows_shortcuts_on_hover() {
     let frame = run(&ctx, &mut e, vec![], plain);
     let _ = label(&frame, "Canvas shortcuts");
     for row in SHORTCUTS {
-        let _ = label(&frame, row);
+        let _ = label(&frame, &shortcut_label(row));
     }
 }
 

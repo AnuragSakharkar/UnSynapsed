@@ -26,12 +26,24 @@ const SHORTCUTS: [&str; 11] = [
     "Select all or invert — All and Invert above the canvas",
     "Move device — drag the handle",
 ];
+// These shortcuts are handled by egui's COMMAND modifier. Keep the
+// physical Ctrl legends on the keyboard drawings unchanged.
+fn shortcut_label(text: &str) -> String {
+    if cfg!(target_os = "macos") {
+        text.replace("Ctrl", "Cmd")
+            .replace("Strg", "Cmd")
+            .replace("Alt", "Option")
+    } else {
+        text.to_owned()
+    }
+}
+
 fn shortcuts_panel(ui: &mut Ui) {
     ui.set_max_width(380.);
     ui.label(RichText::new(tr("Canvas shortcuts")).strong());
     ui.separator();
     for row in SHORTCUTS {
-        ui.label(tr(row));
+        ui.label(shortcut_label(tr(row)));
     }
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -387,14 +399,7 @@ impl Canvas {
                 self.hand = false;
             }
             CanvasAction::Reset => {
-                let layer = &mut t.layers[active];
-                let default = Layer::new(layer.kind, layer.end);
-                layer.angle = 0;
-                layer.opacity = 100;
-                layer.blend = Blend::default();
-                layer.reverse = false;
-                layer.motion = default.motion;
-                layer.stops = default.stops;
+                t.layers[active].reset();
                 self.notice = "Reset effect".into();
             }
             CanvasAction::Clear => {
@@ -549,7 +554,7 @@ impl Canvas {
             ] {
                 if ui
                     .selectable_label(!self.hand && self.tool == tool, name)
-                    .on_hover_text(tip)
+                    .on_hover_text(shortcut_label(tip))
                     .clicked()
                 {
                     self.tool = tool;
@@ -575,7 +580,7 @@ impl Canvas {
                 }
                 if ui
                     .small_button(format!("{:.0}%", zoom * 100.))
-                    .on_hover_text(tr("Actual size · Ctrl + F"))
+                    .on_hover_text(shortcut_label(tr("Actual size · Ctrl + F")))
                     .clicked()
                 {
                     self.reset_view();
@@ -585,13 +590,15 @@ impl Canvas {
                     self.zoom = steps.into_iter().find(|&s| s > zoom + 0.001).unwrap_or(4.);
                 }
                 if small(ui, tr("Fit"))
-                    .on_hover_text(tr("Fit to canvas · Ctrl + Shift + F"))
+                    .on_hover_text(shortcut_label(tr("Fit to canvas · Ctrl + Shift + F")))
                     .clicked()
                 {
                     self.reset_view();
                 }
                 ui.toggle_value(&mut self.hand, tr("Pan"))
-                    .on_hover_text(tr("Space + drag to pan · Ctrl + wheel to zoom"));
+                    .on_hover_text(shortcut_label(tr(
+                        "Space + drag to pan · Ctrl + wheel to zoom",
+                    )));
             }
             ui.separator();
             small(ui, "?").on_hover_ui(shortcuts_panel);

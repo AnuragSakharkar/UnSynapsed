@@ -318,7 +318,10 @@ impl Editor {
         let length = self.draft.length;
         let to_time = |fraction: f32| (fraction.clamp(0., 1.) * length as f32).round() as u32;
         let rows = self.draft.layers.len();
-        let label = (ui.available_width() * 0.24).clamp(92., 210.);
+        let title = tr("TIMELINE");
+        let label = (ui.available_width() * 0.24)
+            .max(text_width(ui, title, 13.) + 8.)
+            .clamp(92., 210.);
         let (r, s) =
             ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click_and_drag());
         let range = (r.left() + label)..=r.right().max(r.left() + label + 8.);
@@ -332,7 +335,7 @@ impl Editor {
         ui.painter().text(
             r.left_center(),
             Align2::LEFT_CENTER,
-            tr("TIMELINE"),
+            title,
             FontId::proportional(13.),
             SOFT,
         );
@@ -927,6 +930,39 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_translated_title_clears_the_first_timestamp_on_narrow_timelines() {
+        let ctx = Context::default();
+        let old = crate::i18n::Language::current();
+        let mut editor = Editor::default();
+        editor.draft.length = 300_000;
+        for &lang in crate::i18n::Language::ALL {
+            lang.activate();
+            crate::ui::style::configure_fonts(&ctx);
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(280.);
+                editor.tracks(ui);
+            });
+            let bounds = |label: &str| {
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {lang:?} {label}"))
+            };
+            assert!(
+                bounds(tr("TIMELINE")).right() < bounds("0.00s").left(),
+                "{lang:?}"
+            );
+        }
+        old.activate();
+    }
+
     #[test]
     fn gamer_room_workspace_height_tracks_available_viewport() {
         assert_eq!(workspace_height(200.), 440.);
