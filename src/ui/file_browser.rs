@@ -19,6 +19,7 @@ pub(super) enum Kind {
     Running,
     Profiles,
     Lighting,
+    Backup,
     Macros,
     Folder,
 }
@@ -31,6 +32,7 @@ impl Kind {
             Self::Report => tr("Open calibration report"),
             Self::Profiles => tr("Open a profile"),
             Self::Lighting => tr("Open lighting effects"),
+            Self::Backup => tr("Preview restore"),
             Self::Macros => tr("Open a macro file"),
             Self::Folder => tr("Choose a folder"),
             Self::Running => tr("Running programs"),
@@ -51,6 +53,7 @@ impl Kind {
             Self::Program | Self::Launch => &[],
             Self::Profiles => &["synapse4", "unsynapsed"],
             Self::Lighting => &["ChromaEffects", "unsynapsed-lighting"],
+            Self::Backup => &[crate::profile_file::backup::EXTENSION],
             Self::Macros => crate::synapse::sources::EXTENSIONS,
             Self::Folder | Self::Running => &[],
         }
@@ -151,7 +154,20 @@ pub(super) enum Browser {
 
 /// Paths copied from a file manager can include surrounding quotes.
 pub(super) fn input_path(text: &str) -> &Path {
-    Path::new(text.trim().trim_matches('"'))
+    // Native pickers return the exact absolute path. On Unix, trailing
+    // spaces and double quotes are legal filename characters. Stripping
+    // either could send an export to another existing folder.
+    let exact = Path::new(text);
+    if exact.is_absolute() {
+        return exact;
+    }
+    let pasted = text.trim();
+    Path::new(
+        pasted
+            .strip_prefix('"')
+            .and_then(|p| p.strip_suffix('"'))
+            .unwrap_or(pasted),
+    )
 }
 
 impl Browser {
@@ -474,6 +490,18 @@ mod tests {
         let mut picker = Browser::Native(Kind::Profiles, rx);
         picker.close();
         assert!(tx.send(Ok(Some("late.unsynapsed".into()))).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selected_paths_keep_trailing_spaces_and_quotes() {
+        for selected in ["/tmp/My folder ", "/tmp/Path\"", "/tmp/A\\B"] {
+            assert_eq!(input_path(selected).as_os_str(), selected);
+            assert_eq!(
+                input_path(&format!("  \"{selected}\" ")).as_os_str(),
+                selected
+            );
+        }
     }
 
     #[cfg(windows)]

@@ -3,6 +3,7 @@ use super::*;
 use crate::catalog::levels::surround::broadcast::Bank as MixerBank;
 use crate::ui::studio::Startup;
 use crate::ui::units::{LightingPreference, WindowOptions};
+mod backup;
 mod scene_options;
 mod timeline;
 use anyhow::{Result, ensure};
@@ -375,6 +376,7 @@ enum RoomTab {
 
 #[derive(Default)]
 pub(super) struct State {
+    backup: backup::Panel,
     room_tab: RoomTab,
     quick_light: Light,
     quick_name: String,
@@ -1722,6 +1724,7 @@ impl App {
                 }
             });
         });
+        self.backup_settings(right);
         card(right, |ui| {
             heading(ui, tr("Local storage"));
             match crate::storage::directory() {

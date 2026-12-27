@@ -17,12 +17,46 @@ pub fn accepts(path: &Path) -> bool {
     path.extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("ChromaEffects") || s.eq_ignore_ascii_case(EXT))
 }
+/// The native lighting payload, also embedded in a portable workspace backup.
+/// A caller reading multiple entries validates each timeline independently.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Backup {
+pub struct Backup {
     version: u8,
     timelines: BTreeMap<String, Timeline>,
 }
+impl Backup {
+    pub fn new(timelines: BTreeMap<String, Timeline>) -> Result<Self> {
+        ensure!(
+            (1..=256).contains(&timelines.len()),
+            "Select 1 to 256 timelines."
+        );
+        for (name, t) in &timelines {
+            ensure!(!name.trim().is_empty(), "Enter a name before exporting.");
+            t.validate()?;
+        }
+        // Older readers ignore unknown timeline fields. Only require the new
+        // format when importing as v1 would silently lose part of the scene.
+        let extended = timelines.values().any(Timeline::has_ambient_settings);
+        Ok(Self {
+            version: if extended { 2 } else { 1 },
+            timelines,
+        })
+    }
+
+    pub fn into_timelines(self) -> Result<BTreeMap<String, Timeline>> {
+        ensure!(
+            matches!(self.version, 1 | 2),
+            "Unsupported lighting backup version."
+        );
+        ensure!(
+            (1..=256).contains(&self.timelines.len()),
+            "Choose a backup with 1 to 256 timelines."
+        );
+        Ok(self.timelines)
+    }
+}
+
 pub struct Entry {
     pub title: String,
     pub data: Option<Timeline>,
@@ -91,15 +125,7 @@ fn parse(bytes: &[u8], native: bool) -> Result<Vec<Entry>> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     if native {
         let b: Backup = serde_json::from_slice(bytes)?;
-        ensure!(
-            matches!(b.version, 1 | 2),
-            "Unsupported lighting backup version."
-        );
-        ensure!(
-            (1..=256).contains(&b.timelines.len()),
-            "Choose a backup with 1 to 256 timelines."
-        );
-        Ok(b.timelines
+        Ok(b.into_timelines()?
             .into_iter()
             .map(|(name, t)| {
                 let mut entry = Entry::new(&name);
@@ -132,21 +158,7 @@ pub fn open(path: &Path) -> Result<Vec<Entry>> {
 }
 pub fn export(folder: &Path, scenes: BTreeMap<String, Timeline>) -> Result<PathBuf> {
     ensure!(crate::storage::local(folder), "Choose a local folder.");
-    ensure!(
-        (1..=256).contains(&scenes.len()),
-        "Select 1 to 256 timelines."
-    );
-    for (name, t) in &scenes {
-        ensure!(!name.trim().is_empty(), "Enter a name before exporting.");
-        t.validate()?;
-    }
-    // Older readers ignore unknown timeline fields. Only require the new
-    // format when importing as v1 would silently lose part of the scene.
-    let extended = scenes.values().any(Timeline::has_ambient_settings);
-    let bytes = serde_json::to_vec(&Backup {
-        version: if extended { 2 } else { 1 },
-        timelines: scenes,
-    })?;
+    let bytes = serde_json::to_vec(&Backup::new(scenes)?)?;
     ensure!(bytes.len() as u64 <= LIMIT, "Export fewer scenes at once.");
     fs::create_dir_all(folder)?;
     let mut temp = tempfile::NamedTempFile::new_in(folder)?;

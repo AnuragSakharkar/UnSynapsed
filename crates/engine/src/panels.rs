@@ -74,6 +74,15 @@ pub fn for_tab(model: u16, tab: &str) -> &'static [Panel] {
         .map_or(&[], |(_, panels)| panels.as_slice())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn registered(model: u16) -> impl Iterator<Item = (&'static str, &'static Panel)> {
+    PANELS
+        .get(&model)
+        .into_iter()
+        .flatten()
+        .flat_map(|(tab, panels)| panels.iter().map(move |panel| (tab.as_str(), panel)))
+}
+
 pub fn sensitivity(model: u16) -> Option<&'static Field> {
     for_tab(model, "Performance")
         .iter()

@@ -124,6 +124,7 @@ impl App {
         self.welcome.is_some()
             || self.updates.modal()
             || self.import_modal()
+            || self.backup_writing()
             || self.onboard.is_some()
     }
 

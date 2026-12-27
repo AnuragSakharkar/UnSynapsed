@@ -44,22 +44,7 @@ pub(super) fn write_organized_backup(
     macros: &[Sequence],
     folders: crate::model::folders::Folders,
 ) -> Result<()> {
-    ensure!(
-        (1..=4096).contains(&macros.len()),
-        "Export 1–4096 macros at a time"
-    );
-    ensure!(
-        macros.iter().all(|m| !m.name.trim().is_empty()
-            && m.name.len() <= 99
-            && !m.name.contains('\0')
-            && m.steps.len() <= 100_000),
-        "Export needs a valid name and at most 100,000 events per macro"
-    );
-    for m in macros {
-        m.validate_structure()?;
-    }
-    Sequence::dependency_order(macros, macros)?;
-    folders.validate(macros)?;
+    crate::synapse::validate_backup(macros, &folders)?;
     let lib = Library {
         folders,
         macros: macros.to_vec(),

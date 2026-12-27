@@ -257,6 +257,43 @@ fn curve_key(m: &Mode, name: &str, b: usize) -> String {
     format!("{} / {name} / {b}", m.name)
 }
 
+/// The editor generates additional preference keys to keep inactive curves
+/// and per-group preset choices. Accept only keys from this exact EQ grid.
+pub fn accepts_preference(panel: &Panel, label: &str, value: &Preference) -> bool {
+    let Some(spec) = &panel.equalizer else {
+        return false;
+    };
+    match value {
+        Preference::Choice(group) if label == "Preset group" => {
+            spec.modes.iter().any(|m| m.name == *group)
+        }
+        Preference::Choice(preset) => spec.modes.iter().any(|m| {
+            (label == "Preset" || label.strip_suffix(" preset") == Some(m.name.as_str()))
+                && m.curves.iter().any(|(name, _)| name == preset)
+        }),
+        Preference::Number(gain) => {
+            let legacy = spec.legacy.iter().position(|name| name == label);
+            let Some(band) = legacy.or_else(|| label.rsplit_once(" / ")?.1.parse().ok()) else {
+                return false;
+            };
+            let mut grid = panel
+                .fields
+                .iter()
+                .filter(|f| f.kind == "range" && f.unit == "dB");
+            grid.nth(band)
+                .is_some_and(|f| (f.min..=f.max).contains(gain))
+                && (legacy.is_some()
+                    || spec.modes.iter().any(|m| {
+                        label.starts_with(&m.name)
+                            && m.curves
+                                .iter()
+                                .any(|(name, _)| curve_key(m, name, band) == label)
+                    }))
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -278,6 +278,32 @@ pub fn compatible(pid: u16, saved: Value, base: Value, c: Control) -> bool {
     }
 }
 
+/// Recognize only settings that another platform can save. A portable
+/// preview may count and skip these if the current build lacks the control.
+/// This is never a source of device capabilities or permission to write.
+pub fn platform_setting(pid: u16, key: &str, value: Value) -> bool {
+    use super::{camera, display, microphone};
+    let valid = |c: Control, base| {
+        !c.read_only() && setting_key(c) == key && compatible(pid, value, base, c)
+    };
+    if pid == 0x030a {
+        return matches!(key, "ARGB 1 static color" | "ARGB 2 static color")
+            && matches!(value, Value::BoardColor(_));
+    }
+    if camera::known(pid) {
+        return camera::controls(pid).into_iter().any(|c| valid(c, value));
+    }
+    if microphone::known(pid) && microphone::usb_family(pid).is_none() {
+        return microphone::fields(pid).any(|c| match c {
+            Control::MicrophoneMute => valid(c, Value::Toggle(false)),
+            Control::MicrophoneVolume => valid(c, Value::MicrophoneVolume(0)),
+            _ => false,
+        });
+    }
+    display::profile_controls(pid)
+        .any(|c| starting_value(pid, c).is_some_and(|base| valid(c, base)))
+}
+
 /// A file may include values normally available only after reading a live
 /// device. Validate the data without probing the hardware or inferring what
 /// it supports from an imported file.

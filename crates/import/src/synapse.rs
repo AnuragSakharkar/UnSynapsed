@@ -44,6 +44,27 @@ pub struct Group {
     folders: Folders,
     pub warnings: Vec<String>,
 }
+/// The macro JSON exporter and the workspace backup share the same draft
+/// and folder limits. Neither operation expands events or starts playback.
+pub fn validate_backup(macros: &[Sequence], folders: &Folders) -> Result<()> {
+    ensure!(
+        (1..=4096).contains(&macros.len()),
+        "Export 1–4096 macros at a time"
+    );
+    ensure!(
+        macros.iter().all(|m| !m.name.trim().is_empty()
+            && m.name.len() <= 99
+            && !m.name.contains('\0')
+            && m.steps.len() <= 100_000),
+        "Export needs a valid name and at most 100,000 events per macro"
+    );
+    for m in macros {
+        m.validate_structure()?;
+    }
+    Sequence::dependency_order(macros, macros)?;
+    folders.validate(macros)
+}
+
 pub fn verify_backup(path: &Path, macros: &[Sequence], folders: &Folders) -> Result<()> {
     let restored = read_group(&[path.to_owned()]).context("Could not read the new backup")?;
     ensure!(

@@ -119,9 +119,12 @@ const FIELDS: [Field; 8] = [
     Cinema,
 ];
 pub(super) fn controls(pid: u16) -> impl Iterator<Item = Control> {
+    profile_controls(pid).filter(move |_| supported(pid))
+}
+pub(super) fn profile_controls(pid: u16) -> impl Iterator<Item = Control> {
     FIELDS
         .into_iter()
-        .filter(move |&f| supported(pid) && (f != Cinema || pid == FAST))
+        .filter(move |&f| matches!(pid, STANDARD | FAST) && (f != Cinema || pid == FAST))
         .map(Control::Display)
 }
 pub const GAMES: [&str; 6] = ["Default", "FPS", "MMO", "Racing", "Streaming", "Custom"];

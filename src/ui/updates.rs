@@ -618,6 +618,7 @@ impl App {
             || self.pending.is_some()
             || self.edits_pending()
             || self.studio_writing()
+            || self.backup_writing()
             || self.pair.busy()
             || self.wifi.busy()
             || self.closing
