@@ -360,21 +360,25 @@ impl Link {
             let dock_write =
                 (assignment || profile_write || (class, op) == (0, 4)) && self.pid == DOCK;
             for poll in 0..if dock_write { 10 } else { 22 } {
-                thread::sleep(Duration::from_millis(if profile_write && poll == 0 {
-                    50
-                } else if dock_write {
-                    25
-                } else if assignment || catalog_button {
-                    // rzDevice25 waits 5 ms before reading and between polls,
-                    // including consecutive single-button layer GETs.
-                    5
-                } else if class == 6 && op < 128 {
-                    35
-                } else if class == 2 {
-                    3
-                } else {
-                    6
-                }));
+                // Scripted replies are ready when recv() is called. Keep the
+                // real transport's timing and every retry limit unchanged.
+                if !crate::TEST_SUPPORT {
+                    thread::sleep(Duration::from_millis(if profile_write && poll == 0 {
+                        50
+                    } else if dock_write {
+                        25
+                    } else if assignment || catalog_button {
+                        // rzDevice25 waits 5 ms before reading and between polls,
+                        // including consecutive single-button layer GETs.
+                        5
+                    } else if class == 6 && op < 128 {
+                        35
+                    } else if class == 2 {
+                        3
+                    } else {
+                        6
+                    }));
+                }
                 let b = self.io.recv()?;
                 if b[1] != tx || b[6..8] != cmd[6..8] || b[5] > 80 {
                     continue;
