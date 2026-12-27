@@ -653,21 +653,27 @@ Use **Play preview** to check timing, direction and transparent colors before pl
 
 Some animations triggered by a key press in Synapse run on the timeline clock instead. Studio loops after at most 300 seconds. Wheel keeps the direction of the first region across the layer. Use **Set center** on a device’s LED canvas to adjust the center. Synapse 3 Tidal layers and selections without a matching device layout are skipped and shown in the review. Studio never extends a missing selection to all lights.
 
-The canvas toolbar offers **Selector**, **Pen**, **Paint Bucket**, **Move** and **Clear Selection**, with the shortcuts S, P, B, M and C. **Clear Selection** removes the applied effect from the lights you select and leaves the layer in the timeline with no lights. Hover over **?** on the toolbar for the full shortcut list. Right-click the canvas for **Copy Selected Effect**, **Paste**, **Move**, **Reset to Default**, **Clear Selection** and **Refresh**. Press Esc to leave Move mode.
-
-Select a layer to edit its color in the color picker. **Shade** darkens or lightens the active color; 50 keeps the selected color. **+** saves the active color as a swatch under the color field. Click a swatch to apply it, right-click a swatch to remove it, and up to eight swatches are saved with your preferences. While the Ambient preview is open, **Eyedropper** samples a pixel from the preview image when you click it and applies that color to the active color stop. Without an open preview the button is disabled and the picker never starts screen capture.
-
 Keep the file under 16 MiB. For Synapse 3, each XML profile can be up to 4 MiB, with up to 16 MiB of XML in total. Export smaller packs if you have more than 256 files or resulting timelines.
 
-### Ambient in Studio
+### Edit a Studio effect
+
+In **Gamer Room > Studio**, select a layer. The canvas tools are **Selector** (S), **Pen** (P), **Paint Bucket** (B), **Move** (M) and **Clear Selection** (C). Hover over **?** for the shortcuts. Press Esc to leave Move mode.
+
+- Use **Clear Selection** on the toolbar to remove the effect from individual lights. Right-click the canvas and choose **Clear Selection** to clear the layer’s selection on that device. Choose **All** to select the full layout again. At least one enabled layer needs a selection to play the scene.
+- Right-click the canvas to copy or paste an effect, move a device, restore the effect’s defaults or refresh lighting controls.
+- In **Properties**, select a color stop or choose **Color 1** or **Color 2** on a two-color effect. **Shade** darkens or lightens that color. Set it to 50 to return to the original shade.
+- **+** saves the active color as a swatch. Click a swatch to use it or right-click to remove it. You can save up to eight swatches in your preferences.
+- To pick a color from your screen, expand **Ambient preview** in **Properties** and choose **Preview**. Once the image appears, turn on **Eyedropper** and click a pixel. The picker changes the active color. The preview closes when you leave the panel, scroll the image out of view or choose **Stop preview**.
+
+### Ambient in Gamer Room
 
 Ambient uses the visible colors on a display to light one or more devices while UnSynapsed runs. Open **Gamer Room > Ambient**. On supported devices, **Lighting > Ambient** also opens that tab. If no devices appear, check **Manage device lighting** in Settings and refresh the connected devices’ lighting controls. UnSynapsed checks the current connection and whether it can restore the previous effect.
 
 1. **Arrange the devices.** In Studio, use **Move** to put each device where it sits on your desk. Drag its lower-right corner to resize its share of the display. **Reset size** restores the default proportions. Moving a device also changes the path of waves and ripples.
 2. **Select the devices in Ambient.** With **Map colors to LEDs**, the outer edges of the selected devices span the screen region. A keyboard on the left samples the left side, down to individual keys where supported. A mouse labeled **Zones** on the right uses one average of the right side. **One color** gives all selected devices the same average.
-3. **Choose what to sample.** On Windows, macOS and X11, select a **Display**. Use **Refresh** after changing monitors. On Wayland the desktop asks for a monitor when you start. Choose a region preset, drag on the diagram or enter the four edges as percentages. For the left half, set the left and top edges to 0%, right to 50% and bottom to 100%. Choose **Preview** to open a live preview of the selected region in the editor; **Stop preview** closes it. The preview reads the screen only while it is open and never starts the lights. While the preview is open, the color picker’s **Eyedropper** samples a pixel from the preview image.
+3. **Choose what to sample.** On Windows, macOS and X11, select a **Display**. Use **Refresh** after changing monitors. On Wayland the desktop asks for a monitor when you start. Choose a region preset, drag on the diagram or enter the four edges as percentages. For the left half, set the left and top edges to 0%, right to 50% and bottom to 100%. Choose **Preview** to see the selected area without starting the lights. Choose **Stop preview** to close the image.
 4. **Set a refresh limit.** Move the **Refresh Rate** slider to choose 2 to 30 frames per second (default 5). These are limits. Device checks, transfer time and the capture service can reduce the actual rate. A still desktop needs no repeated writes of the same colors.
-5. **Start Ambient.** Review the selected devices first. Opening the editor or loading a scene never starts screen sharing. While running, the diagram shows the LED layout with up to eight representative colors per device before blending. The app keeps temporary color samples in memory and saves no screen images; the preview image is held in memory only while the preview is open.
+5. **Start Ambient.** Review the selected devices first. Opening the editor or loading a scene never starts screen sharing. While running, the diagram shows the LED layout with up to eight representative colors per device before blending. The app keeps only temporary color samples and a small image for an open preview in memory. It saves no screen images.
 
 **Ambient colors** adjusts brightness, saturation, gamma and smoothing. Higher smoothing values slow color changes. **Average tile colors in linear light** gives bright pixels more weight. **Use black for dark areas** applies the black threshold before blending. An underlying effect can still show through.
 
@@ -686,6 +692,8 @@ Lighting backups containing custom sizes or Ambient settings use format 2. Older
 On supported Chroma ARGB controllers, open **Lighting**, select **Ambient** in Quick Effects and check the detected ports. Existing presets keep one average per port. Enable **Map colors to LEDs** to follow the strip lengths, bends and fans. Linked ports share a single layout. When unlinked, each port can use its own region, mapping and frame rate. Check all the listed regions before choosing **Start Ambient**. **Stop live effect** stops the controller. Loading the saved settings does not restart sharing.
 
 ### Ambient on Wayland
+
+A preview uses the active screen share if there is one. Otherwise, the desktop asks you to select a monitor for the preview. Ending the last live session also closes any preview using that session. Starting live playback from a preview alone requires a separate share.
 
 The desktop’s sharing dialog selects one monitor for all active Ambient sessions. Each region is relative to that monitor. To switch monitors, stop the last session or controller first. You can also use **Stop** while the desktop picker is open.
 
@@ -733,7 +741,7 @@ The switch appears only on supported Windows builds when the connection exposes 
 
 [Wallpaper Engine’s iCUE & Chroma SDK plugin](https://help.wallpaperengine.io/en/functionality/rgb.html) uses the vendor software. For its synchronized Corsair and Razer effects, keep iCUE and the required Razer Chroma Connect setup. Turn off **Settings → UnSynapsed → Device lighting → Manage device lighting** to avoid competing for control. **Allow Chroma game lighting** covers local REST clients and cannot replace that plugin’s SDKs.
 
-On supported devices, [Ambient in Studio](#ambient-in-studio) can follow visible areas of the selected Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
+On supported devices, [Ambient in Gamer Room](#ambient-in-gamer-room) can follow visible areas of the selected Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
 
 ### Desktop preferences
 
