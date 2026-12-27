@@ -1,0 +1,226 @@
+//! Scope by USB arrival and by the capabilities of the opened event
+//! node. Never guess between a boot and a second keyboard collection.
+use super::*;
+use crate::keycodes::code;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Key(u16),
+    Wheel { horizontal: bool, precise: bool },
+}
+const MACRO1: u16 = 0x290;
+fn keyboard_macro(pid: u16, u: u8) -> Option<u16> {
+    if matches!(pid, 0x011a | 0x011b) && (104..=108).contains(&u) {
+        Some(MACRO1 + u16::from(u - 104))
+    } else {
+        None
+    }
+}
+fn source(pid: u16, u: u8, key: impl Fn(u16) -> bool, rel: impl Fn(u16) -> bool) -> Option<Source> {
+    if let Some(k) = keyboard_macro(pid, u).filter(|&k| key(k)) {
+        return Some(Source::Key(k));
+    }
+    let k = match u {
+        k if k == Button::Right as u8 => 0x111,
+        k if k == Button::Middle as u8 => MIDDLE,
+        k if k == Button::Back as u8 => 0x113,
+        k if k == Button::Forward as u8 => 0x114,
+        k if Button::pulse(k) => {
+            let horizontal = k == Button::LeftTilt as u8 || k == Button::RightTilt as u8;
+            let (low, high) = if horizontal {
+                (HWHEEL, HWHEEL_HI)
+            } else {
+                (WHEEL, WHEEL_HI)
+            };
+            return (rel(low) || rel(high)).then(|| Source::Wheel {
+                horizontal,
+                precise: rel(high),
+            });
+        }
+        SLEEP => 142,
+        _ => code(u)?,
+    };
+    key(k).then_some(Source::Key(k))
+}
+
+fn choose(candidates: &[Caps], pid: u16, u: u8) -> Result<(usize, Source)> {
+    let matches =
+        |caps: &Caps| source(pid, u, |v| caps.key.contains(&v), |v| caps.rel.contains(&v));
+    let mapped = keyboard_macro(pid, u).map(Source::Key);
+    let kernel = mapped.is_some() && candidates.iter().any(|c| matches(c) == mapped);
+    let mut options = candidates.iter().enumerate().filter_map(|(i, c)| {
+        let source = matches(c)?;
+        (!kernel || Some(source) == mapped).then_some((i, source))
+    });
+    let first = options
+        .next()
+        .context("Linux did not expose all selected controls on this device.")?;
+    ensure!(
+        options.next().is_none(),
+        "More than one Linux input interface matches this control."
+    );
+    Ok(first)
+}
+
+pub(super) struct Group {
+    pub(super) nodes: Vec<Node>,
+    pub(super) native_macros: bool,
+}
+
+fn allowed(caps: &Caps, types: &[u16]) -> bool {
+    // Never mirror a touchpad, stick, tablet, gamepad, force feedback or
+    // power button. EV_LED and EV_REP are keyboard output/settings only.
+    caps.abs.is_empty()
+        && types
+            .iter()
+            .all(|t| matches!(*t, 0 | KEY | REL | MSC | 17 | 20))
+        && !caps
+            .key
+            .iter()
+            .any(|&k| matches!(k,116|0x120..=0x14f|0x220..=0x223))
+        && caps
+            .rel
+            .iter()
+            .all(|r| matches!(*r, 0 | 1 | HWHEEL | WHEEL | WHEEL_HI | HWHEEL_HI))
+}
+
+pub(super) fn nodes(unit: units::Unit, requested: &[u8]) -> Result<Group> {
+    let pid = unit.pid;
+    let prefix = format!("0003:1532:{pid:04X}.");
+    let mut files = Vec::new();
+    let mut caps = Vec::new();
+    for entry in fs::read_dir("/sys/class/input")? {
+        let entry = entry?;
+        if !numbered(&entry.file_name().to_string_lossy(), "event") {
+            continue;
+        }
+        let Ok(path) = entry.path().canonicalize() else {
+            continue;
+        };
+        let Some(hid) = path.ancestors().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.starts_with(&prefix))
+        }) else {
+            continue;
+        };
+        let Some(usb) = hid.parent().and_then(Path::parent) else {
+            continue;
+        };
+        if units::linux_usb(usb) != Some(unit) {
+            continue;
+        }
+        let capabilities = path
+            .parent()
+            .context("Missing Linux input node")?
+            .join("capabilities");
+        let keys = fs::read_to_string(capabilities.join("key"))?;
+        let rel = fs::read_to_string(capabilities.join("rel"))?;
+        if !requested
+            .iter()
+            .any(|&u| source(pid, u, |c| advertised(&keys, c), |c| advertised(&rel, c)).is_some())
+        {
+            continue;
+        }
+        let (file, c) = open_input(pid, &entry.file_name(), &path)?;
+        let kernel = hid
+            .join("driver")
+            .canonicalize()
+            .is_ok_and(|d| d.file_name().is_some_and(|n| n == "razer"));
+        files.push((file, kernel));
+        caps.push(c);
+    }
+    let mut frames = BTreeMap::<usize, Frame>::new();
+    let mut native_macros = false;
+    for &u in requested {
+        let (index, kind) = choose(&caps, pid, u)?;
+        if matches!(kind, Source::Key(k) if k>=MACRO1) && files[index].1 {
+            native_macros = true;
+        }
+        frames.entry(index).or_default().configure(kind, u)?;
+    }
+    let mut nodes = Vec::new();
+    for (i, (file, _)) in files.into_iter().enumerate() {
+        let Some(frame) = frames.remove(&i) else {
+            continue;
+        };
+        let fd = file.as_raw_fd();
+        ensure!(
+            allowed(&caps[i], &capabilities(fd, 0)?),
+            "This Linux input also controls an unsupported device."
+        );
+        let mirror = caps[i].mirror(fd, b"UnSynapsed local controls")?;
+        nodes.push(Node {
+            file,
+            mirror,
+            frame,
+            grabbed: false,
+        });
+    }
+    Ok(Group {
+        nodes,
+        native_macros,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn keys(k: &[u16]) -> Caps {
+        Caps {
+            key: k.into(),
+            abs: vec![],
+            rel: vec![],
+            msc: vec![],
+        }
+    }
+    #[test]
+    fn require_a_unique_switch_on_one_safe_device() {
+        let a = code(4).unwrap();
+        let plain = keys(&[a]);
+        assert!(allowed(&plain, &[0, 1, 4, 17, 20]));
+        assert!(!allowed(&plain, &[0, 1, 4, 21]));
+        assert!(!allowed(&keys(&[a, 0x130]), &[0, 1]));
+        assert!(!allowed(&keys(&[a, 116]), &[0, 1]));
+        assert!(choose(&[keys(&[a]), plain], 0x0228, 4).is_err());
+        assert!(choose(&[keys(&[a])], 0x0228, 5).is_err());
+        assert_eq!(
+            choose(&[keys(&[a])], 0x0228, 4).unwrap(),
+            (0, Source::Key(a))
+        );
+        let mac = [keys(&[code(104).unwrap()]), keys(&[MACRO1])];
+        assert_eq!(choose(&mac, 0x011b, 104).unwrap(), (1, Source::Key(MACRO1)));
+        assert_eq!(choose(&mac, 0x0228, 104).unwrap().0, 0);
+    }
+    #[test]
+    fn wheel_buttons_and_typing_collections_stay_separate() {
+        let mut pointer = keys(&[0x110, 0x111, 0x112, 0x113, 0x114]);
+        pointer.rel = vec![0, 1, WHEEL, HWHEEL, WHEEL_HI];
+        let caps = [pointer, keys(&[code(4).unwrap()])];
+        assert_eq!(
+            choose(&caps, 1, Button::Back as u8).unwrap(),
+            (0, Source::Key(0x113))
+        );
+        assert_eq!(
+            choose(&caps, 1, Button::Up as u8).unwrap(),
+            (
+                0,
+                Source::Wheel {
+                    horizontal: false,
+                    precise: true
+                }
+            )
+        );
+        assert_eq!(
+            choose(&caps, 1, Button::LeftTilt as u8).unwrap(),
+            (
+                0,
+                Source::Wheel {
+                    horizontal: true,
+                    precise: false
+                }
+            )
+        );
+        assert_eq!(choose(&caps, 1, 4).unwrap().0, 1);
+    }
+}

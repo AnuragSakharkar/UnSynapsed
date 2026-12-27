@@ -694,8 +694,8 @@ fn groups(app: &App, p: &Product, section: &str) -> Vec<Group> {
 
 pub(in crate::ui) fn local_keyboard_session() -> bool {
     #[cfg(target_os = "linux")]
-    return !crate::foreground::LINUX_SESSION.wayland
-        && crate::foreground::x11::local_display(&std::env::var("DISPLAY").unwrap_or_default());
+    return crate::foreground::LINUX_SESSION.wayland
+        || crate::foreground::x11::local_display(&std::env::var("DISPLAY").unwrap_or_default());
     #[cfg(not(target_os = "linux"))]
     cfg!(any(windows, target_os = "macos"))
 }
@@ -1048,6 +1048,11 @@ impl App {
             #[cfg(target_os = "linux")]
             if !local_keyboard_session() {
                 caption(ui, tr("Local key playback requires a local X11 session"));
+                return;
+            }
+            #[cfg(target_os="linux")]
+            if crate::game_input::device_scoped() && !crate::games::wayland::available() {
+                caption(ui,tr("Wayland needs a compatible focus provider. On GNOME or KDE, enable UnSynapsed Focus."));
                 return;
             }
             if rule.enabled {

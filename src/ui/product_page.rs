@@ -53,10 +53,6 @@ struct SoftwareSensitivity {
 const WHEEL_LINK: &str = "For one app, use Preview without switching. Choose Scroll left or Scroll right without “(local)”. Save locally and enable this profile in Linked Games.";
 
 fn linked_wheel(target: buttons::Target) -> bool {
-    #[cfg(target_os = "linux")]
-    if crate::hotkeys::wayland::session() {
-        return false;
-    }
     !target.shift
         && matches!(target.id, 9 | 10)
         && PRODUCTS.get(&target.pid).is_some_and(|p| {
@@ -3938,9 +3934,6 @@ mod tests {
 
     #[test]
     fn fixed_layer_wheel_error_explains_the_focused_profile_without_a_mouse_write() {
-        #[cfg(target_os = "linux")]
-        let linked = !crate::hotkeys::wayland::session();
-        #[cfg(not(target_os = "linux"))]
         let linked = true;
         for pid in [0x8f, 0x90] {
             let mut page = Page::default();

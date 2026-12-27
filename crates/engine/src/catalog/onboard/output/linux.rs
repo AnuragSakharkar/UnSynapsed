@@ -103,7 +103,7 @@ impl Output {
                     // SAFETY: configure only the new uinput device with integer ioctls.
                     unsafe {
                         check(libc::ioctl(fd, UI_SET_EVBIT, i32::from(EV_KEY)))?;
-                        for button in 0x110..=0x114 {
+                        for button in 0x110..=0x115 {
                             check(libc::ioctl(fd, UI_SET_KEYBIT, button))?;
                         }
                         check(libc::ioctl(fd, UI_SET_EVBIT, i32::from(EV_REL)))?;
@@ -154,7 +154,7 @@ impl Output {
             .pointer
             .as_ref()
             .context("Mouse output is unavailable")?;
-        if (1..=5).contains(&button) {
+        if (1..=6).contains(&button) {
             pointer.event(EV_KEY, 0x110 + u16::from(button - 1), i32::from(pressed))
         } else {
             let (y, x) = scroll_step(button)

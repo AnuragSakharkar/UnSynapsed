@@ -34,6 +34,21 @@ enum Event {
     LayerChanged,
 }
 
+#[cfg(target_os = "linux")]
+enum Mapped {
+    X11(Box<x11::Desktop>),
+    Wayland(Option<output::Output>),
+}
+#[cfg(target_os = "linux")]
+impl Sink for Mapped {
+    fn send(&mut self, key: Key, down: bool) -> Result<()> {
+        match self {
+            Self::X11(x) => x.send(key, down),
+            Self::Wayland(output) => output.send(key, down),
+        }
+    }
+}
+
 pub struct OutputBank {
     worker: Option<JoinHandle<Result<()>>>,
     done: Arc<AtomicBool>,
@@ -58,9 +73,20 @@ impl OutputBank {
             crate::catalog::units::scoped(move || {
                 let first = table.0.first().context("Choose an assignment")?;
                 let _ = &muted;
+                #[cfg(not(target_os = "linux"))]
                 let output = desktop_output(first)?;
                 #[cfg(target_os = "linux")]
-                let output = output.game(target.window, &muted)?;
+                let output = if foreground::LINUX_SESSION.wayland {
+                    ensure!(target.focused(), "Select the game window");
+                    Mapped::Wayland(Some(output::Output::open(
+                        table.0.iter().any(Program::pointer),
+                        table.0.iter().any(Program::absolute),
+                    )?))
+                } else {
+                    Mapped::X11(Box::new(
+                        desktop_output(first)?.game(target.window, &muted)?,
+                    ))
+                };
                 let active = || can_output(&stop, || target.focused());
                 Player::new(guard::output(output, active), table.0.len()).run_checked(|player| {
                     if ready.send(()).is_err() {

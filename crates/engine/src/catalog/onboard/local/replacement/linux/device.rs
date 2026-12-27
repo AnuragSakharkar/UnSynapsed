@@ -1,5 +1,6 @@
-//! Only consider evdev nodes below the tested wheel or a known keypad's
-//! selected USB interfaces. Never enumerate or grab all keyboards in a seat.
+//! Isolate the selected Razer USB connection and verify the evdev file
+//! against sysfs before any exclusive access. Never grab a whole seat.
+pub mod physical;
 use super::{ABS, KEY, MEDIA_DOWN, MEDIA_UP, MSC, REL, Virtual, WHEEL, WHEEL_HI};
 use crate::catalog::{onboard::keypad, units};
 use anyhow::{Context, Result, ensure};
@@ -85,8 +86,8 @@ impl Caps {
         );
         Ok(true)
     }
-    fn mirror(&self, source: RawFd) -> Result<Virtual> {
-        Virtual::create(b"UnSynapsed wheel passthrough", |fd| {
+    fn mirror(&self, source: RawFd, name: &[u8]) -> Result<Virtual> {
+        Virtual::create(name, |fd| {
             for (ty, list, nr) in [
                 (KEY, &self.key, 101),
                 (REL, &self.rel, 102),
@@ -124,6 +125,39 @@ impl Caps {
     }
 }
 
+fn open_input(pid: u16, name: &std::ffi::OsStr, expected: &Path) -> Result<(File, Caps)> {
+    let path = Path::new("/dev/input").join(name);
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(&path)
+        .with_context(|| format!("Cannot read the input interface at {}", path.display()))?;
+    let meta = file.metadata()?;
+    let node = format!(
+        "/sys/dev/char/{}:{}",
+        libc::major(meta.rdev()),
+        libc::minor(meta.rdev())
+    );
+    ensure!(
+        meta.file_type().is_char_device()
+            && Path::new(&node).canonicalize()? == expected.canonicalize()?,
+        "Input device changed"
+    );
+    let fd = file.as_raw_fd();
+    // SAFETY: EVIOCGID fills one input_id on this open file.
+    let id = unsafe {
+        let mut id: libc::input_id = std::mem::zeroed();
+        check(libc::ioctl(fd, DEVICE, &mut id))?;
+        id
+    };
+    ensure!(
+        id.bustype == 3 && id.vendor == 0x1532 && id.product == pid,
+        "Unexpected input device"
+    );
+    let caps = Caps::read(fd)?;
+    Ok((file, caps))
+}
+
 fn numbered(name: &str, prefix: &str) -> bool {
     name.strip_prefix(prefix)
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -149,37 +183,7 @@ fn inputs(pid: u16, parent: &Path, pad: Option<usize>) -> Result<Vec<(File, Caps
             if !numbered(&entry.file_name().to_string_lossy(), "event") {
                 continue;
             }
-            let path = Path::new("/dev/input").join(entry.file_name());
-            let file = File::options()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-                .open(&path)
-                .with_context(|| {
-                    format!("Cannot read the input interface at {}", path.display())
-                })?;
-            let meta = file.metadata()?;
-            let node = format!(
-                "/sys/dev/char/{}:{}",
-                libc::major(meta.rdev()),
-                libc::minor(meta.rdev())
-            );
-            ensure!(
-                meta.file_type().is_char_device()
-                    && Path::new(&node).canonicalize()? == entry.path().canonicalize()?,
-                "Input device changed"
-            );
-            let fd = file.as_raw_fd();
-            // SAFETY: EVIOCGID fills one input_id on this open file.
-            let id = unsafe {
-                let mut id: libc::input_id = std::mem::zeroed();
-                check(libc::ioctl(fd, DEVICE, &mut id))?;
-                id
-            };
-            ensure!(
-                id.bustype == 3 && id.vendor == 0x1532 && id.product == pid,
-                "Unexpected input device"
-            );
-            let caps = Caps::read(fd)?;
+            let (file, caps) = open_input(pid, &entry.file_name(), &entry.path())?;
             found.push((file, caps));
         }
     }
@@ -226,7 +230,7 @@ impl Grab {
         }
         let (file, caps) = candidate.context("Linux did not expose an isolated volume wheel")?;
         let fd = file.as_raw_fd();
-        let mirror = caps.mirror(fd)?;
+        let mirror = caps.mirror(fd, b"UnSynapsed wheel passthrough")?;
         exclusive(&file)?;
         Ok(Self {
             file,

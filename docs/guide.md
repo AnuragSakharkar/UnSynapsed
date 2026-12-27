@@ -342,7 +342,7 @@ On a compatible Tartarus, choose **Set up WASD… → Save WASD locally** in loc
 If the mouse accepts Scroll left or Scroll right but a wide document still won’t scroll sideways, choose a method based on where you want it to work.
 
 - **Across apps** · Read the button on the active mouse. Choose **Mouse Function → Scroll left (local)** or **Scroll right (local)**. Review the suggested function key and choose **Save**. On a Naga Pro, UnSynapsed waits for the mouse to confirm that key before adding a new shortcut. Each press sends one horizontal step while UnSynapsed is running. Any keyboard can also trigger the shortcut while this mouse is connected. When UnSynapsed is closed, the button sends the function key. On Wayland, approve the shortcut and pointer access first.
-- **In one app** · If UnSynapsed cannot distinguish Standard and HyperShift, leave the mouse assignments intact. With the wheel still scrolling vertically, open a clean profile using **Preview without switching**. Assign **Wheel up → Scroll left** and **Wheel down → Scroll right** using the options without “(local)”. Choose **Save locally** for each. In [Linked Games](#linked-games), select the app’s executable and choose the profile under **Local profiles**. Leave the onboard slot set to **None**. Review both wheel mappings and enable the link. This affects matching wheel events from all mice while that app has focus. On Linux this requires X11.
+- **In one app** · If UnSynapsed cannot distinguish Standard and HyperShift, leave the mouse assignments intact. With the wheel still scrolling vertically, open a clean profile using **Preview without switching**. Assign **Wheel up → Scroll left** and **Wheel down → Scroll right** using the options without “(local)”. Choose **Save locally** for each. In [Linked Games](#linked-games), select the app’s executable and choose the profile under **Local profiles**. Leave the onboard slot set to **None**. Review both wheel mappings and enable the link. On Wayland this uses the selected Razer mouse. On other desktops, all mice can trigger the mapping while that app has focus.
 
 If a save fails, read the button again before retrying. A timeout can leave a function key on the mouse even if the shortcut could not be added. Check **App Shortcuts** for existing shortcuts before reassigning the button.
 
@@ -368,7 +368,7 @@ Playback and testing can temporarily switch a whole device into software mode an
 
 On supported keyboards, look for **Snap Tap** in **Customize** or **Actuation**. Last input priority gives the second key priority while both keys are held. Release it to resume the first. A and D are the default pair. You can change the keys. Depending on the device and connection, the editor accepts one pair or up to four. If the panel asks for a game, choose one under **Local key playback** and keep UnSynapsed running.
 
-Check the game’s input rules before enabling key priorities or shortcuts. Software Snap Tap requires local playback while the linked game has focus. On Linux, use a local X11 session. If you select **Apply only when Gaming Mode is active**, Gaming Mode must also be on.
+Check the game’s input rules before enabling key priorities or shortcuts. Software Snap Tap requires local playback while the linked game has focus. On Linux, use local X11 or follow [Wayland input setup](#wayland-input-setup). If you select **Apply only when Gaming Mode is active**, Gaming Mode must also be on.
 
 On keyboards that support the Gaming Mode condition for onboard Snap Tap, choose **Read switches**, then enable and save Snap Tap. Turn on **Apply only when Gaming Mode is active** and review the warning before choosing **Start**. **This changes the onboard profile.** Turn the condition off to stop the session before switching devices or profiles. A profile change, disconnection or unexpected exit can leave Snap Tap off.
 
@@ -464,7 +464,7 @@ On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including
 
 **Wayland** · On Sway, Hyprland and niri, **While focused** can switch onboard profiles, audio and lighting. On GNOME Shell and KDE Plasma, enable the [optional focus helper](../integrations/wayland/README.md) for the same behavior. For a Naga V3 Pro, save each profile to a different mouse slot first. In **Linked Games**, choose the game’s full executable path and the saved slot under **Onboard profiles, audio and lighting**. Choose **While focused** and save. Switching to an unrelated window restores the previous slot unless you switched manually.
 
-UnSynapsed uses the compositor’s local connection to identify the focused process. If that connection is unavailable, the desktop reports no usable process ID, or you use another Wayland compositor, choose **While running** to switch on launch and restore on exit. Local key and mouse remapping on Linux still requires X11.
+UnSynapsed uses the compositor’s local connection to identify the focused process. If that connection is unavailable, the desktop reports no usable process ID, or you use another Wayland compositor, choose **While running** to switch on launch and restore on exit. A link for local input still needs a verified foreground window.
 
 1. Save a local profile for each program. Choose **Preview without switching** in the device profile menu to edit assignments locally.
 2. In **Linked Games**, add or edit a program. Use **Browse** to open the system file picker, including other drives, or choose the executable under **Running programs**. Select the program that owns the game window.
@@ -480,7 +480,7 @@ Existing links need one initial review. UnSynapsed remembers a fingerprint of th
 
 Supported numbered side buttons use the mouse’s live assignments while the program has focus. For example, mapping side button 2 to 4 leaves the keyboard’s 2 key alone. On focus loss, UnSynapsed restores the previous assignments if the plate, slot and live values still match.
 
-Other software mappings use standard input events. The same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings. On Linux, these software mappings require a local X11 session.
+Other software mappings use standard input events. On Windows, macOS and X11, the same key on another keyboard or mouse can also trigger them. A button already playing a firmware macro may have no distinct input to remap. Some games read raw input and bypass local mappings.
 
 **Older BlackWidow keyboards** · Save key assignments in **Customize**, link the keyboard profile to a program and keep UnSynapsed running. The full-size `011A` and `011B` models also have M1–M5. On systems that need it, UnSynapsed temporarily switches the keyboard to a mode that sends F13–F17 while the linked window has focus. Fn shortcuts may change during that time. The `011C` Tournament Edition has no macro column.
 
@@ -489,6 +489,13 @@ On Linux, if `hid-razer` already exposes the M keys, UnSynapsed needs read acces
 **Onboard profiles, audio and lighting** have a separate timing option. **While focused** follows the active window. **While running** activates on launch and restores on exit. Existing links retain their timing. An onboard link selects a previously stored slot and restores the previous one unless you switch manually. Physical slot cycling still works with UnSynapsed closed on supported devices. Automatic app detection requires UnSynapsed to be running.
 
 For a **Naga V3 Pro** over Bluetooth, save the onboard profiles over USB or the receiver first. Switch the mouse to Bluetooth and choose **Devices & Modules > Scan paired Bluetooth**. Linked Games uses your saved names and checks the slot numbers on the mouse. Bluetooth cannot verify the contents of a slot. If another computer changed them, check your links over USB before using them again.
+
+### Wayland input setup
+
+1. Set up focus detection as described in [Linked Games](#linked-games). Use the exact executable and keep your desktop login active and unlocked. On GNOME and KDE, enable [UnSynapsed Focus](../integrations/wayland/README.md). A desktop that reports only fullscreen state cannot authorize a game input link.
+2. The selected Razer USB device or receiver needs read access to its event nodes under `/dev/input/` and output needs write access to `/dev/uinput`. These are separate from hidraw permissions. Use your distribution’s trusted, device-specific permissions. Broad input access can expose typing and uinput can send input to other programs. Avoid running the app as root or granting every user access.
+3. Review the link on Wayland, even if you previously approved it on X11. Open the game, release the selected controls and leave UnSynapsed running. The app checks the USB connection and takes exclusive access to matching interfaces while focused. It forwards unrelated input on those interfaces through virtual devices. If two interfaces claim the same key, another app owns the input, or a controller shares the interface, the link may stop instead of taking it over.
+4. **Gaming Mode** can also block selected shortcuts on that keyboard for the current session. Start it separately on the device page. Stop it before assigning the same inputs to a linked game. A device with onboard support can use its own settings without this software routing.
 
 ## Moving device profiles from Synapse 4
 
