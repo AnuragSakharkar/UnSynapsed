@@ -1415,7 +1415,8 @@ mod tests {
     }
 
     #[test]
-    fn preview_does_not_steal_samples_or_hold_a_share_after_the_last_region_is_removed() -> Result<()> {
+    fn preview_does_not_steal_samples_or_hold_a_share_after_the_last_region_is_removed()
+    -> Result<()> {
         let (mut player, mut worker) = Simulated::start_with(FULL, Some(Rate::FIVE));
         let current = Mutex::new(Arc::downgrade(&player.session));
         let mut preview = Subscription::open(

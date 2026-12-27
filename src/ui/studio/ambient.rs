@@ -271,16 +271,30 @@ impl State {
     ) -> Option<crate::studio::Rgb> {
         let wayland = wayland();
         let bounds = preset.map_or(self.ambient.area, |p| p.region.map(i32::from));
-        ui.collapsing(tr("Ambient preview"), |ui| {
-            if self.ambient.displays.draw(ui, wayland) {
-                self.ambient.screen_preview(ui, wayland, bounds, armed)
-            } else {
-                self.ambient.preview = None;
-                None
-            }
-        })
-        .body_returned
-        .flatten()
+        // CollapsingHeader normally extends to the unwrapped title, which
+        // can also push the display picker outside a narrow Properties panel.
+        let width = ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x;
+        let title = ui.painter().layout(
+            tr("Ambient preview").to_owned(),
+            TextStyle::Button.resolve(ui.style()),
+            Color32::PLACEHOLDER,
+            width.max(1.),
+        );
+        CollapsingHeader::new(title)
+            .id_salt("ambient-color-preview")
+            .show(ui, |ui| {
+                // Preview cannot change the sharing policy of a live Wayland
+                // session. Keep the next playback's settings in the Ambient tab.
+                if wayland || self.ambient.displays.draw(ui, false) {
+                    self.ambient
+                        .screen_preview(ui, wayland, bounds, Some(armed))
+                } else {
+                    self.ambient.preview = None;
+                    None
+                }
+            })
+            .body_returned
+            .flatten()
     }
 
     pub(in crate::ui) fn stop_ambient_preview(&mut self) {
@@ -410,12 +424,15 @@ impl Controls {
         ui: &mut Ui,
         wayland: bool,
         area: [i32; 4],
-        armed: bool,
+        eyedropper: Option<bool>,
     ) -> Option<crate::studio::Rgb> {
+        // Properties borrows a fixed region. A different preset needs a
+        // fresh Preview click. Only Ambient edits the region interactively.
+        let owner = ui.id().with(eyedropper.map(|_| area));
         if self
             .preview
             .as_ref()
-            .is_some_and(|p| p.stale() || !p.belongs_to(ui.id()))
+            .is_some_and(|p| p.stale() || !p.belongs_to(owner))
         {
             self.preview = None;
         }
@@ -426,7 +443,7 @@ impl Controls {
             if open {
                 self.preview = None;
             } else {
-                self.preview = preview_pane::Pane::start(ui.id(), self.displays.selected(), area);
+                self.preview = preview_pane::Pane::start(owner, self.displays.selected(), area);
                 self.preview_notice = self.preview.is_none();
             }
         }
@@ -434,7 +451,11 @@ impl Controls {
             if self.preview_notice {
                 caption(
                     ui,
-                    tr("Screen preview is unavailable. Drag to choose the region instead."),
+                    if eyedropper.is_some() {
+                        tr("Could not read the selected screen region.")
+                    } else {
+                        tr("Screen preview is unavailable. Drag to choose the region instead.")
+                    },
                 );
             }
             return None;
@@ -445,7 +466,12 @@ impl Controls {
             self.preview = None;
             return None;
         }
-        let picked = pane.show(ui, area, armed);
+        let picked = pane.show(ui, area, eyedropper.unwrap_or(false));
+        if !open {
+            // A click at the foot of a scrolling panel reveals the image.
+            ui.scroll_to_cursor_animation(None, eframe::egui::style::ScrollAnimation::none());
+            ui.ctx().request_repaint();
+        }
         if pane.failed() {
             self.preview = None;
             self.preview_notice = true;
@@ -475,55 +501,38 @@ impl Controls {
                 let mut enabled = self.checked.contains_key(&target);
                 ui.push_id(("ambient-target", target, unit), |ui| {
                     let width = ui.available_width().max(1.);
-                    if width >= 240. {
-                        let (row, _) = ui.allocate_exact_size(vec2(width, 46.), Sense::hover());
-                        let image = Rect::from_min_size(row.min + vec2(0., 3.), vec2(40., 40.));
-                        thumbnail(&mut child(ui, image, "photo"), target);
-                        let (name, status) = (
-                            Rect::from_min_max(
-                                row.min + vec2(48., 0.),
-                                pos2(row.right() - 96., row.bottom()),
-                            ),
-                            Rect::from_min_max(pos2(row.right() - 90., row.top()), row.max),
-                        );
-                        let mut name_ui = child(ui, name, "name");
-                        // A sized checkbox centers the entire label in its rectangle.
-                        // Keep the checkbox adjacent to the actual device thumbnail.
-                        if name_ui
-                            .with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.checkbox(&mut enabled, output_name(target))
-                            })
-                            .inner
-                            .changed()
-                        {
-                            if enabled {
-                                self.checked.insert(target, unit);
-                            } else {
-                                self.checked.remove(&target);
-                            }
-                        }
-                        let label = if lights == 0 {
-                            tr("Zones").to_owned()
-                        } else {
-                            format!("{} · {lights}", tr("LEDs"))
-                        };
-                        fit_label(ui, status, Align::Max, &label, 12., SOFT);
+                    let name = output_name(target);
+                    let label = if lights == 0 {
+                        tr("Zones").to_owned()
                     } else {
-                        ui.horizontal_wrapped(|ui| {
-                            thumbnail(ui, target);
-                            if ui.checkbox(&mut enabled, output_name(target)).changed() {
-                                if enabled {
-                                    self.checked.insert(target, unit);
-                                } else {
-                                    self.checked.remove(&target);
-                                }
-                            }
-                            if lights == 0 {
-                                ui.weak(tr("Zones"));
-                            } else {
-                                ui.weak(format!("{} · {lights}", tr("LEDs")));
-                            }
-                        });
+                        format!("{} · {lights}", tr("LEDs"))
+                    };
+                    let status_width = text_width(ui, &label, 12.) + 12.;
+                    let inline = width >= 48. + text_width(ui, name, 14.) + 42. + status_width;
+                    ui.horizontal(|ui| {
+                        let (image, _) = ui.allocate_exact_size(vec2(40., 40.), Sense::hover());
+                        thumbnail(&mut child(ui, image, "photo"), target);
+                        if inline {
+                            let right = ui.max_rect().right();
+                            ui.checkbox(&mut enabled, name);
+                            let status = Rect::from_center_size(
+                                pos2(right - status_width * 0.5, image.center().y),
+                                vec2(status_width, 40.),
+                            );
+                            fit_label(ui, status, Align::Max, &label, 12., SOFT);
+                        } else {
+                            ui.vertical(|ui| {
+                                ui.checkbox(&mut enabled, name);
+                                ui.weak(label);
+                            });
+                        }
+                    });
+                    if enabled != self.checked.contains_key(&target) {
+                        if enabled {
+                            self.checked.insert(target, unit);
+                        } else {
+                            self.checked.remove(&target);
+                        }
                     }
                 });
             }
@@ -560,7 +569,7 @@ impl Controls {
             found.then(|| (runs, self.displays.choice(wayland))),
         );
         if found {
-            self.screen_preview(ui, wayland, self.area, false);
+            self.screen_preview(ui, wayland, self.area, None);
         } else {
             self.preview = None;
         }
@@ -1462,6 +1471,35 @@ mod tests {
         }
         old.activate();
     }
+    #[test]
+    fn preview_heading_and_display_picker_fit_the_narrowest_properties_panel() {
+        let ctx = Context::default();
+        let old = Language::current();
+        for &lang in Language::ALL {
+            lang.activate();
+            crate::ui::style::configure_fonts(&ctx);
+            let mut state = State::default();
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(200.);
+                let right = ui.max_rect().right();
+                state.color_preview(ui, None, false);
+                assert!(
+                    ui.min_rect().right() <= right + 1.,
+                    "{lang:?} preview title"
+                );
+                ui.indent("display", |ui| {
+                    assert!(state.ambient.displays.draw(ui, false));
+                    assert!(
+                        ui.min_rect().right() <= right + 1.,
+                        "{lang:?} display picker"
+                    );
+                });
+            });
+            assert!(state.ambient.preview.is_none());
+        }
+        old.activate();
+    }
+
     #[test]
     fn preview_starts_only_on_request_and_reports_unavailable_capture() {
         let ctx = Context::default();

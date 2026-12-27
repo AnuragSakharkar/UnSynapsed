@@ -361,8 +361,8 @@ impl Stops {
                         caption(ui, tr("Too many color stops."));
                     }
                 }
-                self.eyedropper_row(ui, preview_open);
                 self.swatch_row(ui, l, swatches);
+                self.eyedropper_row(ui, preview_open);
             });
             return;
         }
@@ -406,7 +406,6 @@ impl Stops {
         if let Some(c) = l.stops.get_mut(&key) {
             self.shade_slider(ui, key, c);
         }
-        self.eyedropper_row(ui, preview_open);
         self.swatch_row(ui, l, swatches);
         let t = ((position.saturating_sub(l.start) as u64 * 1000) / (l.end - l.start) as u64)
             .min(1000) as u16;
@@ -419,6 +418,7 @@ impl Stops {
         {
             self.insert(l, t);
         }
+        self.eyedropper_row(ui, preview_open);
     }
 }
 #[cfg(test)]

@@ -1,5 +1,5 @@
-//! Discover only display metadata here. Screen access belongs to a running
-//! effect, and the system's Wayland picker opens only after Start.
+//! Discover only display metadata here. Only an explicit Start or Preview
+//! can request screen access and open the system's Wayland picker.
 use super::*;
 use scenes::Monitor;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -192,15 +192,23 @@ impl Displays {
             }
             Some(Sources::Screens(screens)) if !wayland => {
                 let selected = &mut self.selected;
+                let text = selected
+                    .map(display_name)
+                    .unwrap_or_else(|| tr("Select…").into());
+                let width = (text_width(ui, &text, 14.) + 48.)
+                    .clamp(110., 285.)
+                    .min(ui.available_width());
+                let stacked =
+                    width + text_width(ui, tr("Display"), 14.) + ui.spacing().item_spacing.x
+                        > ui.available_width();
+                if stacked {
+                    ui.label(tr("Display"));
+                }
                 let refresh = ui
                     .horizontal_wrapped(|ui| {
-                        ui.label(tr("Display"));
-                        let text = selected
-                            .map(display_name)
-                            .unwrap_or_else(|| tr("Select…").into());
-                        let width = (text_width(ui, &text, 14.) + 48.)
-                            .clamp(110., 285.)
-                            .min(ui.max_rect().width());
+                        if !stacked {
+                            ui.label(tr("Display"));
+                        }
                         ComboBox::from_id_salt("ambient-display")
                             .width(width)
                             .wrap()

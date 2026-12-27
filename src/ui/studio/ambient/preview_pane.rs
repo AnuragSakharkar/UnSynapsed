@@ -33,7 +33,9 @@ impl Pane {
             owner,
             opened: monitor,
             area,
-            drawn: false,
+            // The first frame scrolls the image into view. Only subsequent
+            // visible frames keep the request alive.
+            drawn: true,
             last: Instant::now(),
             failed: false,
         })
@@ -108,8 +110,11 @@ impl Pane {
         self.drawn = true;
         self.last = Instant::now();
         ui.ctx().request_repaint_after(POLL);
-        let picked = if armed && response.clicked() {
-            sample_at(rect, self.frame.as_ref()?, response.interact_pointer_pos()?)
+        let picked = if armed
+            && response.clicked()
+            && let (Some(frame), Some(pos)) = (&self.frame, response.interact_pointer_pos())
+        {
+            sample_at(rect, frame, pos)
         } else {
             None
         };
@@ -133,13 +138,15 @@ impl Pane {
             ui.painter().rect_filled(rect, 2., Color32::from_gray(24));
             ui.painter()
                 .rect_stroke(rect, 2., Stroke::new(1., SOFT), StrokeKind::Inside);
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                tr("Waiting for screen preview…"),
+            let text = ui.painter().layout(
+                tr("Waiting for screen preview…").to_owned(),
                 TextStyle::Small.resolve(ui.style()),
                 ui.visuals().weak_text_color(),
+                (width - 12.).max(1.),
             );
+            ui.painter()
+                .with_clip_rect(rect)
+                .galley(rect.center() - text.size() / 2., text, SOFT);
         }
         if armed && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -229,20 +236,65 @@ mod tests {
         assert_eq!(sample_preview(&short, 0., 0.), None);
     }
 
-    #[test]
-    fn armed_click_samples_the_drawn_region_without_starting_capture() {
-        let ctx = Context::default();
-        let mut pane = Pane {
+    fn fixture(owner: Id) -> Pane {
+        Pane {
             preview: None,
             texture: None,
             frame: Some(frame()),
-            owner: Id::NULL,
+            owner,
             opened: None,
             area: Area([0, 0, 100, 100]),
             drawn: false,
             last: Instant::now(),
             failed: false,
-        };
+        }
+    }
+
+    #[test]
+    fn the_visible_preview_cannot_follow_a_different_tab_preset_or_hidden_window() {
+        let ctx = Context::default();
+        let full = [0, 0, 100, 100];
+        for change in ["tab", "preset", "hidden", "expired", "display", "closed"] {
+            let mut state = State::default();
+            let pass = |first: bool, state: &mut State| {
+                crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                    if first {
+                        let owner = ui.id().with(Some(full));
+                        state.ambient.preview = Some(fixture(owner));
+                    } else if change == "hidden" {
+                        ui.set_clip_rect(Rect::NOTHING);
+                    } else if change == "expired" {
+                        state.ambient.preview.as_mut().unwrap().last -= STALE_AFTER;
+                    } else if change == "display" {
+                        state.ambient.preview.as_mut().unwrap().opened =
+                            Some(Monitor::simulated(1, true, [1920, 1080]));
+                    } else if change == "closed" {
+                        return;
+                    }
+                    let bounds = if first || change != "preset" {
+                        full
+                    } else {
+                        [25, 25, 75, 75]
+                    };
+                    let mode = (first || change != "tab").then_some(false);
+                    assert_eq!(state.ambient.screen_preview(ui, false, bounds, mode), None);
+                });
+                state.finish_preview_frame();
+            };
+            pass(true, &mut state);
+            assert!(state.ambient_preview_open(), "{change}");
+            pass(false, &mut state);
+            assert!(
+                !state.ambient_preview_open() && state.ambient.preview.is_none(),
+                "{change}"
+            );
+        }
+    }
+
+    #[test]
+    fn armed_click_samples_the_drawn_region_without_starting_capture() {
+        let ctx = Context::default();
+        let mut pane = fixture(Id::NULL);
         let draw = |pane: &mut Pane, area, armed, events| {
             let mut picked = None;
             let out = crate::ui::offscreen_frame(
