@@ -171,7 +171,7 @@ fn legacy_visual_maps_stay_editable_without_offering_live_checks() {
             id,
             layout: map,
             pixels: true,
-            zones: &[],
+            zones: Vec::new(),
         };
         board.set(layer, map.all());
         assert!(layer.pixels.is_some());
@@ -216,7 +216,7 @@ fn disconnected_zone_previews_keep_the_two_speaker_rings_and_the_dock_separate()
         id: 0,
         layout: layout::find(0x0517, 0).unwrap(),
         pixels: false,
-        zones: &zones,
+        zones: zones.clone(),
     };
     let mut editor = Editor::default();
     let mut right = Layer::new(Kind::Static, editor.draft.length);
@@ -287,7 +287,7 @@ fn simulated_audio_preview_uses_the_timeline_clock_for_keys_and_zones() {
         id: 12,
         layout: map,
         pixels: true,
-        zones: &[],
+        zones: Vec::new(),
     };
     let mut audio = Layer::new(Kind::Audio, editor.draft.length);
     audio.motion.palette = true;
@@ -322,7 +322,7 @@ fn simulated_audio_preview_uses_the_timeline_clock_for_keys_and_zones() {
         id: 0,
         layout: layout::find(0x007e, 0).unwrap(),
         pixels: false,
-        zones: &labels,
+        zones: labels.clone(),
     };
     let cell = board.layout.visible().next().unwrap();
     audio.target = Some(zone);
@@ -830,7 +830,7 @@ fn clear_is_distinct_from_a_real_zone_zero_in_the_editor_and_saved_scenes() {
         id: 0,
         layout: layout::find(0x007e, 0).unwrap(),
         pixels: false,
-        zones: &zones,
+        zones: zones.clone(),
     };
     let mut t = Editor::default().draft;
     let l = &mut t.layers[0];

@@ -426,9 +426,9 @@ impl Canvas {
         self.reset_view();
     }
 
-    fn choose(&mut self, ui: &mut Ui, l: &mut Layer, zones: &Zones) -> Option<Output> {
+    pub(super) fn choose(&mut self, ui: &mut Ui, l: &mut Layer, zones: &Zones) -> Option<Output> {
         let old = l.target;
-        ui.horizontal_wrapped(|ui| {
+        {
             ui.label(tr("Device"));
             ComboBox::from_id_salt("layer-output")
                 .width(230.)
@@ -503,10 +503,16 @@ impl Canvas {
                 l.mask.clear();
                 l.pixels = None;
             }
-        });
+        }
         if l.target.is_none() && self.current.is_some_and(|t| !zones.contains_key(&t)) {
             self.single_preview = false;
         }
+        self.locate(l, zones)
+    }
+
+    /// Resolve which device the canvas shows without drawing anything, so the
+    /// page shell can offer the same quick selections above the columns.
+    fn locate(&mut self, l: &Layer, zones: &Zones) -> Option<Output> {
         let target = l
             .target
             .or_else(|| self.current.filter(|v| zones.contains_key(v)))
@@ -523,7 +529,7 @@ impl Canvas {
         target
     }
 
-    fn tools(&mut self, ui: &mut Ui, all_devices: bool) {
+    pub(super) fn tools(&mut self, ui: &mut Ui, all_devices: bool) {
         ui.horizontal_wrapped(|ui| {
             for (tool, name, tip) in [
                 (
@@ -608,12 +614,12 @@ impl Canvas {
         });
     }
 }
-struct Board<'a> {
-    target: Output,
-    id: u8,
-    layout: &'a Layout,
-    pixels: bool,
-    zones: &'a [(u8, &'static str)],
+pub(super) struct Board<'a> {
+    pub(super) target: Output,
+    pub(super) id: u8,
+    pub(super) layout: &'a Layout,
+    pub(super) pixels: bool,
+    pub(super) zones: Vec<(u8, &'static str)>,
 }
 impl Board<'_> {
     fn initial(&self, l: &Layer) -> Set {
@@ -622,7 +628,7 @@ impl Board<'_> {
         } else {
             self.layout
                 .visible()
-                .filter(|c| l.mask.contains(&zone(c, self.zones)))
+                .filter(|c| l.mask.contains(&zone(c, &self.zones)))
                 .map(|c| c.id)
                 .collect()
         }
@@ -635,7 +641,7 @@ impl Board<'_> {
         } else if !l.mask.is_empty() {
             self.layout
                 .visible()
-                .filter(|c| l.mask.contains(&zone(c, self.zones)))
+                .filter(|c| l.mask.contains(&zone(c, &self.zones)))
                 .map(|c| c.id)
                 .collect()
         } else {
@@ -663,19 +669,19 @@ impl Board<'_> {
                 .layout
                 .visible()
                 .filter(|c| cells.contains(&c.id))
-                .map(|c| zone(c, self.zones))
+                .map(|c| zone(c, &self.zones))
                 .collect();
             if l.mask.is_empty() {
                 l.clear_selection();
             }
         }
     }
-    fn quick(&self, ui: &mut Ui, l: &mut Layer) {
+    pub(super) fn quick(&self, ui: &mut Ui, l: &mut Layer) {
         let bits = self.layout.visible().fold(0, |bits, c| bits | c.groups);
         if !self.pixels {
             return;
         }
-        ui.horizontal_wrapped(|ui| {
+        {
             let all = self.layout.all();
             let n = self.selection(l).len();
             ui.label(trf!("{0} / {1} lights", n, all.len()));
@@ -705,7 +711,7 @@ impl Board<'_> {
                     }
                 });
             }
-        });
+        }
     }
     fn color(
         &self,
@@ -715,7 +721,7 @@ impl Board<'_> {
         battery: Option<u8>,
         press: Option<crate::studio::Press>,
     ) -> Option<Rgb> {
-        let z = zone(cell, self.zones);
+        let z = zone(cell, &self.zones);
         let rank = self.zones.iter().position(|(id, _)| *id == z).unwrap_or(0);
         let peak = preview_level(ms, t.length);
         if t.reactive() {
@@ -727,6 +733,104 @@ impl Board<'_> {
             t.sample(ms, z, rank, battery, peak).ok()
         }
     }
+}
+/// What the canvas needs to draw for the active device, resolved without
+/// drawing so the page shell's quick selections see the same layout.
+pub(super) struct Snapshot<'a> {
+    target: Output,
+    dedicated: bool,
+    pid: u16,
+    saved: Option<u8>,
+    connected: Option<&'a StudioMap>,
+    live: Option<(u8, bool)>,
+    available: Vec<u8>,
+    id: u8,
+    items: Vec<(u8, &'static str)>,
+}
+pub(super) struct Ready<'a> {
+    pub(super) id: u8,
+    pub(super) map: &'a Layout,
+    pub(super) playable: bool,
+    pub(super) per_led: bool,
+}
+impl<'a> Snapshot<'a> {
+    fn map(&self, id: u8) -> Option<&'a Layout> {
+        self.connected
+            .and_then(|m| m.ports.as_ref().filter(|_| m.id == Some(id)))
+            .or_else(|| layout::design::find(self.pid, id))
+    }
+    fn ready(&self, id: u8) -> Option<Ready<'a>> {
+        let map = self.map(id)?;
+        Some(Ready {
+            id,
+            map,
+            playable: self.live.is_none_or(|(edition, frames)| {
+                frames && layout::same_frame_map(self.pid, id, edition)
+            }),
+            per_led: map.individual_lights() && !self.dedicated,
+        })
+    }
+    fn board(&self, id: u8, offline: Option<Output>) -> Option<Board<'a>> {
+        let ready = self.ready(id)?;
+        let pixels = ready.per_led
+            && (ready.playable || self.saved.is_some() || offline == Some(self.target));
+        Some(Board {
+            target: self.target,
+            id: ready.id,
+            layout: ready.map,
+            pixels,
+            zones: self.items.clone(),
+        })
+    }
+}
+fn snapshot<'a>(
+    c: &Canvas,
+    t: &Timeline,
+    zones: &'a Zones,
+    maps: &'a Maps,
+    target: Output,
+) -> Option<Snapshot<'a>> {
+    let dedicated = matches!(target, Output::Mouse | Output::Dock);
+    let pid = model(target);
+    let saved = saved_layout(t, target);
+    let connected = maps.get(&target);
+    let offline = if connected.is_none() && !zones.contains_key(&target) {
+        offline_zones(target)
+    } else {
+        None
+    };
+    let live = connected.and_then(|m| m.id.map(|id| (id, m.frames.is_ok())));
+    let available = layout::design::variants(pid)
+        .filter(|(_, m)| m.individual_lights())
+        .map(|p| p.0)
+        .collect::<Vec<_>>();
+    let id = saved
+        .or(live.map(|x| x.0))
+        .or_else(|| c.variants.get(&target).copied())
+        .or_else(|| available.first().copied())
+        .or_else(|| dedicated.then_some(0))
+        .or_else(|| offline.as_ref().and_then(|_| offline_zone_layout(pid)))?;
+    let items = zones
+        .get(&target)
+        .map(|x| x.as_slice())
+        .or(offline.as_deref())
+        .unwrap_or_else(|| match target {
+            Output::Mouse => crate::model::route(pid).model.zones,
+            Output::Dock => &[(crate::model::DOCK_ZONE, "Dock")],
+            _ => &[],
+        })
+        .to_vec();
+    Some(Snapshot {
+        target,
+        dedicated,
+        pid,
+        saved,
+        connected,
+        live,
+        available,
+        id,
+        items,
+    })
 }
 fn chip(cell: &Cell, r: Rect, scale: f32) -> Rect {
     let [x, y, w, h] = cell.bounds.map(f32::from);
@@ -912,7 +1016,7 @@ impl Canvas {
                         id: saved_layout(t, id).unwrap_or(0),
                         layout,
                         pixels: layout.individual_lights(),
-                        zones: items,
+                        zones: items.to_vec(),
                     };
                     let per_cell = selected.matrix_layout().is_some()
                         || layout.preview_only()
@@ -929,7 +1033,7 @@ impl Canvas {
                             evaluate()
                         } else {
                             *zone_colors
-                                .entry(zone(c, board.zones))
+                                .entry(zone(c, &board.zones))
                                 .or_insert_with(evaluate)
                         };
                         if !art.draw(&painter, c.id, view, color, Stroke::NONE) {
@@ -961,7 +1065,6 @@ impl Canvas {
         ms: u32,
         battery: Option<u8>,
     ) {
-        b.quick(ui, &mut t.layers[active]);
         let art = art::get(b.layout.outline);
         let rect = Rect::from_min_size(
             Pos2::ZERO,
@@ -1063,7 +1166,7 @@ impl Canvas {
             } else {
                 b.layout
                     .visible()
-                    .filter(|p| zone(c, b.zones) == zone(p, b.zones))
+                    .filter(|p| zone(c, &b.zones) == zone(p, &b.zones))
                     .map(|v| v.id)
                     .collect()
             }
@@ -1296,7 +1399,7 @@ impl Canvas {
                 .or_else(|| {
                     b.zones
                         .iter()
-                        .find(|p| p.0 == zone(c, b.zones))
+                        .find(|p| p.0 == zone(c, &b.zones))
                         .map(|p| tr(p.1))
                 })
                 .unwrap_or("LED");
@@ -1313,15 +1416,24 @@ impl Canvas {
     }
 }
 impl Editor {
+    /// The board the page shell's quick selections act on; `None` when the
+    /// active device has no resolvable layout.
+    pub(super) fn quick_board<'a>(
+        &mut self,
+        zones: &'a Zones,
+        maps: &'a Maps,
+    ) -> Option<Board<'a>> {
+        let target = self
+            .canvas
+            .locate(&self.draft.layers[self.selected], zones)?;
+        let snap = snapshot(&self.canvas, &self.draft, zones, maps, target)?;
+        snap.board(snap.id, self.canvas.offline_keys)
+    }
     pub(super) fn canvas(&mut self, ui: &mut Ui, zones: &Zones, maps: &Maps, battery: Option<u8>) {
         let c = &mut self.canvas;
         c.input(ui, &mut self.draft, &mut self.selected);
-        let target = c.choose(ui, &mut self.draft.layers[self.selected], zones);
+        let target = c.locate(&self.draft.layers[self.selected], zones);
         c.drawn_preview_height = None;
-        c.tools(
-            ui,
-            self.draft.layers[self.selected].target.is_none() && zones.len() > 1,
-        );
         if target.is_none() && zones.is_empty() {
             caption(
                 ui,
@@ -1342,41 +1454,25 @@ impl Editor {
             return;
         }
         let Some(target) = target else { return };
-        let dedicated = matches!(target, Output::Mouse | Output::Dock);
-        let pid = model(target);
-        let saved = saved_layout(&self.draft, target);
-        let connected = maps.get(&target);
-        let offline = if connected.is_none() && !zones.contains_key(&target) {
-            offline_zones(target)
-        } else {
-            None
-        };
-        let live = connected.and_then(|m| m.id.map(|id| (id, m.frames.is_ok())));
-        let available = layout::design::variants(pid)
-            .filter(|(_, m)| m.individual_lights())
-            .map(|p| p.0)
-            .collect::<Vec<_>>();
-        let Some(mut id) = saved
-            .or(live.map(|x| x.0))
-            .or_else(|| c.variants.get(&target).copied())
-            .or_else(|| available.first().copied())
-            .or_else(|| dedicated.then_some(0))
-            .or_else(|| offline.as_ref().and_then(|_| offline_zone_layout(pid)))
-        else {
-            if offline.is_some() {
+        let Some(snap) = snapshot(c, &self.draft, zones, maps, target) else {
+            if maps.get(&target).is_none()
+                && !zones.contains_key(&target)
+                && offline_zones(target).is_some()
+            {
                 ui.weak(tr("Offline preview"));
             }
             return;
         };
-        if live.is_none() && !dedicated {
+        let mut id = snap.id;
+        if snap.live.is_none() && !snap.dedicated {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(tr("Offline preview"));
-                if available.len() > 1 {
-                    ui.add_enabled_ui(saved.is_none(), |ui| {
+                if snap.available.len() > 1 {
+                    ui.add_enabled_ui(snap.saved.is_none(), |ui| {
                         ComboBox::from_id_salt("layout")
                             .selected_text(layout_name(id))
                             .show_ui(ui, |ui| {
-                                for &n in &available {
+                                for &n in &snap.available {
                                     if ui.selectable_value(&mut id, n, layout_name(n)).clicked() {
                                         c.variants.insert(target, n);
                                         c.reset_view();
@@ -1387,30 +1483,26 @@ impl Editor {
                 }
             });
         }
-        let Some(map) = connected
-            .and_then(|m| m.ports.as_ref().filter(|_| m.id == Some(id)))
-            .or_else(|| layout::design::find(pid, id))
-        else {
+        let Some(ready) = snap.ready(id) else {
             return;
         };
-        let playable =
-            live.is_none_or(|(edition, frames)| frames && layout::same_frame_map(pid, id, edition));
-        let per_led = map.individual_lights() && !dedicated;
-        if map.preview_only() {
+        if ready.map.preview_only() {
             ui.weak(trf!(
                 "{0} supports offline preview only in Studio.",
                 output_name(target)
             ));
         }
-        if per_led && let Some(issue) = connected.and_then(|m| m.frames.err()) {
+        if ready.per_led
+            && let Some(issue) = snap.connected.and_then(|m| m.frames.err())
+        {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(frame_issue(issue));
                 if small(ui, tr("Check lighting again")).clicked() {
-                    c.retry_lighting = Some(pid);
+                    c.retry_lighting = Some(snap.pid);
                 }
                 // An unverified connected keyboard can still be edited locally.
                 // Keep whole-zone selection until the user chooses preview.
-                if saved.is_none() && live.is_some() {
+                if snap.saved.is_none() && snap.live.is_some() {
                     let mut offline = c.offline_keys == Some(target);
                     if ui.checkbox(&mut offline, tr("Offline preview")).changed() {
                         c.offline_keys = offline.then_some(target);
@@ -1418,29 +1510,22 @@ impl Editor {
                     }
                 }
             });
-            if saved.is_some() || c.offline_keys == Some(target) {
+            if snap.saved.is_some() || c.offline_keys == Some(target) {
                 ui.colored_label(
                     Color32::LIGHT_RED,
                     tr("Preview only. Could not verify individual LED control."),
                 );
             }
         }
-        let pixels = per_led && (playable || saved.is_some() || c.offline_keys == Some(target));
-        let items = zones
-            .get(&target)
-            .map(|x| x.as_slice())
-            .or(offline.as_deref())
-            .unwrap_or_else(|| match target {
-                Output::Mouse => crate::model::route(pid).model.zones,
-                Output::Dock => &[(crate::model::DOCK_ZONE, "Dock")],
-                _ => &[],
-            });
+        let pixels = ready.per_led
+            && (ready.playable || snap.saved.is_some() || c.offline_keys == Some(target));
+        let items = &snap.items;
         if !pixels && items.is_empty() {
             return;
         }
-        if saved.is_some()
-            && !playable
-            && let Some((edition, true)) = live
+        if snap.saved.is_some()
+            && !ready.playable
+            && let Some((edition, true)) = snap.live
         {
             let message = trf!(
                 "Preview only. This effect uses layout {0}. The device reports {1}.",
@@ -1451,16 +1536,19 @@ impl Editor {
         }
         if !pixels
             && items.len() > 1
-            && !map.visible().any(|c| items.iter().any(|p| p.0 == c.region))
+            && !ready
+                .map
+                .visible()
+                .any(|cell| items.iter().any(|p| p.0 == cell.region))
         {
             return;
         }
         let board = Board {
             target,
             id,
-            layout: map,
+            layout: ready.map,
             pixels,
-            zones: items,
+            zones: items.clone(),
         };
         c.view(
             ui,

@@ -98,6 +98,16 @@ pub(super) struct Editor {
     hide_layers: bool,
     hide_properties: bool,
     properties_width: Option<f32>,
+    /// Right column collapsed into a drawer (narrow window, below ~1000 px).
+    /// The drawer starts open so Properties stays visible at the minimum window.
+    drawer_closed: bool,
+    /// The misc menu asked for the timeline name field to take focus.
+    focus_name: bool,
+}
+
+// The right column collapses into a drawer below ~1000 px window width.
+fn studio_narrow(ui: &Ui) -> bool {
+    ui.ctx().content_rect().width() * ui.ctx().zoom_factor() < 1000.
 }
 
 // Egui can wrap just the slider track, leaving the value and caption
@@ -306,13 +316,37 @@ impl Editor {
         {
             self.animation = (!playing).then(|| (Instant::now(), self.position));
         }
-        if command(ui, tr("Rewind")).clicked() {
-            self.animation = None;
-            self.position = 0;
-        }
-        ui.label(format!("{:.2} s", self.position as f32 / 1000.));
-        self.selected = self.selected.min(self.draft.layers.len() - 1);
-        self.position = self.position.min(self.draft.length - 1);
+    }
+    /// Rewind, play position, duration and brightness stay with the timeline
+    /// strip under the canvas.
+    fn timeline_controls(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if command(ui, tr("Rewind")).clicked() {
+                self.animation = None;
+                self.position = 0;
+            }
+            ui.label(format!("{:.2} s", self.position as f32 / 1000.));
+            let mut length = self.draft.length;
+            ui.label(tr("Duration"));
+            if ui
+                .add(
+                    DragValue::new(&mut length)
+                        .range(100..=300000)
+                        .speed(10)
+                        .suffix(" ms"),
+                )
+                .changed()
+            {
+                self.resize(length);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            labeled_slider(
+                ui,
+                Slider::new(&mut self.draft.level, 0..=100).suffix("%"),
+                tr("Brightness"),
+            );
+        });
     }
     fn tracks(&mut self, ui: &mut Ui) {
         let length = self.draft.length;
@@ -704,7 +738,18 @@ impl Editor {
             }
         });
     }
-    fn draw_toolbar(&mut self, ui: &mut Ui) -> Timeline {
+    /// Row A of the Studio shell: the Chroma Effect selector, its misc menu,
+    /// the timeline name, undo/redo/preview, the quick selections, the device
+    /// selector and, in narrow windows, the Properties drawer toggle. Row B
+    /// carries the canvas tools and zoom. Returns the header's save/copy/action
+    /// and the draft snapshot the edit recording starts from.
+    fn shell(
+        &mut self,
+        ui: &mut Ui,
+        p: &Preferences,
+        zones: &Zones,
+        maps: &canvas::Maps,
+    ) -> (bool, bool, Option<controls::Intent>, Timeline) {
         // A tab/device change can interrupt a gesture while the Studio is
         // hidden. Commit that edit once, but never reorder on a later click.
         if !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
@@ -718,38 +763,55 @@ impl Editor {
                 % u128::from(self.draft.length)) as u32;
             ui.ctx().request_repaint_after(Duration::from_millis(30));
         }
+        self.selected = self.selected.min(self.draft.layers.len() - 1);
+        self.position = self.position.min(self.draft.length - 1);
+        let mut save = false;
+        let mut copy = false;
+        let mut request: Option<controls::Intent> = None;
+        let narrow = studio_narrow(ui);
+        let mut original = None;
+        // Row A: Chroma Effect selector, misc menu, name, undo/redo/preview,
+        // quick selections and the device selector.
         ui.horizontal_wrapped(|ui| {
-            self.toolbar(ui);
-            let prior = self.draft.clone();
-            let mut length = self.draft.length;
-            ui.label(tr("Duration"));
-            if ui
-                .add(
-                    DragValue::new(&mut length)
-                        .range(100..=300000)
-                        .speed(10)
-                        .suffix(" ms"),
-                )
-                .changed()
-            {
-                self.resize(length);
+            let (enter, duplicated, action) = self.header(ui, p);
+            save |= enter;
+            copy = duplicated;
+            if action.is_some() {
+                request = action;
             }
-            labeled_slider(
-                ui,
-                Slider::new(&mut self.draft.level, 0..=100).suffix("%"),
-                tr("Brightness"),
-            );
-            prior
-        })
-        .inner
+            self.toolbar(ui);
+            original = Some(self.draft.clone());
+            if let Some(board) = self.quick_board(zones, maps) {
+                board.quick(ui, &mut self.draft.layers[self.selected]);
+            }
+            self.canvas
+                .choose(ui, &mut self.draft.layers[self.selected], zones);
+            if narrow
+                && ui
+                    .selectable_label(!self.drawer_closed, tr("Properties"))
+                    .clicked()
+            {
+                self.drawer_closed = !self.drawer_closed;
+            }
+        });
+        // Row B: canvas tools and zoom.
+        self.canvas.tools(
+            ui,
+            self.draft.layers[self.selected].target.is_none() && zones.len() > 1,
+        );
+        ui.add_space(6.);
+        let original = original.expect("the studio shell draws its first row");
+        (save, copy, request, original)
     }
 
     #[cfg(test)]
     fn draw(&mut self, ui: &mut Ui, zones: &Zones, maps: &canvas::Maps, battery: Option<u8>) {
-        let original = self.draw_toolbar(ui);
+        let prefs = Preferences::default();
         let available = ui.available_height();
-        self.draw_workspace(
+        let (_, _, _, original) = self.shell(ui, &prefs, zones, maps);
+        let _ = self.draw_workspace(
             ui,
+            &prefs,
             zones,
             maps,
             battery,
@@ -762,9 +824,13 @@ impl Editor {
         );
     }
 
-    fn workspace_min_width(&self) -> f32 {
+    fn workspace_min_width(&self, narrow: bool) -> f32 {
         let layers = if self.hide_layers { 0. } else { 250. + 6. };
-        let properties = if self.hide_properties { 0. } else { 254. + 6. };
+        let properties = if self.hide_properties || narrow {
+            0.
+        } else {
+            254. + 6.
+        };
         layers + 300. + properties
     }
 
@@ -772,13 +838,16 @@ impl Editor {
     fn draw_workspace(
         &mut self,
         ui: &mut Ui,
+        p: &Preferences,
         zones: &Zones,
         maps: &canvas::Maps,
         battery: Option<u8>,
         original: Timeline,
         available: f32,
         mut palette: Palette<'_>,
-    ) {
+    ) -> bool {
+        let narrow = studio_narrow(ui);
+        let mut save = false;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .selectable_label(!self.hide_layers, tr("EFFECT LAYERS"))
@@ -786,9 +855,10 @@ impl Editor {
             {
                 self.hide_layers = !self.hide_layers;
             }
-            if ui
-                .selectable_label(!self.hide_properties, tr("PROPERTIES"))
-                .clicked()
+            if !narrow
+                && ui
+                    .selectable_label(!self.hide_properties, tr("PROPERTIES"))
+                    .clicked()
             {
                 self.hide_properties = !self.hide_properties;
             }
@@ -805,7 +875,7 @@ impl Editor {
             }
         }
         let width = ui.available_width();
-        let side = if self.hide_properties {
+        let side = if self.hide_properties || narrow {
             0.
         } else {
             let reserve = if self.hide_layers { 340. } else { 600. };
@@ -815,15 +885,18 @@ impl Editor {
         };
         let height = workspace_height(available);
         let gap = 6.;
+        let right = if narrow { 0. } else { side };
         let left = if self.hide_layers {
             0.
         } else {
             self.rack
                 .width
-                .clamp(250., (width - side - 438.).clamp(250., 450.))
+                .clamp(250., (width - right - 438.).clamp(250., 450.))
         };
-        let gaps = gap * (u8::from(!self.hide_layers) + u8::from(!self.hide_properties)) as f32;
-        let middle = (width - left - side - gaps).max(220.);
+        let gaps =
+            gap * (u8::from(!self.hide_layers) + u8::from(!narrow && !self.hide_properties)) as f32;
+        let middle = (width - left - right - gaps).max(220.);
+        let columns_top = ui.cursor().min.y;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.;
             ui.horizontal_top(|ui| {
@@ -869,9 +942,11 @@ impl Editor {
                         self.canvas.preview_height =
                             Some((drawn + ui.input(|i| i.pointer.delta().y)).clamp(80., 640.));
                     }
+                    ui.add_space(5.);
+                    self.timeline_controls(ui);
                     self.tracks(ui);
                 });
-                if !self.hide_properties {
+                if !narrow && !self.hide_properties {
                     let (r, handle) =
                         ui.allocate_exact_size(vec2(gap, height), Sense::click_and_drag());
                     let handle = handle.on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
@@ -886,10 +961,41 @@ impl Editor {
                     }
                     panel(ui, "properties-panel", side, height, true, |ui| {
                         self.properties(ui, zones, &mut palette);
+                        ui.separator();
+                        save |= self.save_button(ui, p);
                     });
                 }
             });
         });
+        if narrow && !self.drawer_closed {
+            let side = 254.;
+            // Draw the drawer in the workspace layer (not a new Area) so its
+            // controls are present on the very first frame, like the inline
+            // column they replace.
+            let rect = Rect::from_min_size(
+                pos2(
+                    ui.ctx().content_rect().right() - side - 8.,
+                    columns_top - 4.,
+                ),
+                vec2(side, height),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                Frame::NONE
+                    .fill(Color32::from_gray(26))
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.set_width(side - 20.);
+                        ScrollArea::vertical()
+                            .id_salt("studio-drawer")
+                            .max_height((height - 40.).max(160.))
+                            .show(ui, |ui| {
+                                self.properties(ui, zones, &mut palette);
+                                ui.separator();
+                                save |= self.save_button(ui, p);
+                            });
+                    });
+            });
+        }
         // Keep disconnected zones separate from connected outputs and from
         // one another. Their IDs are scoped to the model in the saved layer.
         let mut offline = Zones::new();
@@ -914,6 +1020,7 @@ impl Editor {
         }
 
         self.record_edit(original, ui.input(|i| i.pointer.primary_down()));
+        save
     }
 
     fn record_edit(&mut self, original: Timeline, dragging: bool) {

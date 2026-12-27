@@ -3126,4 +3126,161 @@ mod tests {
         let too_many = serde_json::to_vec(&prefs).unwrap();
         assert!(Preferences::decode(Some(&too_many)).is_err());
     }
+
+    fn studio_room_frame(
+        app: &mut App,
+        ctx: &Context,
+        size: Vec2,
+        events: Vec<Event>,
+    ) -> FullOutput {
+        crate::ui::offscreen_frame(
+            ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.gamer_room(ui),
+        )
+    }
+    fn text_rects(frame: &FullOutput, label: &str) -> Vec<Rect> {
+        frame
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn studio_shell_draws_two_control_rows_above_three_ordered_columns() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.open_studio(crate::studio::Output::Dock);
+        let frame = studio_room_frame(&mut app, &ctx, vec2(1280., 800.), vec![]);
+        let one = |label: &str| {
+            let mut found = text_rects(&frame, label);
+            assert_eq!(found.len(), 1, "{label} should render exactly once");
+            found.pop().unwrap()
+        };
+        // Both left-column headings render; the cards below the shell still do
+        // too (laid out on the full page, as the page scroll sees them). The
+        // panel toggle row above the columns repeats the layer heading, so the
+        // column heading is the last one drawn.
+        let layers = text_rects(&frame, "EFFECT LAYERS")
+            .pop()
+            .expect("the layer column heading renders");
+        assert_eq!(text_rects(&frame, "ADD EFFECT").len(), 1);
+        let full_ctx = Context::default();
+        let mut full_app = App::workspace(&full_ctx);
+        let full = crate::ui::offscreen_frame(&full_ctx, RawInput::default(), |ui| {
+            full_app.gamer_room(ui)
+        });
+        assert!(!text_rects(&full, "LIGHTING SCENES").is_empty());
+        assert!(!text_rects(&full, "WI-FI LIGHTS").is_empty());
+        // Three column headings, left to right: layer list, timeline, properties.
+        let timeline = one("TIMELINE");
+        let right = one(&crate::i18n::uppercase(tr(
+            crate::studio::Kind::Gradient.label()
+        )));
+        assert!(
+            layers.left() < timeline.left() && timeline.left() < right.left(),
+            "{layers:?} {timeline:?} {right:?}"
+        );
+        // Row A carries the selector, name field, undo/redo, preview and device
+        // selector, all above the columns; row B carries the tools and zoom.
+        let chrome = one("New timeline");
+        let device = one("Device");
+        assert!(text_rects(&frame, "Undo").len() == 1);
+        assert!(text_rects(&frame, "Redo").len() == 1);
+        assert!(text_rects(&frame, "Play preview").len() == 1);
+        assert!(text_rects(&frame, "Design offline").len() == 1);
+        let selector = one("Selector");
+        assert!(text_rects(&frame, "Pen").len() == 1);
+        assert!(text_rects(&frame, "Paint Bucket").len() == 1);
+        assert!(text_rects(&frame, "Clear Selection").len() == 1);
+        assert!(text_rects(&frame, "Fit").len() == 1);
+        assert!(text_rects(&frame, "?").len() == 1);
+        for row in [chrome, device] {
+            assert!(row.bottom() < layers.top(), "{row:?} is in the top band");
+        }
+        assert!(
+            selector.bottom() < layers.top(),
+            "row B sits above the columns: {selector:?} {layers:?}"
+        );
+        // The canvas background sits in the middle column, below both rows.
+        let canvas = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.fill == Color32::from_gray(45) => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the canvas background renders");
+        assert!(canvas.left() > layers.right() && canvas.right() < right.left());
+        assert!(canvas.top() > selector.bottom());
+        // Save moved out of the top band to the bottom of the right column.
+        let save = one(tr("Save"));
+        assert!(
+            save.top() > canvas.top(),
+            "Save no longer renders in the top band: {save:?} vs canvas {canvas:?}"
+        );
+        assert!(
+            save.left() > canvas.right() && save.left() <= right.left() + 12.,
+            "Save belongs to the right column: {save:?} vs canvas {canvas:?} column {right:?}"
+        );
+    }
+
+    #[test]
+    fn studio_right_column_collapses_to_a_drawer_below_1000px() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        // Above the threshold the right column renders inline.
+        let wide = studio_room_frame(&mut app, &ctx, vec2(1001., 800.), vec![]);
+        assert_eq!(text_rects(&wide, "Reset effect").len(), 1);
+        assert!(text_rects(&wide, "Properties").is_empty());
+
+        // The app's 920×630 minimum folds the right column into a drawer,
+        // open by default so Properties stays reachable at minimum width.
+        let size = vec2(920., 630.);
+        let open = studio_room_frame(&mut app, &ctx, size, vec![]);
+        assert_eq!(text_rects(&open, "Reset effect").len(), 1);
+        assert_eq!(text_rects(&open, "Opacity").len(), 1);
+        let toggle = text_rects(&open, "Properties");
+        assert_eq!(toggle.len(), 1);
+        let at = toggle[0].center();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        studio_room_frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![Event::PointerMoved(at), button(true)],
+        );
+        studio_room_frame(&mut app, &ctx, size, vec![button(false)]);
+        let closed = studio_room_frame(&mut app, &ctx, size, vec![]);
+        assert!(text_rects(&closed, "Reset effect").is_empty());
+        assert!(text_rects(&closed, tr("Save")).is_empty());
+        let toggle = text_rects(&closed, "Properties");
+        assert_eq!(toggle.len(), 1);
+        let at = toggle[0].center();
+        studio_room_frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![Event::PointerMoved(at), button(true)],
+        );
+        studio_room_frame(&mut app, &ctx, size, vec![button(false)]);
+        let reopened = studio_room_frame(&mut app, &ctx, size, vec![]);
+        assert_eq!(text_rects(&reopened, "Reset effect").len(), 1);
+        assert_eq!(text_rects(&reopened, "Opacity").len(), 1);
+    }
 }

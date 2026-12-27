@@ -1,7 +1,7 @@
 //! Profile and window transitions all share one unsaved-changes check.
 use super::*;
 
-pub(super) enum Intent {
+pub(in super::super) enum Intent {
     New(Option<Output>),
     Load(String),
     Delete(String),
@@ -114,41 +114,43 @@ impl Editor {
         }
         Ok(())
     }
-    fn header(&mut self, ui: &mut Ui, p: &Preferences) -> (bool, bool, Option<Intent>) {
+    /// Row A of the Studio shell: the Chroma Effect selector, its misc menu
+    /// and the timeline name field.
+    pub(super) fn header(&mut self, ui: &mut Ui, p: &Preferences) -> (bool, bool, Option<Intent>) {
         let mut action = None;
         let mut save = false;
         let mut copy = false;
-        ui.horizontal_wrapped(|ui| {
-            overline(ui, tr("STUDIO"));
-            let width = (text_width(ui, tr("New timeline"), 14.) + 44.).max(175.);
-            ComboBox::from_id_salt("scene-list")
-                .width(width)
-                .truncate()
-                .selected_text(self.loaded.as_deref().unwrap_or(tr("New timeline")))
-                .show_ui(ui, |ui| {
+        overline(ui, tr("STUDIO"));
+        let width = (text_width(ui, tr("New timeline"), 14.) + 44.).max(175.);
+        ComboBox::from_id_salt("scene-list")
+            .width(width)
+            .truncate()
+            .selected_text(self.loaded.as_deref().unwrap_or(tr("New timeline")))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(self.loaded.is_none(), tr("New timeline"))
+                    .clicked()
+                {
+                    action = Some(Intent::New(None));
+                }
+                for name in p.timelines.keys() {
                     if ui
-                        .selectable_label(self.loaded.is_none(), tr("New timeline"))
+                        .selectable_label(self.loaded.as_ref() == Some(name), name)
                         .clicked()
+                        && self.loaded.as_ref() != Some(name)
                     {
-                        action = Some(Intent::New(None));
+                        action = Some(Intent::Load(name.clone()));
                     }
-                    for name in p.timelines.keys() {
-                        if ui
-                            .selectable_label(self.loaded.as_ref() == Some(name), name)
-                            .clicked()
-                            && self.loaded.as_ref() != Some(name)
-                        {
-                            action = Some(Intent::Load(name.clone()));
-                        }
-                    }
-                });
-            let width = (text_width(ui, tr("Timeline name"), 14.) + 16.).max(175.);
-            let field = title_field(ui, &mut self.name, "Timeline name", width);
-            let can_save = self.changed(p) && self.validate(p).is_ok();
-            save = primary(ui, tr("Save"), can_save)
-                || can_save && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if small(ui, tr("+ New")).clicked() {
+                }
+            });
+        ui.menu_button("…", |ui| {
+            if ui.button(tr("New timeline")).clicked() {
                 action = Some(Intent::New(None));
+                ui.close();
+            }
+            if ui.button(tr("Rename")).clicked() {
+                self.focus_name = true;
+                ui.close();
             }
             copy = ui
                 .add_enabled(
@@ -157,13 +159,27 @@ impl Editor {
                 )
                 .clicked();
             if let Some(name) = &self.loaded
-                && small(ui, tr("Remove")).clicked()
+                && ui.button(tr("Remove")).clicked()
             {
                 action = Some(Intent::Delete(name.clone()));
+                ui.close();
             }
+            ui.separator();
             self.transfer_buttons(ui, p);
         });
+        let width = (text_width(ui, tr("Timeline name"), 14.) + 16.).max(175.);
+        let field = title_field(ui, &mut self.name, "Timeline name", width);
+        if std::mem::take(&mut self.focus_name) {
+            field.request_focus();
+        }
+        let can_save = self.changed(p) && self.validate(p).is_ok();
+        save |= can_save && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         (save, copy, action)
+    }
+    /// The primary Save button sits at the bottom of the right column.
+    pub(super) fn save_button(&mut self, ui: &mut Ui, p: &Preferences) -> bool {
+        let can_save = self.changed(p) && self.validate(p).is_ok();
+        primary(ui, tr("Save"), can_save)
     }
 }
 impl App {
@@ -374,8 +390,12 @@ impl App {
         let original = {
             let prefs = &mut self.desk.prefs;
             compact_card(ui, |ui| {
-                (save, copy, request) = prefs.studio.header(ui, &prefs.data);
-                prefs.studio.draw_toolbar(ui)
+                let (enter, duplicated, action, original) =
+                    prefs.studio.shell(ui, &prefs.data, &zones, &maps);
+                save = enter;
+                copy = duplicated;
+                request = action;
+                original
             })
         };
         // Keep the stop controls reachable while editing or scrolling.
@@ -393,15 +413,17 @@ impl App {
                 // Account for each open panel, its divider and the inner
                 // card padding. A fixed 1000-point workspace hid Properties
                 // at the app's minimum window width.
-                let min_width = self.desk.prefs.studio.workspace_min_width();
+                let narrow = studio_narrow(ui);
+                let min_width = self.desk.prefs.studio.workspace_min_width(narrow);
                 ui.set_width(viewport.width().max(min_width + 32.));
                 let prefs = &mut self.desk.prefs;
                 let state = &mut prefs.studio;
                 let mut swatches = prefs.data.color_swatches.clone();
                 compact_card(ui, |ui| {
                     ui.set_min_width(min_width);
-                    state.draw_workspace(
+                    save |= state.draw_workspace(
                         ui,
+                        &prefs.data,
                         &zones,
                         &maps,
                         self.snap.battery,
