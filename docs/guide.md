@@ -743,6 +743,12 @@ On supported devices, open **Lighting → Switch Off Lighting**. When desktop po
 
 UnSynapsed tries to switch off live lighting when the system signals sleep or, on Windows, shutdown. Windows can finish shutting down before the device responds. After waking, check the brightness if the device disconnected, you changed profiles or another rule or controller adjusted the level.
 
+### Display and idle rules on Wayland
+
+**When display is turned off** turns the lighting off once every active display is asleep. Waking one display restores the lighting unless another rule still applies. UnSynapsed reads the compositor’s output power state or Umbriel’s local output list. Where neither is available, it checks for connected Linux DRM outputs whose names match the desktop. Missing or ambiguous information can leave this option unavailable.
+
+**When idle** uses Wayland idle notifications. It starts counting when the rule starts, respects the desktop’s idle inhibitors and resets after input. This works independently of display power. Neither rule requires screen sharing, root access or a new driver.
+
 ### Linux sleep and shutdown
 
 Open a supported device’s **Lighting → Switch Off Lighting** card and enable **Sleep or Shutdown**. Leave UnSynapsed running. On Linux systems with logind, the app asks for a short delay to turn off live lighting before sleep or shutdown. It skips this step during receiver pairing. When you wake the computer or cancel shutdown, brightness returns unless another rule still dims the device or another controller changed the level. This setting is off by default and leaves onboard profiles unchanged.
