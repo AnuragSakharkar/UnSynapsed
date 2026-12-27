@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "ยืนยันความสว่างแล้ว แต่เชื่อมต่อกับตัวควบคุมอีกครั้งไม่ได้",
   "Brightness changed in another app": "มีการเปลี่ยนความสว่างในแอปอื่น",
   "Brightness changed on {0} outputs. {1}": "เปลี่ยนความสว่างของเอาต์พุต {0} รายการแล้ว {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "การเปลี่ยนความสว่างจะมีผลกับโปรไฟล์ที่ใช้งานอยู่ของคีย์บอร์ด",
   "Brightness command could not be confirmed. Check the display before trying again": "ยืนยันคำสั่งปรับความสว่างไม่ได้ ตรวจสอบจอแสดงผลก่อนลองอีกครั้ง",
   "Brightness did not read back on zone {0}": "การอ่านค่ากลับไม่ยืนยันความสว่างของโซน {0}",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "ความสว่างแต่ละโซนต่างกัน เลือกระดับเดียวสำหรับทุกโซนหรือแก้ไขแยกกัน",

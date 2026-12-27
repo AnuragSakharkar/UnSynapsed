@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "Parlaklık onaylandı. Denetleyiciye yeniden bağlanılamadı",
   "Brightness changed in another app": "Parlaklık başka bir uygulamada değiştirildi",
   "Brightness changed on {0} outputs. {1}": "{0} çıkışın parlaklığı değiştirildi. {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "Parlaklık değişiklikleri klavyenin etkin profiline uygulanır.",
   "Brightness command could not be confirmed. Check the display before trying again": "Parlaklık komutu doğrulanamadı. Tekrar denemeden önce ekranı kontrol edin",
   "Brightness did not read back on zone {0}": "{0} bölgesinin parlaklığı yeniden okumada doğrulanamadı",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "Parlaklık bölgeye göre değişiyor. Tüm bölgeler için bir düzey seçin veya her birini ayrı düzenleyin.",

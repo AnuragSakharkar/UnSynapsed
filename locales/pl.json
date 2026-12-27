@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "Potwierdzono jasność. Nie udało się ponownie połączyć z kontrolerem",
   "Brightness changed in another app": "Zmieniono jasność w innej aplikacji",
   "Brightness changed on {0} outputs. {1}": "Liczba wyjść ze zmienioną jasnością: {0}. {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "Zmiany jasności dotyczą aktywnego profilu klawiatury.",
   "Brightness command could not be confirmed. Check the display before trying again": "Nie udało się potwierdzić polecenia zmiany jasności. Sprawdź wyświetlacz przed ponowną próbą",
   "Brightness did not read back on zone {0}": "Ponowny odczyt nie potwierdził jasności strefy {0}",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "Jasność różni się między strefami. Wybierz jeden poziom dla wszystkich stref lub ustaw je osobno.",

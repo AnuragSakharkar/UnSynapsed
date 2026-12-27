@@ -2352,7 +2352,9 @@ impl Control {
             | Self::ProfilePolling(_)
             | Self::FastPolling { .. }
             | Self::Threshold(_)
-            | Self::Sleep(_) => settled_value(old, || self.read(l)),
+            | Self::Sleep(_)
+            | Self::Brightness { extended: true, .. }
+            | Self::Zone { .. } => settled_value(old, || self.read(l)),
             _ => self.read(l),
         };
         if self == Self::Listening(listening::Field::BluetoothSwitch) && actual.is_err() {
@@ -3232,6 +3234,96 @@ mod tests {
             Ok(b)
         }
     }
+    #[test]
+    fn keyboard_brightness_targets_the_reviewed_backlight_instead_of_live_zero() -> Result<()> {
+        // 0228 can ACK 0F/04 on selector zero and continue to report 100%.
+        // The physical backlight and the live effect have separate routes.
+        for (pid, tx, chroma) in [
+            (0x0228, 0x1f, 0x1f),
+            (0x024e, 0x3f, 0x1f),
+            (0x0271, 0x9f, 0x9f),
+        ] {
+            let fixed = Control::Brightness {
+                tx,
+                extended: true,
+                zone: 5,
+            };
+            let live = Control::Zone {
+                tx: chroma,
+                zone: 5,
+            };
+            let active = |slot| {
+                onboard::spec(pid)
+                    .is_some_and(|s| s.slots > 1)
+                    .then_some(slot)
+            };
+            let allowed = [
+                (fixed, Value::Brightness(127)),
+                (live, Value::Brightness(255)),
+            ];
+            let build = |v| quick_lighting::Plan::build(pid, &allowed, Some(v), None);
+            for (slot, level) in [(1, 56), (2, 0), (1, 255)] {
+                let mut sim = Simulated::default();
+                sim.values.insert((5, 4, 0, 0), vec![slot]);
+                sim.values.insert((15, 0, 0, 0), vec![5, 0, 3, 6, 22]);
+                sim.values.insert((15, 4, 0, 5), vec![0, 5, 255]);
+                let writes = sim.writes.clone();
+                let plan = build(level)?;
+                assert!(plan.confirmation().contains("keyboard’s active profile"));
+                assert!(
+                    !plan
+                        .confirmation()
+                        .contains("Onboard profile settings stay unchanged")
+                );
+                let link = Link {
+                    pid,
+                    io: Box::new(sim),
+                };
+                let mut session = Session::from_controls(link, allowed.to_vec(), active(slot));
+                session.apply_quick_lighting(plan)?;
+                assert_eq!(
+                    *writes.borrow(),
+                    [vec![tx, 15, 4, active(slot).unwrap_or(1), 5, level]]
+                );
+            }
+            assert!(quick_lighting::Plan::build(pid, &allowed[1..], Some(56), None).is_err());
+            assert!(
+                quick_lighting::Plan::build(
+                    pid,
+                    &[allowed[0], allowed[0], allowed[1]],
+                    Some(56),
+                    None
+                )
+                .is_err()
+            );
+            for changed in ["slot", "zones", "level"] {
+                let mut sim = Simulated::default();
+                sim.values
+                    .insert((5, 4, 0, 0), vec![if changed == "slot" { 2 } else { 1 }]);
+                let mut zones = vec![5, 0, 3, 6, 22];
+                if changed == "zones" {
+                    zones.extend([4, 0, 3, 1, 1]);
+                }
+                if changed == "level" {
+                    sim.values.insert((15, 4, 1, 5), vec![1, 5, 67]);
+                }
+                sim.values.insert((15, 0, 0, 0), zones);
+                let writes = sim.writes.clone();
+                let link = Link {
+                    pid,
+                    io: Box::new(sim),
+                };
+                let mut session = Session::from_controls(link, allowed.to_vec(), active(1));
+                assert!(
+                    session.apply_quick_lighting(build(56)?).is_err(),
+                    "{pid:04X}: {changed}"
+                );
+                assert!(writes.borrow().is_empty());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn system_battery_follow_projects_only_the_reviewed_control_and_restores_volatile_idle()
     -> Result<()> {

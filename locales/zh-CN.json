@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "亮度命令已确认，但无法重新连接控制器",
   "Brightness changed in another app": "亮度已在其他应用中更改",
   "Brightness changed on {0} outputs. {1}": "已更改 {0} 个输出的亮度。{1}",
+  "Brightness changes apply to the keyboard’s active profile.": "亮度更改将应用于键盘当前使用的配置文件。",
   "Brightness command could not be confirmed. Check the display before trying again": "无法确认亮度命令。请检查显示屏后重试",
   "Brightness did not read back on zone {0}": "回读时无法确认区域 {0} 的亮度",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "各区域亮度不同。请为所有区域设置统一亮度，或单独编辑各区域。",

@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "밝기 명령이 확인되었으나 컨트롤러에 다시 연결하지 못했습니다",
   "Brightness changed in another app": "다른 앱에서 밝기가 변경됨",
   "Brightness changed on {0} outputs. {1}": "출력 {0}개의 밝기를 변경했습니다. {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "밝기 변경 사항은 키보드의 활성 프로필에 적용됩니다.",
   "Brightness command could not be confirmed. Check the display before trying again": "밝기 명령을 확인하지 못했습니다. 다시 시도하기 전에 디스플레이를 확인하세요",
   "Brightness did not read back on zone {0}": "다시 읽었을 때 영역 {0}의 밝기를 확인하지 못했습니다",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "영역마다 밝기가 다릅니다. 모든 영역에 같은 밝기를 선택하거나 개별적으로 편집하세요.",

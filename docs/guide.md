@@ -592,6 +592,8 @@ Automatic polling requires UnSynapsed to keep running. On Windows it continues i
 
 ### Lighting and calibration
 
+On keyboards such as the BlackWidow Elite that report one backlight and a separate brightness setting, **Brightness** and the on/off switch use the active keyboard profile. They leave other slots and the current effect alone. If the keyboard cannot report that setting, choose **Read controls** before trying again.
+
 On the Mamba TE, Naga Hex V2, Naga Chroma, Firefly Hard Edition and supported BlackWidow Chroma and Blade keyboards, choose **Lighting** and read controls first. Select a preset and choose **Write lighting preview**. Check the device name and effect before confirming. These devices can acknowledge a command without reporting the previous effect. Check the lights after sending. If the result is unclear, read controls again and explicitly select the effect you want. UnSynapsed cannot recover the old effect or replay this command on wake.
 
 Both Nagas need readings for **Logo brightness**, **Wheel brightness** and **Backlight brightness**. Static, Breathing and Spectrum Cycling apply to the whole mouse. You can still adjust brightness separately.

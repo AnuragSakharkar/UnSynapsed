@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "明るさの設定は受理されましたが、コントローラーに再接続できませんでした",
   "Brightness changed in another app": "別のアプリで明るさが変更されました",
   "Brightness changed on {0} outputs. {1}": "{0} 件の出力で明るさを変更しました。{1}",
+  "Brightness changes apply to the keyboard’s active profile.": "明るさの変更は、キーボードで現在使用中のプロファイルに適用されます。",
   "Brightness command could not be confirmed. Check the display before trying again": "明るさの変更コマンドを確認できませんでした。ディスプレイを確認してから再試行してください",
   "Brightness did not read back on zone {0}": "再読み取りでゾーン {0} の明るさを確認できませんでした",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "ゾーンごとに明るさが異なります。全ゾーン共通の明るさを選ぶか、個別に編集してください。",

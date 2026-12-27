@@ -12,6 +12,10 @@ Use **Devices → Lighting** for whole-backlight effects. In **Studio**, select 
 
 The row and column counts describe the USB frame. A drawing may have extra space or several LEDs per key. The Japanese layouts on both Ornata models assign one address to two cells. Those layouts keep whole-backlight effects only. The Reclusa X Mini definition identifies product 739, but its embedded LED maps identify product 740. Until an independent source confirms the addresses, this model has brightness and supported quick effects only.
 
+## Keyboard brightness
+
+Some keyboards expose both a live Chroma level and a separate backlight setting. On the BlackWidow Elite (`0228`), the live selector can acknowledge a change while still reporting full brightness. The keyboard brightness control uses `0F/84` and `0F/04` with the configured backlight transaction and region 5. This matches the [keyboard driver’s backlight selection](https://github.com/openrazer/openrazer/blob/master/driver/razerkbd_driver.c) and the separate brightness path in Synapse. UnSynapsed checks the active profile on multi-slot models. It uses this route only when there is a single matching zone. Additional regions keep their individual live controls.
+
 ## What Studio checks
 
 - These five USB routes require a single RGB backlight, ID 5, with the expected dimensions in `0F/80`. Per-key playback also requires custom effect 8 in `0F/81`. Studio reads the current effect and level with `0F/82` and `0F/84` before taking control. These routes use live profile zero and do not save a frame to onboard memory.

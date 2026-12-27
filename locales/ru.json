@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "Яркость подтверждена. Не удалось повторно подключиться к контроллеру",
   "Brightness changed in another app": "Яркость изменена в другом приложении",
   "Brightness changed on {0} outputs. {1}": "Изменена яркость на выходах: {0}. {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "Изменения яркости применяются к активному профилю клавиатуры.",
   "Brightness command could not be confirmed. Check the display before trying again": "Не удалось подтвердить команду изменения яркости. Проверьте дисплей перед повторной попыткой",
   "Brightness did not read back on zone {0}": "Повторное считывание не подтвердило яркость зоны {0}",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "Яркость зон различается. Выберите один уровень для всех зон или настройте их по отдельности.",

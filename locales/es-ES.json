@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "Brillo confirmado. No se ha podido restablecer la conexión con el controlador",
   "Brightness changed in another app": "Se ha cambiado el brillo en otra aplicación",
   "Brightness changed on {0} outputs. {1}": "Salidas con el brillo modificado: {0}. {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "Los cambios de brillo se aplican al perfil activo del teclado.",
   "Brightness command could not be confirmed. Check the display before trying again": "No se ha podido confirmar la orden de brillo. Comprueba la pantalla antes de volver a intentarlo",
   "Brightness did not read back on zone {0}": "La lectura no ha confirmado el brillo de la zona {0}",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "El brillo varía según la zona. Elige un nivel para todas las zonas o edítalas por separado.",

@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "Яскравість підтверджено. Не вдалося повторно підключитися до контролера",
   "Brightness changed in another app": "Яскравість змінено в іншому застосунку",
   "Brightness changed on {0} outputs. {1}": "Кількість виходів зі зміненою яскравістю: {0}. {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "Зміни яскравості застосовуються до активного профілю клавіатури.",
   "Brightness command could not be confirmed. Check the display before trying again": "Не вдалося підтвердити команду зміни яскравості. Перевірте дисплей перед повторною спробою",
   "Brightness did not read back on zone {0}": "Повторне зчитування не підтвердило яскравість зони {0}",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "Яскравість зон різна. Виберіть один рівень для всіх зон або налаштуйте їх окремо.",

@@ -1021,6 +1021,65 @@ fn a_table_change_can_already_have_restored_the_active_dpi() -> Result<()> {
 }
 
 #[test]
+fn a_live_zone_receipt_cannot_authorize_keyboard_profile_brightness() -> Result<()> {
+    use crate::product::{Preference, Profiles, preference_key};
+    let pid = 0x0228;
+    let unit = Unit::new(pid, b"keyboard", 1);
+    let mut profiles = Profiles::default();
+    let name = profiles.selected.clone();
+    let key = preference_key("Lighting", "Brightness", "Brightness");
+    profiles
+        .preferences
+        .entry(name.clone())
+        .or_default()
+        .insert(key.clone(), Preference::Number(22));
+    let zone = Control::Zone { tx: 31, zone: 5 };
+    let fixed = Control::Brightness {
+        tx: 31,
+        extended: true,
+        zone: 5,
+    };
+    let value = Value::Brightness(56);
+    let mut book = Book::new();
+    for control in [zone, fixed] {
+        Edit::new(
+            unit,
+            name.clone(),
+            Change {
+                pid,
+                control,
+                previous: Value::Brightness(255),
+                next: value,
+            },
+        )
+        .unwrap()
+        .pin(Some(Slot::named(1, &name)))
+        .unwrap()
+        .confirm(&vec![(zone, Ok(value)), (fixed, Ok(value))], &mut book);
+        let saved = &book[&unit.folder()].profiles[&name];
+        let restore =
+            |profiles: &Profiles| Request::from_profile(unit, saved, Some(profiles), &[], None);
+        let request = restore(&profiles).unwrap();
+        if control == zone {
+            assert!(request.fields.is_empty());
+            assert!(request.zones.contains_key("zone-5"));
+        } else {
+            assert!(request.zones.is_empty());
+            assert!(
+                matches!(request.fields.as_slice(), [(c, Target::Setting(v))] if *c == fixed && *v == value)
+            );
+            profiles
+                .preferences
+                .get_mut(&name)
+                .unwrap()
+                .insert(key.clone(), Preference::Number(23));
+            assert!(restore(&profiles).is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn quick_effect_and_level_resume_only_verified_zones_on_the_same_profile() -> Result<()> {
     use crate::product::{Preference, Profiles, preference_key};
     let pid = 0xa7;

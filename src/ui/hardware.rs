@@ -1608,7 +1608,14 @@ impl App {
             None
         };
         let mut write = None;
+        let keyboard_backlight = crate::catalog::quick_lighting::single_backlight(
+            pid,
+            self.hardware.readings.iter().map(|(c, _, _)| *c),
+        );
         for (i, (c, result, next)) in self.hardware.readings.iter_mut().enumerate() {
+            if keyboard_backlight.is_some() && matches!(c, Control::Zone { zone: 5, .. }) {
+                continue;
+            }
             if local_dim && *c == Control::SmartDimming && result.is_ok() {
                 continue;
             }

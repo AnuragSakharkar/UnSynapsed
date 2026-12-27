@@ -304,6 +304,14 @@ impl Edit {
         if matches!(control, Control::Effect { .. }) {
             saved.dock_battery = false;
         }
+        // A confirmed single backlight replaces the old, separate Chroma
+        // level. Never route an old zone receipt to a stored setting.
+        if matches!(control, Control::Brightness { zone: 5, .. })
+            && super::quick_lighting::single_backlight(self.unit.pid, rows.iter().map(|(c, _)| *c))
+                == Some(control)
+        {
+            saved.values.remove("zone-5");
+        }
         if matches!(control, Control::Camera(super::camera::Property::Picture)) {
             use super::camera::Property::*;
             for component in [Brightness, Contrast, Saturation, Balance, Sharpness, Gain] {
@@ -547,7 +555,28 @@ impl Request {
             .cloned()
             .unwrap_or_default();
         if let Some(prefs) = set.preferences.get(&set.selected) {
-            let (level, effect) = super::onboard_settings::unified(&PRODUCTS[&unit.pid], prefs);
+            let p = &PRODUCTS[&unit.pid];
+            let (level, effect) = super::onboard_settings::unified(p, prefs);
+            if let Some(raw) = level
+                && p.family == "Keyboard"
+                && p.controls.iter().any(|c| matches!(c, Control::Chroma(_)))
+                && let Some((control, _)) = saved.controls(unit.pid, false).find(|(c, _)| {
+                    matches!(
+                        c,
+                        Control::Brightness {
+                            extended: true,
+                            zone: 5,
+                            ..
+                        }
+                    )
+                })
+            {
+                // Only match the same setting on the same connection and
+                // slot. Self::new also requires the exact confirmed value.
+                fields
+                    .entry(setting_key(control))
+                    .or_insert(Value::Brightness(raw));
+            }
             // Do not grant a newly discovered region permission from an old
             // combined edit. Use the per-zone receipt, with unlinked edits
             // taking precedence over the combined value.

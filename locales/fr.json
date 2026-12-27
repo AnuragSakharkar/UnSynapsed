@@ -773,6 +773,7 @@
   "Brightness acknowledged. Could not reconnect to the controller": "Luminosité confirmée. Impossible de se reconnecter au contrôleur",
   "Brightness changed in another app": "La luminosité a été modifiée dans une autre application",
   "Brightness changed on {0} outputs. {1}": "Luminosité modifiée sur {0} sortie(s). {1}",
+  "Brightness changes apply to the keyboard’s active profile.": "Les modifications de luminosité s’appliquent au profil actif du clavier.",
   "Brightness command could not be confirmed. Check the display before trying again": "La commande de luminosité n’a pas pu être confirmée. Vérifiez l’écran avant de réessayer",
   "Brightness did not read back on zone {0}": "La lecture n’a pas confirmé la luminosité de la zone {0}",
   "Brightness differs by zone. Choose a level for all zones or edit them individually.": "La luminosité varie selon les zones. Choisissez un niveau commun ou réglez chaque zone séparément.",
