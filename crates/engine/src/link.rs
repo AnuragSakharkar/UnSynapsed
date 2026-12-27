@@ -350,7 +350,7 @@ impl Link {
                     .map_err(|_| anyhow::anyhow!("Keyboard report lock unavailable"))
             })
             .transpose()?;
-        crate::catalog::scenes::require_management()?;
+        crate::catalog::scenes::require_device_management(self.pid)?;
         self.io.send(&packet(tx, 15, 3, len as u8, &data[..len])?)?;
         thread::sleep(Duration::from_millis(1));
         Ok(())
@@ -363,7 +363,7 @@ impl Link {
             self.lighting_row(0x3f, row as u8, pair.as_flattened().as_flattened())?;
             thread::sleep(Duration::from_millis(4));
         }
-        crate::catalog::scenes::require_management()?;
+        crate::catalog::scenes::require_device_management(self.pid)?;
         self.io.send(&packet(0x3f, 0x0f, 2, 12, &[0, 0, 8])?)?;
         thread::sleep(Duration::from_millis(5));
         Ok(())
@@ -428,7 +428,11 @@ impl Link {
             // A live lighting job may lose permission during a preceding
             // read. Never interrupt a GET, an acknowledgement or readback.
             if op < 128 {
-                crate::catalog::scenes::require_management()?;
+                if class == 0x0f && matches!(op, 2..=4) {
+                    crate::catalog::scenes::require_device_management(self.pid)?;
+                } else {
+                    crate::catalog::scenes::require_transport_management(self.pid)?;
+                }
                 if EDIT_WRITE.get().is_some() {
                     let observed = std::cell::Cell::new(false);
                     let flag = written.unwrap_or(&observed);
@@ -499,7 +503,11 @@ impl Link {
                     {
                         busy_retries -= 1;
                         thread::sleep(Duration::from_millis(1));
-                        crate::catalog::scenes::require_management()?;
+                        if class == 0x0f && matches!(op, 2..=4) {
+                            crate::catalog::scenes::require_device_management(self.pid)?;
+                        } else {
+                            crate::catalog::scenes::require_transport_management(self.pid)?;
+                        }
                         self.io.send(&cmd)?;
                         continue;
                     }

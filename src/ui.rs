@@ -479,14 +479,21 @@ impl App {
             self.info("The profile changed. Select it again to review macro uploads.");
             return;
         }
-        if self.hardware.lighting_disabled && job.writes_lighting() {
+        if job.writes_lighting()
+            && (self.hardware.lighting_disabled
+                || job
+                    .lighting_pid(Some(route(self.pid).pid))
+                    .is_some_and(|pid| self.hardware.lighting_opted_out(pid))
+                || matches!(&job,Job::Scene(_,arrivals)|Job::StartupScene(_,arrivals,_)
+                   if arrivals.values().any(|unit| self.hardware.lighting_excluded.contains(&unit.folder()))))
+        {
             if matches!(
                 job,
                 Job::ReviewOnboard(_) | Job::StoreOnboard(_) | Job::Memory(_) | Job::Apply(..)
             ) {
-                self.info("This profile includes lighting. Enable Manage device lighting in Settings → UnSynapsed to write it, or change individual settings instead.");
+                self.info("This profile includes lighting. Enable Manage device lighting in Settings → Lighting to write it, or change individual settings instead.");
             } else {
-                self.msg = "Manage device lighting is off in Settings → UnSynapsed.".into();
+                self.msg = "Manage device lighting is off in Settings → Lighting.".into();
             }
             return;
         }
@@ -2549,6 +2556,12 @@ impl App {
                     Screen::Pairing => self.pairing(ui),
                     Screen::Games => self.games(ui),
                     Screen::Settings => self.preferences(ui),
+                    Screen::General => self.device_preferences(ui),
+                    Screen::AboutSettings => self.about_preferences(ui),
+                    Screen::LightingSettings => self.lighting_preferences(ui),
+                    Screen::Profiles => self.profile_preferences(ui),
+                    Screen::Integrations => self.integration_preferences(ui),
+                    Screen::Shortcuts => self.shortcuts(ui),
                     Screen::Lighting | Screen::DockLighting => self.lights(ui),
                     Screen::Power => self.power(ui),
                     Screen::Calibration => self.calibration(ui),
@@ -2565,7 +2578,6 @@ impl App {
                                             .allocate_exact_size(vec2(660., 646.), Sense::hover());
                                         self.scroll_panel(ui, r.min + vec2(30., 0.));
                                     }
-                                    Screen::Profiles => self.profiles(ui),
                                     _ => self.settings(ui),
                                 }
                             });

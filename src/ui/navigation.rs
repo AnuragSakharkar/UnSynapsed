@@ -21,6 +21,9 @@ pub(super) enum Screen {
     LinkedDevices = 16,
     General = 17,
     Product = 18,
+    LightingSettings = 19,
+    Integrations = 20,
+    AboutSettings = 29,
     // Older builds used IDs in 21..=28 for retired preview shortcuts.
     WifiLights = 32,
     LightingScenes = 33,
@@ -53,7 +56,12 @@ impl Screen {
             | Self::Shortcuts => Workspace::Dashboard,
             Self::Macro => Workspace::Macros,
             Self::Games | Self::LinkedDevices => Workspace::Games,
-            Self::Settings | Self::Profiles | Self::General => Workspace::Settings,
+            Self::Settings
+            | Self::Profiles
+            | Self::General
+            | Self::LightingSettings
+            | Self::Integrations
+            | Self::AboutSettings => Workspace::Settings,
             Self::DockLighting | Self::Pairing => Workspace::Dock,
             Self::Product => Workspace::Product,
             Self::Customize

@@ -1,3 +1,4 @@
+use super::desktop::DeviceCategory;
 use super::*;
 use crate::catalog::PRODUCTS;
 use std::collections::BTreeSet;
@@ -36,6 +37,17 @@ impl Group {
             }
         }
     }
+}
+
+fn profile_row(ui: &mut Ui, inside: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(BG)
+        .corner_radius(5)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            inside(ui);
+        });
 }
 
 impl App {
@@ -588,7 +600,7 @@ impl App {
             && !preview
             && self.complete(Section::Lights)
             && route(self.pid).paired().is_some()
-            && !self.hardware.lighting_disabled
+            && !self.hardware.lighting_paused(route(self.pid).pid)
             && !self.library.profiles[index].lights.is_empty()
         {
             // Defer replacing the editor and local selection until the dock
@@ -728,8 +740,8 @@ impl App {
         models
     }
 
-    fn catalog_profiles(&mut self, ui: &mut Ui) {
-        for model in self.profile_models() {
+    fn catalog_profiles(&mut self, ui: &mut Ui, models: Vec<u16>) {
+        for model in models {
             let connection = self.hardware.profile_connection(model);
             let catalog = self.library.products.get(&model);
             let mut names = BTreeSet::new();
@@ -755,9 +767,17 @@ impl App {
                 })
                 .collect();
             ui.push_id(("catalog-profiles", model), |ui| {
-                card(ui, |ui| {
+                profile_row(ui, |ui| {
                     if let Some(p) = PRODUCTS.get(&model) {
-                        product_heading(ui, p.name);
+                        ui.horizontal(|ui| {
+                            let (bounds, _) =
+                                ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
+                            if !self.photos.draw(ui, p.model, bounds) {
+                                self.artwork
+                                    .device_symbol(ui, p.family, bounds.center(), 26.);
+                            }
+                            product_heading(ui, p.name);
+                        });
                     } else {
                         heading(ui, &trf!("Device {0}", format_args!("{model:04X}")));
                     }
@@ -771,21 +791,18 @@ impl App {
                                 if let Some(set) =
                                     catalog.filter(|set| set.entries.contains_key(name))
                                 {
-                                    if connection.is_some() {
-                                        let linked = linked_profiles.contains(name.as_str());
-                                        if command(
-                                            ui,
-                                            if linked { tr("Switch") } else { tr("Load") },
-                                        )
-                                        .clicked()
-                                        {
-                                            load = Some(name.clone());
-                                        }
-                                    }
                                     ui.colored_label(
                                         if name == &set.selected { GREEN } else { INK },
                                         name,
                                     );
+                                    if connection.is_some() {
+                                        let linked = linked_profiles.contains(name.as_str());
+                                        if small(ui, if linked { tr("Switch") } else { tr("Load") })
+                                            .clicked()
+                                        {
+                                            load = Some(name.clone());
+                                        }
+                                    }
                                     names::Dialog::actions(
                                         ui,
                                         Group::Catalog(model),
@@ -966,9 +983,6 @@ impl App {
                     self.import_profiles();
                 }
                 self.profile_file_buttons(ui, None);
-                if command(ui, tr("Devices & Modules")).clicked() {
-                    self.go(Screen::Devices);
-                }
             });
             if let Some(e) = &self.load_error {
                 ui.colored_label(GREEN, notice(e));
@@ -983,118 +997,156 @@ impl App {
             }
         });
         let mut load = None;
-        for target in [Target::Mouse, Target::Dock] {
-            if !self.has_profile_target(target) {
-                continue;
+        compact_card(ui, |ui| {
+            heading(ui, tr("Devices"));
+            let mut groups = std::collections::BTreeMap::<DeviceCategory, Vec<u16>>::new();
+            for model in self.profile_models() {
+                groups
+                    .entry(DeviceCategory::of(model))
+                    .or_default()
+                    .push(model);
             }
-            card(ui, |ui| {
-                product_heading(ui, self.profile_device_name(target));
-                ui.horizontal_wrapped(|ui| {
-                    // Typing a prospective name must not redirect Customize
-                    // edits to a different profile before a successful save.
-                    let mut name = self.save_as.get(&target).cloned().unwrap_or_else(|| {
-                        self.editing_profile(target).unwrap_or_default().to_owned()
-                    });
-                    if ui
-                        .add(
-                            TextEdit::singleline(&mut name)
-                                .id_salt(("save-profile", target as u8))
-                                .hint_text(tr("Profile name"))
-                                .desired_width(212.),
-                        )
-                        .changed()
-                    {
-                        self.save_as.insert(target, name.clone());
-                    }
-                    let update = self
-                        .library
-                        .profiles
-                        .iter()
-                        .any(|p| p.target == target && p.name == name);
-                    if command(
-                        ui,
-                        if update {
-                            tr("Update profile")
-                        } else {
-                            tr("Save as new")
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.save_profile_for(target, Some(name));
-                    }
-                    if target == Target::Mouse
-                        && !self.mouse_preview()
-                        && self.needs_apply(Section::All)
-                        && primary(ui, tr("Write all settings…"), self.complete(Section::All))
-                    {
-                        self.apply(Section::All);
-                    }
-                });
-                if target == Target::Mouse {
-                    caption(
-                        ui,
-                        tr(
-                            "Save in Customize updates one button in the selected profile and on the connected mouse. Update profile saves all editor settings locally.",
-                        ),
-                    );
+            let dedicated = [
+                (DeviceCategory::Mouse, Target::Mouse),
+                (DeviceCategory::Dock, Target::Dock),
+            ];
+            for (category, target) in dedicated {
+                if self.has_profile_target(target) {
+                    groups.entry(category).or_default();
                 }
-                let selected = self.profile_label(target).to_owned();
-                let mut empty = true;
-                for (i, p) in self
-                    .library
-                    .profiles
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.target == target)
-                {
-                    empty = false;
-                    let can_switch = self.mouse_selection(i).is_some();
-                    ui.push_id(i, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if command(ui, if can_switch { tr("Switch") } else { tr("Load") })
-                                .clicked()
-                            {
-                                load = Some((target, i, can_switch));
-                            }
-                            if can_switch && small(ui, tr("Preview")).clicked() {
-                                load = Some((target, i, false));
-                            }
-                            ui.label(RichText::new(&p.name).color(if selected == p.name {
-                                GREEN
+            }
+            for (category, models) in groups {
+                ui.add_space(3.);
+                ui.label(RichText::new(category.label()).strong());
+                for (group, target) in dedicated {
+                    if group != category || !self.has_profile_target(target) {
+                        continue;
+                    }
+                    ui.push_id(("dedicated-profile", target as u8), |ui| profile_row(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let pid = if target == Target::Dock {
+                                DOCK
                             } else {
-                                INK
-                            }));
-                            if target != Target::Dock {
-                                caption(
-                                    ui,
-                                    trf!(
-                                        "{0} DPI  ·  {1} Hz  ·  {2} macros",
-                                        p.stages[p.active][0],
-                                        p.hz,
-                                        p.macro_names.len()
-                                    ),
-                                );
+                                route(self.pid).model.cable().map_or(self.pid, |r| r.pid)
+                            };
+                            if let Some(p) = PRODUCTS.get(&pid) {
+                                let (bounds, _) = ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
+                                if !self.photos.draw(ui, p.model, bounds) {
+                                    self.artwork
+                                        .device_symbol(ui, p.family, bounds.center(), 26.);
+                                }
                             }
-                            names::Dialog::actions(
+                            product_heading(ui, self.profile_device_name(target));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            // Typing a prospective name must not redirect Customize
+                            // edits to a different profile before a successful save.
+                            let mut name = self.save_as.get(&target).cloned().unwrap_or_else(|| {
+                                self.editing_profile(target).unwrap_or_default().to_owned()
+                            });
+                            if ui
+                                .add(
+                                    TextEdit::singleline(&mut name)
+                                        .id_salt(("save-profile", target as u8))
+                                        .hint_text(tr("Profile name"))
+                                        .desired_width(212.),
+                                )
+                                .changed()
+                            {
+                                self.save_as.insert(target, name.clone());
+                            }
+                            let update = self
+                                .library
+                                .profiles
+                                .iter()
+                                .any(|p| p.target == target && p.name == name);
+                            if command(
                                 ui,
-                                Group::Dedicated(target),
-                                &p.name,
-                                &self.library,
-                                &mut self.profile_name,
-                            );
-                            if small(ui, tr("Remove")).clicked() {
-                                self.profile_removal =
-                                    Some((Group::Dedicated(target), p.name.clone()));
+                                if update {
+                                    tr("Update profile")
+                                } else {
+                                    tr("Save as new")
+                                },
+                            )
+                            .clicked()
+                            {
+                                self.save_profile_for(target, Some(name));
+                            }
+                            if target == Target::Mouse
+                                && !self.mouse_preview()
+                                && self.needs_apply(Section::All)
+                                && primary(ui, tr("Write all settings…"), self.complete(Section::All))
+                            {
+                                self.apply(Section::All);
                             }
                         });
-                    });
+                        if target == Target::Mouse {
+                            caption(
+                                ui,
+                                tr(
+                                    "Save in Customize updates one button in the selected profile and on the connected mouse. Update profile saves all editor settings locally.",
+                                ),
+                            );
+                        }
+                        let selected = self.profile_label(target).to_owned();
+                        let mut empty = true;
+                        for (i, p) in self
+                            .library
+                            .profiles
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, p)| p.target == target)
+                        {
+                            empty = false;
+                            let can_switch = self.mouse_selection(i).is_some();
+                            ui.push_id(i, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(&p.name).color(if selected == p.name {
+                                        GREEN
+                                    } else {
+                                        INK
+                                    }));
+                                    if small(ui, if can_switch { tr("Switch") } else { tr("Load") })
+                                        .clicked()
+                                    {
+                                        load = Some((target, i, can_switch));
+                                    }
+                                    if can_switch && small(ui, tr("Preview")).clicked() {
+                                        load = Some((target, i, false));
+                                    }
+                                    if target != Target::Dock {
+                                        caption(
+                                            ui,
+                                            trf!(
+                                                "{0} DPI  ·  {1} Hz  ·  {2} macros",
+                                                p.stages[p.active][0],
+                                                p.hz,
+                                                p.macro_names.len()
+                                            ),
+                                        );
+                                    }
+                                    names::Dialog::actions(
+                                        ui,
+                                        Group::Dedicated(target),
+                                        &p.name,
+                                        &self.library,
+                                        &mut self.profile_name,
+                                    );
+                                    if small(ui, tr("Remove")).clicked() {
+                                        self.profile_removal =
+                                            Some((Group::Dedicated(target), p.name.clone()));
+                                    }
+                                });
+                            });
+                        }
+                        if empty {
+                            caption(ui, tr("No saved profiles yet."));
+                        }
+                    }));
                 }
-                if empty {
-                    caption(ui, tr("No saved profiles yet."));
-                }
-            });
-        }
+                self.catalog_profiles(ui, models);
+            }
+        });
         if let Some((target, i, switch)) = load {
             if switch {
                 self.choose_mouse(i);
@@ -1107,7 +1159,6 @@ impl App {
                 Target::Dock => Screen::DockLighting,
             });
         }
-        self.catalog_profiles(ui);
     }
 }
 

@@ -4,6 +4,7 @@ use crate::catalog::levels::surround::broadcast::Bank as MixerBank;
 use crate::ui::studio::Startup;
 use crate::ui::units::{LightingPreference, WindowOptions};
 mod backup;
+mod lighting;
 mod scene_options;
 mod timeline;
 use anyhow::{Result, ensure};
@@ -28,6 +29,9 @@ const DESTINATIONS: &[(Screen, &str)] = &[
     (Screen::Power, "Power"),
     (Screen::Shortcuts, "App shortcuts"),
     (Screen::General, "Connection status"),
+    (Screen::LightingSettings, "Device lighting"),
+    (Screen::Integrations, "Local API"),
+    (Screen::AboutSettings, "About"),
     (Screen::WifiLights, "Wi-Fi lights"),
     (Screen::LightingScenes, "Lighting scenes"),
     (Screen::SyncLighting, "Sync lighting"),
@@ -97,6 +101,8 @@ struct Preferences {
     changelog_devices_expanded: bool,
     last_changelog_version: Option<String>,
     manage_lighting: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    lighting_excluded: std::collections::BTreeSet<String>,
     game_lighting: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     closed_tabs: std::collections::BTreeSet<String>,
@@ -188,6 +194,7 @@ impl Default for Preferences {
             changelog_devices_expanded: true,
             last_changelog_version: None,
             manage_lighting: true,
+            lighting_excluded: Default::default(),
             game_lighting: false,
             closed_tabs: Default::default(),
             record: Default::default(),
@@ -268,6 +275,21 @@ impl Preferences {
             value.schema_version == 1,
             "Unsupported desktop settings version {}. Your settings were left intact.",
             value.schema_version
+        );
+        // Only canonical, persistent USB identities can revoke access.
+        // Reject unreadable keys rather than silently managing that unit.
+        ensure!(
+            value.lighting_excluded.iter().all(|key| {
+                key.len() == 37
+                    && key.bytes().enumerate().all(|(i, b)| {
+                        if i == 4 {
+                            b == b'-'
+                        } else {
+                            matches!(b, b'0'..=b'9' | b'a'..=b'f')
+                        }
+                    })
+            }),
+            "Invalid lighting setting"
         );
         ensure!(
             value
@@ -655,6 +677,7 @@ impl App {
             Ok(data) => {
                 if self.devices.current.is_none() {
                     self.set_lighting_management(data.manage_lighting);
+                    self.set_device_lighting(&data.lighting_excluded);
                     self.desk.tabs.closed.clone_from(&data.closed_tabs);
                 }
                 self.desk.hide_notices = data.hide_notices;
@@ -725,6 +748,15 @@ impl App {
         let saved = self.store_preferences(next);
         self.msg = previous;
         saved
+    }
+
+    pub(in crate::ui) fn save_device_lighting(
+        &mut self,
+        disabled: std::collections::BTreeSet<String>,
+    ) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.lighting_excluded = disabled;
+        self.persist_preferences(next)
     }
 
     pub(in crate::ui) fn save_lighting_management(&mut self, enabled: bool) -> bool {
@@ -1366,7 +1398,8 @@ impl App {
                 let mut port = ui
                     .data_mut(|d| d.remove_temp::<u16>(draft))
                     .unwrap_or(config.port);
-                let edit = ui.add(
+                let edit = ui.add_sized(
+                    [ui.available_width().max(1.), ui.spacing().interact_size.y],
                     DragValue::new(&mut port)
                         .range(1..=65535)
                         // A malformed environment port is represented as zero.
@@ -1381,19 +1414,33 @@ impl App {
                     changed = true;
                 }
             });
+            ui.add_space(4.);
             let rotate = ui
-                .horizontal_wrapped(|ui| {
+                .vertical(|ui| {
                     if ui
                         .add_enabled(
                             config.enabled && !changed && self.devices.api.serving(&config),
-                            Button::new(tr("Copy API token")),
+                            Button::new(tr("Copy API token"))
+                                .min_size(Vec2::new(
+                                    ui.available_width(),
+                                    ui.spacing().interact_size.y,
+                                ))
+                                .wrap(),
                         )
                         .clicked()
                     {
                         ui.ctx().copy_text(config.token.clone());
                     }
-                    ui.add_enabled(config.enabled, Button::new(tr("Regenerate API token")))
-                        .clicked()
+                    ui.add_enabled(
+                        config.enabled,
+                        Button::new(tr("Regenerate API token"))
+                            .min_size(Vec2::new(
+                                ui.available_width(),
+                                ui.spacing().interact_size.y,
+                            ))
+                            .wrap(),
+                    )
+                    .clicked()
                 })
                 .inner;
             if changed || rotate {
@@ -1419,20 +1466,88 @@ impl App {
         });
     }
 
-    pub(in crate::ui) fn preferences(&mut self, ui: &mut Ui) {
-        ui.add_space(20.);
-        Frame::NONE
-            .inner_margin(Margin::symmetric(30, 0))
-            .show(ui, |ui| {
-                ui.columns(2, |columns| {
-                    self.launch_and_device_settings(&mut columns[0]);
-                    self.shortcut_and_file_settings(&mut columns[1]);
-                    self.local_api_settings(&mut columns[0]);
-                });
+    // Keep the settings content centered on wide windows and fluid on narrow ones.
+    fn settings_page(
+        &mut self,
+        ui: &mut Ui,
+        max_width: f32,
+        content: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        ui.add_space(16.);
+        ui.horizontal_top(|ui| {
+            let available = ui.available_width();
+            let width = (available - 32.).clamp(1., max_width);
+            ui.add_space(((available - width) * 0.5).max(0.));
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.set_max_width(width);
+                ui.spacing_mut().item_spacing.y = 9.;
+                ui.spacing_mut().interact_size.y = 30.;
+                content(self, ui);
             });
+        });
     }
 
-    fn launch_and_device_settings(&mut self, left: &mut Ui) {
+    fn settings_columns(
+        &mut self,
+        ui: &mut Ui,
+        left: fn(&mut Self, &mut Ui),
+        right: fn(&mut Self, &mut Ui),
+    ) {
+        self.settings_page(ui, 1180., |app, ui| {
+            if ui.available_width() >= 940. {
+                ui.spacing_mut().item_spacing.x = 12.;
+                ui.columns(2, |columns| {
+                    left(app, &mut columns[0]);
+                    right(app, &mut columns[1]);
+                });
+            } else {
+                left(app, ui);
+                right(app, ui);
+            }
+        });
+    }
+
+    pub(in crate::ui) fn preferences(&mut self, ui: &mut Ui) {
+        self.settings_columns(ui, Self::application_settings, Self::navigation_settings);
+    }
+
+    pub(in crate::ui) fn device_preferences(&mut self, ui: &mut Ui) {
+        self.settings_columns(ui, Self::device_application_settings, Self::firmware_card);
+    }
+
+    pub(in crate::ui) fn about_preferences(&mut self, ui: &mut Ui) {
+        self.settings_page(ui, 720., |app, ui| {
+            app.about_settings(ui);
+            app.update_settings(ui);
+        });
+    }
+
+    pub(in crate::ui) fn lighting_preferences(&mut self, ui: &mut Ui) {
+        self.settings_columns(
+            ui,
+            Self::lighting_left_settings,
+            Self::lighting_integration_settings,
+        );
+    }
+
+    fn lighting_left_settings(&mut self, ui: &mut Ui) {
+        self.lighting_management_settings(ui);
+        self.lighting_device_settings(ui);
+    }
+
+    pub(in crate::ui) fn profile_preferences(&mut self, ui: &mut Ui) {
+        self.settings_columns(ui, Self::profiles, Self::profile_file_settings);
+    }
+
+    pub(in crate::ui) fn integration_preferences(&mut self, ui: &mut Ui) {
+        #[cfg(windows)]
+        self.settings_columns(ui, Self::local_api_settings, Self::external_integrations);
+        #[cfg(not(windows))]
+        self.settings_page(ui, 1180., Self::local_api_settings);
+    }
+
+    fn application_settings(&mut self, left: &mut Ui) {
         card(left, |ui| {
             heading(ui, tr("Auto-launch"));
             let status = self
@@ -1478,71 +1593,6 @@ impl App {
             );
         });
         card(left, |ui| {
-            heading(ui, tr("Device lighting"));
-            let mut enabled = !self.hardware.lighting_disabled;
-            let ready = self.pending.is_none() && !self.writes.in_progress();
-            if ui
-                .add_enabled(
-                    ready,
-                    Checkbox::new(&mut enabled, tr("Manage device lighting")),
-                )
-                .changed()
-            {
-                self.devices.lighting_request = Some((LightingPreference::Management, enabled));
-            }
-            caption(
-                ui,
-                tr(
-                    "Turn this off to use another RGB app. UnSynapsed stops sending effects without changing the current colors. Switching onboard profiles can still recall saved lighting.",
-                ),
-            );
-            ui.add_space(12.);
-            let mut games = self.devices.game_lighting;
-            if ui
-                .add_enabled(
-                    ready && enabled,
-                    Checkbox::new(&mut games, tr("Allow Chroma game lighting")),
-                )
-                .changed()
-            {
-                self.devices.lighting_request = Some((LightingPreference::Games, games));
-            }
-            caption(
-                ui,
-                tr(
-                    "Let local games and apps using the Chroma REST API temporarily control supported lights. Keep UnSynapsed running, even in the tray.",
-                ),
-            );
-            if let Some(preference) = self.devices.lighting_retry {
-                ui.horizontal_wrapped(|ui| {
-                    caption(ui, tr(preference.failure()));
-                    if ui
-                        .add_enabled(ready, Button::new(tr("Retry save")))
-                        .clicked()
-                    {
-                        self.devices.lighting_request = Some((preference, false));
-                    }
-                });
-            }
-            #[cfg(windows)]
-            ui.collapsing("Wallpaper Engine", |ui| {
-                caption(ui, tr("Wallpaper Engine’s iCUE & Chroma SDK plugin needs vendor software. To avoid conflicts, turn off Manage device lighting here."));
-            });
-            if games
-                && enabled
-                && let Some(feed) = self.worker.chroma.get()
-            {
-                caption(ui, feed.status());
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs(1));
-            }
-            #[cfg(windows)]
-            if crate::catalog::dynamic_lighting::supported() {
-                ui.add_space(12.);
-                self.lighting_owner_settings(ui);
-            }
-        });
-        card(left, |ui| {
             heading(ui, tr("Notifications"));
             let mut show = !self.desk.hide_notices;
             if ui
@@ -1584,30 +1634,74 @@ impl App {
                 tr("Progress indicators and hardware confirmations always appear."),
             );
         });
+        #[cfg(windows)]
+        self.display_settings(left);
+    }
+
+    fn update_settings(&mut self, ui: &mut Ui) {
         let mut show = self.window_options().show_changelog_after_updates;
-        if let Some(url) = self.updates.card(left, &mut show) {
+        if let Some(url) = self.updates.card(ui, &mut show) {
             self.open_website(url.into());
         }
         if show != self.window_options().show_changelog_after_updates {
             self.request_window_option(|options| options.show_changelog_after_updates = show);
         }
-        self.firmware_card(left);
+    }
+
+    fn language_settings(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            heading(ui, tr("Language"));
+            let current = Language::current();
+            let mut selected = current;
+            ComboBox::from_id_salt("settings-language")
+                .selected_text(current.name())
+                .width(ui.available_width().min(300.))
+                .show_ui(ui, |ui| {
+                    for &language in Language::ALL {
+                        ui.selectable_value(&mut selected, language, language.name());
+                    }
+                });
+            if selected != current {
+                self.devices.language_request = Some(selected);
+            }
+        });
+    }
+
+    fn device_application_settings(&mut self, ui: &mut Ui) {
+        self.device_control_settings(ui);
+        self.general_connection_settings(ui);
+    }
+
+    #[cfg(windows)]
+    fn external_integrations(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            heading(ui, "Wallpaper Engine");
+            caption(
+                ui,
+                tr(
+                    "Wallpaper Engine’s iCUE & Chroma SDK plugin needs vendor software. To avoid conflicts, turn off Manage device lighting here.",
+                ),
+            );
+            if command(ui, tr("Open device lighting settings")).clicked() {
+                self.go(Screen::LightingSettings);
+            }
+        });
+    }
+
+    fn device_control_settings(&mut self, left: &mut Ui) {
         card(left, |ui| {
             heading(ui, tr("Device controls"));
-            ui.horizontal_wrapped(|ui| {
-                if command(ui, tr("Devices & Modules"))
+            ui.vertical(|ui| {
+                if ui.add(Raised(Button::new(tr("Devices & Modules")).min_size(vec2(ui.available_width(), 28.)), false))
                     .on_hover_text(tr("For supported devices, open the device page and choose … > Import Razer profiles."))
                     .clicked()
                 {
                     self.go(Screen::Devices);
                 }
-                if command(ui, tr("Connection status")).clicked() {
-                    self.go(Screen::General);
-                }
-                if command(ui, tr("Gamer Room")).clicked() {
+                if ui.add(Raised(Button::new(tr("Gamer Room")).min_size(vec2(ui.available_width(), 28.)), false)).clicked() {
                     self.go(Screen::GamerRoom);
                 }
-                if !self.desk.tabs.closed.is_empty() && command(ui, tr("Restore closed tabs")).clicked() {
+                if !self.desk.tabs.closed.is_empty() && ui.add(Raised(Button::new(tr("Restore closed tabs")).min_size(vec2(ui.available_width(), 28.)), false)).clicked() {
                     self.desk.tabs.restore_all();
                 }
             });
@@ -1619,6 +1713,101 @@ impl App {
             }
         });
     }
+
+    fn lighting_management_settings(&mut self, left: &mut Ui) {
+        let mut enabled = !self.hardware.lighting_disabled;
+        let ready = self.pending.is_none() && !self.writes.in_progress();
+        compact_card(left, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                heading(ui, tr("Device lighting"));
+                caption(ui, tr("All devices"));
+            });
+            if ui
+                .add_enabled(
+                    ready,
+                    Checkbox::new(&mut enabled, tr("Manage device lighting")),
+                )
+                .changed()
+            {
+                self.devices.lighting_request = Some((LightingPreference::Management, enabled));
+            }
+            caption(
+                ui,
+                tr(
+                    "Turn this off to use another RGB app. UnSynapsed stops sending effects without changing the current colors. Switching onboard profiles can still recall saved lighting.",
+                ),
+            );
+            if let Some(preference) = self.devices.lighting_retry {
+                ui.horizontal_wrapped(|ui| {
+                    caption(ui, tr(preference.failure()));
+                    if ui
+                        .add_enabled(ready, Button::new(tr("Retry save")))
+                        .clicked()
+                    {
+                        self.devices.lighting_request = Some((preference, false));
+                    }
+                });
+            }
+        });
+    }
+
+    fn chroma_lighting_settings(&mut self, left: &mut Ui) {
+        let enabled = !self.hardware.lighting_disabled;
+        let ready = self.pending.is_none() && !self.writes.in_progress();
+        compact_card(left, |ui| {
+            heading(ui, "Chroma");
+            let mut games = self.devices.game_lighting;
+            if ui
+                .add_enabled(
+                    ready && enabled,
+                    Checkbox::new(&mut games, tr("Allow Chroma game lighting")),
+                )
+                .changed()
+            {
+                self.devices.lighting_request = Some((LightingPreference::Games, games));
+            }
+            caption(
+                ui,
+                tr(
+                    "Let local games and apps using the Chroma REST API temporarily control supported lights. Keep UnSynapsed running, even in the tray.",
+                ),
+            );
+            if let Some(preference) = self.devices.lighting_retry {
+                ui.horizontal_wrapped(|ui| {
+                    caption(ui, tr(preference.failure()));
+                    if ui
+                        .add_enabled(ready, Button::new(tr("Retry save")))
+                        .clicked()
+                    {
+                        self.devices.lighting_request = Some((preference, false));
+                    }
+                });
+            }
+            #[cfg(windows)]
+            ui.collapsing("Wallpaper Engine", |ui| {
+                caption(ui, tr("Wallpaper Engine’s iCUE & Chroma SDK plugin needs vendor software. To avoid conflicts, turn off Manage device lighting here."));
+            });
+            if games
+                && enabled
+                && let Some(feed) = self.worker.chroma.get()
+            {
+                caption(ui, feed.status());
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        });
+    }
+
+    fn lighting_integration_settings(&mut self, ui: &mut Ui) {
+        #[cfg(windows)]
+        if crate::catalog::dynamic_lighting::supported() {
+            self.chroma_lighting_settings(ui);
+            compact_card(ui, |ui| self.lighting_owner_settings(ui));
+            return;
+        }
+        self.chroma_lighting_settings(ui);
+    }
+
     #[cfg(windows)]
     fn display_settings(&mut self, column: &mut Ui) {
         card(column, |ui| {
@@ -1646,7 +1835,8 @@ impl App {
         });
     }
 
-    fn shortcut_and_file_settings(&mut self, right: &mut Ui) {
+    fn navigation_settings(&mut self, right: &mut Ui) {
+        self.language_settings(right);
         card(right, |ui| {
             heading(ui, tr("Keyboard navigation"));
             let mut enabled = self.key_navigation();
@@ -1679,8 +1869,6 @@ impl App {
                 self.go(Screen::Shortcuts);
             }
         });
-        #[cfg(windows)]
-        self.display_settings(right);
         card(right, |ui| {
             heading(ui, tr("Tutorials"));
             caption(
@@ -1706,28 +1894,9 @@ impl App {
                 }
             }
         });
-        card(right, |ui| {
-            heading(ui, tr("UnSynapsed profile migration"));
-            caption(
-                ui,
-                tr(
-                    "Import Synapse 4 profiles or review macros from Synapse and other installed apps.",
-                ),
-            );
-            ui.horizontal_wrapped(|ui| {
-                if command(ui, tr("Open setup")).clicked() {
-                    self.welcome = Some(welcome::Welcome::new());
-                }
-                if command(ui, tr("Open profiles")).clicked() {
-                    self.go(Screen::Profiles);
-                }
-                if command(ui, tr("Import or export macros")).clicked() {
-                    self.go(Screen::Macro);
-                    self.open_files();
-                }
-            });
-        });
-        self.backup_settings(right);
+    }
+
+    fn local_storage_settings(&mut self, right: &mut Ui) {
         card(right, |ui| {
             heading(ui, tr("Local storage"));
             match crate::storage::directory() {
@@ -1752,8 +1921,34 @@ impl App {
         });
     }
 
-    pub(super) fn shortcuts(&mut self, ui: &mut Ui) {
-        self.global_shortcuts(ui);
+    fn profile_file_settings(&mut self, right: &mut Ui) {
+        card(right, |ui| {
+            heading(ui, tr("UnSynapsed profile migration"));
+            caption(
+                ui,
+                tr(
+                    "Import Synapse 4 profiles or review macros from Synapse and other installed apps.",
+                ),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if command(ui, tr("Open setup")).clicked() {
+                    self.welcome = Some(welcome::Welcome::new());
+                }
+                if command(ui, tr("Import or export macros")).clicked() {
+                    self.go(Screen::Macro);
+                    self.open_files();
+                }
+            });
+        });
+        self.backup_settings(right);
+        self.local_storage_settings(right);
+    }
+
+    pub(in crate::ui) fn shortcuts(&mut self, ui: &mut Ui) {
+        self.settings_columns(ui, Self::app_shortcuts_card, Self::other_shortcuts_cards);
+    }
+
+    fn app_shortcuts_card(&mut self, ui: &mut Ui) {
         let mut next = self.desk.prefs.data.clone();
         let mut destinations: Vec<_> = DESTINATIONS
             .iter()
@@ -1765,7 +1960,7 @@ impl App {
                 destinations.push((product_shortcut(model), PRODUCTS[&pid].name));
             }
         }
-        card(ui, |ui| {
+        compact_card(ui, |ui| {
             heading(ui, tr("App shortcuts"));
             ui.checkbox(
                 &mut next.shortcuts,
@@ -1777,35 +1972,46 @@ impl App {
                     "These keys work in the focused window outside text fields, menus and recordings. Alt + Left and Alt + Right move through page history.",
                 ),
             );
-            Grid::new("navigation")
-                .num_columns(2)
-                .spacing([25., 6.])
-                .show(ui, |ui| {
-                    for (n, page) in next.pages.iter_mut().enumerate() {
-                        ui.label(format!("{CMD} + {}", n + 1));
-                        ComboBox::from_id_salt(n)
-                            .width(248.)
-                            .selected_text(
-                                destinations
-                                    .iter()
-                                    .find(|(id, _)| id == page)
-                                    .map_or(tr("Choose device"), |(_, name)| *name),
-                            )
-                            .show_ui(ui, |ui| {
-                                for &(id, name) in &destinations {
-                                    ui.selectable_value(page, id, name);
-                                }
-                            });
-                        ui.end_row();
-                    }
+            for (n, page) in next.pages.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [70., ui.spacing().interact_size.y],
+                        Label::new(format!("{CMD} + {}", n + 1)),
+                    );
+                    ComboBox::from_id_salt(("navigation", n))
+                        .width((ui.available_width() - 2. * ui.spacing().button_padding.x).max(1.))
+                        .truncate()
+                        .selected_text(
+                            destinations
+                                .iter()
+                                .find(|(id, _)| id == page)
+                                .map_or(tr("Choose device"), |(_, name)| *name),
+                        )
+                        .show_ui(ui, |ui| {
+                            for &(id, name) in &destinations {
+                                ui.selectable_value(page, id, name);
+                            }
+                        });
                 });
-            if command(ui, tr("Restore default shortcuts")).clicked() {
+            }
+            if ui
+                .add(Raised(
+                    Button::new(tr("Restore default shortcuts"))
+                        .min_size(vec2(ui.available_width(), 28.)),
+                    false,
+                ))
+                .clicked()
+            {
                 next.pages = Preferences::default().pages;
                 next.shortcuts = true;
             }
         });
         self.store_preferences(next);
-        card(ui, |ui| {
+    }
+
+    fn other_shortcuts_cards(&mut self, ui: &mut Ui) {
+        self.global_shortcuts(ui);
+        compact_card(ui, |ui| {
             heading(ui, tr("Device shortcuts"));
             caption(
                 ui,
@@ -1813,7 +2019,13 @@ impl App {
                     "To use a shortcut outside UnSynapsed, assign a key combination to a button on a supported device.",
                 ),
             );
-            if command(ui, tr("Choose device")).clicked() {
+            if ui
+                .add(Raised(
+                    Button::new(tr("Choose device")).min_size(vec2(ui.available_width(), 28.)),
+                    false,
+                ))
+                .clicked()
+            {
                 self.go(Screen::Devices);
             }
         });
@@ -2281,7 +2493,7 @@ impl App {
             caption(
                 ui,
                 tr(
-                    "This operation includes lighting. Enable Manage device lighting in Settings → UnSynapsed first.",
+                    "This operation includes lighting. Enable Manage device lighting in Settings → Lighting first.",
                 ),
             );
         } else {
@@ -2296,16 +2508,33 @@ impl App {
             let Some(product) = crate::catalog::PRODUCTS.get(&pid) else {
                 continue;
             };
-            ui.push_id(pid, |ui| {
-                ui.add_space(9.);
-                let connection = if product.variant == "Receiver" || product.mouse_receiver() {
-                    tr("Receiver")
-                } else {
-                    "USB"
-                };
-                ui.label(format!("{} · {connection} · 1532:{pid:04X}", product.name));
-                self.lighting_owner_control(ui, pid, mode);
-            });
+            ui.push_id(
+                (
+                    pid,
+                    self.hardware.arrival(pid),
+                    mode == crate::catalog::dynamic_lighting::Owner::Windows,
+                ),
+                |ui| {
+                    ui.add_space(9.);
+                    let connection = if product.variant == "Receiver" || product.mouse_receiver() {
+                        tr("Receiver")
+                    } else {
+                        "USB"
+                    };
+                    ui.horizontal(|ui| {
+                        let (bounds, _) = ui.allocate_exact_size(Vec2::splat(36.), Sense::hover());
+                        if !self.photos.draw(ui, product.model, bounds) {
+                            self.artwork
+                                .device_symbol(ui, product.family, bounds.center(), 26.);
+                        }
+                        ui.add(
+                            Label::new(format!("{} · {connection} · 1532:{pid:04X}", product.name))
+                                .wrap(),
+                        );
+                    });
+                    self.lighting_owner_control(ui, pid, mode);
+                },
+            );
         }
         self.lighting_owner_links(ui);
     }
@@ -2338,7 +2567,7 @@ impl App {
         let mut next = selected;
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width().min(337.), 36.), Sense::hover());
-        let ready = !self.hardware.lighting_disabled
+        let ready = !self.hardware.lighting_paused(pid)
             && self.pending.is_none()
             && !self.writes.in_progress();
         selectable_segments(
@@ -2354,13 +2583,23 @@ impl App {
         }
     }
 
-    pub(in crate::ui) fn device_lighting_owner(&mut self, ui: &mut Ui, pid: u16) -> bool {
+    pub(in crate::ui) fn device_lighting_owner(
+        &mut self,
+        ui: &mut Ui,
+        pid: u16,
+        inset: i8,
+    ) -> bool {
         use crate::catalog::dynamic_lighting::Owner;
         let Some(&mode) = self.hardware.owners.get(&pid) else {
             return false;
         };
         ui.add_space(18.);
-        card(ui, |ui| {
+        Frame::new()
+            .fill(PANEL)
+            .corner_radius(5)
+            .inner_margin(Margin::symmetric(inset, 30))
+            .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             heading(ui, tr("Windows Dynamic Lighting"));
             if mode == Owner::App {
                 caption(
@@ -2413,6 +2652,110 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_lighting_preferences_survive_restart_without_changing_global_ownership() {
+        let mut prefs = Preferences::decode(Some(b"{}")).unwrap();
+        assert!(prefs.lighting_excluded.is_empty());
+        for key in [
+            "00c4",
+            "zzzz-00000000000000000000000000000000",
+            "bt-00c4-01",
+        ] {
+            let data = serde_json::json!({"lighting_excluded":[key]});
+            assert!(Preferences::decode(Some(&serde_json::to_vec(&data).unwrap())).is_err());
+        }
+        let first = crate::catalog::units::Unit::new(0x28d, b"first", 1);
+        let second = crate::catalog::units::Unit::new(0x28d, b"second", 1);
+        prefs.lighting_excluded.insert(first.folder());
+        let data = serde_json::to_vec(&prefs).unwrap();
+        let restored = Preferences::decode(Some(&data)).unwrap();
+        assert!(restored.manage_lighting);
+        assert!(
+            restored
+                .lighting_excluded
+                .contains(&first.persistent().folder())
+        );
+        assert!(!restored.lighting_excluded.contains(&second.folder()));
+    }
+
+    #[test]
+    fn lighting_settings_dashboard_is_read_only_and_groups_transports() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.hardware.connected = vec![WIRED, DONGLE, DOCK, 0x00a4, 0x0f1f];
+        for disabled in [false, true] {
+            app.hardware.lighting_disabled = disabled;
+            for width in [390., 1200.] {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.))),
+                    ..Default::default()
+                };
+                let frame = offscreen_frame(&ctx, input, |ui| {
+                    app.lighting_device_settings(ui);
+                });
+                let labels: Vec<_> = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Text(text) => Some(text.galley.text()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(labels.contains(&tr(
+                    "Devices sharing a receiver use the same lighting preference."
+                )));
+                for pid in [WIRED, DOCK, 0x00a4, 0x0f1f] {
+                    assert_eq!(
+                        labels
+                            .iter()
+                            .filter(|&&label| label == PRODUCTS[&pid].name)
+                            .count(),
+                        1,
+                        "{}",
+                        PRODUCTS[&pid].name
+                    );
+                }
+                assert_eq!(app.hardware.lighting_disabled, disabled);
+                assert!(app.devices.lighting_request.is_none());
+                assert!(app.devices.device_lighting_request.is_none());
+                assert!(app.pending.is_none());
+            }
+        }
+        assert_eq!(Screen::LightingSettings.group(), Workspace::Settings);
+        assert_eq!(shortcut_screen(19), Some(Screen::LightingSettings));
+    }
+
+    #[test]
+    fn settings_v2_language_and_integrations_are_read_only_on_render() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let saved_api = app.api_config().clone();
+        for width in [390., 1200.] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 720.))),
+                ..Default::default()
+            };
+            let frame = offscreen_frame(&ctx, input, |ui| {
+                app.language_settings(ui);
+                app.integration_preferences(ui);
+            });
+            for expected in [
+                crate::i18n::uppercase(tr("Language")),
+                crate::i18n::uppercase(tr("Local API")),
+            ] {
+                assert!(frame.shapes.iter().any(|shape| matches!(&shape.shape,
+                    Shape::Text(text) if text.galley.text() == expected.as_str())));
+            }
+            assert!(app.devices.language_request.is_none());
+            assert!(app.api_config() == &saved_api);
+            assert!(app.pending.is_none());
+        }
+        assert_eq!(Screen::Integrations.group(), Workspace::Settings);
+        assert_eq!(shortcut_screen(20), Some(Screen::Integrations));
+        assert_eq!(shortcut_screen(29), Some(Screen::AboutSettings));
+        assert_eq!(Screen::AboutSettings.group(), Workspace::Settings);
+    }
 
     #[test]
     fn api_tokens_are_scoped_to_explicit_settings_and_failures_stop_access() -> Result<()> {
@@ -2644,7 +2987,7 @@ mod tests {
         let reason = app.hardware.lighting_save_warning(cable, paused).unwrap();
         assert!(reason.contains("Refresh"));
         let out = offscreen_frame(&ctx, RawInput::default(), |ui| {
-            assert!(app.device_lighting_owner(ui, cable));
+            assert!(app.device_lighting_owner(ui, cable, 0));
         });
         assert!(
             out.shapes

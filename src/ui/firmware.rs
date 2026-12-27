@@ -11,20 +11,27 @@ use crate::catalog::{
 };
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+mod history;
+use history::{Record, now};
+
 #[derive(Default)]
 pub(super) struct State {
     target: Option<Target>,
     unit: Option<Unit>,
-    incoming: Option<Receiver<Result<Publication, String>>>,
-    reference: Option<Result<Publication, String>>,
+    loaded: bool,
+    incoming: Option<Receiver<Result<Record<Publication>, String>>>,
+    reference: Option<Record<Publication>>,
+    lookup_error: Option<String>,
     reading: Option<RequestId>,
-    installed: Option<Result<Installed, String>>,
+    installed: Option<Record<Installed>>,
+    read_error: Option<String>,
 }
 
 impl State {
     fn busy(&self) -> bool {
         self.incoming.is_some() || self.reading.is_some()
     }
+
     fn select(&mut self, browser: &hardware::Browser, target: Option<Target>) {
         let unit = target.and_then(|t| browser.arrivals.get(&t.transport()).copied());
         if self.target != target || self.unit != unit {
@@ -35,45 +42,93 @@ impl State {
             };
         }
     }
+
+    fn load_history(&mut self, model: u16) {
+        if !self.loaded {
+            self.loaded = true;
+            self.reference = Record::listed(model);
+            if let (Some(t), Some(u)) = (self.target, self.unit)
+                && !u.bluetooth
+            {
+                self.installed = Record::installed(t, u);
+            }
+        }
+    }
+
     fn request(&mut self, ctx: &Context, model: u16) {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
-        self.installed = None;
-        self.reference = None;
+        self.lookup_error = None;
+        if let Some(record) = &mut self.reference {
+            record.live = false;
+        }
         match std::thread::Builder::new()
             .name("firmware-check".into())
             .spawn(move || {
-                let _ = tx.send(publication::check(model).map_err(|e| e.to_string()));
+                let result = publication::check(model)
+                    .map(|info| {
+                        let record = Record::listing(model, info);
+                        // A failed cache write must never discard a verified result.
+                        let _ = record.remember();
+                        record
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(result);
                 ctx.request_repaint();
             }) {
             Ok(_) => self.incoming = Some(rx),
-            Err(e) => self.reference = Some(Err(e.to_string())),
+            Err(e) => self.lookup_error = Some(e.to_string()),
         }
     }
+
     fn poll(&mut self) {
         if let Some(rx) = &self.incoming {
-            self.reference = Some(match rx.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Disconnected) => Err("Firmware lookup stopped.".into()),
+            match rx.try_recv() {
+                Ok(Ok(info)) => self.reference = Some(info),
+                Ok(Err(reason)) => self.lookup_error = Some(reason),
+                Err(TryRecvError::Disconnected) => {
+                    self.lookup_error = Some("Firmware lookup stopped.".into())
+                }
                 Err(TryRecvError::Empty) => return,
-            });
+            }
             self.incoming = None;
         }
     }
+
     pub(super) fn installed(
         &mut self,
         request: Option<RequestId>,
         target: Target,
         result: Result<Installed, String>,
     ) {
-        if request.is_some() && self.reading == request && self.target == Some(target) {
-            self.reading = None;
-            self.installed = Some(result);
+        if request.is_none() || self.reading != request || self.target != Some(target) {
+            return;
+        }
+        self.reading = None;
+        match (result, self.unit) {
+            (Ok(value), Some(unit)) => {
+                let record = Record::reading(target, unit, value);
+                if record.value != Installed::default() {
+                    let _ = record.remember();
+                }
+                self.installed = Some(record);
+                self.read_error = None;
+            }
+            (Err(reason), _) => self.read_failed(reason),
+            (_, None) => self.read_failed("Reconnect the device and try again.".into()),
         }
     }
+
+    fn read_failed(&mut self, reason: String) {
+        if let Some(old) = &mut self.installed {
+            old.live = false;
+        }
+        self.read_error = Some(reason);
+    }
+
     pub(super) fn stopped(&mut self, reason: &str) {
         if self.reading.take().is_some() {
-            self.installed = Some(Err(reason.into()));
+            self.read_failed(reason.into());
         }
     }
 }
@@ -211,9 +266,10 @@ impl App {
             let p = &PRODUCTS[&pid];
             let selected = target(&self.hardware, pid);
             self.firmware.select(&self.hardware, Some(selected));
+            self.firmware.load_history(p.model);
             self.firmware.poll();
-            let published = publication::available(p.model);
-            if published {
+            let available = publication::available(p.model);
+            if available {
                 caption(
                     ui,
                     tr(
@@ -232,121 +288,188 @@ impl App {
                     tr("Check BIOS and embedded controller updates separately on Razer Support."),
                 );
             }
-            ui.horizontal_wrapped(|ui| {
-                if published
-                    && primary(
-                        ui,
-                        tr("Check firmware"),
-                        !self.firmware.busy() && self.pending.is_none() && !self.pair.busy(),
-                    )
-                {
-                    self.firmware.request(ui.ctx(), p.model);
-                    if selected.readable() {
-                        if !self.stopped
-                            && self.firmware.unit.is_some_and(|u| !u.bluetooth)
-                            && let Ok(id) = self.submit(Job::Firmware(selected))
-                        {
-                            self.firmware.reading = Some(id);
-                        } else {
-                            self.firmware.installed =
-                                Some(Err("Reconnect the device and try again.".into()));
-                        }
-                    }
+            let guide = self.show_firmware_versions(ui, selected);
+            ui.separator();
+            let wait = publication::cooldown_remaining(p.model);
+            let ready = !self.firmware.busy() && self.pending.is_none() && !self.pair.busy();
+            let readable = selected.readable()
+                && !self.stopped
+                && self.firmware.unit.is_some_and(|u| !u.bluetooth);
+            let check = if available {
+                let label = if wait > 0 {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(1));
+                    format!("{} ({})", tr("Check firmware"), trf!("{0} sec", wait))
+                } else {
+                    tr("Check firmware").to_owned()
+                };
+                let enabled = ready && wait == 0;
+                ui.add_enabled(
+                    enabled,
+                    Raised(
+                        Button::new(RichText::new(label).color(if enabled { BG } else { INK }))
+                            .fill(if enabled { GREEN } else { TILE })
+                            .min_size(vec2(ui.available_width(), 32.))
+                            .wrap(),
+                        false,
+                    ),
+                )
+                .clicked()
+            } else {
+                false
+            };
+            let read = ui
+                .add_enabled(
+                    ready && readable,
+                    Button::new(tr("Read installed firmware"))
+                        .min_size(vec2(ui.available_width(), 28.))
+                        .wrap(),
+                )
+                .clicked();
+            if check {
+                self.firmware.request(ui.ctx(), p.model);
+            }
+            if read || (check && readable) {
+                if let Some(previous) = &mut self.firmware.installed {
+                    previous.live = false;
                 }
-                self.website_link(ui, tr("Razer Support"), support(p));
-            });
+                self.firmware.read_error = None;
+                match self.submit(Job::Firmware(selected)) {
+                    Ok(id) => self.firmware.reading = Some(id),
+                    Err(_) => self
+                        .firmware
+                        .read_failed("Reconnect the device and try again.".into()),
+                }
+            }
             if self.firmware.busy() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    caption(ui, tr("Checking firmware…"));
-                });
-                return;
+                caption(ui, tr("Checking firmware…"));
             }
-            let Some(reference) = &self.firmware.reference else {
-                return;
-            };
-            let current = match &self.firmware.installed {
-                Some(Ok(versions)) => Some(versions),
-                Some(Err(reason)) => {
-                    caption(
-                        ui,
-                        trf!("Couldn’t read the installed version. {0}", notice(reason)),
-                    );
-                    None
-                }
-                None => None,
-            };
-            let published = match reference {
-                Ok(info) => {
-                    if info.device.is_none() && info.receiver.is_none() {
-                        caption(
-                            ui,
-                            tr(
-                                "Razer’s Synapse listing has no firmware version for this model. Check Razer Support.",
-                            ),
-                        );
-                    }
-                    Some(info)
-                }
-                Err(reason) => {
-                    caption(
-                        ui,
-                        trf!("Couldn’t check Razer’s listing. {0}", notice(reason)),
-                    );
-                    None
-                }
-            };
-            let needs = published.map_or(&[][..], |v| v.requires.as_slice());
-            let applicable = prerequisites_met(&self.hardware, needs);
-            if !applicable {
-                let devices = needs
-                    .iter()
-                    .map(|id| {
-                        PRODUCTS
-                            .get(id)
-                            .map_or_else(|| format!("USB {id:04X}"), |p| p.name.to_owned())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(&format!(" {} ", tr("or")));
-                caption(
-                    ui,
-                    trf!("Razer lists this version for use with {0}.", devices),
-                );
+            if !readable {
+                caption(ui, tr("This connection does not report firmware"));
             }
-            // The same updater is sometimes listed under unrelated models.
-            // Show both numbers without a verdict unless the article is
-            // pinned to this model and its connection requirements are met.
-            let guide = published
-                .filter(|_| applicable)
-                .and_then(|p| p.guide.clone());
-            if let Some([major, minor, build]) = current.and_then(|i| i.stream) {
-                ui.label(format!("{} {major}.{minor}.{build}", tr("Device")));
-            } else if let Some(line) = comparison(
-                tr(selected.device_label()),
-                current.and_then(|i| i.device),
-                published.and_then(|p| p.device),
-                guide.is_some(),
-            ) {
-                ui.label(line);
-            }
-            if let Some(line) = comparison(
-                tr("Receiver"),
-                current.and_then(|i| i.receiver),
-                published
-                    .filter(|_| selected.has_receiver())
-                    .and_then(|p| p.receiver),
-                guide.is_some(),
-            ) {
-                ui.label(line);
-            }
-            if let Some(link) = guide {
-                self.website_link(ui, tr("Razer firmware updater guide"), link);
+            if let Some(url) = guide {
+                self.website_link(ui, tr("Razer firmware updater guide"), url);
                 caption(
                     ui,
                     tr("Confirm your exact model and connection on Razer’s page before updating."),
                 );
             }
+            self.website_link(ui, tr("Razer Support"), support(p));
         });
+    }
+
+    fn show_firmware_versions(&self, ui: &mut Ui, selected: Target) -> Option<String> {
+        let state = &self.firmware;
+        if let Some(reason) = &state.lookup_error {
+            caption(
+                ui,
+                trf!("Couldn’t check Razer’s listing. {0}", notice(reason)),
+            );
+        }
+        if let Some(reason) = &state.read_error {
+            caption(
+                ui,
+                trf!("Couldn’t read the installed version. {0}", notice(reason)),
+            );
+        }
+        let listing = state.reference.as_ref().map(|r| &r.value);
+        let read = state.installed.as_ref().map(|r| &r.value);
+        if listing.is_some_and(|p| p.device.is_none() && p.receiver.is_none()) {
+            caption(
+                ui,
+                tr(
+                    "Razer’s Synapse listing has no firmware version for this model. Check Razer Support.",
+                ),
+            );
+        }
+        let needs = listing.map_or(&[][..], |p| p.requires.as_slice());
+        let applicable = prerequisites_met(&self.hardware, needs);
+        if !applicable {
+            let devices = needs
+                .iter()
+                .map(|id| {
+                    PRODUCTS
+                        .get(id)
+                        .map_or_else(|| format!("USB {id:04X}"), |p| p.name.to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(&format!(" {} ", tr("or")));
+            caption(
+                ui,
+                trf!("Razer lists this version for use with {0}.", devices),
+            );
+        }
+        // An old or failed lookup only provides historical version numbers.
+        let timestamp = now();
+        let guide = state
+            .reference
+            .as_ref()
+            .filter(|r| r.current(timestamp) && applicable && state.lookup_error.is_none())
+            .and_then(|r| r.value.guide.clone());
+        let compare = guide.is_some()
+            && !state.busy()
+            && state.read_error.is_none()
+            && state
+                .installed
+                .as_ref()
+                .is_some_and(|r| r.current(timestamp));
+        if let Some([major, minor, build]) = read.and_then(|v| v.stream) {
+            ui.label(format!("{} {major}.{minor}.{build}", tr("Device")));
+        } else if let Some(line) = comparison(
+            tr(selected.device_label()),
+            read.and_then(|v| v.device),
+            listing.and_then(|p| p.device),
+            compare,
+        ) {
+            ui.label(line);
+        }
+        if let Some(line) = comparison(
+            tr("Receiver"),
+            read.and_then(|v| v.receiver),
+            listing
+                .filter(|_| selected.has_receiver())
+                .and_then(|p| p.receiver),
+            compare,
+        ) {
+            ui.label(line);
+        }
+        if let Some(r) = &state.installed {
+            caption(
+                ui,
+                trf!(
+                    "Last read · {0} min ago",
+                    timestamp.saturating_sub(r.checked) / 60
+                ),
+            );
+        }
+        if let Some(r) = &state.reference {
+            caption(
+                ui,
+                trf!(
+                    "Last checked · {0} min ago",
+                    timestamp.saturating_sub(r.checked) / 60
+                ),
+            );
+        }
+        if state
+            .installed
+            .as_ref()
+            .is_some_and(|r| !r.current(timestamp))
+            || state
+                .reference
+                .as_ref()
+                .is_some_and(|r| !r.current(timestamp))
+        {
+            caption(
+                ui,
+                tr("Showing saved firmware information. Check again to verify."),
+            );
+        }
+        if read.is_some() || listing.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(60));
+        }
+        guide
     }
 }
 
@@ -389,6 +512,9 @@ mod tests {
         let pid = 0xa8;
         app.hardware.discovered(Ok(vec![pid]));
         let direct = target(&app.hardware, pid);
+        app.hardware
+            .arrivals
+            .insert(pid, Unit::new(pid, b"first port", 1));
         app.firmware.select(&app.hardware, Some(direct));
         // Get two request IDs from the idle worker without any hardware I/O.
         let old = app.worker.submit(Job::StopBrowser).unwrap();
@@ -398,7 +524,10 @@ mod tests {
         app.hardware.discovered(Ok(vec![]));
         app.retain_firmware_target();
         assert!(!app.firmware.busy());
-        assert!(tx.send(Ok(Publication::default())).is_err());
+        assert!(
+            tx.send(Ok(Record::listing(0xa7, Publication::default())))
+                .is_err()
+        );
         app.hardware.discovered(Ok(vec![pid]));
         app.firmware.select(&app.hardware, Some(direct));
         let current = app.worker.submit(Job::StopBrowser).unwrap();
@@ -415,7 +544,10 @@ mod tests {
         app.firmware
             .installed(Some(current), direct, Ok(Installed::default()));
         assert!(!app.firmware.busy());
-        assert_eq!(app.firmware.installed, Some(Ok(Installed::default())));
+        assert_eq!(
+            app.firmware.installed.as_ref().unwrap().value,
+            Installed::default()
+        );
         app.hardware.radios.insert(pid, 0xa4);
         app.retain_firmware_target();
         assert!(app.firmware.installed.is_none());
@@ -435,8 +567,12 @@ mod tests {
             let selected = target(&app.hardware, pid);
             app.firmware.select(&app.hardware, Some(selected));
             assert_eq!(app.firmware.unit, Some(unit(1)));
-            app.firmware.installed = Some(Ok(Installed::default()));
-            app.firmware.reference = Some(Ok(Publication::default()));
+            app.firmware.installed = Some(Record::reading(
+                selected,
+                app.firmware.unit.unwrap(),
+                Installed::default(),
+            ));
+            app.firmware.reference = Some(Record::listing(selected.pid, Publication::default()));
             app.retain_firmware_target();
             assert!(app.firmware.installed.is_some() && app.firmware.reference.is_some());
             app.hardware.arrivals.insert(master, unit(2));
@@ -451,7 +587,10 @@ mod tests {
             app.firmware
                 .installed(Some(old), selected, Ok(Installed::default()));
             assert!(app.firmware.installed.is_none() && !app.firmware.busy());
-            assert!(tx.send(Ok(Publication::default())).is_err());
+            assert!(
+                tx.send(Ok(Record::listing(0xa7, Publication::default())))
+                    .is_err()
+            );
         }
     }
 
@@ -471,8 +610,12 @@ mod tests {
         app.firmware.select(&app.hardware, Some(selected));
         let old = app.worker.submit(Job::StopBrowser).unwrap();
         app.firmware.reading = Some(old);
-        app.firmware.installed = Some(Ok(Installed::default()));
-        app.firmware.reference = Some(Ok(Publication::default()));
+        app.firmware.installed = Some(Record::reading(
+            selected,
+            app.firmware.unit.unwrap(),
+            Installed::default(),
+        ));
+        app.firmware.reference = Some(Record::listing(selected.pid, Publication::default()));
         let (tx, rx) = channel();
         app.firmware.incoming = Some(rx);
         app.retain_firmware_target();
@@ -483,7 +626,10 @@ mod tests {
         app.retain_firmware_target();
         assert!(app.firmware.installed.is_none() && app.firmware.reference.is_none());
         assert!(!app.firmware.busy());
-        assert!(tx.send(Ok(Publication::default())).is_err());
+        assert!(
+            tx.send(Ok(Record::listing(0xa7, Publication::default())))
+                .is_err()
+        );
         app.firmware
             .installed(Some(old), selected, Ok(Installed::default()));
         assert!(app.firmware.installed.is_none());
@@ -526,6 +672,85 @@ mod tests {
     }
 
     #[test]
+    fn missed_refresh_keeps_numbers_but_never_claims_an_update() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let t = Target {
+            pid: 0xa7,
+            via: None,
+        };
+        let u = Unit::new(t.pid, b"test", 1);
+        app.hardware.discovered(Ok(vec![t.pid]));
+        app.hardware.arrivals.insert(t.pid, u);
+        app.firmware.select(&app.hardware, Some(t));
+        app.firmware.loaded = true;
+        let draw = |app: &mut App| {
+            let frame = offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(416., 880.))),
+                    ..Default::default()
+                },
+                |ui| app.firmware_card(ui),
+            );
+            frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let reading = || {
+            Record::reading(
+                t,
+                u,
+                Installed {
+                    device: Version::reported([1, 0, 0, 1]),
+                    ..Default::default()
+                },
+            )
+        };
+        app.firmware.installed = Some(reading());
+        app.firmware.reference = Some(Record::listing(
+            t.pid,
+            Publication {
+                device: Version::reported([1, 0, 0, 2]),
+                guide: Some("https://mysupport.razer.com/app/answers/detail/a_id/15091".into()),
+                ..Default::default()
+            },
+        ));
+        let live = draw(&mut app);
+        assert!(
+            live.contains("Update available")
+                && live.contains("Checking sends the model ID to Razer")
+        );
+        assert!(
+            live.contains("Read installed firmware")
+                && live.contains("Razer firmware updater guide")
+        );
+        let request = app.worker.submit(Job::StopBrowser).unwrap();
+        app.firmware.reading = Some(request);
+        app.firmware
+            .installed(Some(request), t, Err("Failed to read".into()));
+        let failed = draw(&mut app);
+        assert!(
+            failed.contains("Failed to read")
+                && failed.contains("1.0.0.1")
+                && failed.contains("Showing saved")
+        );
+        assert!(!failed.contains("Update available"));
+        app.firmware.read_error = None;
+        app.firmware.installed = Some(reading());
+        app.firmware.reference.as_mut().unwrap().live = false;
+        let cached = draw(&mut app);
+        assert!(cached.contains("1.0.0.2") && !cached.contains("Update available"));
+        assert!(!cached.contains("Razer firmware updater guide") && !app.firmware.busy());
+    }
+
+    #[test]
     fn opening_device_firmware_does_not_check_online_or_start_a_device_read() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
@@ -534,7 +759,9 @@ mod tests {
             ctx.run_ui(RawInput::default(), |ui| app.firmware_card(ui))
                 .drop_without_applying_deltas();
             assert_eq!(app.firmware.target, Some(Target { pid, via: None }));
-            assert!(!app.firmware.busy() && app.firmware.reference.is_none());
+            assert!(
+                !app.firmware.busy() && !app.firmware.reference.as_ref().is_some_and(|r| r.live)
+            );
             assert!(app.firmware.installed.is_none());
             assert!(
                 support(&PRODUCTS[&pid])

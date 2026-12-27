@@ -14,7 +14,7 @@ Full parity still needs work, particularly physical hardware validation, native 
 - **Customize controls.** Remap buttons, assign shortcuts, and set up a second layer with HyperShift.
 - **Build macros.** Record keystrokes and clicks, drag actions to reorder them, fine-tune delays, and add loops or call another macro. Check [where a macro runs](docs/guide.md#macros-in-games) before using it in a game.
 - **Tune performance.** Set DPI stages, adjust scrolling, and switch polling rates when a game runs in full screen.
-- **Manage lighting and power.** [Import Synapse 3 or 4 lighting](docs/guide.md#import-studio-lighting), [match your lights to the screen](docs/guide.md#ambient-in-gamer-room), [let compatible games control RGB](docs/guide.md#game-lighting), and set brightness, sleep and low-battery thresholds.
+- **Manage lighting and power.** [Import Synapse 3 or 4 lighting](docs/guide.md#import-studio-lighting), [match your lights to the screen](docs/guide.md#ambient-in-gamer-room), [let compatible games control RGB](docs/guide.md#game-lighting), and set brightness, sleep and low-battery thresholds. You can [leave lighting to another RGB app](docs/guide.md#desktop-preferences) for one connection or all devices.
 
 Search the [device catalog](https://remesis.github.io/UnSynapsed/) by model or USB ID to see what works on your operating system. You can also check **Devices & Modules** in the app or [explore lighting, audio and cooling controls](docs/controls.md).
 
@@ -48,7 +48,7 @@ On first launch, review **Connected hardware** and choose **Import profiles and 
 
 Choose **Review import** to see what will be added or skipped. You can select individual macros from a detected library without exporting them first, or open an export file. Your original files and device settings stay unchanged.
 
-Prefer to start fresh? Choose **Continue to Dashboard** on the hardware page. You can [reopen setup](docs/guide.md#first-launch) anytime under **Settings → UnSynapsed → Open setup**.
+Prefer to start fresh? Choose **Continue to Dashboard** on the hardware page. You can [reopen setup](docs/guide.md#first-launch) anytime under **Settings → Profiles → Open setup**.
 
 You can also [export a portable backup](docs/guide.md#portable-backup-beta) of saved profiles, macros and lighting. The beta can preview a restore. Keep your original workspace.
 
