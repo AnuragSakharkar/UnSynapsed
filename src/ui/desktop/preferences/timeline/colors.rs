@@ -191,7 +191,7 @@ impl Stops {
     fn shade_slider(&mut self, ui: &mut Ui, key: u16, rgb: &mut Rgb) -> bool {
         let mut value = self.sync_shade(key, *rgb);
         let mut changed = false;
-        let layer = self.layer.unwrap_or(0);
+        let layer = self.layer.map_or(0, |(layer, _, _)| layer);
         let hex_id = ui.id().with(("stop-hex", layer, key));
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Shade"));

@@ -368,9 +368,7 @@ enum RoomTab {
     #[default]
     Studio,
     Quick,
-    Scenes,
     Ambient,
-    Wifi,
 }
 
 #[derive(Default)]
@@ -387,6 +385,7 @@ pub(super) struct State {
     light: Light,
     name: String,
     delete: bool,
+    startup_name: Option<String>,
     studio: timeline::Editor,
     skipped: std::collections::BTreeSet<&'static str>,
 }
@@ -1818,10 +1817,7 @@ impl App {
     }
 
     pub(in crate::ui) fn open_wifi_tab(&mut self) {
-        self.go(Screen::GamerRoom);
-        if self.page == Screen::GamerRoom {
-            self.desk.prefs.room_tab = RoomTab::Wifi;
-        }
+        self.go(Screen::WifiLights);
     }
 
     pub(in crate::ui) fn room_scroll_key(&self) -> u8 {
@@ -1850,20 +1846,8 @@ impl App {
     fn room_content(&mut self, ui: &mut Ui) {
         compact_card(ui, |ui| {
             ui.vertical_centered(|ui| {
-                let tabs = [
-                    RoomTab::Studio,
-                    RoomTab::Quick,
-                    RoomTab::Scenes,
-                    RoomTab::Ambient,
-                    RoomTab::Wifi,
-                ];
-                let labels = [
-                    tr("Studio"),
-                    tr("Quick Effects"),
-                    tr("Lighting scenes"),
-                    tr("Ambient"),
-                    tr("Wi-Fi lights"),
-                ];
+                let tabs = [RoomTab::Studio, RoomTab::Quick, RoomTab::Ambient];
+                let labels = [tr("Studio"), tr("Quick Effects"), tr("Ambient")];
                 let mut selected = self.desk.prefs.room_tab as usize;
                 let (bounds, _) = ui
                     .allocate_exact_size(vec2(ui.available_width().min(960.), 38.), Sense::hover());
@@ -1879,14 +1863,10 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     self.scene_stop_controls(ui);
-                    if self.desk.prefs.room_tab != RoomTab::Wifi {
-                        self.studio.panel_status(ui);
-                    }
+                    self.studio.panel_status(ui);
                     match self.desk.prefs.room_tab {
                         RoomTab::Quick => self.room_quick_effect(ui),
-                        RoomTab::Scenes => self.room_scene_editor(ui),
                         RoomTab::Ambient => self.room_ambient(ui),
-                        RoomTab::Wifi => self.room_wifi(ui),
                         RoomTab::Studio => {}
                     }
                     crate::ui::focus::reveal(ui);
@@ -1894,7 +1874,7 @@ impl App {
         }
     }
 
-    fn room_wifi(&mut self, ui: &mut Ui) {
+    pub(super) fn wifi_lights(&mut self, ui: &mut Ui) {
         compact_card(ui, |ui| {
             heading(ui, tr("Wi-Fi lights"));
             ui.horizontal_wrapped(|ui| {
@@ -1959,6 +1939,10 @@ impl App {
             },
             &crate::studio::Program::Preset(chosen),
         );
+    }
+
+    pub(super) fn lighting_scenes(&mut self, ui: &mut Ui) {
+        self.room_scene_editor(ui);
     }
 
     fn room_scene_editor(&mut self, ui: &mut Ui) {
@@ -2074,6 +2058,12 @@ impl App {
             },
             &crate::studio::Program::Preset(chosen),
         );
+    }
+
+    pub(super) fn sync_lighting(&mut self, ui: &mut Ui) {
+        if self.hardware.lighting_disabled {
+            return;
+        }
         let show_mouse = self.has_profile_target(Target::Mouse);
         let show_dock = self.has_profile_target(Target::Dock);
         if !show_mouse && !show_dock {
@@ -2155,6 +2145,47 @@ impl App {
                 }
             });
         });
+    }
+
+    pub(super) fn startup_lighting_page(&mut self, ui: &mut Ui) {
+        let names: Vec<String> = self.timelines().keys().cloned().collect();
+        if self
+            .desk
+            .prefs
+            .startup_name
+            .as_ref()
+            .is_none_or(|name| !names.contains(name))
+        {
+            self.desk.prefs.startup_name = names.first().cloned();
+        }
+        card(ui, |ui| {
+            heading(ui, tr("Startup lighting"));
+            if names.is_empty() {
+                caption(ui, tr("Save an effect in Studio first."));
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for name in &names {
+                    if ui
+                        .selectable_label(
+                            self.desk.prefs.startup_name.as_deref() == Some(name),
+                            name,
+                        )
+                        .clicked()
+                    {
+                        self.desk.prefs.startup_name = Some(name.clone());
+                    }
+                }
+            });
+        });
+        let Some(name) = self.desk.prefs.startup_name.clone() else {
+            return;
+        };
+        let Some(timeline) = self.timelines().get(&name).cloned() else {
+            return;
+        };
+        let program = crate::ui::studio::saved_playback(&timeline);
+        self.startup_lighting_controls(ui, Some(&name), &program);
     }
 }
 
@@ -2869,12 +2900,7 @@ mod tests {
         app.desk.prefs.quick_light.level = 22;
         let before = app.desk.prefs.data.clone();
         for width in [680., 1500.] {
-            for tab in [
-                RoomTab::Quick,
-                RoomTab::Scenes,
-                RoomTab::Ambient,
-                RoomTab::Wifi,
-            ] {
+            for tab in [RoomTab::Quick, RoomTab::Ambient] {
                 app.desk.prefs.room_tab = tab;
                 let frame = crate::ui::offscreen_frame(
                     &ctx,
@@ -2890,7 +2916,8 @@ mod tests {
                     Shape::Text(t) if t.galley.text() == label)
                     })
                 };
-                assert_eq!(shown(tr("Save scene")), tab == RoomTab::Scenes);
+                // Lighting scenes has its own navigation page, not a room tab.
+                assert!(!shown(tr("Save scene")));
                 assert_eq!(app.desk.prefs.name, "Named draft");
                 assert_eq!(app.desk.prefs.light.level, 71);
                 assert_eq!(app.desk.prefs.quick_light.level, 22);
@@ -2931,8 +2958,8 @@ mod tests {
         app.hardware.discovered(Ok(vec![NAGA_V2]));
         assert_eq!(app.shortcut_page(shortcut), Some(Screen::Product));
 
-        let room = |app: &mut App| {
-            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| app.gamer_room(ui))
+        let page = |app: &mut App, draw: fn(&mut App, &mut Ui)| {
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| draw(app, ui))
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
@@ -2941,12 +2968,26 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        app.desk.prefs.room_tab = RoomTab::Scenes;
-        let scenes = room(&mut app);
+        let room = page(&mut app, App::gamer_room);
+        assert!(!room.iter().any(|s| s == "LIGHTING SCENES"));
+        assert!(!room.iter().any(|s| s == "WI-FI LIGHTS"));
+        assert!(!room.iter().any(|s| s == "SYNC LIGHTING"));
+        assert!(!room.iter().any(|s| s == "STARTUP LIGHTING"));
+        assert!(
+            page(&mut app, App::wifi_lights)
+                .iter()
+                .any(|s| s == "WI-FI LIGHTS")
+        );
+        let scenes = page(&mut app, App::lighting_scenes);
         assert!(scenes.iter().any(|s| s == "LIGHTING SCENES"));
         assert!(!scenes.iter().any(|s| s == "SYNC LIGHTING"));
+        assert!(
+            page(&mut app, App::startup_lighting_page)
+                .iter()
+                .any(|s| s == "STARTUP LIGHTING")
+        );
         app.hardware.discovered(Ok(vec![DOCK]));
-        let dock = room(&mut app);
+        let dock = page(&mut app, App::sync_lighting);
         assert!(dock.iter().any(|s| s == "Dock lighting"));
         assert!(
             !dock
@@ -2954,12 +2995,60 @@ mod tests {
                 .any(|s| s == "Mouse lighting" || s == "Stage both")
         );
         app.set_lighting_management(false);
-        let paused = room(&mut app);
-        app.desk.prefs.room_tab = RoomTab::Wifi;
-        let wifi = room(&mut app);
-        assert!(wifi.iter().any(|s| s == "WI-FI LIGHTS"));
-        assert!(paused.iter().any(|s| s == "LIGHTING SCENES"));
-        assert!(!paused.iter().any(|s| s == "SYNC LIGHTING"));
+        assert!(
+            page(&mut app, App::wifi_lights)
+                .iter()
+                .any(|s| s == "WI-FI LIGHTS")
+        );
+        assert!(
+            page(&mut app, App::lighting_scenes)
+                .iter()
+                .any(|s| s == "LIGHTING SCENES")
+        );
+        assert!(
+            !page(&mut app, App::sync_lighting)
+                .iter()
+                .any(|s| s == "SYNC LIGHTING")
+        );
+    }
+
+    #[test]
+    fn startup_lighting_page_owns_the_startup_grant_controls() {
+        use crate::catalog::{scenes::Panel, units::Unit};
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&dir);
+        let pid = 0x28d;
+        let target = crate::studio::Output::Product(pid);
+        let unit = Unit::new(pid, b"keyboard", 1);
+        app.hardware.connected = vec![pid];
+        app.hardware.arrivals.insert(pid, unit);
+        app.studio
+            .test_panel(pid, unit, Panel::static_sample(pid, 5));
+        app.save_test_timeline("Stars", Default::default());
+        let labels = |app: &mut App, draw: fn(&mut App, &mut Ui)| {
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| draw(app, ui))
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let grant = trf!(
+            "Play on {0} when UnSynapsed opens",
+            crate::ui::studio::output_name(target)
+        );
+        assert!(
+            !labels(&mut app, App::gamer_room)
+                .iter()
+                .any(|s| s == &grant)
+        );
+        let startup = labels(&mut app, App::startup_lighting_page);
+        assert!(startup.iter().any(|s| s == "STARTUP LIGHTING"));
+        assert!(startup.iter().any(|s| s == &grant), "{startup:?}");
     }
 
     #[test]
@@ -3175,13 +3264,14 @@ mod tests {
             .pop()
             .expect("the layer column heading renders");
         assert_eq!(text_rects(&frame, "ADD EFFECT").len(), 1);
+        // The shell page no longer carries the extra lighting cards.
         let full_ctx = Context::default();
         let mut full_app = App::workspace(&full_ctx);
         let full = crate::ui::offscreen_frame(&full_ctx, RawInput::default(), |ui| {
             full_app.gamer_room(ui)
         });
-        assert!(!text_rects(&full, "LIGHTING SCENES").is_empty());
-        assert!(!text_rects(&full, "WI-FI LIGHTS").is_empty());
+        assert!(text_rects(&full, "LIGHTING SCENES").is_empty());
+        assert!(text_rects(&full, "WI-FI LIGHTS").is_empty());
         // Three column headings, left to right: layer list, timeline, properties.
         let timeline = one("TIMELINE");
         let right = one(&crate::i18n::uppercase(tr(

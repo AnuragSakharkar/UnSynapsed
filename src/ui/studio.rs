@@ -145,6 +145,7 @@ struct Run {
     // preview belongs to the exact connection on which it was started.
     routes: BTreeMap<Output, (u16, Unit)>,
     game: bool,
+    save: bool,
     start: Instant,
 }
 impl Run {
@@ -194,6 +195,14 @@ impl State {
     pub(super) fn timelines_changed(&mut self) {
         self.picker = None;
         self.revision = self.revision.wrapping_add(1);
+    }
+    #[cfg(test)]
+    pub(in crate::ui) fn test_panel(&mut self, pid: u16, unit: Unit, panel: Panel) {
+        self.panels.insert(pid, (unit, Ok(panel)));
+    }
+    #[cfg(test)]
+    pub(in crate::ui) fn test_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub(in crate::ui) fn ambient_preview_open(&self) -> bool {
@@ -579,12 +588,32 @@ impl App {
         targets: BTreeMap<Output, Program>,
         game: bool,
     ) {
+        self.start_scene_mode(title, targets, game, false);
+    }
+    pub(super) fn apply_saved_program(&mut self, name: &str, program: &Program) {
+        let targets: BTreeMap<Output, Program> = self
+            .play_targets(program)
+            .into_iter()
+            .map(|target| (target, program.clone()))
+            .collect();
+        if !targets.is_empty() {
+            self.start_scene_mode(name.into(), targets, false, true);
+        }
+    }
+    fn start_scene_mode(
+        &mut self,
+        title: String,
+        targets: BTreeMap<Output, Program>,
+        game: bool,
+        save: bool,
+    ) {
         self.play_scene(Run {
             startup: None,
             title,
             targets,
             routes: BTreeMap::new(),
             game,
+            save,
             start: Instant::now(),
         });
     }
@@ -686,11 +715,20 @@ impl App {
                 }
             }
             Pending::Start(_, run) if !run.game => {
+                let reason = result
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "Lighting failed.".into());
                 for (target, (pid, unit)) in run.routes {
                     if matches!(target, Output::Product(_))
                         && self.hardware.arrival(pid) == Some(unit)
                     {
-                        self.studio.refresh_panel(pid);
+                        if run.save {
+                            self.studio.panels.insert(pid, (unit, Err(reason.clone())));
+                        } else {
+                            self.studio.refresh_panel(pid);
+                        }
                     }
                 }
             }
@@ -817,6 +855,12 @@ impl App {
             Output::Dock => self.online && self.snap.slot > 0 && route(self.pid).paired().is_some(),
             Output::Product(model) => self.panel(model).is_some(),
         }
+    }
+    pub(super) fn play_targets(&self, program: &Program) -> Vec<Output> {
+        self.scene_outputs()
+            .into_iter()
+            .filter(|&t| self.can_play_target(t) && self.scene_supported(program, t))
+            .collect()
     }
     pub(super) fn scene_supported(&self, p: &Program, t: Output) -> bool {
         let selected = p.for_output(t);
@@ -1184,6 +1228,7 @@ mod tests {
                 targets: BTreeMap::from([(target, program.clone())]),
                 routes: BTreeMap::from([(target, (pid, app.hardware.arrivals[&pid]))]),
                 game: false,
+                save: false,
                 start: Instant::now(),
             },
         );
@@ -1544,6 +1589,7 @@ mod tests {
                 .map(|t| (t, Program::Preset(Light::default())))
                 .collect(),
             game,
+            save: false,
             start: Instant::now(),
         }
     }

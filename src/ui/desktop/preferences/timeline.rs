@@ -730,14 +730,6 @@ impl Editor {
         });
         effect::playback(ui, l);
     }
-    /// Apply a color sampled from the Ambient preview to the selected layer.
-    pub(super) fn pick_color(&mut self, rgb: Rgb) {
-        let old = self.draft.clone();
-        let l = &mut self.draft.layers[self.selected];
-        if self.colors.apply_picked(l, rgb) {
-            self.remember(old);
-        }
-    }
     fn zone_preview(&self, ui: &mut Ui, target: Output, items: &[(u8, &str)], battery: Option<u8>) {
         let selected = self.draft.selected(target);
         if selected.matrix_layout().is_some() || !items.iter().any(|(id, _)| selected.uses(*id)) {

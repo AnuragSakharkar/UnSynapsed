@@ -306,6 +306,7 @@ impl App {
             targets: [(target, program)].into(),
             routes: BTreeMap::new(),
             game: false,
+            save: false,
             start: Instant::now(),
         });
     }

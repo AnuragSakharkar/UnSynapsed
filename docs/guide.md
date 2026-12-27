@@ -101,7 +101,7 @@ If the keyboard wheel scrolls, close Synapse and open **Customize → Volume whe
 
 ### Add WiFi Device
 
-Use **Dashboard → Add WiFi Device** or **Gamer Room**. Open the dialog explicitly and select **Search** to browse the local lighting service for five seconds. **Add by IP** accepts a numeric, directly connected private or link-local IPv4 address. A search result alone never saves a device. Select **Verify and add** to check the product number and hardware address. **Identify**, **Read settings** and **Apply** reconnect and check the identity again. After a DHCP address change, add the light again to update its address. **Forget locally** removes the saved record without resetting the light.
+Use **Dashboard → Add WiFi Device** or **Wi-Fi lights**. Open the dialog explicitly and select **Search** to browse the local lighting service for five seconds. **Add by IP** accepts a numeric, directly connected private or link-local IPv4 address. A search result alone never saves a device. Select **Verify and add** to check the product number and hardware address. **Identify**, **Read settings** and **Apply** reconnect and check the identity again. After a DHCP address change, add the light again to update its address. **Forget locally** removes the saved record without resetting the light.
 
 - For a new **Key Light Chroma**, join the light's setup Wi-Fi from your operating system. Select **Set up Key Light → Identify Key Light** and check that your light flashes. Its setup protocol sends the home Wi-Fi name and password in clear text on that network. Only continue on the isolated network you trust. After setup, rejoin the home network and select **Search**. UnSynapsed never stores the password in its configuration or runs a shell command with it.
 - For **Aether Lamp Pro, Lamp, Light Bulb, Light Strip, Monitor Light Bar and Standing Light Bars**, complete initial Matter commissioning separately. Use **Find lights** once the light has joined your network. UnSynapsed does not implement Matter commissioning or cloud accounts.
@@ -111,7 +111,7 @@ These paths are experimental. The Windows hardware check read the actual V3 pair
 
 ### Philips Hue
 
-Choose **Gamer Room → Wi-Fi lights → Philips Hue** or **Add WiFi Device → Philips Hue**. Enter a Hue Bridge v2 address on the same local subnet. Press the physical link button and choose **Pair**. Turn lights on or off, then adjust brightness, white temperature or color where available. Changes are sent when you release the control. The focused **Lights** tab checks for changes from other apps about every five seconds while you’re idle.
+Choose **Wi-Fi lights → Philips Hue** or **Add WiFi Device → Philips Hue**. Enter a Hue Bridge v2 address on the same local subnet. Press the physical link button and choose **Pair**. Turn lights on or off, then adjust brightness, white temperature or color where available. Changes are sent when you release the control. The focused **Lights** tab checks for changes from other apps about every five seconds while you’re idle.
 
 For a room effect, create an Entertainment area in the Philips Hue app first. Open **Entertainment areas**, select the area and an effect or compatible saved Studio scene, then choose **Start streaming**. If the bridge needs a new streaming key, disconnect and pair again using its link button. The effect keeps running when you close the panel. Choose **Stop** or exit UnSynapsed to end it.
 
@@ -411,9 +411,9 @@ If you remove the profile open in the dedicated mouse or dock editor, that edito
 
 1. Save a timeline in **Gamer Room**. If you switch away from an unnamed timeline, you can name it in the save prompt.
 2. Choose the device and profile you want to use. Open its **Lighting** page and select **Advanced Effects** where available. Pick a compatible timeline and choose **Play** to try it. Playback runs in UnSynapsed and leaves the device’s stored effect intact.
-3. Check **Play on … when UnSynapsed opens** for each device you want to start automatically. You can also change this setting in Studio with the saved timeline open. For playback after signing in, enable **Settings > UnSynapsed > Start UnSynapsed when I sign in**.
+3. Check **Play on … when UnSynapsed opens** for each device you want to start automatically. You can also change this setting in **Startup lighting** with the saved timeline selected. For playback after signing in, enable **Settings > UnSynapsed > Start UnSynapsed when I sign in**.
 
-UnSynapsed checks the device, connection, profile and active slot before starting. It skips playback if the device is busy with a game, a lighting rule or another effect. **Stop** ends playback for this session. Clear the checkbox to cancel future starts. You can clear it in Studio even with the device unplugged.
+UnSynapsed checks the device, connection, profile and active slot before starting. It skips playback if the device is busy with a game, a lighting rule or another effect. **Stop** ends playback for this session. Clear the checkbox to cancel future starts. You can clear it in **Startup lighting** even with the device unplugged.
 
 Start **Audio Meter** and **Reactive** manually. Startup playback never opens an audio or key listener or shares your screen.
 
@@ -623,7 +623,7 @@ On mice with custom surface calibration, choose your own mat under **Calibration
 
 Automatic edits require a known lighting zone. To replace an unknown effect, use **… > Device options > Replace mouse lighting** or apply the dock lighting profile and confirm the replacement. Failed reads, malformed data and mismatched zones block that write. Full-profile writes and temporary live effects require a recognized effect. Static settings for Off, Spectrum and Wave accept complete unused color entries. Temporary effects require a restorable live scene. Animation leaves 75–100 ms after a frame for other work and skips missed frames. It checks the active profile and reads the zone before each change. Other device commands invalidate cached identity checks.
 
-- **Gamer Room** saves named lighting scenes. Load a scene into the editor. Confirm **Replace mouse lighting** for the mouse or **Write dock lighting** on the dock page.
+- **Lighting scenes** saves named lighting scenes. Load a scene into the editor. Confirm **Replace mouse lighting** for the mouse or **Write dock lighting** on the dock page.
 - **Lighting** can turn off V3 or dock lighting when the display goes off or the session is idle. Smart Dimming uses the mouse setting if it can be read and verified. The local fallback responds to movement on any pointing device and restores brightness after three seconds of inactivity. Host effects require the app to remain open. Battery Level, Fire and Tidal approximate the effect using one live color per zone. Audio response uses the Windows output level meter. After a disconnect or error, recheck the device.
 
 For Mouse Dock Chroma and Mouse Dock Pro, start **Battery Level** once on the Lighting page. After a successful start, UnSynapsed resumes the live color on the same connection and profile when a compatible mouse reports its charge. Mouse Dock Chroma needs one unambiguous mouse. Mouse Dock Pro uses the mouse paired to that dock. **Stop live effect** cancels automatic playback. The dock can show its own effect until the app starts.
@@ -652,6 +652,12 @@ Before switching back to 0.4.0, export a lighting backup in the current version.
 Use **Play preview** to check timing, direction and transparent colors before playing a scene on supported hardware. On disconnected devices with whole-zone lighting, Studio shows a swatch for each matching zone. A device drawing appears when the zone layouts share the same geometry. Audio Meter previews use simulated levels. Live Audio Meter playback requires Windows.
 
 Some animations triggered by a key press in Synapse run on the timeline clock instead. Studio loops after at most 300 seconds. Wheel keeps the direction of the first region across the layer. Use **Set center** on a device’s LED canvas to adjust the center. Synapse 3 Tidal layers and selections without a matching device layout are skipped and shown in the review. Studio never extends a missing selection to all lights.
+
+The canvas toolbar offers **Selector**, **Pen**, **Paint Bucket**, **Move** and **Clear Selection**, with the shortcuts S, P, B, M and C. **Clear Selection** removes the applied effect from the lights you select and leaves the layer in the timeline with no lights. Hover over **?** on the toolbar for the full shortcut list. Right-click the canvas for **Copy Selected Effect**, **Paste**, **Move**, **Reset to Default**, **Clear Selection** and **Refresh**. Press Esc to leave Move mode.
+
+The Studio page uses the three-column Synapse layout. On the left, **EFFECT LAYER** lists the layers with the **ADD EFFECT** tiles below; **More effects** holds the remaining effects. The centre column contains the device canvas and the timeline strip. On the right, **COLOR**, **PROPERTIES** and **PLAYBACK** edit the selected layer, and **SAVE** at the bottom stores the timeline and applies the current lighting to the connected devices. The **Ambient** panel uses **Region**, **Presets**, **Edit region** and the **Blend** slider, with the other Ambient settings under **Advanced**. **Wi-Fi lights**, **Lighting scenes**, **Sync lighting** and **Startup lighting** each have their own navigation section.
+
+Select a layer to edit its color in the color picker. **Shade** darkens or lightens the active color; 50 keeps the selected color. **+** saves the active color as a swatch under the color field. Click a swatch to apply it, right-click a swatch to remove it, and up to eight swatches are saved with your preferences. While the Ambient preview is open, **Eyedropper** samples a pixel from the preview image when you click it and applies that color to the active color stop. Without an open preview the button is disabled and the picker never starts screen capture.
 
 Keep the file under 16 MiB. For Synapse 3, each XML profile can be up to 4 MiB, with up to 16 MiB of XML in total. Export smaller packs if you have more than 256 files or resulting timelines.
 
