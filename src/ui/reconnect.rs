@@ -138,14 +138,12 @@ impl RuleEdit {
                 if *pid == self.unit.pid =>
             {
                 let slot = self.slot.as_ref().map_or(0, |s| s.id);
-                let actual = rules.iter().find(|s| s.slot == slot);
                 match next {
                     Some(rule) => {
-                        message.is_empty()
-                            && actual.is_some_and(|s| s.rate.is_some() && s.rule == *rule)
+                        message.is_empty() && polling_edit::confirmed_rule(rules, slot, *rule)
                     }
                     // A failed restoration must not re-arm a rule the user stopped.
-                    None => actual.is_none(),
+                    None => !rules.iter().any(|s| s.slot == slot),
                 }
             }
             (Action::Lighting(_), Reply::LightingRule(pid, Ok(true)))
@@ -716,7 +714,11 @@ impl App {
         self.reconnect.sessions.remove(&(pid, id));
     }
 
-    pub(super) fn confirm_restore_edits(&mut self, reply: &Reply) {
+    pub(super) fn confirm_restore_edits(
+        &mut self,
+        reply: &Reply,
+        write: Option<crate::catalog::WriteEvidence>,
+    ) {
         if let Some(edit) = self.reconnect.button.take()
             && let Reply::Button(target, Ok(_), true, _) = reply
             && *target == edit.target
@@ -806,6 +808,13 @@ impl App {
                     edit.confirm(rows, book);
                 }
             });
+        } else if matches!(reply, Reply::Controls(pid, Err(_)) if *pid == unit.pid)
+            && matches!(
+                write,
+                Some(crate::catalog::WriteEvidence::RuleStopped { .. })
+            )
+        {
+            self.save_restore_settings(|book| first.revoke_stopped_rule(book));
         }
     }
     pub(super) fn follow_restore_settings(&mut self, model: u16, old: &str, new: Option<&str>) {
@@ -1572,7 +1581,7 @@ mod tests {
             assert!(!watch.due && !watch.device_due);
             app.reconnect.rule = app.rule_edit(&start);
             assert_eq!(app.reconnect.rule.as_ref().unwrap().unit, current);
-            app.confirm_restore_edits(&Reply::LightingRule(FAST, Ok(true)));
+            app.confirm_restore_edits(&Reply::LightingRule(FAST, Ok(true)), None);
             assert_eq!(
                 app.saved_settings(current).and_then(|s| s.lighting),
                 Some(options)
@@ -1585,7 +1594,7 @@ mod tests {
             target: None,
         });
         app.reconnect.rule = app.rule_edit(&stop);
-        app.confirm_restore_edits(&Reply::LightingRule(FAST, Ok(false)));
+        app.confirm_restore_edits(&Reply::LightingRule(FAST, Ok(false)), None);
         assert_eq!(app.saved_settings(first).and_then(|s| s.lighting), None);
         assert_eq!(
             app.saved_settings(last).and_then(|s| s.lighting),
@@ -1658,10 +1667,10 @@ mod tests {
         app.rule_edit(&stop).unwrap().save(&mut revised, None);
         assert!(revised == before);
         app.reconnect.rule = app.rule_edit(&stop);
-        app.confirm_restore_edits(&Reply::LightingRule(
-            unit.pid,
-            Err("Level unavailable".into()),
-        ));
+        app.confirm_restore_edits(
+            &Reply::LightingRule(unit.pid, Err("Level unavailable".into())),
+            None,
+        );
         let profiles = &app.restore_settings()[&unit.folder()].profiles;
         assert_eq!(profiles["Work"].lighting, None);
         assert_eq!(profiles["Other"].lighting, Some(options));

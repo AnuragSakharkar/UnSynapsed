@@ -135,12 +135,13 @@ impl App {
             && self.hardware.connected.contains(&p.pid)
             && !self.catalog_preview(p.pid)
             && let Some(flow) = prompt(p.model, tab)
-            && let Some(action) =
-                self.hardware
-                    .defaults
-                    .picker(ui, p.pid, flow, self.pending.is_none())
         {
-            self.send(Job::DefaultAudio(action));
+            let ready = self.pending.is_none() && self.confirmation.is_none() && ui.is_enabled();
+            if let Some(action) = self.hardware.defaults.picker(ui, p.pid, flow, ready) {
+                self.send(Job::DefaultAudio(action));
+            } else if matches!(self.hardware.defaults.state, Some((_, Err(_)))) {
+                self.audio_report_button(ui, p.pid, report::Audio::Default(flow));
+            }
         }
     }
     pub(in crate::ui) fn default_received(&mut self, r: Choice, result: Result<List, String>) {

@@ -62,10 +62,7 @@ impl App {
             // Regular button edits use bank zero. Perfect 180 transitions
             // also touch a stored assignment and need the linked slot.
             Job::Button(target, Some(edit), ..) => {
-                if self.live_catalog_profile(target.pid)
-                    && edit.old[0] != 22
-                    && edit.binding.kind != ActionKind::Perfect180
-                {
+                if self.live_catalog_profile(target.pid) && !edit.touches_turn() {
                     return false;
                 }
                 target.pid
@@ -391,9 +388,11 @@ impl App {
     }
 
     pub(super) fn show_catalog_memory(&mut self, ctx: &Context, p: &Product) {
+        if self.report.showing() {
+            return;
+        }
         let connected = self.hardware.connected.contains(&p.pid);
         let busy = self.pending.is_some();
-        let dialog = &mut self.product.memory;
         let mut request = None;
         let modal = Modal::new(Id::new(("catalog-memory", p.pid))).show(ctx, |ui| {
             ui.set_width(530.);
@@ -412,31 +411,34 @@ impl App {
             } else {
                 request = ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 210.).max(120.))
-                    .id_salt(("slots", dialog.review.is_some()))
+                    .id_salt(("slots", self.product.memory.review.is_some()))
                     .show(ui, |ui| {
                         let warning = self.hardware.lighting_save_warning(
                             p.pid,
                             tr("This profile includes lighting. Enable Manage device lighting in Settings to save it to the device."),
                         );
-                        dialog.contents(ui, p, &self.library, warning)
+                        self.product.memory.contents(ui, p, &self.library, warning)
                     })
                     .inner;
             }
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(!busy && connected, Button::new(tr("Refresh")))
                     .clicked()
                 {
                     request = Some(Request::Inspect(p.pid));
                 }
+                if !busy && !self.product.memory.message.is_empty() && self.product.memory.inventory.is_none() {
+                    self.device_report_button(ui, Some(p.pid));
+                }
                 ui.add_enabled(!busy, Button::new(tr("Close"))).clicked()
             })
             .inner
         });
         if !busy && (modal.inner || modal.should_close()) {
-            dialog.open = false;
-            dialog.review = None;
+            self.product.memory.open = false;
+            self.product.memory.review = None;
         }
         if let Some(req) = request {
             self.send(Job::Memory(req));

@@ -600,7 +600,7 @@ fn translate(text: &str, depth: u8) -> String {
     }
     // The worker can append this to any successful update, including a macro
     // confirmation containing its user-supplied name.
-    const POLLING_STOPPED: &str = "Automatic polling stopped. Check the original profile's rate.";
+    use crate::worker::POLLING_STOPPED;
     if let Some(before) = text
         .strip_suffix(POLLING_STOPPED)
         .and_then(|v| v.strip_suffix(' '))

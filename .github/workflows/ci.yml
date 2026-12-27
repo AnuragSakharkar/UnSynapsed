@@ -73,6 +73,9 @@ jobs:
         os: ${{ fromJSON(needs.plan.outputs.mode == 'quick' && '["ubuntu-24.04"]' || '["windows-latest","ubuntu-24.04","macos-15"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
+      # Identify official main builds in the local device report, including
+      # snapshots that still have the previous stable version number.
+      UNSYNAPSED_BUILD_SHA: ${{ github.repository == 'remesis/UnSynapsed' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || '' }}
       RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

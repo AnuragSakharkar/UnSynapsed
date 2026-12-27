@@ -114,6 +114,16 @@ fn keyboard_gesture_survives_delayed_confirmation_refresh_and_restart() {
         let fresh = panel(&mut device, 56);
         script.deliver(Some(id), Reply::QuickLighting(pid, None, Ok(fresh.clone())));
         app.replies();
+        let receipt = app.last_save_summary(pid, None).unwrap();
+        for part in [
+            "Saved on this computer",
+            "Slot 2",
+            "Device confirmed",
+            "22%",
+        ] {
+            assert!(receipt.contains(part), "{receipt}");
+        }
+        assert_eq!(app.hardware.message, receipt);
         assert_eq!(app.saved_settings(unit).unwrap().slot.as_ref(), Some(&slot));
         inspect(&ctx, &mut app, &script, unit, Some(slot), fresh);
         let mut form = Form::default();
@@ -188,6 +198,18 @@ fn a_linked_mouse_gesture_keeps_independent_zone_receipts() {
             Reply::QuickLighting(pid, None, Ok(rows([56, 127]))),
         );
         app.replies();
+        let result = app.last_save_summary(pid, None).unwrap();
+        assert!(
+            result.contains("Saved on this computer")
+                && result.contains("22%")
+                && result.contains("49.8%")
+                && !result.contains("Device confirmed"),
+            "{result}"
+        );
+        assert_eq!(
+            app.failed_report_control(pid),
+            Some(Control::Zone { tx: 0x1f, zone: 5 })
+        );
         let receipts = &app.saved_settings(unit).unwrap().values;
         assert!(receipts.contains_key("zone-4"));
         assert!(!receipts.contains_key("zone-5"));

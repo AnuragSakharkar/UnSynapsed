@@ -411,3 +411,97 @@ fn changing_live_inputs_invalidates_replay_even_when_the_name_is_unchanged() {
     ticket.profile.stages.clear();
     assert!(Choice::mouse(&ticket).is_none());
 }
+
+#[test]
+fn dpi_must_confirm_its_own_row_before_revising_local_replay() -> anyhow::Result<()> {
+    use crate::catalog::{Change, Control, Value};
+    for case in 0..5 {
+        let dir = tempfile::tempdir()?;
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&dir);
+        let (worker, script) = Worker::scripted();
+        app.worker = worker;
+        let pid = 0xa7;
+        let p = &PRODUCTS[&pid];
+        let unit = Unit::new(pid, b"mouse", 1);
+        let dpi = Control::Dpi { tx: 31, max: 30000 };
+        let stages = Control::Stages { tx: 31, max: 30000 };
+        assert!(p.controls.contains(&dpi) && p.controls.contains(&stages));
+        let previous = Value::Dpi(800, 800);
+        let next = Value::Dpi(1200, 1200);
+        let table = Value::Stages {
+            active: 1,
+            count: 2,
+            dpi: [[1200, 1200], [2400, 2400], [0; 2], [0; 2], [0; 2]],
+        };
+        app.hardware.connected.push(pid);
+        app.hardware.plates.insert(pid, 6);
+        app.hardware.arrivals.insert(pid, unit);
+        let local = |lib: &mut Library, v| {
+            let set = lib.products.entry(p.model).or_default();
+            set.settings
+                .entry("Default".into())
+                .or_default()
+                .entry(pid)
+                .or_default()
+                .insert("DPI".into(), v);
+        };
+        local(&mut app.library, previous);
+        app.open_product(pid);
+        app.catalog_slot(pid, 1, Some(Slot::named(1, "Default")));
+        app.hardware.started(pid);
+        app.hardware
+            .received(pid, Ok(vec![(dpi, Ok(previous)), (stages, Ok(table))]));
+        let before = app.manual_plan(p, "Default")?.unwrap();
+        app.switching.local.insert(pid, "Default".into());
+        app.remember_catalog_plan(&before);
+        assert!(app.live_catalog_profile(pid) && !app.catalog_preview(pid));
+        let mut draft = app.library.clone();
+        local(&mut draft, next);
+        let revision = app.active_revision(p, &draft, None).unwrap();
+        let wanted = Choice::plan(&revision.plan).unwrap();
+        assert_eq!(revision.plan.dpi, Some([1200, 1200]));
+        app.library = draft;
+        app.send(Job::Change(Change {
+            pid,
+            control: dpi,
+            previous,
+            next,
+        }));
+        app.resume.revision = Some(revision);
+        let Some((id, Job::Change(c), arrival)) = script.next_request() else {
+            panic!()
+        };
+        assert_eq!((c.control, arrival), (dpi, Some(unit)));
+        let mut rows = vec![(stages, Ok(table))];
+        match case {
+            0 => rows.push((dpi, Ok(next))),
+            1 => rows.push((dpi, Ok(previous))),
+            2 => rows.push((dpi, Err("Read timed out".into()))),
+            3 => rows.extend([(dpi, Ok(next)), (dpi, Ok(previous))]),
+            _ => {}
+        }
+        script.deliver(Some(id), Reply::Controls(pid, Ok(rows)));
+        app.replies();
+        assert!(script.next_request().is_none());
+        let summary = app.last_save_summary(pid, None).unwrap();
+        let approved = app.active_profiles().get(&key(pid, unit)) == Some(&wanted);
+        assert_eq!(approved, case == 0, "wrong approval: {summary}");
+        app.switching.local.clear();
+        let choice = app.active_profiles()[&key(pid, unit)].clone();
+        assert_eq!(
+            app.resume_choice(pid, false, choice),
+            case == 0,
+            "{summary}"
+        );
+        if case == 0 {
+            let Some((_, Job::LiveButtons(replay), Some(arrival))) = script.next_request() else {
+                panic!("Expected one verified replay")
+            };
+            assert_eq!((arrival, replay.plan.dpi), (unit, Some([1200, 1200])));
+        }
+        assert!(script.next_request().is_none());
+    }
+    Ok(())
+}

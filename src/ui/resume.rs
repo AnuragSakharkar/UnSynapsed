@@ -282,14 +282,16 @@ impl App {
         let confirmed = match (revision.button, reply) {
             (Some(target), Reply::Button(t, Ok(_), true, _)) => target == *t,
             (None, Reply::Controls(id, Ok(rows))) if *id == pid => {
-                plan.dpi.is_some_and(|[x, y]| {
-                    rows.iter().any(|(_, result)| {
-                        result.as_ref().is_ok_and(|value| {
-                            crate::catalog::sensitivity::selected_dpi(*value)
-                                == Some(crate::catalog::Value::Dpi(x, y))
-                        })
-                    })
-                })
+                // A local profile replays selector zero only. An active
+                // stored stage can match while live DPI differs or failed.
+                use crate::catalog::{Control, Value};
+                let mut live = rows
+                    .iter()
+                    .filter(|(c, _)| matches!(c, Control::Dpi { .. }));
+                matches!(live.next(), Some((c, Ok(Value::Dpi(x, y))))
+                    if PRODUCTS[&pid].controls.contains(c)
+                        && plan.dpi == Some([*x, *y])
+                        && live.next().is_none())
             }
             _ => false,
         };

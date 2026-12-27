@@ -103,10 +103,10 @@ fn catalog_edits_pin_the_transport_and_cannot_approve_a_replacement() -> anyhow:
                     assert_eq!(edit.unit, first.endpoint(pid), "{route}");
                     app.reconnect.edits = edits;
                     app.reconnect.inventory(&later);
-                    app.confirm_restore_edits(&Reply::Controls(
-                        pid,
-                        Ok(vec![(control, Ok(value))]),
-                    ));
+                    app.confirm_restore_edits(
+                        &Reply::Controls(pid, Ok(vec![(control, Ok(value))])),
+                        None,
+                    );
                     assert!(app.restore_settings().is_empty(), "{route}");
                 }
             }
@@ -318,4 +318,95 @@ fn identical_keyboards_reconnect_in_reverse_without_sharing_profiles_or_permissi
             });
         }
     });
+}
+
+#[test]
+fn a_stopped_smart_latency_rule_cannot_resume_after_an_unreadable_row() {
+    use crate::catalog::{
+        WriteEvidence::{NotSent, RuleStopped},
+        listening::{Field, Mode},
+    };
+    let ctx = Context::default();
+    let pid = 0x0576;
+    let control = Control::Listening(Field::Latency);
+    let range = Value::AudioMode(Mode::Range);
+    let smart = Value::AudioMode(Mode::Smart);
+    let always = Value::AudioMode(Mode::Always);
+    let unit = Unit::new(pid, b"headset", 1);
+    for (manual, panel, evidence, retained) in [
+        (
+            range,
+            Ok(vec![(control, Err("timeout".into()))]),
+            NotSent,
+            false,
+        ),
+        (
+            range,
+            Err("timeout".into()),
+            RuleStopped { sent: false },
+            false,
+        ),
+        (
+            always,
+            Err("timeout".into()),
+            RuleStopped { sent: true },
+            false,
+        ),
+        (range, Err("rejected".into()), NotSent, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, script) = editor(&ctx, &dir, unit);
+        app.open_product(pid);
+        app.hardware.started(pid);
+        app.hardware.received(pid, Ok(vec![(control, Ok(range))]));
+        for (previous, next, rows, write) in [
+            (range, smart, Ok(vec![(control, Ok(smart))]), NotSent),
+            (smart, manual, panel, evidence),
+        ] {
+            app.send(Job::Change(Change {
+                pid,
+                control,
+                previous,
+                next,
+            }));
+            let Some((id, Job::Change(c), arrival)) = script.next_request() else {
+                panic!("expected a latency edit")
+            };
+            assert_eq!((c.next, arrival), (next, Some(unit)));
+            script.deliver_with(Some(id), Reply::Controls(pid, rows), Some(write));
+            app.replies();
+            assert!(app.pending.is_none() && script.next_request().is_none());
+            if next == smart {
+                let saved = app.shared_settings(unit).unwrap();
+                assert_eq!(
+                    Request::from_device(unit, saved).unwrap().rules.game,
+                    Some((control, smart))
+                );
+            }
+        }
+        drop(app);
+        let next = Unit::new(pid, b"headset", 2);
+        let (mut app, script) = editor(&ctx, &dir, next);
+        app.poll_restores(&ctx);
+        let mut queued = script.next_request();
+        if let Some((id, Job::WirelessPresence(u), _)) = queued {
+            assert_eq!(u, next);
+            script.deliver(Some(id), Reply::WirelessPresence(u, Ok(true)));
+            app.replies();
+            app.poll_restores(&ctx);
+            queued = script.next_request();
+        }
+        if retained {
+            let Some((_, Job::RestoreSettings(r), arrival)) = queued else {
+                panic!("a rejected change must preserve the rule")
+            };
+            assert_eq!(arrival, Some(next));
+            assert_eq!(r.rules.game, Some((control, smart)));
+        } else {
+            assert!(
+                queued.is_none(),
+                "the stopped rule was queued after restart"
+            );
+        }
+    }
 }

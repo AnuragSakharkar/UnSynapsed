@@ -347,14 +347,24 @@ impl Owner {
             local: self.local,
         }
     }
+    // A named hardware bank with an erased identifier can be replaced by
+    // another bank with the same label and number between connections.
+    fn can_replay(&self) -> bool {
+        self.local
+            || self.target != Target::Mouse
+            || self.slot.as_ref().is_some_and(Slot::identifies_bank)
+    }
     fn read<'a>(&self, book: &'a Book) -> Option<&'a [Value]> {
+        if !self.can_replay() {
+            return None;
+        }
         let key = self.key();
         book.iter()
             .find(|s| s.key == key)
             .map(|s| s.edits.as_slice())
     }
     fn record(&self, book: &mut Book, changes: Vec<Value>) {
-        if changes.is_empty() {
+        if changes.is_empty() || !self.can_replay() {
             return;
         }
         let key = self.key();
@@ -377,6 +387,22 @@ pub(in crate::ui) struct ReplyCheck {
     edits: Vec<Value>,
     local_inputs: bool,
     restoring: bool,
+}
+
+impl ReplyCheck {
+    /// Compare the exact edited fields, not all the unrelated live settings in
+    /// the command. Sleep is saved in a profile but never replayed on startup.
+    pub(in crate::ui) fn saved_in(&self, saved: &Profile, sleep: Option<u16>) -> bool {
+        !self.restoring
+            && saved.target == self.owner.target
+            && self.owner.name.as_ref() == Some(&saved.name)
+            && (sleep.is_some() || !self.edits.is_empty())
+            && sleep.is_none_or(|s| s == saved.sleep)
+            && self
+                .edits
+                .iter()
+                .all(|e| e.unchanged(saved, self.owner.pid))
+    }
 }
 
 #[derive(Default)]
