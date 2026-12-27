@@ -143,7 +143,7 @@ impl Editor {
                     }
                 }
             });
-        ui.menu_button("…", |ui| {
+        ui.menu_button("•••", |ui| {
             if ui.button(tr("New timeline")).clicked() {
                 action = Some(Intent::New(None));
                 ui.close();
