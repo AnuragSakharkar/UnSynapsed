@@ -4,11 +4,8 @@ use super::*;
 const NEUTRAL_SHADE: u8 = 50;
 pub(super) const MAX_SWATCHES: usize = 8;
 pub(super) fn add_swatch(swatches: &mut Vec<Rgb>, rgb: Rgb) -> bool {
-    if swatches.contains(&rgb) {
+    if swatches.len() >= MAX_SWATCHES || swatches.contains(&rgb) {
         return false;
-    }
-    if swatches.len() >= MAX_SWATCHES {
-        swatches.remove(0);
     }
     swatches.push(rgb);
     true
@@ -35,7 +32,7 @@ struct Shade {
 pub(super) struct Stops {
     selected: u16,
     dragging: bool,
-    layer: Option<usize>,
+    layer: Option<(usize, Kind, bool)>,
     shades: BTreeMap<u16, Shade>,
     eyedropper: bool,
 }
@@ -46,52 +43,45 @@ impl Stops {
     fn color_key(&self, l: &Layer) -> Option<u16> {
         match l.kind {
             Kind::Battery => None,
-            Kind::Reactive | Kind::Static if l.kind == Kind::Reactive && l.motion.random_color => {
-                None
-            }
+            Kind::Reactive if l.motion.random_color => None,
             Kind::Reactive | Kind::Static => Some(0),
-            Kind::Fire | Kind::Tidal | Kind::Audio if !l.motion.palette => Some(0),
+            Kind::Fire | Kind::Tidal | Kind::Audio if !l.motion.palette => {
+                Some(if self.selected == 500 { 500 } else { 0 })
+            }
             _ if l.kind.has_gradient() && !l.motion.palette => None,
-            _ => Some(self.selected),
+            _ => Some(if l.stops.contains_key(&self.selected) {
+                self.selected
+            } else {
+                0
+            }),
         }
     }
     pub(super) fn active_color(&self, l: &Layer) -> Option<Rgb> {
-        let key = self.color_key(l)?;
-        if l.kind == Kind::Reactive {
-            Some(l.gradient(0))
-        } else {
-            l.stops.get(&key).copied()
-        }
+        self.color_key(l).map(|key| l.gradient(key))
     }
-    /// Set the active palette entry, exactly as editing the colour field does.
-    pub(super) fn apply_picked(&mut self, l: &mut Layer, rgb: Rgb) -> bool {
-        if self.color_key(l).is_none() {
-            return false;
-        }
+    fn set_color(l: &mut Layer, key: u16, rgb: Rgb) -> bool {
         if l.kind == Kind::Reactive {
-            self.shades.remove(&0);
-            let changed = l.stops.get(&0) != Some(&rgb) || l.stops.get(&1000) != Some(&rgb);
-            if changed {
-                l.stops = BTreeMap::from([(0, rgb), (1000, rgb)]);
+            if l.stops.get(&0) == Some(&rgb) && l.stops.get(&1000) == Some(&rgb) {
+                return false;
             }
-            return changed;
-        }
-        let key = if l.kind == Kind::Static
-            || matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette
-        {
-            0
+            l.stops = BTreeMap::from([(0, rgb), (1000, rgb)]);
         } else {
-            if !l.stops.contains_key(&self.selected) {
-                self.selected = 0;
+            if l.stops.get(&key) == Some(&rgb)
+                || (l.stops.len() >= 64 && !l.stops.contains_key(&key))
+            {
+                return false;
             }
-            self.selected
-        };
-        self.shades.remove(&key);
-        let changed = l.stops.get(&key) != Some(&rgb);
-        if changed {
             l.stops.insert(key, rgb);
         }
-        changed
+        true
+    }
+    /// All three pickers edit the same stop, including an interpolated second color.
+    pub(super) fn apply_picked(&mut self, l: &mut Layer, rgb: Rgb) -> bool {
+        let Some(key) = self.color_key(l) else {
+            return false;
+        };
+        self.shades.remove(&key);
+        Self::set_color(l, key, rgb)
     }
     fn eyedropper_row(&mut self, ui: &mut Ui, preview_open: bool) {
         if !preview_open {
@@ -124,8 +114,15 @@ impl Stops {
             ui.spacing_mut().item_spacing.x = 5.;
             ui.label(tr("Swatches"));
             if ui
-                .add_enabled(active.is_some(), Button::new("+").small())
+                .add_enabled(
+                    swatches.len() < MAX_SWATCHES
+                        && active.is_some_and(|rgb| !swatches.contains(&rgb)),
+                    Button::new("+").small(),
+                )
                 .on_hover_text(tr("Save the active color as a swatch."))
+                .on_disabled_hover_text(tr(
+                    "Click a swatch to use its color. Right-click to remove it.",
+                ))
                 .clicked()
                 && let Some(rgb) = active
             {
@@ -196,6 +193,10 @@ impl Stops {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label(tr("Shade"));
+            ui.spacing_mut().slider_width = ui
+                .spacing()
+                .slider_width
+                .min((ui.available_width() - 50.).max(40.));
             if ui
                 .add(Slider::new(&mut value, 0..=100))
                 .on_hover_text(tr(
@@ -203,6 +204,7 @@ impl Stops {
                 ))
                 .changed()
             {
+                self.selected = key;
                 changed = self.set_shade(key, rgb, value);
             }
         });
@@ -211,6 +213,7 @@ impl Stops {
     fn insert(&mut self, l: &mut Layer, x: u16) {
         if l.stops.len() < 64 && !l.stops.contains_key(&x) {
             l.stops.insert(x, l.gradient(x));
+            self.shades.remove(&x);
         }
         if l.stops.contains_key(&x) {
             self.selected = x;
@@ -222,6 +225,9 @@ impl Stops {
             && let Some(c) = l.stops.remove(&self.selected)
         {
             l.stops.insert(x, c);
+            if let Some(shade) = self.shades.remove(&self.selected) {
+                self.shades.insert(x, shade);
+            }
             self.selected = x;
         }
     }
@@ -290,6 +296,37 @@ impl Stops {
             ));
     }
 
+    fn solid(&mut self, ui: &mut Ui, l: &mut Layer, key: u16, pair: bool) {
+        let mut rgb = l.gradient(key);
+        ui.horizontal_wrapped(|ui| {
+            if pair {
+                let label = if key == 0 {
+                    tr("Color 1")
+                } else {
+                    tr("Color 2")
+                };
+                if ui
+                    .selectable_value(&mut self.selected, key, label)
+                    .clicked()
+                {
+                    self.dragging = false;
+                }
+            } else {
+                ui.label(tr("Color"));
+            }
+            let picker = ui.color_edit_button_srgb(&mut rgb);
+            if picker.clicked() || picker.changed() {
+                self.selected = key;
+            }
+            if picker.changed() {
+                self.shades.remove(&key);
+                Self::set_color(l, key, rgb);
+            }
+        });
+        if self.shade_slider(ui, key, &mut rgb) {
+            Self::set_color(l, key, rgb);
+        }
+    }
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -299,66 +336,34 @@ impl Stops {
         swatches: &mut Vec<Rgb>,
         preview_open: bool,
     ) {
-        if self.layer != Some(layer) {
-            self.layer = Some(layer);
-            self.shades.clear();
+        let current = (layer, l.kind, l.motion.palette);
+        if self.layer != Some(current) {
+            *self = Self {
+                layer: Some(current),
+                ..Self::default()
+            };
         }
-        if l.kind == Kind::Reactive {
-            ui.add_enabled_ui(!l.motion.random_color, |ui| {
-                let mut color = l.gradient(0);
-                let picked = ui
-                    .horizontal(|ui| {
-                        ui.label(tr("Color"));
-                        ui.color_edit_button_srgb(&mut color).changed()
-                    })
-                    .inner;
-                if picked {
-                    self.shades.remove(&0);
-                }
-                if picked || self.shade_slider(ui, 0, &mut color) {
-                    l.stops = BTreeMap::from([(0, color), (1000, color)]);
-                }
-                self.eyedropper_row(ui, preview_open);
-                self.swatch_row(ui, l, swatches);
-            });
-            return;
+        if !preview_open || self.color_key(l).is_none() {
+            self.eyedropper = false;
         }
         if l.kind == Kind::Battery || l.kind.has_gradient() && !l.motion.palette {
             return;
         }
-        if l.kind == Kind::Static
-            || matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette
-        {
-            let picked = ui
-                .horizontal(|ui| {
-                    ui.label(tr("Color"));
-                    let mut picked = false;
-                    if let Some(rgb) = l.stops.get_mut(&0) {
-                        picked = ui.color_edit_button_srgb(rgb).changed();
+        let pair = matches!(l.kind, Kind::Fire | Kind::Tidal | Kind::Audio) && !l.motion.palette;
+        if pair || matches!(l.kind, Kind::Static | Kind::Reactive) {
+            ui.add_enabled_ui(self.color_key(l).is_some(), |ui| {
+                self.solid(ui, l, 0, pair);
+                if pair {
+                    if l.stops.len() < 64 || l.stops.contains_key(&500) {
+                        self.solid(ui, l, 500, true);
+                    } else {
+                        self.selected = 0;
+                        caption(ui, tr("Too many color stops."));
                     }
-                    picked
-                })
-                .inner;
-            if picked {
-                self.shades.remove(&0);
-            }
-            if let Some(rgb) = l.stops.get_mut(&0) {
-                self.shade_slider(ui, 0, rgb);
-            }
-            if l.kind != Kind::Static {
-                let mut alt = l.gradient(500);
-                let picked = ui
-                    .horizontal(|ui| ui.color_edit_button_srgb(&mut alt).changed())
-                    .inner;
-                if picked {
-                    self.shades.remove(&500);
                 }
-                if picked || self.shade_slider(ui, 500, &mut alt) {
-                    l.stops.insert(500, alt);
-                }
-            }
-            self.eyedropper_row(ui, preview_open);
-            self.swatch_row(ui, l, swatches);
+                self.eyedropper_row(ui, preview_open);
+                self.swatch_row(ui, l, swatches);
+            });
             return;
         }
         if !l.stops.contains_key(&self.selected) {
@@ -393,6 +398,7 @@ impl Stops {
                 .clicked()
             {
                 l.stops.remove(&selected);
+                self.shades.remove(&selected);
                 self.selected = 0;
             }
         });
@@ -511,15 +517,16 @@ mod tests {
         assert!(add_swatch(&mut sw, [4, 5, 6]));
         assert!(!add_swatch(&mut sw, [1, 2, 3]), "duplicate is ignored");
         assert_eq!(sw, vec![[1, 2, 3], [4, 5, 6]]);
-        for i in 10..(10 + MAX_SWATCHES as u8 + 2) {
+        for i in 2..MAX_SWATCHES as u8 {
             assert!(add_swatch(&mut sw, [i, i, i]));
         }
         assert_eq!(sw.len(), MAX_SWATCHES);
-        assert_eq!(sw[0], [12, 12, 12], "oldest swatches are dropped");
-        assert_eq!(sw[MAX_SWATCHES - 1], [19, 19, 19]);
+        let saved = sw.clone();
+        assert!(!add_swatch(&mut sw, [19, 19, 19]));
+        assert_eq!(sw, saved, "a full palette keeps all saved colors");
         remove_swatch(&mut sw, 0);
         assert_eq!(sw.len(), MAX_SWATCHES - 1);
-        assert_eq!(sw[0], [13, 13, 13]);
+        assert_eq!(sw[0], [4, 5, 6]);
         remove_swatch(&mut sw, 99);
         assert_eq!(sw.len(), MAX_SWATCHES - 1);
     }
@@ -665,6 +672,72 @@ mod tests {
         assert!(stops.apply_picked(&mut wave, [1, 2, 3]));
         assert_eq!(wave.stops[&500], [1, 2, 3]);
         assert_eq!(wave.stops[&0], [68, 240, 30]);
+    }
+
+    #[test]
+    fn two_color_effects_pick_and_save_the_selected_color_only() {
+        for kind in [Kind::Fire, Kind::Tidal, Kind::Audio] {
+            let ctx = Context::default();
+            let mut stops = Stops::default();
+            let mut layer = Layer::new(kind, 4000);
+            layer.motion.palette = false;
+            layer.stops.remove(&500);
+            let primary = layer.gradient(0);
+            let saved = [45, 33, 21];
+            let mut sw = vec![saved];
+            let frame = draw_panel(&ctx, &mut stops, &mut layer, &mut sw, true, vec![]);
+            click(
+                &ctx,
+                &mut stops,
+                &mut layer,
+                &mut sw,
+                true,
+                text_pos(&frame, "Color 2"),
+                PointerButton::Primary,
+            );
+            assert_eq!(stops.active_color(&layer), Some(layer.gradient(500)));
+            assert!(!layer.stops.contains_key(&500));
+            click(
+                &ctx,
+                &mut stops,
+                &mut layer,
+                &mut sw,
+                true,
+                swatch_center(&frame, saved),
+                PointerButton::Primary,
+            );
+            assert_eq!(layer.stops[&500], saved);
+            assert_eq!(layer.stops[&0], primary);
+            stops.apply_picked(&mut layer, [12, 34, 56]);
+            assert_eq!(layer.stops[&500], [12, 34, 56]);
+            assert_eq!(layer.stops[&0], primary);
+            click(
+                &ctx,
+                &mut stops,
+                &mut layer,
+                &mut sw,
+                true,
+                text_pos(&frame, "+"),
+                PointerButton::Primary,
+            );
+            assert_eq!(sw, vec![saved, [12, 34, 56]]);
+        }
+    }
+
+    #[test]
+    fn moving_a_stop_keeps_its_original_shade_base() {
+        let mut stops = Stops {
+            selected: 500,
+            ..Stops::default()
+        };
+        let mut l = Layer::new(Kind::Wave, 4000);
+        let original = l.gradient(500);
+        stops.set_shade(500, l.stops.get_mut(&500).unwrap(), 90);
+        stops.move_to(&mut l, 450);
+        assert_eq!(stops.sync_shade(450, l.gradient(450)), 90);
+        stops.set_shade(450, l.stops.get_mut(&450).unwrap(), NEUTRAL_SHADE);
+        assert_eq!(l.gradient(450), original);
+        assert!(!stops.shades.contains_key(&500));
     }
 
     #[test]
