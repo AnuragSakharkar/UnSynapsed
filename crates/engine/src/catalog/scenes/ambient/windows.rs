@@ -253,6 +253,91 @@ pub(super) fn color(a: Area, grid: Option<&mut Grid>, monitor: Option<Monitor>) 
     )
 }
 
+pub(super) fn preview_snapshot(area: Area, monitor: Option<Monitor>) -> Result<Thumbnail> {
+    let _pixels = PhysicalPixels::enter()?;
+    monitors::guarded_capture(
+        monitor,
+        None,
+        || screens(monitor.is_some()),
+        guard,
+        |screen, _| read_thumbnail(screen.desktop_rect(area)?),
+    )
+}
+
+fn read_thumbnail([x, y, w, h]: [i32; 4]) -> Result<Thumbnail> {
+    let [pw, ph] = crate::thumbnail::fit(
+        u32::try_from(w).unwrap_or(0),
+        u32::try_from(h).unwrap_or(0),
+        crate::thumbnail::MAX_W,
+        crate::thumbnail::MAX_H,
+    );
+    ensure!(
+        pw > 0 && ph > 0,
+        "Could not read the selected screen region."
+    );
+    let (width, height) = (pw as i32, ph as i32);
+    // SAFETY: the source DC belongs to this thread. Downscale the checked
+    // rectangle into a bounded 32-bit DIB and flush GDI before reading it.
+    unsafe {
+        let display = GetDC(null_mut());
+        ensure!(!display.is_null(), "Couldn’t sample the display.");
+        let dc = CreateCompatibleDC(display);
+        let mut data = null_mut();
+        let meta = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dib = CreateDIBSection(display, &meta, DIB_RGB_COLORS, &mut data, null_mut(), 0);
+        let result = (|| {
+            ensure!(
+                !dc.is_null() && !dib.is_null() && !data.is_null(),
+                "Couldn’t sample the display."
+            );
+            let old = SelectObject(dc, dib);
+            ensure!(
+                !old.is_null() && old as isize != -1,
+                "Display sampling failed"
+            );
+            let ready = SetStretchBltMode(dc, HALFTONE) != 0
+                && SetBrushOrgEx(dc, 0, 0, null_mut()) != 0
+                && crate::foreground::interactive()
+                && !super::super::management::revoked()
+                && StretchBlt(dc, 0, 0, width, height, display, x, y, w, h, SRCCOPY) != 0
+                && GdiFlush() != 0
+                && crate::foreground::interactive();
+            SelectObject(dc, old);
+            ensure!(ready, INACTIVE);
+            let pixels =
+                std::slice::from_raw_parts(data.cast::<[u8; 4]>(), (width * height) as usize);
+            let mut rgb = Vec::with_capacity(pixels.len() * 3);
+            for p in pixels.iter() {
+                rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+            }
+            Ok(Thumbnail {
+                width: pw,
+                height: ph,
+                rgb,
+            })
+        })();
+        if !dc.is_null() {
+            DeleteDC(dc);
+        }
+        if !dib.is_null() {
+            DeleteObject(dib);
+        }
+        ReleaseDC(null_mut(), display);
+        result
+    }
+}
+
 fn read([x, y, w, h]: [i32; 4], grid: Option<&mut Grid>) -> Result<Rgb> {
     let width = w.min(WIDTH as i32);
     let height = h.min(HEIGHT as i32);

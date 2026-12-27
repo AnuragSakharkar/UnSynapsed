@@ -2,7 +2,7 @@
 //! every region and effect needed for playback and restoration. Frame-only
 //! devices with a known layout and release sequence have dedicated players.
 pub mod adaptive;
-pub(crate) mod ambient;
+pub mod ambient;
 #[cfg(target_os = "linux")]
 pub use crate::screencast::consent::{remember_display, set_remember_display};
 pub use ambient::Batch as AmbientBatch;
@@ -808,6 +808,35 @@ impl Bank {
             .chain(self.1.iter().map(|c| (cooler::TARGET, c.token)))
             .filter(|(_, token)| *token != 0)
     }
+    /// Shortest interval any active controller program needs between frames.
+    /// Ambient asks for its selected rate; a game, stream or profile program
+    /// keeps the default interval.
+    pub fn frame_interval(&self) -> Duration {
+        let cooler = self.1.as_ref().map(|c| {
+            if c.game.is_some() {
+                crate::live_effects::FRAME
+            } else {
+                c.program.frame_interval()
+            }
+        });
+        let players = self.0.values().filter_map(|p| {
+            // A matrix stream can itself be the Ambient player.
+            // Only a game override replaces its timeline.
+            if p.game.is_some() {
+                Some(crate::live_effects::FRAME)
+            } else if p.nommo.is_some()
+                || p.kraken.is_some()
+                || p.stream.is_some()
+                || matches!(&p.program, Program::Layers(t) if !t.reactive())
+            {
+                Some(p.program.frame_interval())
+            } else {
+                None
+            }
+        });
+        FrameDeadline::interval(cooler.into_iter().chain(players))
+    }
+
     /// A native read starts after verification. Waking a full interval
     /// after the previous tick's *start* can be just too early and lose a
     /// whole frame. Never shorten USB quiet time or delay another effect.

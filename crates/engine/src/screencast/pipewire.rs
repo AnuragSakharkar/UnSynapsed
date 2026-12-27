@@ -549,8 +549,8 @@ mod tests {
     fn near_deadline_signals_keep_the_rate_and_check_for_stop() -> Result<()> {
         use crate::screencast::{Area, Rate, Simulated};
         let area = Area([0, 0, 100, 100]);
-        let (user, worker) = Simulated::start_with(area, Some(Rate::Ten));
-        let period = Rate::Ten.interval();
+        let (user, worker) = Simulated::start_with(area, Some(Rate::TEN));
+        let period = Rate::TEN.interval();
         let jitter = Duration::from_millis(1);
         worker.frame([20; 3]);
         let next = || {
@@ -890,7 +890,7 @@ mod tests {
         use crate::screencast::{Area, Rate, Simulated};
         use std::time::Duration;
         let area = Area([25, 50, 75, 100]);
-        let (user, worker) = Simulated::start_with(area, Some(Rate::Ten));
+        let (user, worker) = Simulated::start_with(area, Some(Rate::TEN));
         let progress = FrameProgress::default();
         let mut at = Instant::now();
         // Physical and fractional-scale stream dimensions. The portal's
@@ -934,7 +934,7 @@ mod tests {
             let view = spec.frame(&data, 3, len, layout)?;
             let [lw, lh] = view.logical_size();
             assert_eq!(area.rect(lw, lh)?, [x, y, w, h]);
-            at += Rate::Ten.interval();
+            at += Rate::TEN.interval();
             let mut damage = progress.changes(spec, layout, Some(&[0; 16]));
             assert_eq!(damage, Damage::Full);
             if index > 0 {

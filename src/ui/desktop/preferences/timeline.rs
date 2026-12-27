@@ -4,6 +4,14 @@ use super::*;
 mod art;
 mod canvas;
 mod colors;
+pub(super) const MAX_SWATCHES: usize = colors::MAX_SWATCHES;
+
+/// The draft owns edits and undo history. Saved swatches and a live
+/// screen preview each have their own lifetime, outside of the timeline.
+struct Palette<'a> {
+    swatches: &'a mut Vec<Rgb>,
+    studio: &'a mut crate::ui::studio::State,
+}
 mod controls;
 mod effect;
 mod files;
@@ -310,7 +318,10 @@ impl Editor {
         let length = self.draft.length;
         let to_time = |fraction: f32| (fraction.clamp(0., 1.) * length as f32).round() as u32;
         let rows = self.draft.layers.len();
-        let label = (ui.available_width() * 0.24).clamp(92., 210.);
+        let title = tr("TIMELINE");
+        let label = (ui.available_width() * 0.24)
+            .max(text_width(ui, title, 13.) + 8.)
+            .clamp(92., 210.);
         let (r, s) =
             ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click_and_drag());
         let range = (r.left() + label)..=r.right().max(r.left() + label + 8.);
@@ -324,7 +335,7 @@ impl Editor {
         ui.painter().text(
             r.left_center(),
             Align2::LEFT_CENTER,
-            tr("TIMELINE"),
+            title,
             FontId::proportional(13.),
             SOFT,
         );
@@ -527,7 +538,7 @@ impl Editor {
             self.moving = None;
         }
     }
-    fn properties(&mut self, ui: &mut Ui, zones: &Zones) {
+    fn properties(&mut self, ui: &mut Ui, zones: &Zones, palette: &mut Palette<'_>) {
         let l = &mut self.draft.layers[self.selected];
         overline(ui, &crate::i18n::uppercase(tr(l.kind.label())));
         ui.add_space(7.);
@@ -570,7 +581,7 @@ impl Editor {
                 });
         });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut l.visible, tr("Visible"));
+            ui.checkbox(l.editor_visible_mut(), tr("Visible"));
             if small(ui, tr("Reset effect")).clicked() {
                 l.reset();
             }
@@ -624,11 +635,13 @@ impl Editor {
             }
             ui.label(tr("Zones"));
             if ui
-                .selectable_label(l.mask.is_empty() && l.pixels.is_none(), tr("All zones"))
+                .selectable_label(
+                    !l.selection_cleared() && l.mask.is_empty() && l.pixels.is_none(),
+                    tr("All zones"),
+                )
                 .clicked()
             {
-                l.mask.clear();
-                l.pixels = None;
+                l.select_all();
             }
             let available: BTreeMap<_, _> = zones
                 .iter()
@@ -642,15 +655,37 @@ impl Editor {
                 if ui
                     .selectable_label(l.mask.contains(&id), tr(label))
                     .clicked()
-                    && !l.mask.remove(&id)
                 {
-                    l.pixels = None;
-                    l.mask.insert(id);
+                    if l.mask.remove(&id) {
+                        if l.mask.is_empty() {
+                            l.clear_selection();
+                        }
+                    } else {
+                        if l.selection_cleared() || l.pixels.is_some() {
+                            l.select_all();
+                        }
+                        l.mask.insert(id);
+                    }
                 }
             }
         });
         effect::motion(ui, l, &mut self.canvas.center);
-        self.colors.show(ui, l, self.position);
+        self.colors.show(
+            ui,
+            l,
+            self.position,
+            self.selected,
+            palette.swatches,
+            palette.studio.ambient_preview_open(),
+        );
+        if self.colors.active_color(l).is_some()
+            && let Some(rgb) =
+                palette
+                    .studio
+                    .color_preview(ui, self.draft.ambient, self.colors.eyedropper_armed())
+        {
+            self.colors.apply_picked(l, rgb);
+        }
     }
     fn zone_preview(&self, ui: &mut Ui, target: Output, items: &[(u8, &str)], battery: Option<u8>) {
         let selected = self.draft.selected(target);
@@ -713,7 +748,18 @@ impl Editor {
     fn draw(&mut self, ui: &mut Ui, zones: &Zones, maps: &canvas::Maps, battery: Option<u8>) {
         let original = self.draw_toolbar(ui);
         let available = ui.available_height();
-        self.draw_workspace(ui, zones, maps, battery, original, available);
+        self.draw_workspace(
+            ui,
+            zones,
+            maps,
+            battery,
+            original,
+            available,
+            Palette {
+                swatches: &mut Vec::new(),
+                studio: &mut Default::default(),
+            },
+        );
     }
 
     fn workspace_min_width(&self) -> f32 {
@@ -722,6 +768,7 @@ impl Editor {
         layers + 300. + properties
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_workspace(
         &mut self,
         ui: &mut Ui,
@@ -730,6 +777,7 @@ impl Editor {
         battery: Option<u8>,
         original: Timeline,
         available: f32,
+        mut palette: Palette<'_>,
     ) {
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -837,7 +885,7 @@ impl Editor {
                             Some((side - ui.input(|i| i.pointer.delta().x)).clamp(254., 410.));
                     }
                     panel(ui, "properties-panel", side, height, true, |ui| {
-                        self.properties(ui, zones);
+                        self.properties(ui, zones, &mut palette);
                     });
                 }
             });
@@ -882,6 +930,39 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_translated_title_clears_the_first_timestamp_on_narrow_timelines() {
+        let ctx = Context::default();
+        let old = crate::i18n::Language::current();
+        let mut editor = Editor::default();
+        editor.draft.length = 300_000;
+        for &lang in crate::i18n::Language::ALL {
+            lang.activate();
+            crate::ui::style::configure_fonts(&ctx);
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(280.);
+                editor.tracks(ui);
+            });
+            let bounds = |label: &str| {
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::Text(text) if text.galley.text() == label => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {lang:?} {label}"))
+            };
+            assert!(
+                bounds(tr("TIMELINE")).right() < bounds("0.00s").left(),
+                "{lang:?}"
+            );
+        }
+        old.activate();
+    }
+
     #[test]
     fn gamer_room_workspace_height_tracks_available_viewport() {
         assert_eq!(workspace_height(200.), 440.);
@@ -1000,6 +1081,21 @@ mod tests {
             assert_eq!((l.start, l.end), (start, end));
         }
     }
+    #[test]
+    fn picked_color_applies_to_the_selected_layer_and_is_undoable() {
+        let mut s = Editor::default();
+        s.draft.layers[0].kind = Kind::Static;
+        let before = s.draft.clone();
+        assert!(
+            s.colors
+                .apply_picked(&mut s.draft.layers[s.selected], [12, 34, 56])
+        );
+        s.record_edit(before.clone(), false);
+        assert_eq!(s.draft.layers[0].gradient(0), [12, 34, 56]);
+        assert_eq!(s.history, vec![before]);
+        assert!(s.draft.validate().is_ok());
+    }
+
     #[test]
     fn resizing_to_a_short_loop_keeps_even_tiny_layers_editable() {
         let mut s = Editor::default();

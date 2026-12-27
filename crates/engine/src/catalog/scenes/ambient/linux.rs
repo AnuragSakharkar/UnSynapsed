@@ -278,6 +278,101 @@ fn read(
     mean(sample.into_iter())
 }
 
+pub(super) fn preview_snapshot(area: Area, monitor: Option<Monitor>) -> Result<Thumbnail> {
+    let desktop = connect()?;
+    monitors::guarded_capture(
+        monitor,
+        None,
+        || desktop.list(),
+        |_| desktop.guard(),
+        |screen, _| read_thumbnail(&desktop, screen, area),
+    )
+}
+
+// One bounded image of the selected region. Rows are read as one-pixel
+// scanlines and the chosen columns are sampled from each row.
+fn read_thumbnail(desktop: &Desktop, screen: Screen, area: Area) -> Result<Thumbnail> {
+    let c = &desktop.connection;
+    let setup = c.setup();
+    let root = desktop.root();
+    let view = root
+        .allowed_depths
+        .iter()
+        .flat_map(|m| m.visuals.iter())
+        .find(|v| v.visual_id == root.root_visual)
+        .context("Cannot read the desktop colors")?;
+    let masks = [view.red_mask, view.green_mask, view.blue_mask];
+    ensure!(
+        masks.iter().all(|m| *m != 0)
+            && setup
+                .pixmap_formats
+                .iter()
+                .any(|f| f.depth == root.root_depth && f.bits_per_pixel == 32),
+        "This screen uses an unsupported pixel format."
+    );
+    let [x, y, w, h] = screen.desktop_rect(area)?;
+    ensure!(
+        x >= 0
+            && y >= 0
+            && x + w <= root.width_in_pixels.into()
+            && y + h <= root.height_in_pixels.into(),
+        "Selected region outside the desktop"
+    );
+    let x = i16::try_from(x).context("Selected region outside the desktop")?;
+    let w16 = u16::try_from(w).context("Selected region outside the desktop")?;
+    let (wu, hu) = (
+        u32::try_from(w).context("Selected region outside the desktop")?,
+        u32::try_from(h).context("Selected region outside the desktop")?,
+    );
+    let [pw, ph] = crate::thumbnail::fit(wu, hu, crate::thumbnail::MAX_W, crate::thumbnail::MAX_H);
+    ensure!(
+        pw > 0 && ph > 0,
+        "Could not read the selected screen region."
+    );
+    let rows = (0..ph)
+        .map(|row| {
+            let offset = ((2 * u64::from(row) + 1) * u64::from(hu) / (2 * u64::from(ph))) as i32;
+            i16::try_from(y + offset).context("Selected region outside the desktop")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut requests = Vec::with_capacity(rows.len());
+    for row in rows {
+        crate::catalog::scenes::require_management()?;
+        requests.push(c.get_image(ImageFormat::Z_PIXMAP, root.root, x, row, w16, 1, u32::MAX)?);
+    }
+    c.flush()?;
+    let columns = (0..pw)
+        .map(|col| ((2 * u64::from(col) + 1) * u64::from(wu) / (2 * u64::from(pw))) as usize)
+        .collect::<Vec<_>>();
+    let mut rgb = Vec::with_capacity(pw as usize * ph as usize * 3);
+    for req in requests {
+        let r = req.reply()?;
+        ensure!(
+            r.depth == root.root_depth && r.data.len() == w as usize * 4,
+            "Display changed while sampling"
+        );
+        for &col in &columns {
+            let b = [
+                r.data[col * 4],
+                r.data[col * 4 + 1],
+                r.data[col * 4 + 2],
+                r.data[col * 4 + 3],
+            ];
+            let value = if setup.image_byte_order == ImageOrder::LSB_FIRST {
+                u32::from_le_bytes(b)
+            } else {
+                u32::from_be_bytes(b)
+            };
+            rgb.extend(masks.map(|m| ((u64::from(value & m) * 255) / u64::from(m)) as u8));
+        }
+    }
+    Ok(Thumbnail {
+        width: pw,
+        height: ph,
+        rgb,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::native::TILES;

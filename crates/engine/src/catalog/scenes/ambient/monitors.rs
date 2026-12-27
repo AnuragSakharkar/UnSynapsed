@@ -1,7 +1,9 @@
 //! Live display metadata. A choice belongs to one desktop arrangement.
 //! Neither native identifiers nor screen contents belong in a saved scene.
+#[cfg(test)]
+use super::Rgb;
 use super::{
-    Area, Rgb,
+    Area,
     native::{Grid, TILES},
 };
 use anyhow::{Context, Result, ensure};
@@ -218,26 +220,26 @@ pub(super) fn capture(
 
 /// Check both the selected monitor and the desktop session around the read.
 /// A lock or user switch can leave the entire display layout unchanged.
-pub(super) fn guarded_capture(
+pub(super) fn guarded_capture<R>(
     selected: Option<Monitor>,
     grid: Option<&mut Grid>,
     mut list: impl FnMut() -> Result<Vec<Monitor>>,
     mut guard: impl FnMut(Screen) -> Result<()>,
-    read: impl FnOnce(Screen, Option<&mut Grid>) -> Result<Rgb>,
-) -> Result<Rgb> {
+    read: impl FnOnce(Screen, Option<&mut Grid>) -> Result<R>,
+) -> Result<R> {
     let current = list()?
         .into_iter()
         .find(|&m| selected.map_or_else(|| m.primary(), |target| target == m))
         .context(CHANGED)?;
     let mut scratch = grid.as_ref().map(|_| Grid([[0; 3]; TILES]));
     guard(current.screen)?;
-    let average = read(current.screen, scratch.as_mut())?;
+    let result = read(current.screen, scratch.as_mut())?;
     ensure!(list()?.contains(&current), CHANGED);
     guard(current.screen)?;
     if let (Some(output), Some(complete)) = (grid, scratch) {
         *output = complete;
     }
-    Ok(average)
+    Ok(result)
 }
 
 #[cfg(test)]

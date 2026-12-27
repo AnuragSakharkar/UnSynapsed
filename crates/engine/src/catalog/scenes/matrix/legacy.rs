@@ -407,7 +407,7 @@ fn two_cell_kitty_plays_one_volatile_color_and_rechecks_shape_and_effects() -> R
         let targets = ambient_plan(
             &[(target, (panel.clone(), [0, 0]))].into(),
             AREA,
-            Rate::Ten,
+            Rate::TEN,
             true,
         )?;
         let group = Group {

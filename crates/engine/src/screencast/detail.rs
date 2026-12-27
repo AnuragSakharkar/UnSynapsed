@@ -206,20 +206,20 @@ mod tests {
     fn neighboring_keys_remain_separate_in_a_shared_region() -> Result<()> {
         let views = arrangement()?;
         let layout = layout::find(0x226, 1).unwrap();
-        let keys = Projection::new(views[&Output::Product(0x226)], layout, true, Rate::Five);
+        let keys = Projection::new(views[&Output::Product(0x226)], layout, true, Rate::FIVE);
         let strip = Projection::new(
             views[&Output::Product(0xf0d)],
             layout::find(0xf0d, 0).unwrap(),
             true,
-            Rate::Five,
+            Rate::FIVE,
         );
-        let (mut first, worker) = Simulated::start_with(FULL, Some(Rate::Five));
+        let (mut first, worker) = Simulated::start_with(FULL, Some(Rate::FIVE));
         first.set_projection([FULL].into(), Some(&keys));
         let current = std::sync::Mutex::new(Arc::downgrade(&first.session));
         let mut next = crate::screencast::Subscription::subscribe(
             &current,
             [FULL].into(),
-            Some(Rate::Five),
+            Some(Rate::FIVE),
             crate::screencast::PRIVATE,
             |_, _| panic!("second portal"),
         )?;
@@ -317,7 +317,7 @@ mod tests {
     fn all_full_size_keyboard_samples_land_inside_their_physical_keys() -> Result<()> {
         let views = arrangement()?;
         let layout = layout::find(0x226, 1).unwrap();
-        let keyboard = Projection::new(views[&Output::Product(0x226)], layout, true, Rate::Five);
+        let keyboard = Projection::new(views[&Output::Product(0x226)], layout, true, Rate::FIVE);
         let boxes: std::collections::BTreeSet<_> = keyboard
             .footprints
             .iter()
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn precise_means_and_offsets_honor_rotation_stride_damage_and_linear_light() -> Result<()> {
         let layout = layout::find(0x226, 1).unwrap();
-        let mut keyboard = Projection::new(View::WHOLE, layout, true, Rate::Ten);
+        let mut keyboard = Projection::new(View::WHOLE, layout, true, Rate::TEN);
         keyboard.tune(Tuning {
             linear: true,
             ..Default::default()

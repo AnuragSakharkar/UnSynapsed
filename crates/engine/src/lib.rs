@@ -35,5 +35,6 @@ mod screencast;
 #[cfg(any(test, feature = "test-support"))]
 pub mod simulation;
 pub mod studio;
+pub mod thumbnail;
 pub mod tracking;
 pub mod wheel;

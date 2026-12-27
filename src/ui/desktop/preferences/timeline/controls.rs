@@ -397,6 +397,7 @@ impl App {
                 ui.set_width(viewport.width().max(min_width + 32.));
                 let prefs = &mut self.desk.prefs;
                 let state = &mut prefs.studio;
+                let mut swatches = prefs.data.color_swatches.clone();
                 compact_card(ui, |ui| {
                     ui.set_min_width(min_width);
                     state.draw_workspace(
@@ -406,6 +407,10 @@ impl App {
                         self.snap.battery,
                         original,
                         viewport.height(),
+                        Palette {
+                            swatches: &mut swatches,
+                            studio: &mut self.studio,
+                        },
                     );
                     save |= state.canvas.save && state.changed(&prefs.data);
                     if state.changed(&prefs.data)
@@ -423,7 +428,13 @@ impl App {
                 {
                     self.studio.refresh_panel(pid);
                 }
-                if state.rack.open_ambient {
+                let open_ambient = state.rack.open_ambient;
+                if swatches != prefs.data.color_swatches {
+                    let mut next = prefs.data.clone();
+                    next.color_swatches = swatches;
+                    self.store_preferences(next);
+                }
+                if open_ambient {
                     self.open_ambient_tab();
                     ui.ctx().request_repaint();
                 }

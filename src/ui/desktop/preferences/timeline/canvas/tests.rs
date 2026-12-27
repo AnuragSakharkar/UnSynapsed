@@ -55,6 +55,43 @@ fn label(f: &FullOutput, name: &str) -> Pos2 {
         })
         .unwrap_or_else(|| panic!("Missing key {name}"))
 }
+fn label_last(f: &FullOutput, name: &str) -> Pos2 {
+    f.shapes
+        .iter()
+        .rev()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == name => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing key {name}"))
+}
+fn right_pointer(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+fn right_click(ctx: &Context, e: &mut Editor, p: Pos2) {
+    let m = Modifiers::NONE;
+    run(
+        ctx,
+        e,
+        vec![Event::PointerMoved(p), right_pointer(p, true)],
+        m,
+    );
+    run(ctx, e, vec![right_pointer(p, false)], m);
+}
+fn menu_action(ctx: &Context, e: &mut Editor, name: &str) {
+    let m = Modifiers::NONE;
+    let frame = run(ctx, e, vec![], m);
+    let w = label(&frame, "W");
+    right_click(ctx, e, w);
+    let frame = run(ctx, e, vec![], m);
+    let item = label_last(&frame, name);
+    click(ctx, e, item, m);
+}
 fn click(ctx: &Context, e: &mut Editor, p: Pos2, m: Modifiers) {
     run(ctx, e, vec![Event::PointerMoved(p), pointer(p, true, m)], m);
     run(ctx, e, vec![pointer(p, false, m)], m);
@@ -582,4 +619,256 @@ fn room_overview_shows_zone_swatches_without_guessing_a_keyboard_layout() {
         if r.fill==expected && r.rect.width()>6. && s.clip_rect.contains_rect(r.rect)))
     );
     assert_eq!(t, Timeline::default());
+}
+
+#[test]
+fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    for name in [
+        "Selector",
+        "Pen",
+        "Paint Bucket",
+        "Move",
+        "Clear Selection",
+        "Fit",
+    ] {
+        let _ = label(&frame, name);
+    }
+    let w = label(&frame, "W");
+    click(&ctx, &mut e, w, plain);
+    assert_eq!(selected(&e), [26]);
+    run(&ctx, &mut e, vec![key(Key::C, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Clear);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let w = label(&frame, "W");
+    click(&ctx, &mut e, w, plain);
+    let layer = &e.draft.layers[e.selected];
+    assert!(layer.pixels.is_none());
+    assert!(layer.selection_cleared());
+    assert!(!layer.contains(0));
+    assert!(!layer.contains(5));
+    assert_eq!(
+        e.draft.validate().unwrap_err().to_string(),
+        "Select one or more lights on the device map."
+    );
+    // The existing Selector shortcut still works.
+    run(&ctx, &mut e, vec![key(Key::S, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Select);
+}
+
+#[test]
+fn canvas_shortcuts_icon_shows_shortcuts_on_hover() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.);
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let icon = label(&frame, "?");
+    run(&ctx, &mut e, vec![Event::PointerMoved(icon)], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let _ = label(&frame, "Canvas shortcuts");
+    for row in SHORTCUTS {
+        let _ = label(&frame, &shortcut_label(row));
+    }
+}
+
+#[test]
+fn right_click_canvas_opens_synapse_menu_and_move_mode_exits_on_escape() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let w = label(&frame, "W");
+    right_click(&ctx, &mut e, w);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    for name in [
+        "Copy Selected Effect",
+        "Paste",
+        "Move",
+        "Reset to Default",
+        "Clear Selection",
+        "Refresh",
+    ] {
+        let _ = label(&frame, name);
+    }
+    let item = label_last(&frame, "Move");
+    click(&ctx, &mut e, item, plain);
+    assert_eq!(e.canvas.tool, Tool::Move);
+    run(&ctx, &mut e, vec![key(Key::Escape, plain)], plain);
+    assert_eq!(e.canvas.tool, Tool::Select);
+}
+
+#[test]
+fn context_menu_actions_copy_paste_reset_clear_and_refresh() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+
+    e.draft.layers[0].kind = Kind::Wave;
+    menu_action(&ctx, &mut e, "Copy Selected Effect");
+    assert_eq!(e.canvas.clipboard.len(), 1);
+    assert_eq!(e.canvas.clipboard[0].kind, Kind::Wave);
+    assert_eq!(e.canvas.notice, "Copied effect");
+
+    e.draft.layers[0].kind = Kind::Static;
+    menu_action(&ctx, &mut e, "Paste");
+    assert_eq!(e.draft.layers[0].kind, Kind::Wave);
+    assert_eq!(e.draft.layers[0].target, Some(Output::Product(619)));
+    assert_eq!(e.canvas.notice, "Pasted onto selection");
+
+    e.draft.layers[0].opacity = 40;
+    e.draft.layers[0].angle = 30;
+    e.draft.layers[0].motion.period = Some(500);
+    menu_action(&ctx, &mut e, "Reset to Default");
+    assert_eq!(e.draft.layers[0].opacity, 100);
+    assert_eq!(e.draft.layers[0].angle, 0);
+    assert_eq!(e.draft.layers[0].motion.period, None);
+    assert_eq!(e.canvas.notice, "Reset effect");
+
+    menu_action(&ctx, &mut e, "Clear Selection");
+    let layer = &e.draft.layers[e.selected];
+    assert!(layer.pixels.is_none());
+    assert!(layer.selection_cleared());
+    assert!(!layer.contains(0));
+    menu_action(&ctx, &mut e, "Paste");
+    assert!(e.draft.layers[e.selected].selection_cleared());
+    e.draft.layers[e.selected].select_all();
+    e.draft.validate().unwrap();
+
+    menu_action(&ctx, &mut e, "Refresh");
+    assert_eq!(e.canvas.retry_lighting, Some(619));
+}
+
+#[test]
+fn right_click_menu_does_not_swallow_drag_select_or_paint_strokes() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let (w, a, d) = (label(&frame, "W"), label(&frame, "A"), label(&frame, "D"));
+    let before = e.draft.clone();
+    right_click(&ctx, &mut e, w);
+    assert_eq!(e.draft, before);
+    run(&ctx, &mut e, vec![key(Key::Escape, plain)], plain);
+    run(&ctx, &mut e, vec![], plain);
+    // Drag-select from W to A still works after the menu closes.
+    run(&ctx, &mut e, vec![Event::PointerMoved(w)], plain);
+    run(&ctx, &mut e, vec![pointer(w, true, plain)], plain);
+    run(&ctx, &mut e, vec![Event::PointerMoved(a)], plain);
+    run(&ctx, &mut e, vec![pointer(a, false, plain)], plain);
+    assert!(selected(&e).contains(&26));
+    // A paint stroke from A to D still adds lights.
+    run(&ctx, &mut e, vec![key(Key::P, plain)], plain);
+    run(&ctx, &mut e, vec![Event::PointerMoved(a)], plain);
+    run(&ctx, &mut e, vec![pointer(a, true, plain)], plain);
+    run(&ctx, &mut e, vec![Event::PointerMoved(d)], plain);
+    run(&ctx, &mut e, vec![pointer(d, false, plain)], plain);
+    assert!(selected(&e).contains(&7));
+}
+
+#[test]
+fn shade_slider_changes_the_active_color_live() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    e.draft.layers[0].kind = Kind::Static;
+    let base = e.draft.layers[0].gradient(0);
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let shade = label(&frame, "Shade");
+    let pos = pos2(shade.x + 70., shade.y);
+    run(
+        &ctx,
+        &mut e,
+        vec![Event::PointerMoved(pos), pointer(pos, true, plain)],
+        plain,
+    );
+    run(&ctx, &mut e, vec![pointer(pos, false, plain)], plain);
+    let shaded_color = e.draft.layers[e.selected].gradient(0);
+    assert_ne!(shaded_color, base);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let shade = label(&frame, "Shade");
+    let left = frame
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == "Shade" => Some(t.visual_bounding_rect().right()),
+            _ => None,
+        })
+        .unwrap();
+    let far_left = pos2(left + 10., shade.y);
+    run(
+        &ctx,
+        &mut e,
+        vec![
+            Event::PointerMoved(far_left),
+            pointer(far_left, true, plain),
+        ],
+        plain,
+    );
+    run(&ctx, &mut e, vec![pointer(far_left, false, plain)], plain);
+    let darker = e.draft.layers[e.selected].gradient(0);
+    assert!(
+        darker.iter().zip(shaded_color).all(|(&d, l)| d < l),
+        "{darker:?} {shaded_color:?}"
+    );
+    e.draft.validate().unwrap();
+}
+
+#[test]
+fn clear_is_distinct_from_a_real_zone_zero_in_the_editor_and_saved_scenes() {
+    let target = Output::Product(0x007e);
+    let zones = offline_zones(target).unwrap();
+    assert_eq!(zones, [(0, "All zones")]);
+    let board = Board {
+        target,
+        id: 0,
+        layout: layout::find(0x007e, 0).unwrap(),
+        pixels: false,
+        zones: &zones,
+    };
+    let mut t = Editor::default().draft;
+    let l = &mut t.layers[0];
+    board.set(l, board.layout.all());
+    assert_eq!(l.mask, [0].into());
+    assert!(l.contains(0));
+    assert_eq!(board.selection(l), board.layout.all());
+    let live = l.clone();
+    board.set(l, Set::new());
+    assert!(board.selection(l).is_empty());
+    assert!(!l.contains(0));
+    assert!(l.editor_visible());
+    // A second, active layer still lets the user play and save this scene.
+    t.layers.push(live.clone());
+    t.validate().unwrap();
+    let mut saved = serde_json::to_value(&t).unwrap();
+    assert_eq!(saved["layers"][0]["visible"], false);
+    assert!(saved["layers"][1].get("cleared_visibility").is_none());
+    let mut loaded: Timeline = serde_json::from_value(saved.clone()).unwrap();
+    loaded.validate().unwrap();
+    assert_eq!(loaded.layers[1], live);
+    let l = &mut loaded.layers[0];
+    assert!(board.selection(l).is_empty());
+    assert!(!l.enabled());
+    board.set(l, board.layout.all());
+    assert_eq!(*l, live);
+    *l.editor_visible_mut() = false;
+    l.clear_selection();
+    l.clear_selection();
+    l.select_all();
+    assert!(!l.enabled());
+    // Older readers ignore the new field. They must never illuminate all zones.
+    saved["layers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("cleared_visibility");
+    let old: Timeline = serde_json::from_value(saved).unwrap();
+    assert!(!old.layers[0].contains(0));
+    assert!(!old.layers[0].contains(5));
+    assert!(old.layers[1].contains(0));
 }

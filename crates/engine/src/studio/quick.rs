@@ -263,7 +263,8 @@ mod tests {
     #[test]
     fn ambient_preferences_preserve_existing_rates_and_reject_invalid_data() -> Result<()> {
         let full = Area([0, 0, 100, 100]);
-        assert_eq!(ambient_settings(|_| None)?, (full, Rate::Five));
+        assert_eq!(ambient_settings(|_| None)?, (full, Rate::default()));
+        assert_eq!(ambient_settings(|_| None)?.1.fps(), 5);
         for rate in Rate::ALL {
             let value = Preference::Number(rate.fps() as i32);
             assert_eq!(
@@ -271,12 +272,17 @@ mod tests {
                 (full, rate)
             );
         }
+        // Timelines saved with the old named presets keep their frame rate.
+        let legacy = Preference::Number(2);
+        assert_eq!(
+            ambient_settings(|k| (k == FPS_KEY).then_some(&legacy))?,
+            (full, Rate::TWO)
+        );
         for invalid in [
             Preference::Number(-1),
             Preference::Number(0),
-            Preference::Number(3),
-            Preference::Number(15),
-            Preference::Number(30),
+            Preference::Number(1),
+            Preference::Number(31),
             Preference::Number(i32::MAX),
             Preference::Choice("10".into()),
             Preference::Toggle(true),

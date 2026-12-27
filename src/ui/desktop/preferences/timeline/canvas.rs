@@ -12,6 +12,40 @@ type Set = BTreeSet<u16>;
 mod arrange;
 #[cfg(test)]
 mod tests;
+/// Canvas shortcut rows, listed on hover over the toolbar's shortcuts icon.
+const SHORTCUTS: [&str; 11] = [
+    "Undo — Ctrl+Z · Redo — Ctrl+Shift+Z or Ctrl+Y",
+    "Copy — Ctrl+C · Copy all layers — Ctrl+Shift+C",
+    "Paste — Ctrl+V · Paste all layers — Ctrl+Shift+V",
+    "Duplicate layer — Ctrl+D · Delete layer — Delete",
+    "Save — Ctrl+S or Enter · Rename layer — Ctrl+E",
+    "Selector S · Pen P · Paint Bucket B · Move M · Clear Selection C",
+    "Exit Move — Esc · Fit all — Ctrl+Shift+F · Actual size — Ctrl+F",
+    "Device names — Ctrl+L · Pan — Space + drag · Zoom — Ctrl + wheel",
+    "Select lights — drag or Ctrl-click · Shift-drag adds · Alt-drag removes",
+    "Select all or invert — All and Invert above the canvas",
+    "Move device — drag the handle",
+];
+// These shortcuts are handled by egui's COMMAND modifier. Keep the
+// physical Ctrl legends on the keyboard drawings unchanged.
+fn shortcut_label(text: &str) -> String {
+    if cfg!(target_os = "macos") {
+        text.replace("Ctrl", "Cmd")
+            .replace("Strg", "Cmd")
+            .replace("Alt", "Option")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn shortcuts_panel(ui: &mut Ui) {
+    ui.set_max_width(380.);
+    ui.label(RichText::new(tr("Canvas shortcuts")).strong());
+    ui.separator();
+    for row in SHORTCUTS {
+        ui.label(shortcut_label(tr(row)));
+    }
+}
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 enum Tool {
     #[default]
@@ -19,6 +53,52 @@ enum Tool {
     Pen,
     Bucket,
     Move,
+    Clear,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CanvasAction {
+    Copy,
+    Paste,
+    Move,
+    Reset,
+    Clear,
+    Refresh,
+}
+fn canvas_menu(response: &Response, can_paste: bool) -> Option<CanvasAction> {
+    let mut action = None;
+    response.clone().context_menu(|ui| {
+        if ui.button(tr("Copy Selected Effect")).clicked() {
+            action = Some(CanvasAction::Copy);
+        }
+        if ui
+            .add_enabled(can_paste, Button::new(tr("Paste")))
+            .clicked()
+        {
+            action = Some(CanvasAction::Paste);
+        }
+        if ui
+            .button(tr("Move"))
+            .on_hover_text(tr(
+                "Make all devices repositionable. Press ESC to exit this mode.",
+            ))
+            .clicked()
+        {
+            action = Some(CanvasAction::Move);
+        }
+        if ui.button(tr("Reset to Default")).clicked() {
+            action = Some(CanvasAction::Reset);
+        }
+        if ui.button(tr("Clear Selection")).clicked() {
+            action = Some(CanvasAction::Clear);
+        }
+        if ui.button(tr("Refresh")).clicked() {
+            action = Some(CanvasAction::Refresh);
+        }
+        if action.is_some() {
+            ui.close();
+        }
+    });
+    action
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Op {
@@ -210,6 +290,9 @@ impl Canvas {
         let ctrl = Modifiers::COMMAND;
         let both = ctrl | Modifiers::SHIFT;
         let key = |m, k| ui.input_mut(|i| i.consume_key(m, k));
+        if self.tool == Tool::Move && key(Modifiers::NONE, Key::Escape) {
+            self.tool = Tool::Select;
+        }
         if key(both, Key::F) {
             self.reset_view();
         } else if key(ctrl, Key::F) {
@@ -239,6 +322,7 @@ impl Canvas {
             (Key::P, Tool::Pen),
             (Key::B, Tool::Bucket),
             (Key::M, Tool::Move),
+            (Key::C, Tool::Clear),
         ] {
             if key(Modifiers::NONE, k) {
                 self.tool = tool;
@@ -253,34 +337,79 @@ impl Canvas {
             self.notice = "Copied effect".into();
         }
         let all = key(both, Key::V);
-        if (all
+        if all
             || key(ctrl, Key::V)
-            || ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_)))))
-            && !self.clipboard.is_empty()
+            || ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_))))
         {
-            let target = &t.layers[*active];
-            let count = if all { self.clipboard.len() } else { 1 };
-            if t.layers.len() - 1 + count <= 32 {
-                let layers = self
-                    .clipboard
-                    .iter()
-                    .take(count)
-                    .cloned()
-                    .map(|mut l| {
-                        l.folder = target.folder.clone();
-                        l.target = target.target;
-                        l.mask = target.mask.clone();
-                        l.pixels = target.pixels.clone();
-                        l.end = l.end.min(t.length);
-                        l.start = l.start.min(l.end - 1);
-                        l
-                    })
-                    .collect::<Vec<_>>();
-                t.layers.splice(*active..=*active, layers);
-                self.notice = "Pasted onto selection".into();
-            } else {
-                self.notice = "A timeline can contain up to 32 layers.".into();
+            self.paste(t, *active, None, all);
+        }
+    }
+
+    fn paste(&mut self, t: &mut Timeline, active: usize, target: Option<Output>, all: bool) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let count = if all { self.clipboard.len() } else { 1 };
+        if t.layers.len() - 1 + count > 32 {
+            self.notice = "A timeline can contain up to 32 layers.".into();
+            return;
+        }
+        let dst_folder = t.layers[active].folder.clone();
+        let destination = &t.layers[active];
+        let length = t.length;
+        let layers = self
+            .clipboard
+            .iter()
+            .take(count)
+            .cloned()
+            .map(|mut l| {
+                l.folder.clone_from(&dst_folder);
+                if let Some(id) = target
+                    && destination.target != Some(id)
+                {
+                    l.target = Some(id);
+                    l.select_all();
+                } else {
+                    l.copy_selection(destination);
+                }
+                l.end = l.end.min(length);
+                l.start = l.start.min(l.end - 1);
+                l
+            })
+            .collect::<Vec<_>>();
+        t.layers.splice(active..=active, layers);
+        self.notice = "Pasted onto selection".into();
+    }
+
+    fn apply_action(
+        &mut self,
+        action: CanvasAction,
+        t: &mut Timeline,
+        active: usize,
+        target: Output,
+    ) {
+        match action {
+            CanvasAction::Copy => {
+                self.clipboard = vec![t.layers[active].clone()];
+                self.notice = "Copied effect".into();
             }
+            CanvasAction::Paste => self.paste(t, active, Some(target), false),
+            CanvasAction::Move => {
+                self.tool = Tool::Move;
+                self.hand = false;
+            }
+            CanvasAction::Reset => {
+                t.layers[active].reset();
+                self.notice = "Reset effect".into();
+            }
+            CanvasAction::Clear => {
+                let layer = &mut t.layers[active];
+                if layer.target.is_none_or(|t| t == target) {
+                    layer.target = Some(target);
+                    layer.clear_selection();
+                }
+            }
+            CanvasAction::Refresh => self.retry_lighting = Some(model(target)),
         }
     }
 
@@ -399,7 +528,7 @@ impl Canvas {
             for (tool, name, tip) in [
                 (
                     Tool::Select,
-                    tr("Select"),
+                    tr("Selector"),
                     tr("S · Drag a box or Ctrl-click individual lights"),
                 ),
                 (
@@ -409,7 +538,7 @@ impl Canvas {
                 ),
                 (
                     Tool::Bucket,
-                    tr("Bucket"),
+                    tr("Paint Bucket"),
                     tr("B · Fill the highlighted group"),
                 ),
                 (
@@ -417,10 +546,15 @@ impl Canvas {
                     tr("Move"),
                     tr("M · Arrange devices to direct traveling effects"),
                 ),
+                (
+                    Tool::Clear,
+                    tr("Clear Selection"),
+                    tr("C · Remove the applied effect from selected lights"),
+                ),
             ] {
                 if ui
                     .selectable_label(!self.hand && self.tool == tool, name)
-                    .on_hover_text(tip)
+                    .on_hover_text(shortcut_label(tip))
                     .clicked()
                 {
                     self.tool = tool;
@@ -446,7 +580,7 @@ impl Canvas {
                 }
                 if ui
                     .small_button(format!("{:.0}%", zoom * 100.))
-                    .on_hover_text(tr("Actual size · Ctrl + F"))
+                    .on_hover_text(shortcut_label(tr("Actual size · Ctrl + F")))
                     .clicked()
                 {
                     self.reset_view();
@@ -456,14 +590,18 @@ impl Canvas {
                     self.zoom = steps.into_iter().find(|&s| s > zoom + 0.001).unwrap_or(4.);
                 }
                 if small(ui, tr("Fit"))
-                    .on_hover_text(tr("Fit to canvas · Ctrl + Shift + F"))
+                    .on_hover_text(shortcut_label(tr("Fit to canvas · Ctrl + Shift + F")))
                     .clicked()
                 {
                     self.reset_view();
                 }
                 ui.toggle_value(&mut self.hand, tr("Pan"))
-                    .on_hover_text(tr("Space + drag to pan · Ctrl + wheel to zoom"));
+                    .on_hover_text(shortcut_label(tr(
+                        "Space + drag to pan · Ctrl + wheel to zoom",
+                    )));
             }
+            ui.separator();
+            small(ui, "?").on_hover_ui(shortcuts_panel);
             if !self.notice.is_empty() && ui.small_button(notice(&self.notice)).clicked() {
                 self.notice.clear();
             }
@@ -490,7 +628,9 @@ impl Board<'_> {
         }
     }
     fn selection(&self, l: &Layer) -> Set {
-        if l.mask.is_empty() && l.pixels.is_none() {
+        if l.selection_cleared() {
+            Set::new()
+        } else if l.mask.is_empty() && l.pixels.is_none() {
             self.layout.all()
         } else if !l.mask.is_empty() {
             self.layout
@@ -503,36 +643,32 @@ impl Board<'_> {
         }
     }
     fn set(&self, l: &mut Layer, cells: Set) {
-        if self.pixels
-            && !self.layout.preview_only()
-            && l.kind == Kind::Reactive
-            && !cells.is_empty()
-            && cells == self.layout.all()
-        {
-            // Selecting All should restore the native preset path.
-            l.pixels = None;
-            l.mask.clear();
-        } else if self.pixels {
-            l.pixels = Some(Selection {
-                layout: self.id,
-                cells,
-            });
-            l.mask.clear();
+        l.target = Some(self.target);
+        if cells.is_empty() || (!self.pixels && self.zones.is_empty()) {
+            l.clear_selection();
+            return;
+        }
+        l.select_all();
+        if self.pixels {
+            // Selecting All should restore the native reactive preset path.
+            if self.layout.preview_only() || l.kind != Kind::Reactive || cells != self.layout.all()
+            {
+                l.pixels = Some(Selection {
+                    layout: self.id,
+                    cells,
+                });
+            }
         } else {
-            let mask = self
+            l.mask = self
                 .layout
                 .visible()
                 .filter(|c| cells.contains(&c.id))
                 .map(|c| zone(c, self.zones))
-                .filter(|&id| id != 0)
-                .collect::<BTreeSet<_>>();
-            if mask.is_empty() {
-                return;
+                .collect();
+            if l.mask.is_empty() {
+                l.clear_selection();
             }
-            l.pixels = None;
-            l.mask = mask;
         }
-        l.target = Some(self.target);
     }
     fn quick(&self, ui: &mut Ui, l: &mut Layer) {
         let bits = self.layout.visible().fold(0, |bits, c| bits | c.groups);
@@ -837,6 +973,7 @@ impl Canvas {
         let h = self.display_height(ui);
         self.drawn_preview_height = Some(h);
         let (frame, response) = ui.allocate_exact_size(vec2(w, h), Sense::click_and_drag());
+        let menu_action = canvas_menu(&response, !self.clipboard.is_empty());
         let p = ui.painter_at(frame);
         p.rect_filled(frame, 2, Color32::from_gray(45));
         let panning = self.hand
@@ -957,7 +1094,11 @@ impl Canvas {
             && start
             && let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(pointer)
         {
-            let op = Op::from(ui.input(|i| i.modifiers), self.tool == Tool::Pen);
+            let op = if self.tool == Tool::Clear {
+                Op::Remove
+            } else {
+                Op::from(ui.input(|i| i.modifiers), self.tool == Tool::Pen)
+            };
             let initial = if op == Op::Remove {
                 b.selection(layer)
             } else {
@@ -990,7 +1131,7 @@ impl Canvas {
                             .collect()
                     };
                 }
-                Tool::Pen => {
+                Tool::Pen | Tool::Clear => {
                     let steps = ((pt - stroke.last).length() / 2.).ceil().clamp(1., 2048.) as usize;
                     for i in 0..=steps {
                         if let Some(cell) = hit_at(stroke.last.lerp(pt, i as f32 / steps as f32)) {
@@ -1014,7 +1155,8 @@ impl Canvas {
             self.drawing = None;
         }
         let selected = b.selection(layer);
-        let explicit = layer.pixels.is_some() || !layer.mask.is_empty();
+        let explicit =
+            layer.selection_cleared() || layer.pixels.is_some() || !layer.mask.is_empty();
         let scene = t.selected(b.target);
         let next = hot
             .filter(|_| enabled && scene.reactive())
@@ -1164,6 +1306,9 @@ impl Canvas {
                 1 + c.id / 256,
                 1 + c.id % 256
             ));
+        }
+        if let Some(action) = menu_action {
+            self.apply_action(action, t, active, b.target);
         }
     }
 }

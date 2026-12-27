@@ -94,7 +94,7 @@ mod tests {
         assert!(original.get("ambient").is_none());
         t.ambient = Some(Preset {
             region: [5, 21, 51, 75],
-            rate: Rate::Five,
+            rate: Rate::FIVE,
             spatial: true,
             tuning: Tuning::default(),
             overlay: Some((crate::studio::Blend::Multiply, 45)),

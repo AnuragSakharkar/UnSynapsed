@@ -110,7 +110,7 @@ mod tests {
                 [0; 3]
             }
         }));
-        let mut projection = Projection::new(View::WHOLE, map, true, Rate::Five);
+        let mut projection = Projection::new(View::WHOLE, map, true, Rate::FIVE);
         assert_eq!(projection.apply_frame(&image, None), [128; 3]);
         projection.tune(Tuning {
             linear: true,

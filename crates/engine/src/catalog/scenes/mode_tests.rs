@@ -837,7 +837,7 @@ fn ambient_backlight(pid: u16, [rows, cols]: [u8; 2]) -> Result<(Player, Rc<RefC
     let programs = ambient_plan(
         &[(target, (panel.clone(), [0, 0]))].into(),
         AREA,
-        Rate::Ten,
+        Rate::TEN,
         true,
     )?;
     let group = Group {
@@ -883,7 +883,7 @@ fn same_native_group_keeps_one_wake_when_transfer_times_diverge() -> Result<()> 
         &Default::default(),
         AREA,
         &AmbientOptions {
-            rate: Rate::Ten,
+            rate: Rate::TEN,
             dedicated: [(Output::Mouse, [0, 0])].into(),
             ..Default::default()
         },
@@ -913,13 +913,47 @@ fn same_native_group_keeps_one_wake_when_transfer_times_diverge() -> Result<()> 
 }
 
 #[test]
+fn a_matrix_uses_its_selected_refresh_rate_without_speeding_up_other_effects() -> Result<()> {
+    use crate::live_effects::FRAME;
+    use crate::studio::ambient::Rate;
+    let (mut player, _) = ambient_keyboard()?;
+    let Program::Layers(t) = &mut player.program else {
+        unreachable!()
+    };
+    let fast = Rate::new(30);
+    t.layers[0].projection.as_mut().unwrap().rate = fast;
+    let mut bank = Bank::default();
+    bank.0.insert(Output::Product(player.link.pid), player);
+    assert_eq!(bank.frame_interval(), fast.interval());
+    for other in [Rate::TWO.interval(), FRAME] {
+        for periods in [[other, fast.interval()], [fast.interval(), other]] {
+            assert_eq!(FrameDeadline::interval(periods.into_iter()), FRAME);
+        }
+    }
+    let mut program = bank.0.values().next().unwrap().program.clone();
+    let Program::Layers(t) = &mut program else {
+        unreachable!()
+    };
+    t.layers[0].projection.as_mut().unwrap().rate = Rate::TWO;
+    assert_eq!(t.frame_interval(), Rate::TWO.interval());
+    t.layers.push(crate::studio::Layer::new(
+        crate::studio::Kind::Gradient,
+        t.length,
+    ));
+    assert_eq!(t.frame_interval(), FRAME);
+    t.layers.last_mut().unwrap().visible = false;
+    assert_eq!(t.frame_interval(), Rate::TWO.interval());
+    Ok(())
+}
+
+#[test]
 fn only_a_measured_native_scene_waits_for_the_read_deadline() -> Result<()> {
     use crate::studio::ambient::{Grid, Rate, TILES};
     let (mut player, state) = ambient_keyboard()?;
     let Program::Layers(t) = &mut player.program else {
         unreachable!()
     };
-    t.layers[0].projection.as_mut().unwrap().rate = Rate::Five;
+    t.layers[0].projection.as_mut().unwrap().rate = Rate::FIVE;
     let mut bank = Bank::default();
     let target = Output::Product(player.link.pid);
     let start = Instant::now();
@@ -929,7 +963,7 @@ fn only_a_measured_native_scene_waits_for_the_read_deadline() -> Result<()> {
     let mut batch = ambient::Batch::synthetic(p.token, AREA, Grid([[41; 3]; TILES]));
     assert!(p.ambient.refresh(&mut p.program, p.token, &mut batch)?);
     let due = bank.frame_deadline(start).at;
-    let period = Rate::Five.interval();
+    let period = Rate::FIVE.interval();
     assert!((start..=Instant::now()).contains(&(due - period)));
     // Last verification took 7 ms. The next one takes 6 ms, so a
     // tick-start deadline would miss the sample by just 1 ms.
@@ -1001,7 +1035,7 @@ fn a_stale_dial_request_is_harmless_but_a_changed_lighting_key_ends_capture() ->
     use crate::studio::ambient::{Grid, Rate, TILES};
     for stale in [true, false] {
         let (mut player, state) = deathstalker(&[0])?;
-        player.program = ambient::spatial_sample(AREA, Rate::Five);
+        player.program = ambient::spatial_sample(AREA, Rate::FIVE);
         let pid = player.link.pid;
         let target = Output::Product(pid);
         let mut bank = Bank::default();

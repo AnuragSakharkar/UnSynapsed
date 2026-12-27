@@ -6,6 +6,7 @@ use crate::studio::{
     ambient::{Grid, HEIGHT, TILES, WIDTH},
     quick::Area,
 };
+use crate::thumbnail::{Thumbnail, fit};
 use anyhow::{Result, bail, ensure};
 use std::sync::Arc;
 
@@ -497,6 +498,38 @@ impl<'a> FrameView<'a> {
         let n = u64::from(cols) * u64::from(rows);
         Ok(sums.map(|v| ((v + n / 2) / n) as u8))
     }
+
+    /// One bounded image of `rect` whose chosen pixels are centre samples of
+    /// the rendered frame. Pixels stay in memory; nothing is written anywhere.
+    pub(super) fn thumbnail(&self, rect: Rect, max_w: u32, max_h: u32) -> Result<Thumbnail> {
+        let [lw, lh] = self.logical_size();
+        let Some(r) = rect.intersect(Rect {
+            x: 0,
+            y: 0,
+            w: lw,
+            h: lh,
+        }) else {
+            bail!("Could not read the selected screen region.");
+        };
+        let [width, height] = fit(r.w, r.h, max_w, max_h);
+        if width == 0 || height == 0 {
+            bail!("Could not read the selected screen region.");
+        }
+        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        for iy in 0..height {
+            let ly =
+                r.y + ((2 * u64::from(iy) + 1) * u64::from(r.h) / (2 * u64::from(height))) as u32;
+            for ix in 0..width {
+                let lx = r.x
+                    + ((2 * u64::from(ix) + 1) * u64::from(r.w) / (2 * u64::from(width))) as u32;
+                let Some(px) = self.rgb_at(lx, ly) else {
+                    bail!("Could not read the selected screen region.");
+                };
+                rgb.extend_from_slice(&px);
+            }
+        }
+        Ok(Thumbnail { width, height, rgb })
+    }
 }
 
 pub fn area_rect(area: Area, logical_w: u32, logical_h: u32) -> Result<Rect> {
@@ -793,6 +826,66 @@ mod tests {
             assert_eq!(view.rgb_at(0, 0), Some([0, 0, 0]));
             assert_eq!(view.rgb_at(width, 0), None);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn thumbnail_matches_sampled_pixels_and_stays_bounded() -> Result<()> {
+        let (width, height) = (40u32, 30u32);
+        let stride = width * 4;
+        let mut buf = vec![0u8; (stride * height) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let rgb = [x as u8, y as u8, 200];
+                let off = (y * stride + x * 4) as usize;
+                buf[off..off + 4].copy_from_slice(&encode_pixel(PixelFormat::Rgbx, rgb));
+            }
+        }
+        let view = FrameView::new(
+            &buf,
+            width,
+            height,
+            stride,
+            PixelFormat::Rgbx,
+            Transform::Normal,
+        )?;
+        let small = Rect {
+            x: 10,
+            y: 5,
+            w: 8,
+            h: 6,
+        };
+        let image = view.thumbnail(small, 256, 144)?;
+        assert_eq!((image.width, image.height), (8, 6));
+        assert_eq!(image.rgb.len(), 8 * 6 * 3);
+        assert_eq!(&image.rgb[0..3], &[10, 5, 200]);
+        assert_eq!(
+            &image.rgb[(5 * 8 + 7) * 3..(5 * 8 + 7) * 3 + 3],
+            &[17, 10, 200]
+        );
+        let full = Rect {
+            x: 0,
+            y: 0,
+            w: width,
+            h: height,
+        };
+        let image = view.thumbnail(full, 16, 8)?;
+        assert_eq!((image.width, image.height), (11, 8));
+        assert_eq!(image.rgb.len() as u32, image.width * image.height * 3);
+        assert_eq!(image.rgb[image.rgb.len() - 1], 200);
+        assert!(
+            view.thumbnail(
+                Rect {
+                    x: 100,
+                    y: 100,
+                    w: 10,
+                    h: 10,
+                },
+                16,
+                8
+            )
+            .is_err()
+        );
         Ok(())
     }
 

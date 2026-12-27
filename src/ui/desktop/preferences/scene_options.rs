@@ -194,7 +194,7 @@ mod tests {
         t.ambient = Some(Preset {
             region: [5, 8, 98, 75],
             spatial: true,
-            rate: Rate::Five,
+            rate: Rate::FIVE,
             tuning: Default::default(),
             overlay: None,
         });
@@ -391,7 +391,7 @@ mod tests {
             ambient: Some(Preset {
                 region: [5, 8, 98, 75],
                 spatial: true,
-                rate: Rate::Five,
+                rate: Rate::FIVE,
                 tuning: Default::default(),
                 overlay: None,
             }),

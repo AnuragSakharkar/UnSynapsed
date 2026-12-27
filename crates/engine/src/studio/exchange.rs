@@ -206,7 +206,7 @@ mod tests {
             ambient: Some(ambient::Preset {
                 region: [25, 0, 65, 80],
                 spatial: true,
-                rate: ambient::Rate::Ten,
+                rate: ambient::Rate::TEN,
                 tuning: Default::default(),
                 overlay: Some((Blend::Normal, 75)),
             }),

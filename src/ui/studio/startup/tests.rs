@@ -542,7 +542,7 @@ fn a_saved_ambient_arrangement_is_never_part_of_startup_or_device_playback() {
     t.ambient = Some(Preset {
         region: [0, 0, 50, 100],
         spatial: true,
-        rate: Rate::Ten,
+        rate: Rate::TEN,
         tuning: Default::default(),
         overlay: None,
     });

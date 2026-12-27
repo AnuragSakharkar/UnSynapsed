@@ -196,8 +196,8 @@ mod tests {
     #[test]
     fn only_current_led_averages_reach_the_matching_visible_preview() {
         let map = layout::find(0x26c, 1).unwrap();
-        let ui = Projection::new(View::WHOLE, map, true, Rate::Five);
-        let other = Projection::new(View::WHOLE, map, true, Rate::Five);
+        let ui = Projection::new(View::WHOLE, map, true, Rate::FIVE);
+        let other = Projection::new(View::WHOLE, map, true, Rate::FIVE);
         let mut worker = ui.clone();
         let image = Grid(std::array::from_fn(|i| {
             if i % WIDTH < WIDTH / 2 {
@@ -234,9 +234,9 @@ mod tests {
         layer.quick = Some(Live {
             screen: Some(Area([25, 5, 75, 90])),
             random: false,
-            rate: Rate::Five,
+            rate: Rate::FIVE,
         });
-        layer.projection = Some(Projection::new(View::WHOLE, map, true, Rate::Five));
+        layer.projection = Some(Projection::new(View::WHOLE, map, true, Rate::FIVE));
         let mut worker = layer.projection.clone().unwrap();
         let mut program = Program::Layers(Timeline {
             layers: vec![layer],

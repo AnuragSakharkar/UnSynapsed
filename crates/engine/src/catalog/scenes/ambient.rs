@@ -1,7 +1,9 @@
 //! Volatile, opt-in screen color sampling. Only explicit live actions can
-//! construct a request. No screen images are saved, sent or returned to the UI.
+//! construct a request. No screen images are saved; a preview thumbnail is
+//! held in memory only while an explicit preview is open.
 mod monitors;
 mod plan;
+mod view;
 #[cfg(any(test, feature = "test-support"))]
 use crate::studio::ambient::TILES;
 use crate::studio::{
@@ -9,6 +11,7 @@ use crate::studio::{
     ambient::{Grid, Projection, Rate, native},
     quick::Area,
 };
+pub use crate::thumbnail::Thumbnail;
 use anyhow::{Result, ensure};
 pub use monitors::{Monitor, monitors};
 pub use plan::{Options, configured_plan, plan};
@@ -17,6 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub use view::ScreenPreview;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -699,7 +703,7 @@ mod tests {
         batch
             .native
             .insert((2, area, monitor), NativeSample { started, grid });
-        let Program::Layers(t) = spatial_sample(area, Rate::Five) else {
+        let Program::Layers(t) = spatial_sample(area, Rate::FIVE) else {
             unreachable!()
         };
         let mut p = t.layers[0].projection.clone().unwrap();
@@ -724,11 +728,11 @@ mod tests {
     fn a_hidden_projection_and_slow_preparation_cannot_raise_the_capture_rate() -> Result<()> {
         use crate::studio::ambient::Rate;
         let area = Area([0, 0, 100, 100]);
-        let mut program = spatial_sample(area, Rate::Two);
+        let mut program = spatial_sample(area, Rate::TWO);
         let Program::Layers(t) = &mut program else {
             unreachable!()
         };
-        let Program::Layers(mut hidden) = spatial_sample(area, Rate::Ten) else {
+        let Program::Layers(mut hidden) = spatial_sample(area, Rate::TEN) else {
             unreachable!()
         };
         hidden.layers[0].visible = false;
@@ -756,7 +760,7 @@ mod tests {
     fn showing_a_hidden_port_requires_a_fresh_sample_before_its_old_deadline() -> Result<()> {
         let area = Area([0, 0, 100, 100]);
         for other_visible in [false, true] {
-            let mut program = spatial_sample(area, Rate::Two);
+            let mut program = spatial_sample(area, Rate::TWO);
             let Program::Layers(t) = &mut program else {
                 unreachable!()
             };
@@ -798,7 +802,7 @@ mod tests {
     fn a_group_reuses_its_sample_and_observes_the_selected_limit() -> Result<()> {
         use crate::studio::ambient::Rate;
         let area = Area([10, 0, 60, 95]);
-        for rate in [Rate::Two, Rate::Five, Rate::Ten] {
+        for rate in Rate::ALL {
             let mut a = Ambient::default();
             let mut b = Ambient::default();
             let mut program = spatial_sample(area, rate);
@@ -1059,9 +1063,9 @@ mod wayland_tests {
             unreachable!()
         };
         let first = &mut t.layers[0];
-        first.quick.as_mut().unwrap().rate = Rate::Two;
+        first.quick.as_mut().unwrap().rate = Rate::TWO;
         let mut second = first.clone();
-        second.quick.as_mut().unwrap().rate = Rate::Ten;
+        second.quick.as_mut().unwrap().rate = Rate::TEN;
         t.layers.push(second);
         let mut batch = Batch::default();
         let start = batch.now;
@@ -1122,7 +1126,7 @@ mod wayland_tests {
     #[test]
     fn an_incomplete_or_changed_wayland_feed_never_paints_part_of_a_frame() {
         let mut program =
-            spatial_sample(Area([0, 0, 100, 100]), crate::studio::ambient::Rate::Five);
+            spatial_sample(Area([0, 0, 100, 100]), crate::studio::ambient::Rate::FIVE);
         let Program::Layers(t) = &mut program else {
             unreachable!()
         };
@@ -1152,7 +1156,7 @@ mod wayland_tests {
             capture: Capture::Sharing(user),
             ..Default::default()
         };
-        let mut program = spatial_sample(area, crate::studio::ambient::Rate::Five);
+        let mut program = spatial_sample(area, crate::studio::ambient::Rate::FIVE);
         let original = program.clone();
         let mut batch = Batch::default();
         assert!(!ambient.refresh(&mut program, 1, &mut batch)?);

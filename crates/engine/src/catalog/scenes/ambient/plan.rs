@@ -354,7 +354,7 @@ mod tests {
         assert!(keys.ambient_lights().unwrap() > 90);
         assert_eq!(logo.ambient_lights(), Some(0));
         let targets = [(keyboard, (keys, [-500, 0])), (mouse, (logo, [500, 0]))].into();
-        let programs = plan(&targets, monitor, Rate::Five, true)?;
+        let programs = plan(&targets, monitor, Rate::FIVE, true)?;
         let grid = Grid(std::array::from_fn(|i| {
             if i % WIDTH < WIDTH / 2 {
                 [255, 0, 0]
@@ -380,7 +380,7 @@ mod tests {
             let reloaded: Timeline = serde_json::from_slice(&serde_json::to_vec(&timeline)?)?;
             assert!(reloaded.layers[0].quick.is_none() && reloaded.layers[0].projection.is_none());
         }
-        let mut mono = plan(&targets, monitor, Rate::Two, false)?;
+        let mut mono = plan(&targets, monitor, Rate::TWO, false)?;
         for program in mono.values_mut() {
             let Program::Layers(t) = program else {
                 unreachable!()
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn grouped_huntsman_viper_blade_and_stand_keep_their_separate_capabilities() -> Result<()> {
         let targets = four_devices();
-        let plans = plan(&targets, Area([0, 0, 100, 100]), Rate::Ten, true)?;
+        let plans = plan(&targets, Area([0, 0, 100, 100]), Rate::TEN, true)?;
         let grid = Grid(std::array::from_fn(|i| {
             let x = i % WIDTH;
             [(x / (WIDTH / 4)) as u8, 120, 240]
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn native_group_distinguishes_every_key_and_the_top_edge_light() -> Result<()> {
         use crate::studio::ambient::native::{Grid, HEIGHT, WIDTH};
-        let mut plans = plan(&four_devices(), Area([0, 0, 100, 100]), Rate::Ten, true)?;
+        let mut plans = plan(&four_devices(), Area([0, 0, 100, 100]), Rate::TEN, true)?;
         let Program::Layers(mut t) = plans.remove(&Output::Product(0x226)).unwrap() else {
             unreachable!()
         };
@@ -774,7 +774,7 @@ mod tests {
                 }
                 let output = Output::Product(product.model);
                 let targets = [(output, (device, [0, 0]))].into();
-                let result = plan(&targets, Area([0, 0, 100, 100]), Rate::Five, true);
+                let result = plan(&targets, Area([0, 0, 100, 100]), Rate::FIVE, true);
                 assert!(result.is_ok(), "{:04X}.{id}", product.pid);
                 modes[usize::from(layout.frames)] += 1;
             }
@@ -790,7 +790,7 @@ mod tests {
             plan(
                 &[(target, (p, [0, 0]))].into(),
                 Area([0, 0, 100, 100]),
-                Rate::Five,
+                Rate::FIVE,
                 true,
             )
         };
@@ -802,6 +802,6 @@ mod tests {
         assert!(run(key, panel.clone()).is_err());
         panel.map = None;
         assert!(run(key, panel).is_err());
-        assert!(plan(&BTreeMap::new(), Area([5, 1, 5, 70]), Rate::Five, true).is_err());
+        assert!(plan(&BTreeMap::new(), Area([5, 1, 5, 70]), Rate::FIVE, true).is_err());
     }
 }

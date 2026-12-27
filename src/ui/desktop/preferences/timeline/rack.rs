@@ -166,7 +166,7 @@ fn row(
     let on = if item.folder {
         group.unwrap().visible
     } else {
-        layer.visible
+        layer.editor_visible()
     };
     eye(ui, eye_rect, on);
     let mut action = visible
@@ -335,7 +335,8 @@ impl Editor {
                     folder.visible = !folder.visible;
                     t.group(range, Some(folder));
                 } else {
-                    t.layers[i].visible = !t.layers[i].visible;
+                    let visible = t.layers[i].editor_visible_mut();
+                    *visible = !*visible;
                 }
             }
             Action::Change(kind) => {
@@ -526,10 +527,8 @@ impl Editor {
                         };
                         let mut l = Layer::new(kind, self.draft.length);
                         let current = &self.draft.layers[self.selected];
-                        l.target = current.target;
+                        l.copy_selection(current);
                         l.folder = current.folder.clone();
-                        l.mask = current.mask.clone();
-                        l.pixels = current.pixels.clone();
                         if let Some(f) = &l.folder {
                             self.rack.closed.remove(&f.name);
                         }
