@@ -28,6 +28,10 @@ const DESTINATIONS: &[(Screen, &str)] = &[
     (Screen::Power, "Power"),
     (Screen::Shortcuts, "App shortcuts"),
     (Screen::General, "Connection status"),
+    (Screen::WifiLights, "Wi-Fi lights"),
+    (Screen::LightingScenes, "Lighting scenes"),
+    (Screen::SyncLighting, "Sync lighting"),
+    (Screen::StartupLighting, "Startup lighting"),
 ];
 
 fn shortcut_screen(id: usize) -> Option<Screen> {
@@ -1847,16 +1851,14 @@ impl App {
     }
 
     fn room_content(&mut self, ui: &mut Ui) {
-        compact_card(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                let tabs = [RoomTab::Studio, RoomTab::Quick, RoomTab::Ambient];
-                let labels = [tr("Studio"), tr("Quick Effects"), tr("Ambient")];
-                let mut selected = self.desk.prefs.room_tab as usize;
-                let (bounds, _) = ui
-                    .allocate_exact_size(vec2(ui.available_width().min(960.), 38.), Sense::hover());
-                selectable_segments(ui, bounds, "room-tabs", &labels, &mut selected, |_| true);
-                self.desk.prefs.room_tab = tabs[selected];
-            });
+        ui.vertical_centered(|ui| {
+            let tabs = [RoomTab::Studio, RoomTab::Quick, RoomTab::Ambient];
+            let labels = [tr("Studio"), tr("Quick Effects"), tr("Ambient")];
+            let mut selected = self.desk.prefs.room_tab as usize;
+            let (bounds, _) =
+                ui.allocate_exact_size(vec2(ui.available_width().min(960.), 38.), Sense::hover());
+            selectable_segments(ui, bounds, "room-tabs", &labels, &mut selected, |_| true);
+            self.desk.prefs.room_tab = tabs[selected];
         });
         if self.desk.prefs.room_tab == RoomTab::Studio {
             self.studio_editor(ui);
@@ -1946,6 +1948,8 @@ impl App {
     }
 
     pub(super) fn lighting_scenes(&mut self, ui: &mut Ui) {
+        self.scene_stop_controls(ui);
+        self.studio.panel_status(ui);
         self.room_scene_editor(ui);
     }
 
@@ -2066,22 +2070,44 @@ impl App {
     }
 
     pub(super) fn sync_lighting(&mut self, ui: &mut Ui) {
-        if self.hardware.lighting_disabled {
-            return;
-        }
         let show_mouse = self.has_profile_target(Target::Mouse);
         let show_dock = self.has_profile_target(Target::Dock);
-        if !show_mouse && !show_dock {
-            return;
-        }
         card(ui, |ui| {
             heading(ui, tr("Sync lighting"));
+            if self.hardware.lighting_disabled {
+                caption(
+                    ui,
+                    tr(
+                        "Scenes are saved locally. Enable Manage device lighting in Settings to play them on devices.",
+                    ),
+                );
+                return;
+            }
+            if !show_mouse && !show_dock {
+                caption(ui, tr("No compatible lighting zones"));
+                return;
+            }
             caption(
                 ui,
                 tr(
                     "Staging a scene replaces lighting edits in the selected editor. Review and apply each device separately from its Lighting tab.",
                 ),
             );
+            ui.horizontal_wrapped(|ui| {
+                let editor = &self.desk.prefs;
+                if command(ui, tr("Lighting scenes")).clicked() {
+                    self.go(Screen::LightingScenes);
+                    return;
+                }
+                if !editor.name.trim().is_empty() {
+                    ui.label(&editor.name);
+                }
+                let light = editor.light;
+                caption(
+                    ui,
+                    format!("{} · {}%", tr(FX[light.effect as usize]), light.level),
+                );
+            });
             ui.horizontal_wrapped(|ui| {
                 for (label, mouse, dock) in [
                     (tr("Stage mouse"), true, false),
@@ -2123,18 +2149,20 @@ impl App {
                 } else {
                     &self.p
                 };
-                ui.horizontal(|ui| {
+                let current = p.lights.get(&id).copied();
+                ui.horizontal_wrapped(|ui| {
                     ui.label(tr(name));
-                    if let Some(l) = p.lights.get(&id) {
+                    if let Some(l) = current {
                         let text = format!("{} · {}%", tr(FX[l.effect as usize]), l.level);
                         if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
                             ui.colored_label(Color32::from_rgb(l.rgb[0], l.rgb[1], l.rgb[2]), "■");
                         }
                         caption(ui, text);
                         if small(ui, tr("Use as scene")).clicked() {
-                            self.desk.prefs.light = *l;
+                            self.desk.prefs.light = l;
                             self.desk.prefs.name.clear();
                             self.desk.prefs.delete = false;
+                            self.go(Screen::LightingScenes);
                         }
                     } else {
                         caption(ui, tr("No effect loaded"));
@@ -2153,35 +2181,39 @@ impl App {
     }
 
     pub(super) fn startup_lighting_page(&mut self, ui: &mut Ui) {
-        let names: Vec<String> = self.timelines().keys().cloned().collect();
+        self.scene_stop_controls(ui);
+        self.studio.panel_status(ui);
         if self
             .desk
             .prefs
             .startup_name
             .as_ref()
-            .is_none_or(|name| !names.contains(name))
+            .is_none_or(|name| !self.timelines().contains_key(name))
         {
-            self.desk.prefs.startup_name = names.first().cloned();
+            self.desk.prefs.startup_name = self.timelines().keys().next().cloned();
         }
         card(ui, |ui| {
             heading(ui, tr("Startup lighting"));
-            if names.is_empty() {
+            let Some(current) = self.desk.prefs.startup_name.as_deref() else {
                 caption(ui, tr("Save an effect in Studio first."));
                 return;
-            }
-            ui.horizontal_wrapped(|ui| {
-                for name in &names {
-                    if ui
-                        .selectable_label(
-                            self.desk.prefs.startup_name.as_deref() == Some(name),
-                            name,
-                        )
-                        .clicked()
-                    {
-                        self.desk.prefs.startup_name = Some(name.clone());
+            };
+            let mut next = None;
+            ComboBox::from_id_salt("startup-timeline")
+                .width(ui.available_width().min(420.))
+                .truncate()
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.set_max_width(420.);
+                    for name in self.timelines().keys() {
+                        if ui.selectable_label(current == name, name).clicked() {
+                            next = Some(name.clone());
+                        }
                     }
-                }
-            });
+                });
+            if next.is_some() {
+                self.desk.prefs.startup_name = next;
+            }
         });
         let Some(name) = self.desk.prefs.startup_name.clone() else {
             return;
@@ -3010,11 +3042,13 @@ mod tests {
                 .iter()
                 .any(|s| s == "LIGHTING SCENES")
         );
+        let paused = page(&mut app, App::sync_lighting);
         assert!(
-            !page(&mut app, App::sync_lighting)
+            paused
                 .iter()
-                .any(|s| s == "SYNC LIGHTING")
+                .any(|s| s.contains("Enable Manage device lighting"))
         );
+        assert!(!paused.iter().any(|s| s == "Stage dock"));
     }
 
     #[test]
@@ -3261,10 +3295,7 @@ mod tests {
             assert_eq!(found.len(), 1, "{label} should render exactly once");
             found.pop().unwrap()
         };
-        // Both left-column headings render; the cards below the shell still do
-        // too (laid out on the full page, as the page scroll sees them). The
-        // panel toggle row above the columns repeats the layer heading, so the
-        // column heading is the last one drawn.
+        // The shell also has a layer toggle. The column heading is drawn last.
         let layers = text_rects(&frame, "EFFECT LAYERS")
             .pop()
             .expect("the layer column heading renders");
@@ -3298,7 +3329,7 @@ mod tests {
         assert!(text_rects(&frame, "Pen").len() == 1);
         assert!(text_rects(&frame, "Paint Bucket").len() == 1);
         assert!(text_rects(&frame, "Clear Selection").len() == 1);
-        assert!(text_rects(&frame, "Fit").len() == 1);
+        assert_eq!(text_rects(&frame, tr("Fit all")).len(), 1);
         assert!(text_rects(&frame, "?").len() == 1);
         for row in [chrome, device] {
             assert!(row.bottom() < layers.top(), "{row:?} is in the top band");
@@ -3331,7 +3362,64 @@ mod tests {
     }
 
     #[test]
-    fn studio_right_column_collapses_to_a_drawer_below_1000px() {
+    fn a_full_studio_toolbar_never_pushes_the_device_picker_or_save_offscreen() {
+        use crate::catalog::{scenes::Panel, units::Unit};
+        let previous = Language::current();
+        let mut missing = Vec::new();
+        for &lang in Language::ALL {
+            lang.activate();
+            let ctx = Context::default();
+            crate::ui::style::configure(&ctx);
+            let mut app = App::workspace(&ctx);
+            let pid = 0x28d;
+            let unit = Unit::new(pid, b"keyboard", 1);
+            app.hardware.connected = vec![pid];
+            app.hardware.arrivals.insert(pid, unit);
+            app.studio
+                .test_panel(pid, unit, Panel::static_sample(pid, 5));
+            let target = crate::studio::Output::Product(pid);
+            app.open_studio(target);
+            for size in [vec2(920., 630.), vec2(1280., 800.)] {
+                let mut frame = FullOutput::default();
+                for _ in 0..3 {
+                    frame = crate::ui::offscreen_frame(
+                        &ctx,
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                Pos2::ZERO,
+                                size / ctx.zoom_factor(),
+                            )),
+                            ..Default::default()
+                        },
+                        |root| {
+                            fit_window(root);
+                            let bounds = root.max_rect().with_min_y(138.);
+                            app.gamer_room(&mut child(root, bounds, "room"));
+                        },
+                    );
+                }
+                for label in [
+                    crate::ui::studio::output_name(target),
+                    tr("Quick selections"),
+                    tr("Save"),
+                ] {
+                    if !frame.shapes.iter().any(|s| {
+                        matches!(&s.shape, Shape::Text(t)
+                        if t.galley.text() == label && !t.galley.elided
+                            && s.clip_rect.expand(1.).contains_rect(t.visual_bounding_rect())
+                            && ctx.content_rect().contains_rect(t.visual_bounding_rect()))
+                    }) {
+                        missing.push((lang, size, label.to_owned()));
+                    }
+                }
+            }
+        }
+        previous.activate();
+        assert!(missing.is_empty(), "Clipped controls: {missing:?}");
+    }
+
+    #[test]
+    fn studio_properties_can_be_hidden_without_losing_save_at_minimum_width() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
         // Above the threshold the right column renders inline.
@@ -3339,8 +3427,8 @@ mod tests {
         assert_eq!(text_rects(&wide, "Reset effect").len(), 1);
         assert!(text_rects(&wide, "Properties").is_empty());
 
-        // The app's 920×630 minimum folds the right column into a drawer,
-        // open by default so Properties stays reachable at minimum width.
+        // Closing Properties should move Save to the toolbar, and opening
+        // it again should restore the footer without duplicating the button.
         let size = vec2(920., 630.);
         let open = studio_room_frame(&mut app, &ctx, size, vec![]);
         assert_eq!(text_rects(&open, "Reset effect").len(), 1);
@@ -3363,7 +3451,9 @@ mod tests {
         studio_room_frame(&mut app, &ctx, size, vec![button(false)]);
         let closed = studio_room_frame(&mut app, &ctx, size, vec![]);
         assert!(text_rects(&closed, "Reset effect").is_empty());
-        assert!(text_rects(&closed, tr("Save")).is_empty());
+        let save = text_rects(&closed, tr("Save"));
+        assert_eq!(save.len(), 1);
+        assert!(save[0].bottom() < size.y);
         let toggle = text_rects(&closed, "Properties");
         assert_eq!(toggle.len(), 1);
         let at = toggle[0].center();
@@ -3377,5 +3467,6 @@ mod tests {
         let reopened = studio_room_frame(&mut app, &ctx, size, vec![]);
         assert_eq!(text_rects(&reopened, "Reset effect").len(), 1);
         assert_eq!(text_rects(&reopened, "Opacity").len(), 1);
+        assert_eq!(text_rects(&reopened, tr("Save")).len(), 1);
     }
 }

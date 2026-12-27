@@ -386,7 +386,12 @@ impl App {
         }
         let editing = matches!(
             self.page,
-            Screen::GamerRoom | Screen::Shortcuts | Screen::Games | Screen::LinkedDevices
+            Screen::GamerRoom
+                | Screen::LightingScenes
+                | Screen::StartupLighting
+                | Screen::Shortcuts
+                | Screen::Games
+                | Screen::LinkedDevices
         ) || self.desk.games_open;
         let wanted = self.studio.wanted.take();
         for &pid in &self.hardware.connected {
@@ -1394,6 +1399,28 @@ mod tests {
         }
         assert!(resolve(&app, "other.exe").is_empty());
         assert!(app.pending.is_none());
+    }
+
+    #[test]
+    fn scene_and_startup_pages_discover_panels_without_visiting_studio_first() {
+        let ctx = Context::default();
+        for page in [
+            Screen::LightingScenes,
+            Screen::StartupLighting,
+            Screen::WifiLights,
+        ] {
+            let mut app = App::workspace(&ctx);
+            let pid = 0x28d;
+            let unit = Unit::new(pid, b"keyboard", 1);
+            app.page = page;
+            app.hardware.connected = vec![pid];
+            app.hardware.arrivals.insert(pid, unit);
+            app.poll_panels(&ctx);
+            assert_eq!(
+                app.studio.probing,
+                (page != Screen::WifiLights).then_some((pid, unit))
+            );
+        }
     }
 
     #[test]
