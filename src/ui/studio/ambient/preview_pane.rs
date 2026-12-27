@@ -95,15 +95,13 @@ impl Pane {
             .as_ref()
             .map(|f| f.width as f32 / f.height as f32)
             .unwrap_or(16. / 9.);
-        let available = ui.available_width().clamp(36., 264.);
-        let width = (available.min(200. * aspect)).max(36.);
-        let height = (width / aspect).clamp(36., 200.);
+        let size = image_size(ui, aspect * 9., 9.);
         let sense = if armed {
             Sense::click()
         } else {
             Sense::hover()
         };
-        let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
+        let (rect, response) = ui.allocate_exact_size(size, sense);
         if !ui.is_rect_visible(rect) || ui.input(|i| i.viewport().minimized == Some(true)) {
             return None;
         }
@@ -142,7 +140,7 @@ impl Pane {
                 tr("Waiting for screen preview…").to_owned(),
                 TextStyle::Small.resolve(ui.style()),
                 ui.visuals().weak_text_color(),
-                (width - 12.).max(1.),
+                (size.x - 12.).max(1.),
             );
             ui.painter()
                 .with_clip_rect(rect)
@@ -166,6 +164,27 @@ fn region(bounds: [i32; 4]) -> Option<Area> {
 fn upload(ctx: &Context, frame: &Thumbnail) -> TextureHandle {
     let image = ColorImage::from_rgb([frame.width as usize, frame.height as usize], &frame.rgb);
     ctx.load_texture("ambient-screen-preview", image, TextureOptions::LINEAR)
+}
+
+/// The empty Region preview box shown before capture is requested.
+pub(super) fn placeholder(ui: &mut Ui, area: [i32; 4]) -> Rect {
+    let _ = area;
+    let size = image_size(ui, 16., 9.);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, 2., Color32::from_gray(24));
+        ui.painter()
+            .rect_stroke(rect, 2., Stroke::new(1., SOFT), StrokeKind::Inside);
+    }
+    rect
+}
+
+fn image_size(ui: &Ui, sw: f32, sh: f32) -> Vec2 {
+    let aspect = sw.max(1.) / sh.max(1.);
+    let available = ui.available_width().clamp(36., 264.);
+    let width = (available.min(200. * aspect)).max(36.);
+    let height = (width / aspect).clamp(36., 200.);
+    vec2(width, height)
 }
 
 /// Sample one pixel from the in-memory frame. `u` and `v` run from 0 to 1.

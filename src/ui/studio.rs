@@ -6,6 +6,10 @@ mod battery;
 mod devices;
 #[cfg(test)]
 pub(super) use ambient::ambient_notice;
+#[cfg(test)]
+pub(in crate::ui) fn ambient_panel_for_test(ui: &mut Ui) {
+    ambient::panel_for_test(ui);
+}
 pub(super) use ambient::{ambient_rate, screen_region};
 mod selection;
 mod startup;
