@@ -21,6 +21,11 @@ pub(super) enum Screen {
     LinkedDevices = 16,
     General = 17,
     Product = 18,
+    // Older builds used IDs in 21..=28 for retired preview shortcuts.
+    WifiLights = 32,
+    LightingScenes = 33,
+    SyncLighting = 34,
+    StartupLighting = 35,
 }
 
 /// The active top-level tab. These groups are UI state, never persisted IDs.
@@ -38,9 +43,14 @@ pub(super) enum Workspace {
 impl Screen {
     pub(super) fn group(self) -> Workspace {
         match self {
-            Self::Dashboard | Self::GamerRoom | Self::Devices | Self::Shortcuts => {
-                Workspace::Dashboard
-            }
+            Self::Dashboard
+            | Self::GamerRoom
+            | Self::WifiLights
+            | Self::LightingScenes
+            | Self::SyncLighting
+            | Self::StartupLighting
+            | Self::Devices
+            | Self::Shortcuts => Workspace::Dashboard,
             Self::Macro => Workspace::Macros,
             Self::Games | Self::LinkedDevices => Workspace::Games,
             Self::Settings | Self::Profiles | Self::General => Workspace::Settings,
