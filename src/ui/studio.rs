@@ -145,7 +145,6 @@ struct Run {
     // preview belongs to the exact connection on which it was started.
     routes: BTreeMap<Output, (u16, Unit)>,
     game: bool,
-    save: bool,
     start: Instant,
 }
 impl Run {
@@ -588,32 +587,12 @@ impl App {
         targets: BTreeMap<Output, Program>,
         game: bool,
     ) {
-        self.start_scene_mode(title, targets, game, false);
-    }
-    pub(super) fn apply_saved_program(&mut self, name: &str, program: &Program) {
-        let targets: BTreeMap<Output, Program> = self
-            .play_targets(program)
-            .into_iter()
-            .map(|target| (target, program.clone()))
-            .collect();
-        if !targets.is_empty() {
-            self.start_scene_mode(name.into(), targets, false, true);
-        }
-    }
-    fn start_scene_mode(
-        &mut self,
-        title: String,
-        targets: BTreeMap<Output, Program>,
-        game: bool,
-        save: bool,
-    ) {
         self.play_scene(Run {
             startup: None,
             title,
             targets,
             routes: BTreeMap::new(),
             game,
-            save,
             start: Instant::now(),
         });
     }
@@ -715,20 +694,11 @@ impl App {
                 }
             }
             Pending::Start(_, run) if !run.game => {
-                let reason = result
-                    .as_ref()
-                    .err()
-                    .cloned()
-                    .unwrap_or_else(|| "Lighting failed.".into());
                 for (target, (pid, unit)) in run.routes {
                     if matches!(target, Output::Product(_))
                         && self.hardware.arrival(pid) == Some(unit)
                     {
-                        if run.save {
-                            self.studio.panels.insert(pid, (unit, Err(reason.clone())));
-                        } else {
-                            self.studio.refresh_panel(pid);
-                        }
+                        self.studio.refresh_panel(pid);
                     }
                 }
             }
@@ -855,12 +825,6 @@ impl App {
             Output::Dock => self.online && self.snap.slot > 0 && route(self.pid).paired().is_some(),
             Output::Product(model) => self.panel(model).is_some(),
         }
-    }
-    pub(super) fn play_targets(&self, program: &Program) -> Vec<Output> {
-        self.scene_outputs()
-            .into_iter()
-            .filter(|&t| self.can_play_target(t) && self.scene_supported(program, t))
-            .collect()
     }
     pub(super) fn scene_supported(&self, p: &Program, t: Output) -> bool {
         let selected = p.for_output(t);
@@ -992,7 +956,13 @@ impl App {
         stop
     }
 
-    pub(super) fn scene_play_controls(&mut self, ui: &mut Ui, name: &str, program: &Program) {
+    pub(super) fn scene_play_controls(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        program: &Program,
+        save: Option<fn(&mut Self) -> bool>,
+    ) {
         if self.hardware.lighting_disabled {
             caption(
                 ui,
@@ -1025,9 +995,12 @@ impl App {
         let mut launch = None;
         let mut stop = None;
         let ready = self.scene_ready();
+        let mut save_first = None;
+        // The displayed list can include devices we can only stop. Bind a
+        // press to the eligible set as well as the visible connections.
         let scope = self
             .scene_command_scope(displayed.iter().copied())
-            .with(name);
+            .with((name, &targets));
         compact_card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 heading(ui, tr("Devices"));
@@ -1036,6 +1009,17 @@ impl App {
                         .push_id(scope, |ui| primary(ui, tr("Play in sync"), ready))
                         .inner
                 {
+                    launch = Some(targets.clone());
+                }
+                if save.is_some()
+                    && !targets.is_empty()
+                    && ui
+                        .push_id(scope.with("save-and-play"), |ui| {
+                            primary(ui, tr("Save and play on all"), ready)
+                        })
+                        .inner
+                {
+                    save_first = save;
                     launch = Some(targets.clone());
                 }
             });
@@ -1154,7 +1138,9 @@ impl App {
         });
         if let Some((id, target)) = stop {
             self.stop_scene(id, Some(target));
-        } else if let Some(targets) = launch {
+        } else if let Some(targets) = launch
+            && save_first.is_none_or(|store| store(self))
+        {
             self.start_scene(
                 name.into(),
                 targets.into_iter().map(|t| (t, program.clone())).collect(),
@@ -1228,13 +1214,12 @@ mod tests {
                 targets: BTreeMap::from([(target, program.clone())]),
                 routes: BTreeMap::from([(target, (pid, app.hardware.arrivals[&pid]))]),
                 game: false,
-                save: false,
                 start: Instant::now(),
             },
         );
         let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
             ui.set_width(700.);
-            app.scene_play_controls(ui, "New", &program);
+            app.scene_play_controls(ui, "New", &program, None);
         });
         for label in ["Play", "Stop"] {
             assert!(frame.shapes.iter().any(|s| matches!(&s.shape,
@@ -1589,7 +1574,6 @@ mod tests {
                 .map(|t| (t, Program::Preset(Light::default())))
                 .collect(),
             game,
-            save: false,
             start: Instant::now(),
         }
     }

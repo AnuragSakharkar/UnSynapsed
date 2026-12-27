@@ -7183,6 +7183,7 @@
   "Save an effect in Studio first.": "บันทึกเอฟเฟกต์ในสตูดิโอก่อน",
   "Save and assign": "บันทึกและกำหนด",
   "Save and assign…": "บันทึกและกำหนด…",
+  "Save and play on all": "บันทึกและเล่นบนทุกอุปกรณ์",
   "Save as a new version. Keep earlier macro IDs {0} for other assignments.": "บันทึกเป็นเวอร์ชันใหม่ เก็บ ID มาโครเดิม {0} ไว้สำหรับการกำหนดอื่น ๆ",
   "Save as an .unsynapsed file. The file excludes slot ownership, linked games and desktop permissions.": "บันทึกเป็นไฟล์ .unsynapsed ไฟล์จะไม่รวมข้อมูลเจ้าของช่อง เกมที่เชื่อมโยง และสิทธิ์ของเดสก์ท็อป",
   "Save as copy": "บันทึกสำเนา",

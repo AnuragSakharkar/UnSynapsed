@@ -7183,6 +7183,7 @@
   "Save an effect in Studio first.": "请先在工作室中保存效果。",
   "Save and assign": "保存并分配",
   "Save and assign…": "保存并分配…",
+  "Save and play on all": "保存并在所有设备上播放",
   "Save as a new version. Keep earlier macro IDs {0} for other assignments.": "另存为新版本。保留旧的宏 ID {0}，供其他分配使用。",
   "Save as an .unsynapsed file. The file excludes slot ownership, linked games and desktop permissions.": "另存为 .unsynapsed 文件。文件不包含槽位归属信息、关联游戏和桌面权限。",
   "Save as copy": "保存副本",

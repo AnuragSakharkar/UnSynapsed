@@ -467,20 +467,13 @@ impl App {
                 } else {
                     true
                 };
+                let editing = !save
+                    && !copy
+                    && request.is_none()
+                    && !open_ambient
+                    && !self.studio_modal_open();
                 if saved && let Some(action) = request {
                     self.studio_request(action);
-                }
-                if save && !copy && saved {
-                    let state = &self.desk.prefs.studio;
-                    if state.draft.validate().is_ok() {
-                        let name = if state.name.is_empty() {
-                            tr("Timeline").to_owned()
-                        } else {
-                            state.name.clone()
-                        };
-                        let program = crate::ui::studio::saved_playback(&state.draft);
-                        self.apply_saved_program(&name, &program);
-                    }
                 }
                 let state = &self.desk.prefs.studio;
                 if state.draft.validate().is_ok() {
@@ -490,7 +483,15 @@ impl App {
                         state.name.clone()
                     };
                     let program = crate::ui::studio::saved_playback(&state.draft);
-                    self.scene_play_controls(ui, &name, &program);
+                    let can_save = editing
+                        && self.studio_dirty()
+                        && state.validate(&self.desk.prefs.data).is_ok();
+                    self.scene_play_controls(
+                        ui,
+                        name.trim(),
+                        &program,
+                        can_save.then_some(Self::store_timeline),
+                    );
                 }
                 crate::ui::focus::reveal(ui);
             });
@@ -968,7 +969,7 @@ mod tests {
     }
 
     #[test]
-    fn save_persists_and_applies_to_devices_and_a_failed_write_shows_the_lighting_strip() {
+    fn saving_is_local_and_explicit_playback_checks_the_connection_and_reports_failures() {
         use crate::catalog::{scenes::Panel, units::Unit};
         let dir = tempfile::tempdir().unwrap();
         let ctx = Context::default();
@@ -987,25 +988,25 @@ mod tests {
             crate::ui::offscreen_frame(
                 &ctx,
                 RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 1450.))),
                     events,
                     ..Default::default()
                 },
                 |ui| app.gamer_room(ui),
             )
         };
-        let click_save = |app: &mut App| {
+        let click = |app: &mut App, label: &str, replace: bool| {
             let out = frame(app, vec![]);
             let pos = out
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    Shape::Text(t) if t.galley.text() == tr("Save") => {
+                    Shape::Text(t) if t.galley.text() == label => {
                         Some(t.visual_bounding_rect().center())
                     }
                     _ => None,
                 })
-                .expect("Save button");
+                .unwrap_or_else(|| panic!("Missing {label}"));
             let button = |pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -1013,41 +1014,38 @@ mod tests {
                 modifiers: Modifiers::NONE,
             };
             frame(app, vec![Event::PointerMoved(pos), button(true)]);
+            if replace {
+                let other = Unit::new(pid, b"replacement", 2);
+                app.hardware.arrivals.insert(pid, other);
+                app.studio
+                    .test_panel(pid, other, Panel::static_sample(pid, 5));
+            }
             frame(app, vec![button(false)]);
         };
-        click_save(&mut app);
+        click(&mut app, tr("Save"), false);
         assert_eq!(app.timelines()["Save apply"], app.desk.prefs.studio.draft);
-        assert!(
-            app.studio.test_pending(),
-            "Save should apply the saved timeline"
-        );
+        assert!(!app.studio.test_pending());
+        app.desk.prefs.studio.draft.level = 40;
+        let play = tr("Save and play on all");
+        click(&mut app, play, true);
+        assert!(!app.studio.test_pending());
+        assert!(app.studio_dirty());
+        click(&mut app, play, false);
+        assert_eq!(app.timelines()["Save apply"].level, 40);
+        assert!(app.studio.test_pending());
         app.pending = None;
         app.scene_result(Ok(()));
         assert!(app.playing_on(target));
 
-        let mut changed = app.desk.prefs.studio.draft.clone();
-        changed.level = 50;
-        app.desk.prefs.studio.draft = changed;
-        click_save(&mut app);
+        app.desk.prefs.studio.draft.level = 50;
+        click(&mut app, play, false);
         assert_eq!(app.timelines()["Save apply"].level, 50);
         assert!(app.studio.test_pending());
         app.pending = None;
         app.scene_result(Err("Simulated device write failed".into()));
-        let out =
-            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| app.studio.panel_status(ui));
-        let labels: Vec<_> = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                Shape::Text(t) => Some(t.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect();
-        let expected = format!(
-            "{} · Simulated device write failed",
-            crate::catalog::PRODUCTS[&pid].name
+        assert_eq!(
+            app.desk.message.as_deref(),
+            Some("Simulated device write failed")
         );
-        assert!(labels.iter().any(|s| s == &expected), "{labels:?}");
-        assert!(labels.iter().any(|s| s == tr("Check lighting again")));
     }
 }

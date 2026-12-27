@@ -1059,7 +1059,6 @@ mod tests {
             targets: [(Output::Mouse, ambient()), (Output::Dock, ambient())].into(),
             routes: BTreeMap::new(),
             game: false,
-            save: false,
             start: Instant::now(),
         };
         let render = |app: &App, events| {
@@ -1113,7 +1112,6 @@ mod tests {
                     targets,
                     routes: BTreeMap::new(),
                     game: false,
-                    save: false,
                     start: Instant::now(),
                 },
             );
@@ -1197,7 +1195,6 @@ mod tests {
                         targets: targets.map(|o| (o, ambient())).into(),
                         title: "Ambient".into(),
                         game: false,
-                        save: false,
                         start: Instant::now(),
                     },
                 );
@@ -1249,7 +1246,6 @@ mod tests {
                     targets: [(Output::Mouse, ambient())].into(),
                     title: "Ambient".into(),
                     game: false,
-                    save: false,
                     start: Instant::now(),
                 },
             );
@@ -1456,7 +1452,6 @@ mod tests {
                     targets: [(target, program)].into(),
                     routes: BTreeMap::new(),
                     game,
-                    save: false,
                     start: Instant::now(),
                 },
             );

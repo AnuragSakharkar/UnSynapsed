@@ -7183,6 +7183,7 @@
   "Save an effect in Studio first.": "Enregistrez d’abord un effet dans Studio.",
   "Save and assign": "Enregistrer et affecter",
   "Save and assign…": "Enregistrer et affecter…",
+  "Save and play on all": "Enregistrer et lire sur tous les appareils",
   "Save as a new version. Keep earlier macro IDs {0} for other assignments.": "Enregistrer une nouvelle version. Conserver les anciens ID de macro {0} pour les autres affectations.",
   "Save as an .unsynapsed file. The file excludes slot ownership, linked games and desktop permissions.": "Enregistrer au format .unsynapsed. Le fichier n’inclut ni l’attribution des emplacements, ni les jeux associés, ni les autorisations du bureau.",
   "Save as copy": "Enregistrer une copie",

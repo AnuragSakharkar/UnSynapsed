@@ -7183,6 +7183,7 @@
   "Save an effect in Studio first.": "먼저 스튜디오에서 효과를 저장하세요.",
   "Save and assign": "저장 및 할당",
   "Save and assign…": "저장 및 할당…",
+  "Save and play on all": "저장 후 모든 기기에서 재생",
   "Save as a new version. Keep earlier macro IDs {0} for other assignments.": "새 버전으로 저장합니다. 다른 할당에 사용되는 기존 매크로 ID {0}은(는) 유지합니다.",
   "Save as an .unsynapsed file. The file excludes slot ownership, linked games and desktop permissions.": ".unsynapsed 파일로 저장합니다. 슬롯 소유 정보, 연결된 게임, 데스크톱 권한은 파일에 포함되지 않습니다.",
   "Save as copy": "사본 저장",

@@ -1941,6 +1941,7 @@ impl App {
                 &name
             },
             &crate::studio::Program::Preset(chosen),
+            None,
         );
     }
 
@@ -2060,6 +2061,7 @@ impl App {
                 &name
             },
             &crate::studio::Program::Preset(chosen),
+            None,
         );
     }
 
