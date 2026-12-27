@@ -2100,8 +2100,11 @@ impl App {
             self.shortcuts.suspend();
             return;
         }
-        if self.page == Screen::Product && ctx.input(|i| i.viewport().minimized == Some(true)) {
-            self.product.stop_previews();
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            if self.page == Screen::Product {
+                self.product.stop_previews();
+            }
+            self.studio.stop_ambient_preview();
         }
         self.guard_mat(ctx);
         self.guard_controller(ctx);
@@ -2124,6 +2127,7 @@ impl eframe::App for App {
             tray.begin_keys();
         }
         self.draw_window(root);
+        self.studio.finish_preview_frame();
         #[cfg(windows)]
         if let Some(tray) = &self.tray {
             tray.finish_keys(

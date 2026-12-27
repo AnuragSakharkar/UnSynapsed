@@ -1,5 +1,5 @@
 //! The inline image pane of the Ambient editor. One small in-memory
-//! thumbnail of the selected display is held only while the preview is
+//! thumbnail of the selected region is held only while the preview is
 //! explicitly open.
 use super::*;
 use crate::catalog::scenes::ambient::{Monitor, ScreenPreview, Thumbnail};
@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(250);
 pub(super) const STALE_AFTER: Duration = Duration::from_secs(1);
-const WHOLE: Area = Area([0, 0, 100, 100]);
 
 /// One explicitly opened preview. Dropping it releases the capture.
 pub(super) struct Pane {
@@ -16,31 +15,30 @@ pub(super) struct Pane {
     texture: Option<TextureHandle>,
     frame: Option<Thumbnail>,
     opened: Option<Monitor>,
+    area: Area,
+    drawn: bool,
     last: Instant,
     failed: bool,
 }
 
 impl Pane {
-    pub(super) fn start(monitor: Option<Monitor>) -> Self {
-        let last = Instant::now();
-        match ScreenPreview::open(WHOLE, monitor) {
-            Ok(preview) => Self {
-                preview: Some(preview),
-                texture: None,
-                frame: None,
-                opened: monitor,
-                last,
-                failed: false,
-            },
-            Err(_) => Self {
-                preview: None,
-                texture: None,
-                frame: None,
-                opened: monitor,
-                last,
-                failed: true,
-            },
-        }
+    pub(super) fn start(monitor: Option<Monitor>, bounds: [i32; 4]) -> Option<Self> {
+        let area = region(bounds)?;
+        let preview = ScreenPreview::open(area, monitor).ok()?;
+        Some(Self {
+            preview: Some(preview),
+            texture: None,
+            frame: None,
+            opened: monitor,
+            area,
+            drawn: false,
+            last: Instant::now(),
+            failed: false,
+        })
+    }
+
+    pub(super) fn was_drawn(&mut self) -> bool {
+        std::mem::take(&mut self.drawn)
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -62,33 +60,33 @@ impl Pane {
         self.last.elapsed() > STALE_AFTER
     }
 
-    pub(super) fn touch(&mut self) {
-        self.last = Instant::now();
+    fn clear(&mut self) {
+        self.frame = None;
+        self.texture = None;
     }
 
-    /// Draw the selected region. When `armed`, a primary click on the image
-    /// returns the sampled pixel. The pane never opens capture by itself.
-    pub(super) fn show(&mut self, ui: &mut Ui, area: [i32; 4], armed: bool) -> Option<Rgb> {
-        if let Some(preview) = &mut self.preview {
-            if let Some(frame) = preview.poll() {
-                self.texture = Some(upload(ui.ctx(), &frame));
-                self.frame = Some(frame);
-            }
-            if preview.failed() {
-                self.failed = true;
-                self.preview = None;
-                self.texture = None;
-                self.frame = None;
-            }
+    fn fail(&mut self) {
+        self.failed = true;
+        self.preview = None;
+        self.clear();
+    }
+
+    /// Sample the image that was on screen at the time of the click, even
+    /// when the worker has a newer thumbnail waiting for this frame.
+    pub(super) fn show(&mut self, ui: &mut Ui, bounds: [i32; 4], armed: bool) -> Option<Rgb> {
+        let Some(area) = region(bounds) else {
+            self.fail();
+            return None;
+        };
+        if self.area != area {
+            self.area = area;
+            self.clear();
         }
-        let [x0, y0, x1, y1] = area_uv(area);
-        let (sw, sh) = self
-            .texture
+        let aspect = self
+            .frame
             .as_ref()
-            .map(TextureHandle::size)
-            .map(|[w, h]| (w as f32, h as f32))
-            .unwrap_or((16., 9.));
-        let aspect = (sw * (x1 - x0)).max(1.) / (sh * (y1 - y0)).max(1.);
+            .map(|f| f.width as f32 / f.height as f32)
+            .unwrap_or(16. / 9.);
         let available = ui.available_width().clamp(36., 264.);
         let width = (available.min(200. * aspect)).max(36.);
         let height = (width / aspect).clamp(36., 200.);
@@ -98,31 +96,44 @@ impl Pane {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
+        if !ui.is_rect_visible(rect) || ui.input(|i| i.viewport().minimized == Some(true)) {
+            return None;
+        }
+        self.drawn = true;
+        self.last = Instant::now();
         ui.ctx().request_repaint_after(POLL);
-        let mut picked = None;
-        if ui.is_rect_visible(rect) {
-            if let Some(texture) = &self.texture {
-                let uv = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-                ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
-            } else {
-                ui.painter().rect_filled(rect, 2., Color32::from_gray(24));
-                ui.painter()
-                    .rect_stroke(rect, 2., Stroke::new(1., SOFT), StrokeKind::Inside);
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    tr("Waiting for screen preview…"),
-                    TextStyle::Small.resolve(ui.style()),
-                    ui.visuals().weak_text_color(),
-                );
+        let picked = if armed && response.clicked() {
+            sample_at(rect, self.frame.as_ref()?, response.interact_pointer_pos()?)
+        } else {
+            None
+        };
+        if let Some(preview) = &mut self.preview {
+            match preview.poll(area) {
+                Ok(Some(frame)) if frame.valid() => {
+                    self.texture = Some(upload(ui.ctx(), &frame));
+                    self.frame = Some(frame);
+                }
+                Ok(None) => (),
+                _ => {
+                    self.fail();
+                    return None;
+                }
             }
-            if armed
-                && response.clicked()
-                && let Some(pos) = response.interact_pointer_pos()
-                && let Some(frame) = &self.frame
-            {
-                picked = sample_at(rect, area, frame, pos);
-            }
+        }
+        if let Some(texture) = &self.texture {
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+            ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+        } else {
+            ui.painter().rect_filled(rect, 2., Color32::from_gray(24));
+            ui.painter()
+                .rect_stroke(rect, 2., Stroke::new(1., SOFT), StrokeKind::Inside);
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                tr("Waiting for screen preview…"),
+                TextStyle::Small.resolve(ui.style()),
+                ui.visuals().weak_text_color(),
+            );
         }
         if armed && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -131,21 +142,23 @@ impl Pane {
     }
 }
 
+fn region(bounds: [i32; 4]) -> Option<Area> {
+    if !bounds.iter().all(|v| (0..=100).contains(v)) {
+        return None;
+    }
+    let area = Area(bounds.map(|value| value as u8));
+    area.rect(100, 100).ok().map(|_| area)
+}
+
 fn upload(ctx: &Context, frame: &Thumbnail) -> TextureHandle {
     let image = ColorImage::from_rgb([frame.width as usize, frame.height as usize], &frame.rgb);
     ctx.load_texture("ambient-screen-preview", image, TextureOptions::LINEAR)
 }
 
-/// The selected region in texture coordinates, from 0 to 1 on both axes.
-fn area_uv([x, y, right, bottom]: [i32; 4]) -> [f32; 4] {
-    let unit = |v: i32| (v as f32 / 100.).clamp(0., 1.);
-    [unit(x), unit(y), unit(right), unit(bottom)]
-}
-
 /// Sample one pixel from the in-memory frame. `u` and `v` run from 0 to 1.
 pub(super) fn sample_preview(frame: &Thumbnail, u: f32, v: f32) -> Option<Rgb> {
     let (w, h) = (frame.width as usize, frame.height as usize);
-    if w == 0 || h == 0 || frame.rgb.len() != w.checked_mul(h)?.checked_mul(3)? {
+    if !u.is_finite() || !v.is_finite() || !frame.valid() {
         return None;
     }
     let x = ((u.clamp(0., 1.) * w as f32) as usize).min(w - 1);
@@ -154,17 +167,13 @@ pub(super) fn sample_preview(frame: &Thumbnail, u: f32, v: f32) -> Option<Rgb> {
     Some([frame.rgb[i], frame.rgb[i + 1], frame.rgb[i + 2]])
 }
 
-/// Map a click inside the drawn preview back to the frame, accounting for
-/// the cropped region shown in the image.
-fn sample_at(rect: Rect, area: [i32; 4], frame: &Thumbnail, pos: Pos2) -> Option<Rgb> {
-    if !rect.contains(pos) {
+/// The frame is already cropped to the selected region.
+fn sample_at(rect: Rect, frame: &Thumbnail, pos: Pos2) -> Option<Rgb> {
+    if !rect.contains(pos) || !rect.is_positive() {
         return None;
     }
     let t = (pos - rect.min) / rect.size();
-    let [x0, y0, x1, y1] = area_uv(area);
-    let u = x0 + t.x.clamp(0., 1.) * (x1 - x0);
-    let v = y0 + t.y.clamp(0., 1.) * (y1 - y0);
-    sample_preview(frame, u, v)
+    sample_preview(frame, t.x, t.y)
 }
 
 #[cfg(test)]
@@ -180,24 +189,22 @@ mod tests {
     }
 
     #[test]
-    fn region_percentages_map_to_texture_coordinates() {
-        assert_eq!(area_uv([0, 0, 100, 100]), [0., 0., 1., 1.]);
-        assert_eq!(area_uv([25, 25, 75, 75]), [0.25, 0.25, 0.75, 0.75]);
-        assert_eq!(area_uv([0, 0, 50, 100]), [0., 0., 0.5, 1.]);
-        assert_eq!(area_uv([-10, 0, 150, 100]), [0., 0., 1., 1.]);
+    fn invalid_regions_never_wrap_or_fall_back_to_the_whole_display() {
+        assert_eq!(region([25, 25, 75, 75]), Some(Area([25, 25, 75, 75])));
+        assert_eq!(region([-1, 0, 50, 100]), None);
+        assert_eq!(region([0, 0, 300, 100]), None);
+        assert_eq!(region([50, 20, 50, 90]), None);
     }
 
     #[test]
     fn start_reports_unavailable_capture_in_tests() {
-        let pane = Pane::start(None);
-        assert!(pane.failed());
-        assert!(pane.preview.is_none());
-        assert!(!pane.has_frame());
+        assert!(Pane::start(None, [0, 0, 100, 100]).is_none());
     }
 
     #[test]
     fn sample_preview_reads_corners_and_rejects_empty_frames() {
         let f = frame();
+        assert_eq!(sample_preview(&f, f32::NAN, 0.), None);
         assert_eq!(sample_preview(&f, 0., 0.), Some([10, 20, 30]));
         assert_eq!(sample_preview(&f, 1., 1.), Some([100, 110, 120]));
         assert_eq!(sample_preview(&f, 0.75, 0.75), Some([100, 110, 120]));
@@ -224,6 +231,8 @@ mod tests {
             texture: None,
             frame: Some(frame()),
             opened: None,
+            area: Area([0, 0, 100, 100]),
+            drawn: false,
             last: Instant::now(),
             failed: false,
         };
@@ -269,14 +278,19 @@ mod tests {
             click(&mut pane, [0, 0, 100, 100], target),
             Some([100, 110, 120])
         );
-        // With the region cropped to the left half, a click at three
-        // quarters across the image samples the left column of the frame.
-        let rect = rect_for(&mut pane, [0, 0, 50, 100]);
+        // A click on a new region cannot pick the old image, even if
+        // the new capture hasn't delivered a frame yet.
+        assert!(pane.was_drawn());
+        assert!(!pane.was_drawn());
+        let area = [0, 0, 50, 100];
+        let rect = rect_for(&mut pane, area);
         let target = rect.min + rect.size() * vec2(0.75, 0.75);
-        assert_eq!(
-            click(&mut pane, [0, 0, 50, 100], target),
-            Some([70, 80, 90])
-        );
+        assert_eq!(click(&mut pane, area, target), None);
+        assert!(!pane.has_frame());
+        pane.frame = Some(frame());
+        let rect = rect_for(&mut pane, area);
+        let target = rect.min + rect.size() * vec2(0.75, 0.75);
+        assert_eq!(click(&mut pane, area, target), Some([100, 110, 120]));
         assert!(pane.preview.is_none(), "the picker never requests capture");
     }
 }

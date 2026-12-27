@@ -260,6 +260,26 @@ pub(in crate::ui) fn ambient_rate(
     picked
 }
 
+impl State {
+    pub(in crate::ui) fn stop_ambient_preview(&mut self) {
+        self.ambient.preview = None;
+        self.ambient.preview_notice = false;
+    }
+
+    /// A hidden tab, scrolled-off pane or closed editor may not keep
+    /// requesting images. This is independent of live Ambient playback.
+    pub(in crate::ui) fn finish_preview_frame(&mut self) {
+        if self
+            .ambient
+            .preview
+            .as_mut()
+            .is_some_and(|p| !p.was_drawn())
+        {
+            self.stop_ambient_preview();
+        }
+    }
+}
+
 impl Controls {
     /// An opened preview with a delivered frame that the eyedropper can sample.
     pub(in crate::ui) fn preview_open(&self) -> bool {
@@ -372,12 +392,8 @@ impl Controls {
             if open {
                 self.preview = None;
             } else {
-                let pane = preview_pane::Pane::start(self.displays.selected());
-                if pane.failed() {
-                    self.preview_notice = true;
-                } else {
-                    self.preview = Some(pane);
-                }
+                self.preview = preview_pane::Pane::start(self.displays.selected(), self.area);
+                self.preview_notice = self.preview.is_none();
             }
         }
         let Some(pane) = &mut self.preview else {
@@ -395,7 +411,6 @@ impl Controls {
             self.preview = None;
             return None;
         }
-        pane.touch();
         let picked = pane.show(ui, self.area, armed);
         if pane.failed() {
             self.preview = None;
@@ -478,7 +493,12 @@ impl Controls {
             self.displays.selected(),
             found.then(|| (runs, self.displays.choice(wayland))),
         );
-        let picked = self.screen_preview(ui, wayland, armed);
+        let picked = if found {
+            self.screen_preview(ui, wayland, armed)
+        } else {
+            self.preview = None;
+            None
+        };
         if let Some(rate) = ambient_rate(ui, "Refresh Rate", Some(self.rate)) {
             self.rate = rate;
         }
@@ -1325,7 +1345,7 @@ mod tests {
                 |ui| {
                     let _ = state.draw(
                         ui,
-                        &BTreeMap::new(),
+                        &[(Output::Product(0x78), (Unit::new(0x78, b"preview", 1), 0))].into(),
                         false,
                         false,
                         Id::NULL,

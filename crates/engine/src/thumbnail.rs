@@ -5,11 +5,28 @@ pub const MAX_W: u32 = 256;
 pub const MAX_H: u32 = 144;
 
 /// One bounded RGB image of a screen region. Never saved.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub rgb: Vec<u8>,
+}
+
+impl std::fmt::Debug for Thumbnail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Thumbnail")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Thumbnail {
+    pub fn valid(&self) -> bool {
+        (1..=MAX_W).contains(&self.width)
+            && (1..=MAX_H).contains(&self.height)
+            && self.rgb.len() == (self.width * self.height * 3) as usize
+    }
 }
 
 /// Largest size that fits `rect_w` x `rect_h` into `max_w` x `max_h` without

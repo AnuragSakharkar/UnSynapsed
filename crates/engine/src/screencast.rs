@@ -623,6 +623,20 @@ impl Subscription {
         })
     }
 
+    /// Change the sampled rectangle without reopening the portal or
+    /// altering an active player's own region, sampling rate or policy.
+    pub(crate) fn preview_area(&mut self, area: Area) -> Result<()> {
+        ensure!(self.preview && self.requests.len() == 1, "{REGION}");
+        area.rect(100, 100)?;
+        self.set_plan(vec![Request {
+            area,
+            feed: Feed::Preview,
+            cells: None,
+        }]);
+        self.preview_gen = 0;
+        self.status().map_err(anyhow::Error::msg)
+    }
+
     /// The latest preview image once per generation while a preview is open.
     pub(crate) fn take_preview(&mut self) -> Outcome<Option<Arc<Thumbnail>>> {
         if self.requests.len() != 1 || !matches!(self.requests[0].feed, Feed::Preview) {
