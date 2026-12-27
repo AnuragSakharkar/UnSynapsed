@@ -116,10 +116,7 @@ impl Route {
         // distinguish successive replies even when the mode byte is fixed.
         let paired = naga_layer_pair(link, address[0]);
         let tx = if self.pid == TRINITY || paired {
-            use std::sync::atomic::{AtomicU8, Ordering};
-            static NEXT: AtomicU8 = AtomicU8::new(0);
-            NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some((v + 1) % 31))
-                .unwrap()
+            crate::link::fresh_transaction()
         } else {
             self.tx
         };

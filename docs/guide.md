@@ -775,6 +775,8 @@ Games that require Razer’s native SDK libraries or its secure WebSocket servic
 
 Choose **UnSynapsed** to edit effects in the app again. If the controller could not be verified, reconnect and choose **Refresh** before retrying. While Windows controls the device, UnSynapsed also pauses Chroma game lighting and blocks saves that would replace its lighting. You can still save profiles without lighting changes.
 
+If the controller cannot be verified over wireless, wake the device and refresh. For a direct receiver, run `UnSynapsed --read-controls 00AB` with the receiver’s own USB product ID (here, the original Basilisk V3 Pro). The **Lighting controller** line distinguishes a missing LampArray from a failed ownership check. A missing LampArray by itself is normal on older firmware.
+
 The switch appears only on supported Windows builds when the connection exposes a USB HID LampArray and a verified, reversible controller setting. Support can differ between a cable and a receiver. For example, the Kraken V4 Pro checks the headset over its cable or OLED hub. This setting does not control the hub’s screen. The wired Kraken V4 X, Kraken V4 X Sensa HD Haptics, Kraken Kitty V3 and Kitsune each use their own control connection. Bluetooth, paired receiver children and devices with no verified handoff do not get a switch. The portable executable does not register itself as a Windows background lighting controller.
 
 ### Wallpaper Engine
