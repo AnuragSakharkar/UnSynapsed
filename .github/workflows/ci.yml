@@ -102,6 +102,19 @@ jobs:
           else
             cp target/release/UnSynapsed candidates/UnSynapsed-Linux-x64
           fi
+      - name: Package and check the Linux x64 AppImage
+        if: needs.plan.outputs.mode == 'build' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! command -v mksquashfs >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y squashfs-tools
+          fi
+          python3 tools/package-appimage.py candidates/UnSynapsed-Linux-x64 --download-runtime
+          candidates/UnSynapsed-Linux-x64 --catalog > "$RUNNER_TEMP/catalog.txt"
+          candidates/UnSynapsed-Linux-x64.AppImage --appimage-extract-and-run --catalog > "$RUNNER_TEMP/appimage.txt"
+          test -s "$RUNNER_TEMP/catalog.txt"
+          cmp "$RUNNER_TEMP/catalog.txt" "$RUNNER_TEMP/appimage.txt"
       - name: Build Apple Silicon and Intel binaries
         if: needs.plan.outputs.mode == 'build' && runner.os == 'macOS'
         run: |

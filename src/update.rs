@@ -1,8 +1,12 @@
 //! Manual, public GitHub Releases only. The metadata request never fetches code.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod appimage;
 pub mod changelog;
 mod install;
 mod signature;
-pub use install::{Staged, ready};
+#[cfg(target_os = "linux")]
+pub use install::launch_argument;
+pub use install::{Staged, launch_path, ready};
 
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
@@ -42,6 +46,8 @@ fn asset_name() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some("UnSynapsed-Windows-x64.exe"),
         ("windows", "aarch64") => Some("UnSynapsed-Windows-arm64.exe"),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        ("linux", "x86_64") if appimage::active().is_some() => Some(appimage::ASSET),
         ("linux", "x86_64") => Some("UnSynapsed-Linux-x64"),
         ("linux", "aarch64") => Some("UnSynapsed-Linux-arm64"),
         ("macos", "x86_64") => Some("UnSynapsed-macOS-x64"),

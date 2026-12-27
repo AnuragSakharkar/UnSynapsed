@@ -677,7 +677,7 @@ You can also open **Lighting scenes**, **Sync lighting**, **Startup lighting** a
 
 ### Import Studio lighting
 
-1. In **Gamer Room > Studio**, open **•••** next to the timeline name and choose **Import** and select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. To review several packs together, drop them on the app or the import window. Each file has its own heading. A batch starts with nothing selected and shares the 16 MiB file and XML limits, with up to 32 files and 256 timelines in all. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
+1. In **Gamer Room > Studio**, open **•••** next to the timeline name, choose **Import**, then select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. To review several packs together, drop them on the app or the import window. Each file has its own heading. A batch starts with nothing selected and shares the 16 MiB file and XML limits, with up to 32 files and 256 timelines in all. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
 2. Choose **Review**. Expand the layer count to see groups, effects, devices, opacity and LED counts or zone IDs. Check the warnings for skipped lights and effects. If a scene exceeds 32 layers, Studio separates it by device and splits larger groups into numbered timelines. Each timeline plays separately.
 3. Synapse 3 timelines start unchecked. Pick the ones you want or choose **Select all**, then **Import selected**. Studio skips identical copies and gives different timelines with the same name unique names. Import saves your choices locally without starting playback or changing the hardware.
 
@@ -908,6 +908,19 @@ On Apple Silicon, turn on **Settings > General > Notifications > Show CPU and GP
 
 UnSynapsed reads the system management controller without elevated access. It displays the CPU die average where available, otherwise the reported die maximum or an estimate from active core sensors. The GPU value averages active GPU sensors. A reviewed Smart Fan Curve uses the CPU die maximum or the hottest active GPU sensor for the selected source. An estimate cannot drive a curve. If a required reading fails, the session stops and attempts to restore the previous fan setting.
 
+### Run the AppImage
+
+Linux x64 builds after 0.5.0 also include `UnSynapsed-Linux-x64.AppImage`. It uses the same executable and system libraries as the Linux archive. Keep the image in a writable folder and run it directly. For a release, [verify the file](#verify-a-download) first. Test builds from GitHub Actions are unsigned.
+
+```sh
+chmod +x UnSynapsed-Linux-x64.AppImage
+./UnSynapsed-Linux-x64.AppImage
+```
+
+If your system cannot mount the image, try `./UnSynapsed-Linux-x64.AppImage --appimage-extract-and-run` or use the Linux `.tar.gz`. Keep the original AppImage name for updates. Set up launch at sign-in after moving the file to its permanent location.
+
+Both Linux formats share your settings and use the same hardware permissions. Neither installs system rules. To see the bundled rules and notices, run `./UnSynapsed-Linux-x64.AppImage --appimage-extract` in an empty folder containing the image. Look in `squashfs-root/usr/share/doc/UnSynapsed/`.
+
 ### Linux device permissions
 
 If the app reports `Permission denied`, open **Settings > Devices > Linux device permissions**. When a USB control interface is known, the app offers a rule for that model.
@@ -984,9 +997,9 @@ Exit the desktop app to run `--status`, `--probe`, `--check-device` or `--read-c
 
 ### Verify a download
 
-Choose the archive for your operating system and processor from the [latest release](https://github.com/remesis/UnSynapsed/releases/latest). For macOS, choose `arm64` for Apple Silicon or `x64` for Intel. Keep its original filename until verification.
+Choose the archive or AppImage for your operating system and processor from the [latest release](https://github.com/remesis/UnSynapsed/releases/latest). For macOS, choose `arm64` for Apple Silicon or `x64` for Intel. Keep its original filename until verification.
 
-1. Save the archive, its matching `.sig`, `UnSynapsed-release.json` and `UnSynapsed-release.json.sig` together.
+1. Save your download, its matching `.sig`, `UnSynapsed-release.json` and `UnSynapsed-release.json.sig` together.
 2. Use the [verification script](../tools/verify-release.py) and [public key](../release/public-key.hex) from a trusted source checkout of this release. Compare the key with an independently trusted copy. Keep the same key for future updates.
 3. Run the commands below from the checkout with Python 3. Substitute the version and path for your download. Installing `cryptography` is a one-time step. The verifier works offline.
 
@@ -995,7 +1008,7 @@ python -m pip install "cryptography>=41"
 python tools/verify-release.py --version 0.5.0 ../downloads/UnSynapsed-Windows-x64.zip
 ```
 
-The verifier checks both Ed25519 signatures and matches the file name, size and SHA-256 checksum to the signed release. It also accepts standalone executables with their signatures. Stop if any check fails. Extract a verified archive before running it. For a standalone executable, rename it to `UnSynapsed.exe` on Windows or `UnSynapsed` on Linux and macOS. On Unix, use `chmod +x UnSynapsed` if needed.
+The verifier checks both Ed25519 signatures and matches the file name, size and SHA-256 checksum to the signed release. It also accepts standalone executables with their signatures. Stop if any check fails. Extract a verified archive before running it. For an [AppImage](#run-the-appimage), keep the original name. For a standalone executable, rename it to `UnSynapsed.exe` on Windows or `UnSynapsed` on Linux and macOS. On Unix, use `chmod +x UnSynapsed` if needed.
 
 These are project signatures. Windows Authenticode and Apple Developer ID signing and notarization are separate, and those credentials are not included. Your OS may display a publisher warning.
 
@@ -1025,7 +1038,7 @@ An explicit update check can also show an unsigned preview of the GitHub release
 
 Save device edits first. **Yes, install and restart** downloads the matching portable executable, checks the signed size and SHA-256 digest, closes the app normally and restarts it. The replacement must complete its first frame before it acknowledges startup. If startup fails, the updater tries to restore and reopen the previous executable. The updater leaves settings and companion files alone.
 
-The portable app needs its original filename and a writable folder. The updater replaces only the executable. Use a full archive when companion files change.
+The portable app needs its original filename and a writable folder. The updater replaces only the executable or the complete AppImage, preserving your installation format. Use a full archive when companion files outside the executable change.
 
 **Upgrading on Linux?** The in-app updater leaves installed rules unchanged. If a device or pairing scan reports a permission error, open **Settings > Devices > Linux device permissions**. You can review a command for that device or receiver. The Linux archive also includes the [device and pairing rules](#linux-device-permissions) and the [USB audio rules](#usb-audio-permissions).
 

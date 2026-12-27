@@ -26,10 +26,14 @@ impl Fixture {
     }
 
     fn check_from(&self, current: &str) -> Result<Option<Offer>> {
+        self.check_asset(current, TARGET)
+    }
+
+    fn check_asset(&self, current: &str, asset: &str) -> Result<Option<Offer>> {
         select(
             &serde_json::to_vec(&self.release)?,
             current,
-            TARGET,
+            asset,
             &self.key,
             |file| {
                 let bytes = match file.id {
@@ -256,6 +260,38 @@ fn wrong_missing_ambiguous_or_unverifiable_assets_are_rejected() {
         .unwrap()
         .push(item.clone());
     assert!(offer(&invalid).is_err());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn an_appimage_offer_requires_its_own_signed_asset_and_never_falls_back_to_raw() -> Result<()> {
+    let mut release = sample("v1.2.3", b"raw");
+    let raw = "UnSynapsed-Linux-x64";
+    let mut manifest: Value = serde_json::from_slice(&release.manifest)?;
+    manifest["assets"][0]["name"] = json!(raw);
+    release.release["assets"][0]["name"] = json!(raw);
+    release.sign(manifest.clone());
+    assert!(release.check_asset("1.0.0", appimage::ASSET).is_err());
+
+    let hash = hex(digest(&SHA256, b"bundle").as_ref());
+    release.release["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": 45, "name": appimage::ASSET, "state": "uploaded",
+            "size": 6, "digest": format!("sha256:{hash}")
+        }));
+    assert!(release.check_asset("1.0.0", appimage::ASSET).is_err());
+    manifest["assets"].as_array_mut().unwrap().push(json!({
+        "name": appimage::ASSET, "size": 6, "sha256": hash
+    }));
+    release.sign(manifest);
+    assert_eq!(release.check_asset("1.0.0", raw)?.unwrap().id, 42);
+    assert_eq!(
+        release.check_asset("1.0.0", appimage::ASSET)?.unwrap().id,
+        45
+    );
+    Ok(())
 }
 
 #[test]

@@ -13,11 +13,23 @@ Write the GitHub body in Markdown using the [example](release-notes-template.md)
 3. Package each binary with the documentation, embedded artwork notices, license, third-party notices and verification files. Include all five optional Linux access rules from `devices/`. Check that the extracted executable matches the standalone binary byte for byte and runs with its original permissions.
 4. **Keep every binary and archive at or below 128 MiB (134,217,728 bytes) for direct updates from 0.1.0.** That version checks every size in the signed manifest before offering an update on any platform. The updater and release tools accept up to 256 MiB per file starting with 0.2.0. If any file exceeds the old limit, tell users on 0.1.0 to update manually or install 0.2.0 first.
 
+### Linux x64 AppImage
+
+Collect `UnSynapsed-Linux-x64.AppImage` alongside the Linux executable in `candidates-Linux`. CI compares their catalog output. Check a normal launch on a Linux desktop and compare the extracted `squashfs-root/AppRun` byte for byte with the Linux executable. Also check the five optional rules and third-party notices in `squashfs-root/usr/share/doc/UnSynapsed/`.
+
+To package locally on Linux, use Python 3.11+, `squashfs-tools` 4.6+, the locked Cargo cache and a clean staging folder. The [packager](../tools/package-appimage.py) verifies both the [upstream x86-64 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) and its license against pinned SHA-256 values.
+
+```sh
+python3 tools/package-appimage.py ../staging/UnSynapsed-Linux-x64 --runtime-dir ../runtime
+```
+
+Provide `runtime-x86_64` and `LICENSE.runtime` (the upstream tag’s `LICENSE`) in that folder. On a connected build machine, replace `--runtime-dir ../runtime` with `--download-runtime` to fetch the two files using curl. The packager includes the same Linux executable and leaves it in place for the portable archive.
+
 ## Sign offline
 
 The updater uses the repository in `Cargo.toml` and the Ed25519 public key compiled from [release/public-key.hex](../release/public-key.hex). Keep the private key outside the repository and CI. Changing the public key requires a separate trust transition for existing installations.
 
-Place only the binaries and their matching portable archives in an empty directory outside the repository. Keep the executable names below. Archive names use the same platform and architecture with `.zip` instead of `.exe` on Windows or `.tar.gz` appended on Linux and macOS. The [signer](../tools/sign-release.py) uses the package version in `Cargo.toml`. It accepts an encrypted Ed25519 PKCS#8 PEM or a Windows user-protected `.dpapi` file containing the protected raw key.
+Place only the binaries, their matching portable archives and the Linux x64 AppImage in an empty directory outside the repository. Keep the executable names below. Archive names use the same platform and architecture with `.zip` instead of `.exe` on Windows or `.tar.gz` appended on Linux and macOS. The [signer](../tools/sign-release.py) uses the package version in `Cargo.toml`. It accepts an encrypted Ed25519 PKCS#8 PEM or a Windows user-protected `.dpapi` file containing the protected raw key.
 
 ```sh
 python -m pip install "cryptography>=41"
@@ -31,11 +43,11 @@ The updater expects `UnSynapsed-release.json` (up to 16 KiB) and `UnSynapsed-rel
 | Platform | Intel/AMD 64-bit | ARM64 |
 | --- | --- | --- |
 | Windows | `UnSynapsed-Windows-x64.exe` | `UnSynapsed-Windows-arm64.exe` |
-| Linux | `UnSynapsed-Linux-x64` | `UnSynapsed-Linux-arm64` |
+| Linux | `UnSynapsed-Linux-x64` or `UnSynapsed-Linux-x64.AppImage` | `UnSynapsed-Linux-arm64` |
 | macOS | `UnSynapsed-macOS-x64` | `UnSynapsed-macOS-arm64` |
 
-These names specify the updater's accepted targets. The 0.5.0 release provides Windows x64, Linux x64 and both macOS architectures.
+These names specify the updater's accepted targets. The 0.5.0 release provides Windows x64, Linux x64 and both macOS architectures. Its Linux downloads predate the AppImage. Include the AppImage as its own signed asset for subsequent releases.
 
 ## Check the release
 
-Run the [offline verifier](../tools/verify-release.py) against every staged binary and archive using the trusted public key. Check that the release notes link to the correct guide and describe the builds actually provided. Publish the reviewed files, their detached signatures and both manifest files together. Download them again and repeat verification.
+Run the [offline verifier](../tools/verify-release.py) against every staged binary, archive and AppImage using the trusted public key. Check that the release notes link to the correct guide and describe the builds actually provided. Publish the reviewed files, their detached signatures and both manifest files together. Download them again and repeat verification.

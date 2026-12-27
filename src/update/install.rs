@@ -21,12 +21,44 @@ pub struct Staged {
     original: [u8; 32],
 }
 
+/// Sign-in entries and updates need the persistent file, never the
+/// transient mount the AppImage runtime uses to launch AppRun.
+pub fn launch_path() -> Result<PathBuf> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Some(path) = super::appimage::active() {
+        super::appimage::verify(path)?;
+        return Ok(path.to_owned());
+    }
+    std::env::current_exe().context("Could not locate the running app.")
+}
+
+pub fn launch_argument() -> Option<&'static str> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        super::appimage::launch_argument()
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    None
+}
+
+fn restart_command(path: &Path) -> std::process::Command {
+    let mut command = unsynapsed_base::launcher::child_command(path);
+    command.args(launch_argument());
+    command
+}
+
 pub(super) fn destination() -> Result<PathBuf> {
-    let path = std::env::current_exe().context("Could not locate the running app.")?;
+    let path = launch_path()?;
+    let expected = format!("{}{}", crate::APP_NAME, std::env::consts::EXE_SUFFIX);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let expected = if super::appimage::active().is_some() {
+        super::appimage::ASSET.to_owned()
+    } else {
+        expected
+    };
     ensure!(
-        path.file_name().is_some_and(
-            |s| s == format!("{}{}", crate::APP_NAME, std::env::consts::EXE_SUFFIX).as_str()
-        ) && path.symlink_metadata()?.is_file(),
+        path.file_name().is_some_and(|s| s == expected.as_str())
+            && path.symlink_metadata()?.is_file(),
         "Updates require the original portable executable name."
     );
     Ok(path)
@@ -81,6 +113,10 @@ impl Offer {
             sha256(&next)? == self.hash,
             "The download failed SHA-256 verification."
         );
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if super::appimage::active().is_some() {
+            super::appimage::verify(&next)?;
+        }
         Ok(Staged {
             dir,
             target: target.into(),
@@ -101,7 +137,7 @@ impl Staged {
             if sha256(&target)? != self.original {
                 return Err(error);
             }
-            let mut previous = unsynapsed_base::launcher::child_command(target);
+            let mut previous = restart_command(&target);
             previous.arg("--update-failed");
             #[cfg(windows)]
             previous.spawn()?;
@@ -151,7 +187,7 @@ impl Staged {
     }
 
     fn launch(&self) -> Result<()> {
-        let mut command = unsynapsed_base::launcher::child_command(&self.target);
+        let mut command = restart_command(&self.target);
         #[cfg(windows)]
         command.env("UNSYNAPSED_RETIRED", self.dir.path().file_name().unwrap());
         let mut child = command

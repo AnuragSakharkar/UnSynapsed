@@ -434,7 +434,7 @@ impl State {
 }
 
 fn launch(request: Option<bool>) -> Result<bool> {
-    let active = launch_entry(&std::env::current_exe()?, request)?;
+    let active = launch_entry(&crate::update::launch_path()?, request)?;
     if let Some(expected) = request {
         ensure!(active == expected, "Could not verify the sign-in setting.");
     }
@@ -561,8 +561,11 @@ fn launch_entry(exe: &Path, request: Option<bool>) -> Result<bool> {
             exec.push(c);
         }
         let exec = exec.replace('\\', "\\\\");
+        let extra = crate::update::launch_argument()
+            .map(|flag| format!(" {flag}"))
+            .unwrap_or_default();
         let body = format!(
-            "[Desktop Entry]\nType=Application\nName={label}\nExec=\"{exec}\"\nTerminal=false\n"
+            "[Desktop Entry]\nType=Application\nName={label}\nExec=\"{exec}\"{extra}\nTerminal=false\n"
         );
         (
             base.config_dir().join(format!("autostart/{label}.desktop")),

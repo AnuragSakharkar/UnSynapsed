@@ -14,7 +14,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "UnSynapsed-release.json"
 MAX_SIZE = 256 * 1024 * 1024
-ASSET = re.compile(r"UnSynapsed-(?:Windows-(?:arm64|x64)\.(?:exe|zip)|(?:macOS|Linux)-(?:arm64|x64)(?:\.tar\.gz)?)")
+ASSET = re.compile(
+    r"UnSynapsed-(?:Windows-(?:arm64|x64)\.(?:exe|zip)|Linux-x64\.AppImage"
+    r"|(?:macOS|Linux)-(?:arm64|x64)(?:\.tar\.gz)?)"
+)
 
 
 def load_key(path):
