@@ -90,14 +90,14 @@ pub(super) fn change_reply(
 ) -> Reply {
     use crate::catalog::Control;
     if let Err(e) = edit {
-        if matches!(
+        if (control.keyboard_backlight(pid) || matches!(
             control,
             Control::PlaybackEq
                 | Control::MicEq
                 | Control::Haptics
                 | Control::HapticProfile
                 | Control::HapticGain
-        )
+        ))
             // Reading a legacy receiver can switch it to remote mode. After
             // a failed restore, wait for an explicit read from the user.
             && !e.chain().any(|s| s.to_string() == crate::catalog::sound::RESTORE_FAILED)
@@ -253,6 +253,30 @@ fn failed_audio_edit_recovers_fresh_controls_without_confirming_the_change() {
         ),
         Reply::Controls(_, Err(_))
     ));
+}
+
+#[test]
+fn refresh_a_keyboard_after_a_failed_profile_level_check_without_confirming_the_write() {
+    use crate::catalog::{Control, Value};
+    let control = Control::Brightness {
+        tx: 0x1f,
+        extended: true,
+        zone: 5,
+    };
+    let reply = change_reply(
+        0x0228,
+        control,
+        Err(anyhow::anyhow!("USB timeout")),
+        |pid| {
+            assert_eq!(pid, 0x0228);
+            Ok(vec![(control, Ok(Value::Brightness(0)))])
+        },
+    );
+    assert!(
+        matches!(reply, Reply::RefreshedAfterError(0x0228, rows, reason)
+        if rows.len() == 1 && reason.contains("USB timeout"))
+    );
+    assert!(!control.keyboard_backlight(0x00a7));
 }
 
 #[test]

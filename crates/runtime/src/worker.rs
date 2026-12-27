@@ -3290,6 +3290,11 @@ impl Session {
                     change.control,
                     edit,
                     |pid| {
+                        // The user can hand lighting to another controller
+                        // during USB preflight or while a read is in flight.
+                        if change.control.keyboard_backlight(pid) {
+                            scenes::require_management()?;
+                        }
                         self.read_base_controls(pid).inspect_err(|e| {
                             // A failed recovery read must not replace the original rejection.
                             if applied {
