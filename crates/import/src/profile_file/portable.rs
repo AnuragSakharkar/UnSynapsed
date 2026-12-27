@@ -1,5 +1,6 @@
 //! The transfer format can contain a profile, its assignments and named
 //! dependencies only. It cannot carry a slot claim or desktop shortcut.
+pub mod backup;
 use super::*;
 use crate::bindings::{Sequence, Step};
 use crate::catalog::Value;
@@ -18,6 +19,38 @@ struct Controls {
     stages: BTreeMap<u16, StageOptions>,
 }
 impl Controls {
+    fn check_assignment(
+        p: &crate::catalog::Product,
+        profile: &str,
+        shift: bool,
+        key: &str,
+        b: &crate::product::Assignment,
+    ) -> Result<()> {
+        ensure!(
+            crate::product::defaults::allows_extra(p, key, shift, &b.binding),
+            "Invalid output on {key}"
+        );
+        ensure!(
+            p.layout()
+                .buttons
+                .iter()
+                .any(|input| input.id == key && input.editable(p)),
+            "Unknown or protected input in “{profile}”"
+        );
+        if b.binding.kind.is_macro() {
+            ensure!(
+                b.binding.value == 0 && b.binding.count > 0 && b.name.is_some(),
+                "Missing local macro"
+            );
+        } else {
+            ensure!(
+                b.name.is_none() && b.binding.encode().is_ok(),
+                "Invalid input assignment"
+            );
+        }
+        Ok(())
+    }
+
     fn from(set: &Profiles, name: &str) -> Self {
         Self {
             name: name.into(),
@@ -37,6 +70,14 @@ impl Controls {
             self.name = format!("{original} ({n})");
             n += 1;
         }
+        let name = self.insert_fresh(set);
+        ensure!(
+            set.validate(),
+            "Invalid device assignment in profile “{name}”"
+        );
+        Ok(name)
+    }
+    fn insert_fresh(mut self, set: &mut Profiles) -> String {
         let name = self.name;
         if !self.settings.is_empty() {
             set.settings.insert(name.clone(), self.settings);
@@ -53,11 +94,7 @@ impl Controls {
             set.stage_options.insert(name.clone(), self.stages);
         }
         set.entries.insert(name.clone(), self.buttons);
-        ensure!(
-            set.validate(),
-            "Invalid device assignment in profile “{name}”"
-        );
-        Ok(name)
+        name
     }
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +120,20 @@ impl Item {
         }
     }
     fn check(&self, model: u16) -> Result<()> {
+        self.check_on(model, PRODUCTS.get(&model), Controls::check_assignment)
+    }
+    fn check_on(
+        &self,
+        model: u16,
+        product: Option<&crate::catalog::Product>,
+        check_assignment: impl Fn(
+            &crate::catalog::Product,
+            &str,
+            bool,
+            &str,
+            &crate::product::Assignment,
+        ) -> Result<()>,
+    ) -> Result<()> {
         ensure!(
             !self.name().trim().is_empty()
                 && self.name().len() <= 512
@@ -116,8 +167,7 @@ impl Item {
                 );
             }
             Self::Controls(c) => {
-                let p = PRODUCTS
-                    .get(&model)
+                let p = product
                     .filter(|p| !p.dedicated() && p.model == model)
                     .context("Unknown profile model")?;
                 let switchblade = crate::catalog::switchblade::supported(p.model);
@@ -131,29 +181,7 @@ impl Item {
                     .enumerate()
                     .flat_map(|(i, layer)| layer.iter().map(move |(key, b)| (i == 1, key, b)))
                 {
-                    ensure!(
-                        crate::product::defaults::allows_extra(p, key, shift, &b.binding),
-                        "Invalid output on {key}"
-                    );
-                    ensure!(
-                        p.layout()
-                            .buttons
-                            .iter()
-                            .any(|input| input.id == *key && input.editable(p)),
-                        "Unknown or protected input in “{}”",
-                        c.name
-                    );
-                    if b.binding.kind.is_macro() {
-                        ensure!(
-                            b.binding.value == 0 && b.binding.count > 0 && b.name.is_some(),
-                            "Missing local macro"
-                        );
-                    } else {
-                        ensure!(
-                            b.name.is_none() && b.binding.encode().is_ok(),
-                            "Invalid input assignment"
-                        );
-                    }
+                    check_assignment(p, &c.name, shift, key, b)?;
                 }
                 for &pid in c.settings.keys().chain(c.stages.keys()) {
                     ensure!(

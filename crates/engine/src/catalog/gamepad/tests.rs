@@ -1,5 +1,8 @@
 use super::*;
-use crate::{catalog::PRODUCTS, link::Transport};
+use crate::{
+    catalog::{Change, PRODUCTS, Readback},
+    link::Transport,
+};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Default)]
@@ -246,7 +249,9 @@ pub(in crate::catalog) fn check_route(product: &Product) {
     assert!(rows.iter().any(|(_, v)| matches!(v, Ok(Value::Polling(_)))));
     for (control, value) in rows {
         let value = value.unwrap();
+        assert_eq!(product.diagnostic_label(control), Some(control.label()));
         if let Control::Gamepad(s) = control {
+            assert_eq!(PRODUCTS[&0x0228].diagnostic_label(control), None);
             assert_eq!(value, s.starting_value_for(product.pid));
         }
     }
@@ -643,6 +648,49 @@ fn trigger_modes_are_independent_and_checked_on_each_controller_route() -> Resul
             ]
         );
         assert_eq!(slots[0].read(&mut link)?, digital);
+        let fresh = read_controls(p, &mut link);
+        let change = Change {
+            pid: p.pid,
+            control: slots[0],
+            previous: analog,
+            next: digital,
+        };
+        assert_eq!(
+            change.readback(&fresh),
+            Readback::Confirmed,
+            "{:04X}",
+            p.pid
+        );
+        let right = Change {
+            control: slots[1],
+            next: narrow,
+            ..change
+        };
+        assert_eq!(right.readback(&fresh), Readback::Confirmed);
+        let (Control::Gamepad(bound), _) = change.refreshed(&fresh).unwrap() else {
+            unreachable!()
+        };
+        for other in [
+            slots[0],
+            Control::Gamepad(Setting {
+                slot: Some(3),
+                ..bound
+            }),
+            Control::Gamepad(Setting {
+                peer: Some([0xfe; 16]),
+                ..bound
+            }),
+            Control::Gamepad(Setting {
+                alternate: None,
+                ..bound
+            }),
+        ] {
+            let row = (other, Ok(digital));
+            assert_eq!(change.readback(&vec![row.clone()]), Readback::Unavailable);
+            let mut duplicate = fresh.clone();
+            duplicate.push(row);
+            assert_eq!(change.readback(&duplicate), Readback::Unavailable);
+        }
         // A write invalidates the previous binding of the controller editor.
         let left = |link: &mut Link| {
             read_controls(p, link)
@@ -659,7 +707,17 @@ fn trigger_modes_are_independent_and_checked_on_each_controller_route() -> Resul
                 })
                 .unwrap()
         };
-        left(&mut link).change(&mut link, digital, analog)?;
+        let back = Change {
+            control: left(&mut link),
+            previous: digital,
+            next: analog,
+            ..change
+        };
+        back.control.change(&mut link, digital, analog)?;
+        assert_eq!(
+            back.readback(&read_controls(p, &mut link)),
+            Readback::Confirmed
+        );
         assert_eq!(slots[1].read(&mut link)?, narrow);
         assert_eq!(
             state.borrow().writes.last().unwrap(),

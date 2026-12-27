@@ -60,6 +60,8 @@ impl App {
                 caption(ui, notice(error));
                 if primary(ui, tr("Refresh sampling rate"), ready) {
                     self.hardware.rates.1 = None;
+                } else {
+                    self.audio_report_button(ui, pid, crate::ui::report::Audio::Rate);
                 }
                 return;
             }

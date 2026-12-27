@@ -351,7 +351,16 @@ impl WriteGuard {
     }
 }
 
-pub(super) fn read_controls(product: &Product, link: &mut Link) -> Readings {
+#[cfg(test)]
+fn read_controls(product: &Product, link: &mut Link) -> Readings {
+    read_controls_observed(product, link, &mut super::ReadFailure::default())
+}
+
+pub(super) fn read_controls_observed(
+    product: &Product,
+    link: &mut Link,
+    failure: &mut super::ReadFailure,
+) -> Readings {
     // Bind all profile controls to the same physical slot. The surrounding
     // session checks the active ID before and after this batch. Each reply
     // echoes its slot and changes recheck the selection before writing.
@@ -363,7 +372,10 @@ pub(super) fn read_controls(product: &Product, link: &mut Link) -> Readings {
         .iter()
         .map(|&control| {
             let Control::Gamepad(mut s) = control else {
-                return (control, control.read(link).map_err(|e| format!("{e:#}")));
+                return (
+                    control,
+                    control.read(link).map_err(|e| failure.message(control, &e)),
+                );
             };
             if s.profile_supported()
                 && let Some(selection) = &selection
@@ -373,7 +385,7 @@ pub(super) fn read_controls(product: &Product, link: &mut Link) -> Readings {
                         s.slot = Some(*id);
                         s.peer = *peer;
                     }
-                    Err(e) => return (control, Err(format!("{e:#}"))),
+                    Err(e) => return (control, Err(failure.message(control, e))),
                 }
             }
             let reading = (|| -> Result<Value> {
@@ -390,7 +402,10 @@ pub(super) fn read_controls(product: &Product, link: &mut Link) -> Readings {
                 }
                 Ok(value)
             })();
-            (Control::Gamepad(s), reading.map_err(|e| format!("{e:#}")))
+            (
+                Control::Gamepad(s),
+                reading.map_err(|e| failure.message(Control::Gamepad(s), &e)),
+            )
         })
         .collect()
 }
@@ -412,6 +427,36 @@ pub(super) fn battery(link: &mut Link) -> Result<Value> {
 }
 
 impl Setting {
+    pub(super) fn same_field(self, other: Self) -> bool {
+        self.field == other.field
+    }
+
+    /// A switch between analog and digital swaps the trigger banks. The
+    /// old active setting must now be the alternate on the same side, slot
+    /// and controller. Never accept two readings for the same side.
+    pub(super) fn trigger_readback(
+        mut self,
+        previous: Trigger,
+        rows: &Readings,
+    ) -> Option<(Control, Value)> {
+        let Field::Actuation(_) = self.field else {
+            return None;
+        };
+        let mut candidates = rows.iter().filter(
+            |(control, _)| matches!(control, Control::Gamepad(fresh) if self.same_field(*fresh)),
+        );
+        let (control, Ok(Value::Trigger(actual))) = candidates.next()? else {
+            return None;
+        };
+        if candidates.next().is_some() || !actual.valid() {
+            return None;
+        }
+        if previous.digital() != actual.digital() {
+            self.alternate = Some(previous);
+        }
+        (*control == Control::Gamepad(self)).then_some((*control, Value::Trigger(*actual)))
+    }
+
     pub fn switches_usb(self) -> bool {
         self.field == Field::Enumeration
     }

@@ -2,6 +2,18 @@
 //! Temporary overrides must never leak into a stored high-speed selector.
 use super::*;
 
+/// A missing rate can leave other settings readable. A different active
+/// profile, observed while reading that rate, invalidates the entire sample.
+#[derive(Debug)]
+pub struct PollingProfileChanged;
+
+impl fmt::Display for PollingProfileChanged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Polling profile changed")
+    }
+}
+impl std::error::Error for PollingProfileChanged {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Polling {
     route: u16,
@@ -92,7 +104,7 @@ impl Link {
     /// zero, after status 5, and verify the pairing and active slot on both
     /// sides of the read. Stored banks and all writes still require C0.
     pub fn observe_polling(&mut self, slot: u8) -> Result<PollingReading> {
-        match self.polling() {
+        match self.polling_for(slot) {
             Ok(rate) => {
                 ensure!(rate.matches_slot(slot), "Polling profile changed");
                 Ok(PollingReading::Live(rate))
@@ -103,10 +115,10 @@ impl Link {
                 if before.status(DONGLE) != Status::Awake
                     || before.devices().count() != 2
                     || !(1..=5).contains(&slot)
-                    || self.slot()? != slot
                 {
                     return Err(error);
                 }
+                ensure!(self.slot()? == slot, PollingProfileChanged);
                 let [0, divisor @ (1 | 2 | 4 | 8)] = cmd::POLL_RATE.read(self, 2, &[0])?[..] else {
                     bail!("Malformed polling reply")
                 };
@@ -115,8 +127,9 @@ impl Link {
                     self.polling_route().rates.contains(&hz),
                     "Unexpected rate {hz}"
                 );
+                ensure!(self.slot()? == slot, PollingProfileChanged);
                 ensure!(
-                    self.slot()? == slot && Inventory::read(self)? == before,
+                    Inventory::read(self)? == before,
                     "Polling connection changed"
                 );
                 Ok(PollingReading::SharedDock(hz))
@@ -126,16 +139,25 @@ impl Link {
     }
 
     pub fn polling(&mut self) -> Result<Polling> {
+        self.polling_for(0)
+    }
+
+    fn polling_for(&mut self, expected_slot: u8) -> Result<Polling> {
         let r = self.polling_route();
         let selector = if r.receiver_polling() {
             0
         } else {
-            self.slot()?
+            let slot = self.slot()?;
+            ensure!(
+                expected_slot == 0 || expected_slot == slot,
+                PollingProfileChanged
+            );
+            slot
         };
         let hz = self.rate_at(selector)?;
         ensure!(
             selector == 0 || self.slot()? == selector,
-            "Polling profile changed"
+            PollingProfileChanged
         );
         Ok(Polling {
             route: self.pid,
@@ -313,7 +335,18 @@ impl Link {
             return Err(error.context(status));
         }
         let expected = Polling { hz, ..before };
-        self.confirm(|l| Ok(l.polling()? == expected), "polling rate")?;
+        self.confirm_setting("polling rate", |l| {
+            let actual = l.polling()?;
+            ensure!(
+                Polling { hz, ..actual } == expected,
+                "Polling profile changed"
+            );
+            Ok((actual.hz != hz).then_some(Difference::Polling {
+                requested: hz,
+                live: actual.hz,
+                stored: None,
+            }))
+        })?;
         guard(self)?;
         Ok(expected)
     }

@@ -1,6 +1,7 @@
 //! Profile sharing stays separate from hardware, local app permissions
 //! and slot ownership. Every file is staged against a library snapshot.
 mod portable;
+pub use portable::backup;
 #[cfg(test)]
 mod tests;
 use crate::{

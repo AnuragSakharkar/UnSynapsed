@@ -211,6 +211,11 @@ impl<T: Wire> Controller<T> {
     }
     fn ask(&mut self, cmd: u8, args: &[u8]) -> Result<[u8; 64]> {
         ensure!(self.healthy, "Reopen the cooler and check its settings");
+        // Brightness changes and their rollback share this command. A
+        // handoff must leave the independent radiator feed usable.
+        if cmd == 0x70 {
+            crate::catalog::scenes::require_management()?;
+        }
         let reply = self.device.exchange(cmd, args);
         self.healthy = reply.as_ref().is_ok_and(|r| r[..2] == [cmd + 1, 2]);
         let response = reply?;

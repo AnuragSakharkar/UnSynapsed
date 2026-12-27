@@ -20,6 +20,7 @@ pub(super) struct PairDialog {
     checking: bool,
     pairing: Option<PairStage>,
     message: String,
+    show_report: bool,
 }
 enum PairStage {
     Scanning,
@@ -53,6 +54,9 @@ impl PairDialog {
         self.highlight = Some((receiver, pid));
     }
     pub fn checked(&mut self, result: Result<Radios, String>) {
+        self.show_report = !result
+            .as_ref()
+            .is_ok_and(|r| r.receiver == self.receiver && r.known());
         if result.is_err() {
             self.highlight = None;
         }
@@ -128,6 +132,7 @@ impl PairDialog {
         self.remove.filter(|_| self.removing)
     }
     pub fn unpaired(&mut self, result: Result<Radios, String>) {
+        self.show_report = result.is_err();
         self.removing = false;
         self.remove = None;
         self.highlight = None;
@@ -139,6 +144,7 @@ impl PairDialog {
         };
     }
     pub fn finished(&mut self, result: Result<u16, String>) {
+        self.show_report = result.is_err();
         self.pairing = None;
         self.highlight = None;
         self.found = None;
@@ -636,11 +642,12 @@ impl WifiDialog {
 
 impl App {
     fn pair_dialog(&mut self, ctx: &Context) {
-        if !self.pair.open {
+        if !self.pair.open || self.report.showing() {
             return;
         }
         let d = &mut self.pair;
         let mut job = None;
+        let mut preview = false;
         let m = dialog("pair-mouse").show(ctx, |ui| {
             ui.set_width(510.);
             heading(ui, tr("HyperSpeed Pairing Utility"));
@@ -794,6 +801,9 @@ impl App {
                             }
                         }
                     }
+                    if d.receiver != 0 && d.show_report {
+                        preview = command(ui, tr("Copy device report")).clicked();
+                    }
                     if command(ui, tr("Close")).clicked() {
                         d.open = false;
                     }
@@ -802,6 +812,9 @@ impl App {
         });
         if m.should_close() && d.pairing.is_none() && !d.checking && !d.removing {
             d.open = false;
+        }
+        if preview {
+            self.preview_receiver_report(self.pair.receiver);
         }
         if let Some(job) = job {
             self.send(job);

@@ -93,6 +93,10 @@ impl App {
         if !self.stop_playback(p.pid) || !self.save_local_approval(p.pid, plan) {
             return;
         }
+        self.saved_locally(
+            p.pid,
+            approved && !preview && !self.hardware.radios.contains_key(&p.pid),
+        );
         self.hardware.message = if preview {
             "Preview saved. This edit is inactive."
         } else if dormant {

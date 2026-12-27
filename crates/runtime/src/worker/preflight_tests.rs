@@ -3,7 +3,11 @@
 use super::*;
 use crate::link::{ReadOnly, Transport};
 use crate::simulation::PollingProfiles;
+mod catalog_refresh;
+mod dedicated;
+mod lighting_reconnect;
 mod polling_owner;
+mod profile_timeout;
 use std::{cell::RefCell, rc::Rc};
 
 type Writes = Rc<RefCell<Vec<[u8; 2]>>>;
@@ -32,6 +36,47 @@ fn recording_session(mut link: Link) -> (Session, Writes) {
         ..Default::default()
     };
     (session, writes)
+}
+
+#[test]
+fn device_status_belongs_only_to_the_failed_request() {
+    struct Reject([u8; 90]);
+    impl Transport for Reject {
+        fn send(&mut self, data: &[u8; 90]) -> Result<()> {
+            assert_eq!(&data[6..8], &[0x04, 0x85]);
+            self.0 = *data;
+            self.0[0] = 3;
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            Ok(self.0)
+        }
+    }
+    let mut session = Session {
+        link: Some(Link {
+            pid: WIRED,
+            io: Box::new(Reject([0; 90])),
+        }),
+        ..Default::default()
+    };
+    let (reply, status, _) = session.dispatch_report(Job::ReadTracking);
+    let error = reply.err().unwrap();
+    assert_eq!(error.to_string(), "04/85 device status 3");
+    assert_eq!(status.unwrap().code_for(WIRED), Some(3));
+    let mut captured = None;
+    let message = device_error(error.context("synthetic-private-context"), &mut captured);
+    assert_eq!(message, "synthetic-private-context: 04/85 device status 3");
+    assert_eq!(captured.unwrap().code_for(WIRED), Some(3));
+    device_error(anyhow::anyhow!(message), &mut captured);
+    assert!(captured.is_none(), "text alone must not supply a status");
+
+    session.link = None;
+    let (reply, status, _) = session.dispatch_report(Job::ReadTracking);
+    assert!(reply.is_err() && status.is_none());
+    session.link = Some(crate::simulation::mock(false));
+    session.observed_slot = Some(session.link.as_mut().unwrap().slot().unwrap());
+    let (reply, status, _) = session.dispatch_report(Job::ReadKeys(DOCK, BTreeMap::new()));
+    assert!(matches!(reply, Ok(Reply::Updated(..))) && status.is_none());
 }
 
 fn startup_group(out: Output, slot: u8) -> Group {

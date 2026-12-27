@@ -45,6 +45,9 @@ impl VerifiedKeys {
             }
             _ => return,
         };
+        if snapshot.save.is_some_and(|r| !r.verified()) {
+            return;
+        }
         for (key, binding) in resolved {
             if binding.kind == ActionKind::SavedSetting {
                 if let Some(data) = snapshot.bindings.get(&key) {
@@ -155,6 +158,7 @@ impl App {
         if self.following_slot
             && (self.snap.slot != next.slot || self.snap.named_slot != next.named_slot)
         {
+            next.save = None;
             self.slot_changed(next);
             return;
         }
@@ -173,6 +177,7 @@ impl App {
             next.bindings = bindings;
         }
         self.verified_keys.record(keys, &next, &self.library.macros);
+        next.save = None;
         let local = self.live_mouse();
         let dock_active = self.switching.local.get(&DOCK) == Some(&self.desk.dock.name);
         follow_device(&mut self.p, self.pid, &self.snap, &next, local);

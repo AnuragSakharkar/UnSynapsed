@@ -228,6 +228,7 @@ fn write_request(address: u16, bytes: &[u8]) -> [u8; 37] {
 
 fn write(io: &mut dyn Reports, address: u16, bytes: &[u8]) -> Result<()> {
     idle(io)?;
+    crate::catalog::scenes::require_management()?;
     io.output(&write_request(address, bytes))
 }
 
@@ -410,6 +411,10 @@ impl Session {
 mod tests {
     use super::mailbox::{Framing, Inbox};
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
@@ -519,6 +524,7 @@ mod tests {
         writes: Writes,
         pending: Option<[u8; 33]>,
         ignore_writes: bool,
+        handoff: Option<(usize, Arc<AtomicBool>)>,
     }
 
     impl Reports for Device {
@@ -558,6 +564,11 @@ mod tests {
         }
         fn input(&mut self, data: &mut [u8; 34], timeout: i32) -> Result<usize> {
             if let Some(reply) = self.pending.take() {
+                if let Some((after, flag)) = &self.handoff
+                    && self.writes.borrow().len() == *after
+                {
+                    flag.store(true, Ordering::Release);
+                }
                 data[..33].copy_from_slice(&reply);
                 return Ok(33);
             }
@@ -587,6 +598,7 @@ mod tests {
             writes: Writes::default(),
             pending: None,
             ignore_writes: false,
+            handoff: None,
         }
     }
 
@@ -608,6 +620,22 @@ mod tests {
             previous,
             next,
         })
+    }
+
+    #[test]
+    fn lighting_handoff_cancels_the_next_kraken_register_write() {
+        for done in [0, 1] {
+            let blocked = Arc::<AtomicBool>::default();
+            let mut device = setup(0x504);
+            let writes = device.writes.clone();
+            device.handoff = Some((done, blocked.clone()));
+            let result = crate::catalog::scenes::with_management(&blocked, || {
+                apply(0x504, device, Value::Effect(1, [42; 3]))
+            });
+            assert!(blocked.load(Ordering::Acquire));
+            assert_eq!(writes.borrow().len(), done);
+            assert!(result.is_err());
+        }
     }
 
     #[derive(Default, Clone)]

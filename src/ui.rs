@@ -14,6 +14,7 @@ mod assignment;
 mod automatic;
 mod boards;
 mod characters;
+mod control_target;
 mod cooler;
 mod customize;
 mod desktop;
@@ -43,11 +44,13 @@ pub(crate) mod product_page;
 #[cfg(target_os = "linux")]
 mod raptors;
 mod reconnect;
+mod report;
 use navigation::Screen;
 mod firmware;
 mod profiles;
 mod regions;
 mod resume;
+mod save_feedback;
 mod sensitivity;
 mod shortcuts;
 mod studio;
@@ -188,7 +191,9 @@ pub struct App {
     artwork: art::Artwork,
     desk: desktop::Desktop,
     hardware: hardware::Browser,
+    report: report::State,
     reconnect: reconnect::State,
+    saves: save_feedback::State,
     product: product_page::Page,
     photos: photos::Photos,
     tops: photos::Photos,
@@ -313,7 +318,9 @@ impl App {
             artwork,
             desk: desktop::Desktop::default(),
             hardware: hardware::Browser::default(),
+            report: Default::default(),
             reconnect: Default::default(),
+            saves: Default::default(),
             product: product_page::Page::default(),
             photos: photos::Photos::products(),
             tops: photos::Photos::top(),
@@ -728,6 +735,8 @@ impl App {
             }
             _ => None,
         };
+        let save = self.save_request(&job, mouse_edit.as_ref());
+        self.prepare_report(&job);
         let Ok(id) = self.submit(job) else {
             self.worker_stopped();
             return;
@@ -738,6 +747,7 @@ impl App {
         self.reconnect.rule = rule_edit;
         self.switching.dock_write = dock_write;
         self.pending = Some(id);
+        self.saves.begin(save);
         #[cfg(windows)]
         if let Some(pid) = hybrid_request_pid {
             self.bind_hybrid_request(pid, id);
@@ -778,6 +788,7 @@ impl App {
         self.shortcuts.suspend();
         self.clear_onboard();
         self.stopped = true;
+        self.recheck_device_context();
         self.pending_turn = None;
         self.pending = None;
         self.hardware.oled_progress = None;
@@ -951,7 +962,31 @@ impl App {
                 }
             };
             let completed = event.finish(&mut self.pending);
-            let scroll_ready = !completed || self.finish_scroll_save(&event.reply);
+            // A late reply must finish its bookkeeping but can never approve
+            // startup replay or a shortcut on a replacement endpoint.
+            let expired = completed && self.recheck_saves();
+            let invalid;
+            let stale = expired || (completed && self.wrong_mouse_slot(&event.reply));
+            let failed_check = match &event.reply {
+                Reply::Updated(s, ..) | Reply::Activated(_, s, _) => s.save.filter(|r| r.failed()),
+                _ => None,
+            };
+            let checked = if stale {
+                invalid =
+                    Reply::Error("The device or profile changed. Read controls again.".into());
+                &invalid
+            } else if let Some(failure) = failed_check {
+                invalid = Reply::Error(failure.message().unwrap_or_default().into());
+                &invalid
+            } else {
+                &event.reply
+            };
+            let previous_save = self.saves.revision();
+            let mut report = completed.then(|| self.report_reply(&event)).flatten();
+            if stale {
+                report = None;
+            }
+            let scroll_ready = !completed || self.finish_scroll_save(checked);
             if !scroll_ready {
                 self.reconnect.button = None;
                 self.resume.revision = None;
@@ -962,13 +997,20 @@ impl App {
                 .then(|| self.switching.dock_write.take())
                 .flatten();
             if completed {
-                self.confirm_mouse_edit(&event.reply);
-                self.confirm_restore_edits(&event.reply);
-                self.confirm_revision(&event.reply);
+                self.confirm_mouse_edit(checked);
+                // Preserve revocation after an uncertain rate change, even
+                // if the original device is no longer here.
+                let revoke = matches!(&event.reply, Reply::UnconfirmedRate(..))
+                    || matches!(&event.reply, Reply::Polling(_, _, warning) if !warning.is_empty());
+                self.confirm_restore_edits(
+                    if revoke { &event.reply } else { checked },
+                    event.write,
+                );
+                self.confirm_revision(checked);
             }
             if let Some(id) = event.completed {
-                self.resume_inspected(id, &event.reply);
-                self.shortcuts.finish_device_step(id, &event.reply);
+                self.resume_inspected(id, checked);
+                self.shortcuts.finish_device_step(id, checked);
             }
             let turn = if completed {
                 self.pending_turn.take()
@@ -976,7 +1018,21 @@ impl App {
                 None
             };
             event.finish(&mut self.scan);
-            self.finish_rate_edit(completed, &event.reply);
+            self.finish_rate_edit(completed, checked);
+            let dedicated_edit = completed && self.saves.is_dedicated_edit();
+            let save = self.finish_save(completed, &event);
+            if save == save_feedback::Disposition::Discard {
+                // Consume all matching completion bookkeeping, but never
+                // repopulate a replacement editor with the previous reply.
+                // A stale switch can still leave a prompt for a tray user.
+                if tray_request && completed {
+                    self.show_tray_prompt();
+                }
+                continue;
+            }
+            if let Some(result) = report.as_mut() {
+                result.record_save(save, self);
+            }
             match event.reply {
                 #[cfg(windows)]
                 Reply::InputSupport(pid, report) => {
@@ -1176,6 +1232,7 @@ impl App {
                     let changed = self.current_mouse_slot().is_some()
                         && self.current_mouse_slot() != snapshot.active_key();
                     self.slot_changed(*snapshot);
+                    self.recheck_device_context();
                     if changed {
                         self.remember_physical(self.pid);
                     }
@@ -1295,6 +1352,11 @@ impl App {
                     self.snap.profile.eco = false;
                     self.snap.cap_threshold = None;
                     self.snap.update_polling(None);
+                    let msg = if dedicated_edit {
+                        self.saved_message(msg, None)
+                    } else {
+                        msg
+                    };
                     self.info(&msg);
                     self.msg = msg;
                 }
@@ -1342,6 +1404,7 @@ impl App {
                                     .is_ok_and(|r| !self.hardware.same_connection(*pid, r)))
                     });
                     self.hardware.refresh(result, detect);
+                    self.recheck_device_context();
                     self.retain_wheel_sources();
                     if self.online {
                         self.hardware.arriving = None;
@@ -1404,13 +1467,18 @@ impl App {
                     }
                     if completed && scroll_ready && self.hardware.selected == Some(target.pid) {
                         self.receive_catalog_button(target, result, write, review);
+                        if save == save_feedback::Disposition::Stored
+                            && let Some(message) = self.last_save_summary(target.pid, None)
+                        {
+                            self.hardware.message = message;
+                        }
                     }
                 }
                 Reply::ButtonStored(target, result) => {
                     let message = match result {
                         Ok(slot) => format!("Button verified in onboard slot {slot}."),
                         Err(e) => {
-                            if self.hardware.selected == Some(target.pid) {
+                            if !expired && self.hardware.selected == Some(target.pid) {
                                 self.product.forget_button(target);
                             }
                             self.info(format!("Check the stored assignment before retrying. {e}"));
@@ -1546,6 +1614,8 @@ impl App {
                         self.stop_playback(pid);
                     }
                     self.catalog_slot(pid, slot, key);
+                    self.observed_report_slot(pid);
+                    self.recheck_device_context();
                     if changed && !self.hardware.inventory_failed() {
                         self.remember_physical(pid);
                         self.polling_profile_selected(pid);
@@ -1601,16 +1671,25 @@ impl App {
                     }
                 }
                 Reply::QuickLighting(pid, slot, result) => {
+                    use save_feedback::Disposition::*;
                     let ok = result.is_ok();
-                    if ok {
+                    if ok && matches!(save, Matched | Stored | Ordinary) {
                         self.studio.preview_succeeded(pid);
                     }
                     self.hardware.received(pid, result);
                     if ok && self.hardware.selected == Some(pid) {
-                        self.hardware.message = if let Some(slot) = slot {
-                            format!("Static color verified in onboard slot {slot}.")
-                        } else {
-                            "Live lighting verified. Onboard profile settings unchanged.".into()
+                        self.hardware.message = match (save, slot) {
+                            (Different, _) => "The device reported a different value.".into(),
+                            (Unavailable, _) => {
+                                "Sent to the device. Could not confirm the value.".into()
+                            }
+                            (_, Some(slot)) => {
+                                format!("Static color verified in onboard slot {slot}.")
+                            }
+                            (Matched, None) => self
+                                .last_save_summary(pid, None)
+                                .unwrap_or_else(|| "Device confirmed the change.".into()),
+                            _ => "Device confirmed the change.".into(),
                         };
                     }
                 }
@@ -1662,7 +1741,9 @@ impl App {
                     };
                 }
                 Reply::Updated(mut s, msg, uploaded, keys) => {
-                    if !self.desk.assignment
+                    let result = s.save;
+                    if failed_check.is_none()
+                        && !self.desk.assignment
                         && let Some((key, id)) = uploaded
                         && key == u16::from(self.selected) + 256 * u16::from(self.shift)
                         && self.action.kind.is_macro()
@@ -1673,14 +1754,31 @@ impl App {
                     s.previous_names = Library::remember_labels(route(self.pid).model, &s.names)
                         .unwrap_or_default();
                     self.refresh_settings(*s, keys);
-                    if let Some(profile) = dock_write {
+                    let mut message = if dedicated_edit
+                        && self.writes.in_progress()
+                        && failed_check.is_none()
+                        && self.snap.unavailable.is_empty()
+                        && !msg.ends_with(crate::worker::POLLING_STOPPED)
+                    {
+                        // The named draft already contains newer edits. Do not
+                        // announce a verification against those newer values.
+                        String::new()
+                    } else if dedicated_edit || failed_check.is_some() {
+                        self.saved_message(msg, result)
+                    } else {
+                        msg
+                    };
+                    if !self.snap.unavailable.is_empty() {
+                        message =
+                            format!("{} • Could not read {}", message, self.snap.missing_text());
+                    }
+                    if failed_check.is_some() {
+                        self.writes = Default::default();
+                        self.info(&message);
+                    } else if let Some(profile) = dock_write {
                         self.dock_activated(*profile);
                     }
-                    self.msg = if self.snap.unavailable.is_empty() {
-                        msg
-                    } else {
-                        format!("{} • Could not read {}", msg, self.snap.missing_text())
-                    };
+                    self.msg = message;
                 }
                 Reply::DeleteReady(ticket) => {
                     if !completed || !self.ready() || self.confirmation.is_some() {
@@ -1721,6 +1819,11 @@ impl App {
                     };
                 }
                 Reply::WriteFailed(msg) => {
+                    let msg = if dedicated_edit {
+                        self.saved_message(msg, None)
+                    } else {
+                        msg
+                    };
                     self.writes = Default::default();
                     // A failed Apply or upload can need attention even when
                     // transient status messages are turned off.
@@ -1729,8 +1832,23 @@ impl App {
                     self.msg = msg;
                 }
                 Reply::Error(msg) => {
+                    let msg = if dedicated_edit {
+                        self.saved_message(msg, None)
+                    } else {
+                        msg
+                    };
+                    if dedicated_edit {
+                        self.writes = Default::default();
+                        self.info(&msg);
+                    }
                     if completed {
                         self.onboard_review_failed(&msg);
+                        if self.page == Screen::Macro
+                            && self.desk.message.is_none()
+                            && report.as_ref().is_some_and(|r| r.failed_onboard_macro())
+                        {
+                            self.info(&msg);
+                        }
                         self.editor.loading = false;
                         self.hardware.message.clone_from(&msg);
                     }
@@ -1742,6 +1860,15 @@ impl App {
                     self.snap.update_polling(rate);
                     self.notice = status
                 }
+            }
+            if let Some(mut result) = report {
+                // Only a receipt produced by this reply belongs on its preview.
+                // A quiet restore may leave the previous receipt untouched.
+                let revision = self.saves.revision();
+                if revision != previous_save {
+                    result.save_revision = Some(revision);
+                }
+                self.record_report(result);
             }
             if tray_request {
                 self.show_tray_prompt();
@@ -2296,6 +2423,7 @@ impl App {
 
         if !self.updates.modal()
             && !self.import_modal()
+            && !self.report.showing()
             && self.recorder.is_none()
             && !self.editor.loading
             && self.confirmation.is_none()
@@ -2377,7 +2505,11 @@ impl App {
         let r = root.max_rect();
         root.painter().rect_filled(r, 0, BG);
         let mut header = child(root, r.with_max_y(r.top() + 126.), "header");
-        if self.import_modal() || self.updates.modal() || self.onboard.is_some() {
+        if self.import_modal()
+            || self.updates.modal()
+            || self.onboard.is_some()
+            || self.report.showing()
+        {
             header.disable();
         }
         self.header(&mut header);
@@ -2389,7 +2521,11 @@ impl App {
             std::mem::swap(&mut self.p, &mut self.desk.dock);
         }
         let mut body = child(root, r.with_min_y(r.top() + 126.), ("page", self.page));
-        if self.import_modal() || self.updates.modal() || self.onboard.is_some() {
+        if self.import_modal()
+            || self.updates.modal()
+            || self.onboard.is_some()
+            || self.report.showing()
+        {
             body.disable();
         }
         if self.page == Screen::Macro {
@@ -2466,17 +2602,7 @@ impl App {
         self.studio_dialog(&ctx);
         self.flush_edits(&ctx);
         self.onboard_dialog(&ctx);
-        if let Some(message) = self.desk.message.clone() {
-            let m = Modal::new(Id::new("info")).show(&ctx, |ui| {
-                ui.set_width(420.);
-                heading(ui, crate::APP_NAME);
-                ui.label(notice(&message));
-                command(ui, tr("Close")).clicked()
-            });
-            if m.inner || m.should_close() {
-                self.desk.message = None;
-            }
-        }
+        self.info_dialog(&ctx);
         let time = ctx.input(|i| i.time);
         if self.msg != self.desk.last_status {
             self.desk.last_status.clone_from(&self.msg);
@@ -2492,6 +2618,7 @@ impl App {
             egui_toast(&ctx, &self.msg);
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        self.save_notice(&ctx);
         if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             let b = Rect::from_min_size(r.max - Vec2::splat(15.), Vec2::splat(15.));
             let handle = root
@@ -2928,6 +3055,7 @@ impl App {
         if self.pending.is_some() {
             root.ctx().request_repaint_after(Duration::from_millis(100))
         }
+        self.report.show(root.ctx());
         self.update_dialog(root.ctx());
         focus::paint(root.ctx());
     }

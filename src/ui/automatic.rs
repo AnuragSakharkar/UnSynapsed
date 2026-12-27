@@ -6,6 +6,8 @@ use crate::{
     worker::Assignment,
 };
 use std::collections::VecDeque;
+#[cfg(test)]
+mod reconnect_workflows;
 pub(super) mod remember;
 
 #[derive(Default)]
@@ -316,7 +318,10 @@ impl Edit {
                         *current = *light;
                     }
                 }
-                if a.options.display != b.options.display {
+                fields.display = a.options.display != b.options.display;
+                fields.idle =
+                    a.options.idle != b.options.idle || a.options.minutes != b.options.minutes;
+                if fields.display {
                     p.options.display = b.options.display;
                 }
                 if a.options.idle != b.options.idle {
@@ -546,8 +551,6 @@ impl App {
             };
             if can_overlay {
                 self.writes.push(edit);
-            } else if edit.changed() {
-                self.msg = "Saved locally. The current onboard slot is unchanged.".into();
             }
         } else if self.online && edit.after.target == Target::Mouse && self.mouse_preview() {
             self.msg = "Editing locally. Use Onboard profiles to update the stored copy.".into();
@@ -562,6 +565,14 @@ impl App {
         }
         let mut next = self.library.clone();
         let changes = std::mem::take(&mut self.profile_edits);
+        let visible = changes
+            .0
+            .last()
+            .filter(|edit| {
+                edit.pid == self.pid
+                    && self.editing_profile(edit.after.target) == Some(&edit.after.name)
+            })
+            .map(|edit| edit.after.target);
         let result = changes.apply(&mut next).and_then(|()| {
             if next == self.library {
                 Ok(())
@@ -573,6 +584,17 @@ impl App {
             self.writes = Writes::default();
             self.info(format!("Could not save profile changes. {error:#}"));
             return false;
+        }
+        if let Some(target) = visible {
+            self.saved_mouse_draft(target);
+            if !self.writes.in_progress() {
+                self.msg = if target == Target::Mouse {
+                    "Saved locally. The current onboard slot is unchanged."
+                } else {
+                    "Saved on this computer"
+                }
+                .into();
+            }
         }
         true
     }
@@ -1115,10 +1137,24 @@ mod tests {
         a.queue_edit(Section::Lights, old);
         let (_, p, fields) = take_edit(&mut a);
         assert_eq!(fields.zones, 1 << 4);
-        assert!(!fields.dim);
+        assert!(!fields.dim && !fields.display && !fields.idle);
         assert_eq!(p.lights[&4], Light { level: 35, ..live });
         assert_eq!(p.lights[&1], live);
         assert!(!p.lights.contains_key(&DOCK_ZONE));
+
+        let old = a.p.clone();
+        a.p.options.display = true;
+        a.queue_edit(Section::Lights, old);
+        let (_, _, fields) = take_edit(&mut a);
+        assert!(fields.display && !fields.idle);
+
+        let old = a.p.clone();
+        a.p.options.idle = true;
+        a.p.lights.get_mut(&4).unwrap().level = 22;
+        a.queue_edit(Section::Lights, old);
+        let (_, _, fields) = take_edit(&mut a);
+        assert_eq!(fields.zones, 1 << 4);
+        assert!(fields.idle && !fields.display);
     }
 
     #[test]

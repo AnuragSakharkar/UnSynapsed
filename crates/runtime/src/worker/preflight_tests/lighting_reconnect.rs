@@ -1,0 +1,229 @@
+//! Lighting permission can change after a reconnect request was queued
+//! or during the device reads that normally precede a write.
+use super::*;
+use crate::catalog::{
+    Control, Value, quick_lighting::Plan, restore, saved::setting_key, units::Unit,
+};
+use crate::simulation::{keyboard, with_control_links};
+use std::cell::Cell;
+
+const KEYBOARD: u16 = 0x0228;
+
+fn restore_level(unit: Unit, include_game_mode: bool) -> Job {
+    let control = *crate::catalog::PRODUCTS[&unit.pid]
+        .controls
+        .iter()
+        .find(|c| {
+            matches!(
+                c,
+                Control::Brightness {
+                    extended: true,
+                    zone: 5,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let mut book = crate::product::Profiles::default();
+    let level = Value::Brightness(56);
+    let key = setting_key(control);
+    let mut settings = BTreeMap::from([(key, level)]);
+    if include_game_mode {
+        let mode = *crate::catalog::PRODUCTS[&unit.pid]
+            .controls
+            .iter()
+            .find(|c| matches!(c, Control::GameMode { .. }))
+            .unwrap();
+        settings.insert(setting_key(mode), Value::Toggle(false));
+    }
+    let saved = restore::Saved {
+        slot: restore::multi_slot(unit.pid).then(|| Slot {
+            id: 2,
+            label: "Work".into(),
+            identity: Some([2; 16]),
+        }),
+        values: settings
+            .iter()
+            .map(|(k, &v)| (k.clone(), restore::Target::Setting(v)))
+            .collect(),
+        ..Default::default()
+    };
+    book.settings
+        .entry(book.selected.clone())
+        .or_default()
+        .insert(unit.pid, settings);
+    Job::RestoreSettings(Box::new(
+        restore::Request::from_profile(unit, &saved, Some(&book), &[], None).unwrap(),
+    ))
+}
+
+fn revoke_on_read(state: &Session, armed: Rc<Cell<bool>>) -> Link {
+    let blocked = state.lighting_revoked.clone();
+    keyboard(2, 127, move |d| {
+        if armed.get() {
+            assert!(d[7] >= 128, "SET after opt-out: {:02X?}", &d[6..11]);
+            blocked.store(true, Ordering::Release);
+        }
+    })
+}
+
+#[test]
+fn opt_out_during_reconnect_cancels_the_pending_backlight_write() -> Result<()> {
+    let unit = Unit::new(KEYBOARD, b"desk", 2);
+    // First reading is discovery. Second is the comparison inside apply.
+    for revoke_at in [1, 2] {
+        let mut state = Session::default();
+        state.usb.push(unit.pid);
+        state.arrivals.insert(unit.pid, unit);
+        let blocked = state.lighting_revoked.clone();
+        let mut reads = 0;
+        let link = keyboard(2, 127, move |d| {
+            assert!(d[7] >= 128, "Unexpected lighting SET");
+            if d[6..10] == [15, 0x84, 2, 5] {
+                reads += 1;
+                if reads == revoke_at {
+                    blocked.store(true, Ordering::Release);
+                }
+            }
+        });
+        let job = restore_level(unit, false);
+        state.before_lighting_change(&job)?;
+        let reply = with_control_links(vec![link], || {
+            state.dispatch_editor(job, &|_| unreachable!()).0
+        })?;
+        assert!(state.lighting_revoked.load(Ordering::Acquire));
+        let Reply::SettingsRestored(u, result, None) = reply else {
+            panic!("Missing restore completion")
+        };
+        assert_eq!(u, unit);
+        if revoke_at == 1 {
+            assert_eq!(result.unwrap(), 0);
+        } else {
+            assert!(result.unwrap_err().contains(scenes::MANAGEMENT_DISABLED));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lighting_opt_out_preserves_the_nonlighting_part_of_a_reconnect() -> Result<()> {
+    let unit = Unit::new(KEYBOARD, b"desk", 2);
+    let mut state = Session::default();
+    state.usb.push(unit.pid);
+    state.arrivals.insert(unit.pid, unit);
+    state.manage_lighting(false);
+    for mixed in [false, true] {
+        let links = mixed
+            .then(|| keyboard(2, 127, |d| assert!(d[7] >= 128)))
+            .into_iter()
+            .collect();
+        let job = restore_level(unit, mixed);
+        state.before_lighting_change(&job)?;
+        let reply =
+            with_control_links(links, || state.dispatch_editor(job, &|_| unreachable!()).0)?;
+        assert!(matches!(reply, Reply::SettingsRestored(u, Ok(0), None) if u == unit));
+        assert!(state.lighting_disabled);
+    }
+    Ok(())
+}
+
+#[test]
+fn opt_out_during_editor_preflight_cancels_direct_and_quick_lighting_writes() -> Result<()> {
+    for quick in [false, true] {
+        let mut state = Session::default();
+        let armed = Rc::new(Cell::new(false));
+        let link = revoke_on_read(&state, armed.clone());
+        with_control_links(vec![link], || -> Result<()> {
+            let Reply::Controls(_, Ok(rows)) = state.dispatch(Job::Inspect(KEYBOARD))? else {
+                panic!("Missing keyboard controls")
+            };
+            let values = rows
+                .into_iter()
+                .filter_map(|(c, v)| Some((c, v.ok()?)))
+                .collect::<Vec<_>>();
+            let plan = Plan::build(KEYBOARD, &values, Some(56), None)?;
+            let job = if quick {
+                Job::QuickLighting(plan)
+            } else {
+                Job::Change(plan.live_edits()[0])
+            };
+            state.before_lighting_change(&job)?;
+            armed.set(true);
+            let reply = state.dispatch_editor(job, &|_| unreachable!()).0?;
+            assert!(state.lighting_revoked.load(Ordering::Acquire));
+            assert!(matches!(
+                reply,
+                Reply::Controls(_, Err(_)) | Reply::QuickLighting(_, _, Err(_))
+            ));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn opt_out_during_shortcut_read_cancels_the_toggle() -> Result<()> {
+    let mut state = Session::default();
+    state.usb.push(KEYBOARD);
+    let link = revoke_on_read(&state, Rc::new(Cell::new(true)));
+    let job = Job::Backlight(backlight::Request {
+        pid: KEYBOARD,
+        action: backlight::Action::Toggle,
+        expected: Some(2),
+    });
+    state.before_lighting_change(&job)?;
+    let reply = with_control_links(vec![link], || {
+        state.dispatch_editor(job, &|_| unreachable!()).0
+    })?;
+    assert!(state.lighting_revoked.load(Ordering::Acquire));
+    assert!(matches!(reply, Reply::Backlight(KEYBOARD, Err(_))));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reconnect_honors_the_windows_owner_without_opening_a_lighting_connection() -> Result<()> {
+    use crate::catalog::dynamic_lighting::Owner;
+    let pid = 0x024e;
+    let unit = Unit::new(pid, b"keyboard", 2);
+    let mut state = Session::default();
+    state.usb.push(pid);
+    state.arrivals.insert(pid, unit);
+    for owner in [Owner::Windows, Owner::Unverified] {
+        state.owners.insert(pid, owner);
+        let job = restore_level(unit, false);
+        state.before_lighting_change(&job)?;
+        let reply =
+            with_control_links(vec![], || state.dispatch_editor(job, &|_| unreachable!()).0)?;
+        assert!(matches!(reply, Reply::SettingsRestored(u, Ok(0), None) if u == unit));
+        assert_eq!(state.owners[&pid], owner);
+    }
+    Ok(())
+}
+
+#[test]
+fn lighting_handoff_rejects_display_pushes_but_allows_stopping() -> Result<()> {
+    use crate::catalog::{emote, switchblade};
+    let mut state = Session::default();
+    // Inert payloads cannot open a real endpoint even if a guard regresses.
+    let unit = Unit::new(0x114, b"test", 1);
+    let empty = emote::Animation {
+        frames: Vec::new(),
+        ..Default::default()
+    };
+    let jobs = [
+        Job::Emote(Some(empty)),
+        Job::Switchblade(unit, Box::<switchblade::Screens>::default()),
+    ];
+    state.lighting_revoked.store(true, Ordering::Release);
+    for job in jobs {
+        let (reply, _, progress) = state.dispatch_editor(job, &|_| unreachable!());
+        assert_eq!(progress, Some(WriteEvidence::NotSent));
+        assert!(matches!(reply?,
+            Reply::Emote(Err(e)) | Reply::Switchblade(_, Err(e))
+                if e == scenes::MANAGEMENT_DISABLED));
+    }
+    let (reply, _, _) = state.dispatch_editor(Job::Emote(None), &|_| unreachable!());
+    assert!(matches!(reply?, Reply::Emote(Ok(false))));
+    Ok(())
+}

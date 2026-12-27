@@ -197,6 +197,7 @@ impl Endpoint {
         if let Some(enabled) = write {
             data[1] = 4;
             data[3] = u8::from(enabled);
+            crate::catalog::scenes::require_management()?;
             self.output(&data)?;
             std::thread::sleep(std::time::Duration::from_millis(30));
             return Ok(enabled);
@@ -330,6 +331,20 @@ mod tests {
             sizes: Lengths::parse(&desc).unwrap(),
             io: Box::new(script),
         }
+    }
+
+    #[test]
+    fn lighting_handoff_keeps_the_wired_owner_read_only() -> Result<()> {
+        let mut script = Script::default();
+        script.expect(&[64, 132], 13);
+        script.respond(&[65, 132, 0, 1], 13);
+        let mut device = fixture(0x56d, false, false, script);
+        let blocked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::catalog::scenes::with_management(&blocked, || {
+            assert!(device.force_chroma(Some(false)).is_err());
+            assert!(device.force_chroma(None)?);
+            Ok(())
+        })
     }
 
     #[test]

@@ -217,6 +217,18 @@ impl Control {
     // Ordinary edits use the selected physical profile. Legacy LED, live
     // and device-global selectors have separate meanings and stay untouched.
     pub(super) fn edit_slot(self, l: &mut Link) -> Result<u8> {
+        self.checked_edit_slot(l, None)
+    }
+    pub(super) fn checked_edit_slot(self, l: &mut Link, reviewed: Option<u8>) -> Result<u8> {
+        // A second GET after the session guard can already belong to a
+        // different bank. Compare only selectors that follow the active slot.
+        let checked = |slot| {
+            ensure!(
+                reviewed.is_none_or(|id| id == slot),
+                "The active profile changed. Read controls again."
+            );
+            Ok(slot)
+        };
         if let Self::FastPolling {
             query: super::polling::Query::Profile { slot, receiver },
             ..
@@ -226,10 +238,10 @@ impl Control {
                 l.io.paired_receiver() == receiver && onboard::active(l)? == slot,
                 "Active polling profile changed. Read controls again"
             );
-            return Ok(slot);
+            return checked(slot);
         }
         if matches!(self, Self::FastPolling { .. }) && super::polling::profile_keyboard(l.pid) {
-            return Ok(onboard::baseline(l)?.unwrap_or(1));
+            return checked(onboard::baseline(l)?.unwrap_or(1));
         }
         if matches!(
             self,
@@ -247,7 +259,7 @@ impl Control {
                 | Self::SwitchOptimization
         ) && onboard::spec(l.pid).is_some_and(|s| s.slots > 1)
         {
-            return onboard::active(l);
+            return checked(onboard::active(l)?);
         }
         Ok(1)
     }
@@ -742,9 +754,19 @@ pub(crate) fn review(l: &mut Link, slot: u8, requested: &BTreeMap<String, Value>
     Ok(plan)
 }
 
+#[cfg(test)]
 pub(crate) fn store(
     l: &mut Link,
     plan: &Plan,
+    check: impl FnMut(&mut Link) -> Result<()>,
+) -> Result<()> {
+    store_managed(l, plan, None, check)
+}
+
+pub(super) fn store_managed(
+    l: &mut Link,
+    plan: &Plan,
+    lighting: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
     mut check: impl FnMut(&mut Link) -> Result<()>,
 ) -> Result<()> {
     ensure!(
@@ -777,8 +799,15 @@ pub(crate) fn store(
             continue;
         }
         check(l)?;
-        c.write_at(l, slot, current, e.target)
-            .with_context(|| format!("Could not store {} in slot {slot}", c.label()))?;
+        // Some settings perform fresh GETs inside write_at. Keep the
+        // permission at the transport until every lighting SET is sent.
+        let mut write = || c.write_at(l, slot, current, e.target);
+        if let Some(flag) = lighting.filter(|_| c.device_lighting()) {
+            super::scenes::with_management(flag, write)
+        } else {
+            write()
+        }
+        .with_context(|| format!("Could not store {} in slot {slot}", c.label()))?;
         l.confirm(|l| Ok(c.read_at(l, slot)? == e.target), c.label())?;
         stages_changed |= matches!(c, Control::Stages { .. });
         master_changed |= c.brightness_zone() == Some(0);

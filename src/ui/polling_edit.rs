@@ -1,45 +1,14 @@
 //! Trailing, per-profile rate edits. Nothing is sent until a click burst has
 //! settled; stale connection/slot authorizations are discarded, not rebased.
-use super::*;
+use super::{control_target::Target, *};
 use crate::catalog::{
     Change, Control, PRODUCTS, Value,
     polling::{Rule, Status},
 };
-use crate::product::{Preference, Profiles};
+use crate::product::Preference;
 use std::time::Instant;
 
 pub(super) const DELAY: Duration = Duration::from_millis(300);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Target {
-    pid: u16,
-    profile: String,
-    slot: Option<u8>,
-    identity: Option<Slot>,
-    unit: Option<crate::catalog::units::Unit>,
-    radio: Option<u16>,
-    limit: u16,
-}
-
-impl Target {
-    fn verified_unit(&self) -> bool {
-        self.unit.is_some_and(|unit| {
-            !unit.bluetooth
-                && unit.pid == self.radio.unwrap_or(self.pid)
-                && self
-                    .radio
-                    .is_none_or(|master| crate::pairing::supports(master, self.pid))
-        })
-    }
-
-    fn verified_slot(&self) -> bool {
-        !crate::catalog::restore::multi_slot(self.pid)
-            || self
-                .identity
-                .as_ref()
-                .is_some_and(|key| Some(key.id) == self.slot)
-    }
-}
 
 #[derive(Clone, Copy)]
 enum Edit {
@@ -60,6 +29,32 @@ pub(super) struct Queue {
     waiting: Option<Draft>,
     sent: Option<Draft>,
     review: Option<(Target, Rule, bool)>,
+}
+
+pub(super) fn confirmed_rule(rules: &[Status], slot: u8, rule: Rule) -> bool {
+    unique(rules.iter().filter(|s| s.slot == slot))
+        .is_some_and(|s| s.rule == rule && s.rate.is_some())
+}
+
+// A second candidate is ambiguous even if the rows are byte-for-byte
+// identical. A paused rule remains visible, but cannot authorize replay.
+fn unique<'a>(mut candidates: impl Iterator<Item = &'a Status>) -> Option<Status> {
+    let first = *candidates.next()?;
+    (candidates.next().is_none()
+        && first
+            .rate
+            .is_none_or(|hz| hz == first.rule.desktop || hz == first.rule.fullscreen))
+    .then_some(first)
+}
+
+fn current_rule(rows: &[Status], slot: Option<u8>, pid: u16) -> Option<Status> {
+    let applicable = |s: &&Status| Some(s.slot) == slot || s.slot == 0;
+    let row = if slot.is_none() && !rows.iter().any(|s| s.slot == 0) {
+        unique(rows.iter().filter(|s| s.rate.is_some()))
+    } else {
+        unique(rows.iter().filter(applicable))
+    };
+    row.filter(|s| s.rule.pid == pid)
 }
 
 impl App {
@@ -97,43 +92,15 @@ impl App {
             && self.hardware.selected == Some(pid)
             && !self.hardware.pending_read(pid)
             && self.active_rate(pid).is_none()
-            && self.polling_target(pid) == target
+            && self.control_target(pid) == target
     }
 
     pub(super) fn polling_preview(&self, pid: u16) -> bool {
         self.catalog_preview(pid) && !self.live_catalog_profile(pid)
     }
 
-    fn polling_target(&self, pid: u16) -> Target {
-        let model = PRODUCTS[&pid].model;
-        // Inspecting onboard memory can report slot one even on devices
-        // whose normal control session has no bank selector.
-        let banked = crate::catalog::restore::multi_slot(pid);
-        Target {
-            pid,
-            profile: self
-                .library
-                .products
-                .get(&model)
-                .map(|p| p.selected.clone())
-                .unwrap_or_else(|| Profiles::default().selected),
-            slot: self.active_catalog_slot(pid).filter(|_| banked),
-            identity: self
-                .switching
-                .identities
-                .get(&pid)
-                .filter(|_| banked)
-                .cloned(),
-            // Only the USB arrival submitted to the worker counts. A
-            // selected workspace can survive a disconnect or a failed read.
-            unit: self.hardware.arrival(pid),
-            radio: self.hardware.radios.get(&pid).copied(),
-            limit: self.hardware.rate_limit(pid),
-        }
-    }
-
     fn live_polling_target(&mut self, pid: u16) -> Option<Target> {
-        let target = self.polling_target(pid);
+        let target = self.control_target(pid);
         if target.verified_unit() {
             return Some(target);
         }
@@ -145,14 +112,7 @@ impl App {
     pub(super) fn active_rate(&self, pid: u16) -> Option<Status> {
         let slot = self.active_catalog_slot(pid);
         let rows = self.hardware.polling.get(&pid)?;
-        rows.iter()
-            .find(|s| Some(s.slot) == slot || s.slot == 0)
-            .or_else(|| {
-                slot.is_none()
-                    .then(|| rows.iter().find(|s| s.rate.is_some()))
-                    .flatten()
-            })
-            .copied()
+        current_rule(rows, slot, pid)
     }
 
     pub(super) fn shown_rule(&self, status: Status) -> Rule {
@@ -160,7 +120,7 @@ impl App {
             .waiting
             .as_ref()
             .or(self.polling_edits.sent.as_ref())
-            .filter(|d| d.target == self.polling_target(status.rule.pid))
+            .filter(|d| d.target == self.control_target(status.rule.pid))
             .and_then(|d| match d.edit {
                 Edit::Active { expected, next }
                     if expected.rule == status.rule && expected.slot == status.slot =>
@@ -177,7 +137,7 @@ impl App {
             .waiting
             .as_ref()
             .or(self.polling_edits.sent.as_ref())
-            .filter(|d| d.target == self.polling_target(pid) && d.control == c)
+            .filter(|d| d.target == self.control_target(pid) && d.control == c)
             .and_then(|d| match d.edit {
                 Edit::Manual { next, .. } => Some(next),
                 _ => None,
@@ -258,7 +218,7 @@ impl App {
             && self.hardware.connected.contains(&pid)
             && !self.polling_preview(pid)
             && !self.polling_profile_pending(pid)
-            && self.polling_target(pid) == d.target
+            && self.control_target(pid) == d.target
     }
 
     pub(super) fn flush_polling_edits(&mut self, ctx: &Context) {
@@ -414,16 +374,18 @@ impl App {
         };
         let pid = d.target.pid;
         let success = match (d.edit, reply) {
-            (Edit::Manual { next, .. }, Reply::Controls(id, Ok(rows))) if *id == pid => {
-                rows.iter().any(|(c, v)| {
-                    *c == d.control.confirmed_desktop(next) && *v == Ok(Value::Polling(next))
-                })
+            (Edit::Manual { old, next }, Reply::Controls(id, Ok(rows))) if *id == pid => {
+                Change {
+                    pid,
+                    control: d.control,
+                    previous: Value::Polling(old),
+                    next: Value::Polling(next),
+                }
+                .readback(rows)
+                    == crate::catalog::Readback::Confirmed
             }
             (Edit::Active { expected, next }, Reply::Polling(id, rules, message)) if *id == pid => {
-                message.is_empty()
-                    && rules
-                        .iter()
-                        .any(|s| s.slot == expected.slot && s.rule == next && s.rate.is_some())
+                message.is_empty() && confirmed_rule(rules, expected.slot, next)
             }
             _ => false,
         };
@@ -449,15 +411,7 @@ impl App {
         }
         let old = self.active_rate(pid);
         let slot = self.active_catalog_slot(pid);
-        let current = rules
-            .iter()
-            .find(|s| Some(s.slot) == slot || s.slot == 0)
-            .or_else(|| {
-                slot.is_none()
-                    .then(|| rules.iter().find(|s| s.rate.is_some()))
-                    .flatten()
-            })
-            .copied();
+        let current = current_rule(rules, slot, pid);
         let rate = if message.is_empty() {
             current
                 .and_then(|s| s.rate.map(|hz| (s.rule, hz)))
@@ -530,12 +484,12 @@ mod tests {
                 continue;
             };
             attach(&mut app, pid);
-            let before = app.polling_target(pid);
+            let before = app.control_target(pid);
             app.switching.observed.insert(pid, 1);
             app.switching
                 .identities
                 .insert(pid, Slot::named(1, "Default"));
-            assert_eq!(before, app.polling_target(pid));
+            assert_eq!(before, app.control_target(pid));
             app.review_rate(Rule {
                 pid,
                 desktop,
@@ -849,12 +803,12 @@ mod tests {
             .insert(radio, Unit::new(radio, b"receiver", 1));
         app.queue_manual_rate(pid, c, 1000, 4000);
         assert!(app.rate_queued(pid));
-        let target = app.polling_target(pid);
+        let target = app.control_target(pid);
         assert_eq!(target.unit, app.hardware.arrivals.get(&radio).copied());
         app.hardware
             .arrivals
             .insert(radio, Unit::new(radio, b"receiver", 2));
-        assert_ne!(target, app.polling_target(pid));
+        assert_ne!(target, app.control_target(pid));
         app.flush_polling_edits(&ctx);
         assert!(app.pending.is_none() && !app.rate_queued(pid));
     }

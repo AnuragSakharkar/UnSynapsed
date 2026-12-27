@@ -98,3 +98,41 @@ fn png_gif_profile_roundtrips_and_export_is_non_destructive() -> Result<()> {
     assert!(clip.export(tmp.path()).is_err());
     Ok(())
 }
+
+#[test]
+fn lighting_handoff_prevents_activating_an_incomplete_or_uncommitted_picture() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Handoff(Reports, Arc<AtomicBool>, usize);
+    impl Transport for Handoff {
+        fn send(&mut self, data: &[u8; 90]) -> Result<()> {
+            self.0.borrow_mut().push(*data);
+            if self.0.borrow().len() == self.2 {
+                self.1.store(true, Ordering::Release);
+            }
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<[u8; 90]> {
+            unreachable!()
+        }
+    }
+    for after in [1, 4, 6, 9] {
+        let reports = Reports::default();
+        let blocked = Arc::<AtomicBool>::default();
+        let link = Link {
+            pid: PID,
+            io: Box::new(Handoff(reports.clone(), blocked.clone(), after)),
+        };
+        let mut clip = Animation::default();
+        clip.frames.push(Frame::default());
+        let mut screen = Display::default();
+        let result = crate::catalog::scenes::with_management(&blocked, || {
+            screen.start(clip, link)?;
+            screen.tick(screen.deadline().unwrap())
+        });
+        assert_eq!(reports.borrow().len(), after);
+        assert!(result.is_err() && screen.deadline().is_none());
+    }
+}

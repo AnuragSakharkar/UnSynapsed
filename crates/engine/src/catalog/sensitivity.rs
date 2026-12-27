@@ -13,6 +13,18 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 pub mod gesture;
 
+// Software-only preferences, scoped to the selected local profile.
+pub const FLY_STEP: &str = "on-the-fly-dpi-step";
+pub const FLY_ENABLED: &str = "on-the-fly-enabled";
+pub fn wheel_choices(f: &panels::Field) -> impl Iterator<Item = u16> {
+    let grid = f.input_step.map(i32::from).unwrap_or(f.step);
+    [1u16, 10, 25, 50, 100, 200, 500]
+        .into_iter()
+        .filter(move |step| {
+            grid > 0 && i32::from(*step) % grid == 0 && i32::from(*step) <= f.max - f.min
+        })
+}
+
 pub fn selected_dpi(value: Value) -> Option<Value> {
     match value {
         Value::Stages { active, count, dpi }

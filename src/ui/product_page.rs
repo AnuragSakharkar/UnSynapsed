@@ -1141,6 +1141,7 @@ impl App {
                             ui.label(notice(&self.hardware.message));
                             ui.separator();
                         }
+                        self.device_report_button(ui, Some(p.pid));
                         self.product_support(ui, p);
                     });
                 });

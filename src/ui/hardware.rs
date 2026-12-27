@@ -573,6 +573,15 @@ impl Browser {
         }
     }
 
+    pub(super) fn discard_read(&mut self, pid: u16) {
+        if self.reading == Some(pid) {
+            self.reading = None;
+            if self.selected == Some(pid) && self.message == "Waiting for the device…" {
+                self.message = "The device or profile changed. Read controls again.".into();
+            }
+        }
+    }
+
     pub(super) fn pending_read(&self, pid: u16) -> bool {
         self.queued == Some(pid) || self.reading.is_some()
     }
@@ -969,6 +978,7 @@ impl App {
                 self.discover()
             }
             self.bluetooth_scan_button(ui);
+            self.device_report_button(ui, self.hardware.selected);
         });
         let mut stop = None;
         for status in self.hardware.polling.values().flatten() {
@@ -986,7 +996,11 @@ impl App {
         if let Some(job) = stop {
             self.send(job);
         }
-        if self.hardware.connected.is_empty() && self.devices.cards.is_empty() {
+        if self.hardware.inventory_current
+            && self.inventory_available()
+            && self.hardware.connected.is_empty()
+            && self.devices.cards.is_empty()
+        {
             caption(
                 ui,
                 tr("No devices detected. Browse offline or reconnect a device."),
@@ -2014,6 +2028,7 @@ impl App {
                     }));
                     return;
                 }
+                self.saved_locally(pid, false);
                 self.hardware.message = "Saved locally. Device unchanged.".into();
             }
         }
@@ -2892,7 +2907,7 @@ fn idle_power_toggle(pid: u16, c: Control) -> bool {
         && matches!(control_group(c), "Dim Lighting" | "Wireless Power Saving")
 }
 
-fn control_title(pid: u16, c: Control) -> &'static str {
+pub(super) fn control_title(pid: u16, c: Control) -> &'static str {
     match c {
         Control::FreeSpin => "Scrolling Mode",
         Control::Indicator(_) => "LED Indicator",
@@ -2937,7 +2952,7 @@ fn threshold_status(live: Option<u8>, stored: Option<Value>) -> String {
     }
 }
 
-fn reading(pid: u16, c: Control, value: Value) -> String {
+pub(super) fn reading(pid: u16, c: Control, value: Value) -> String {
     if let (Control::Camera(p), Value::Optics(d)) = (c, value) {
         return camera::label(p, d);
     }
@@ -5837,14 +5852,10 @@ mod tests {
     fn simulated_scans(
         app: &mut App,
     ) -> impl Fn(&mut App, Result<crate::worker::Inventory, String>) + use<> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.worker.rx = rx;
+        let (worker, script) = Worker::scripted();
+        app.worker = worker;
         move |app, result| {
-            tx.send(crate::worker::Delivery {
-                completed: None,
-                reply: Reply::Products(result, false),
-            })
-            .unwrap();
+            script.deliver(None, Reply::Products(result, false));
             app.replies();
         }
     }

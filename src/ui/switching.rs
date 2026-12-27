@@ -314,7 +314,16 @@ impl App {
         }
         let name = ticket.profile.name.clone();
         let current = self.current_activation(&ticket);
+        let failure = snapshot.save.filter(|r| r.failed());
         self.refresh_settings(snapshot, keys);
+        if let Some(failed) = failure {
+            // The worker may have installed only part of the live overlay.
+            // Do not arm replay, change the selected profile or claim success.
+            self.switching.local.remove(&WIRED);
+            self.writes = Default::default();
+            self.activation_unconfirmed(failed);
+            return;
+        }
         if !current {
             self.info("The mouse received an earlier version of this profile. Select the updated profile again.");
             return;
@@ -343,6 +352,7 @@ impl App {
         self.desk.scanned = !self.snap.bindings.is_empty();
         self.switching.local.insert(WIRED, name.clone());
         self.queue_settings(Target::Mouse);
+        self.activated_local(self.pid, true);
         self.msg = format!("{name} · Local profile active. Onboard profiles unchanged.");
     }
     pub(super) fn live_button_owner(&self, pid: u16) -> Option<&str> {
@@ -518,6 +528,9 @@ impl App {
                 return;
             }
             self.remember_catalog_plan(&plan);
+            if plan.key_count() > 0 || plan.dpi.is_some() {
+                self.activated_local(plan.pid, false);
+            }
             self.msg = match (plan.key_count(), plan.dpi) {
                 (0, None) => format!("{name} · Previous live settings released"),
                 (0, Some(_)) => format!("{name} · Live DPI verified"),
@@ -752,7 +765,8 @@ impl App {
         self.begin_switch(s);
     }
     pub(super) fn begin_switch(&mut self, s: Selection) {
-        if !self.save_profile_edits() {
+        // Never give an unrelated in-flight operation ownership of this switch.
+        if self.pending.is_some() || self.switching.active.is_some() || !self.save_profile_edits() {
             return;
         }
         let Some(ticket) = self.ticket(&s) else {
@@ -781,7 +795,21 @@ impl App {
                 return;
             }
         };
-        if !s.device_slot().matches(&result.selected) {
+        // Validate the snapshot as well as the requested key before updating
+        // game rules or remembering the selection for the next launch.
+        let current = match &result.active {
+            Active::Mouse(snapshot)
+                if self.online && self.pid == s.pid && s.model == WIRED && s.pid != NAGA_BLE =>
+            {
+                snapshot.active_key()
+            }
+            Active::Catalog(inv) if inv.pid == s.pid && (s.model != WIRED || s.pid == NAGA_BLE) => {
+                inv.key(inv.active).ok()
+            }
+            _ => None,
+        };
+        if !s.device_slot().matches(&result.selected) || current.as_ref() != Some(&result.selected)
+        {
             self.info("The active slot did not match the requested profile.");
             return;
         }
@@ -798,11 +826,9 @@ impl App {
             self.remember_stored(&s, result.selected.clone());
         }
         let mut next = self.library.clone();
+        let mouse = matches!(result.active, Active::Mouse(_));
         match result.active {
             Active::Mouse(snap) => {
-                if !self.online || self.pid != s.pid {
-                    return;
-                }
                 if matches!(s.origin, Origin::Manual | Origin::Shortcut(..))
                     && next.onboard.get(&s.slot.id) == Some(&s.name)
                 {
@@ -848,6 +874,8 @@ impl App {
         if let Some(warning) = result.warning {
             self.msg = warning.clone();
             self.info(warning);
+        } else if matches!(s.origin, Origin::Manual | Origin::Shortcut(..)) {
+            self.selected_slot(s.pid, mouse, result.selected.id);
         }
         if matches!(s.origin, Origin::Shortcut(..))
             && !self

@@ -168,7 +168,7 @@ impl Reading {
     }
     // Check the destination of the command. When the two selectors
     // disagree, an unrelated change to the other target invalidates it.
-    fn confirms(self, target: Self, before: Self) -> bool {
+    pub(in crate::catalog) fn confirms(self, target: Self, before: Self) -> bool {
         let (
             Self::PadTargets { firmware, software },
             Self::Pad {

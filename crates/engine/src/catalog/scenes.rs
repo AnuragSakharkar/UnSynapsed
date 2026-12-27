@@ -869,8 +869,11 @@ impl Bank {
     }
     pub fn retain(&mut self, ids: &[u16]) {
         self.0.retain(|_, p| ids.contains(&p.link.pid));
-        if !ids.contains(&hanbo::PID) {
-            self.1 = None
+        if !ids.contains(&hanbo::PID)
+            && let Some(mut cooler) = self.1.take()
+        {
+            // The old handle no longer authorizes a custom-mode reset on drop.
+            cooler.relinquish();
         }
     }
     pub fn overlay(&self, pid: u16, session: &mut Session, rows: &mut Readings) {

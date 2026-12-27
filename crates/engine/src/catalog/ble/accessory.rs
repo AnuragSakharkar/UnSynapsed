@@ -190,7 +190,9 @@ pub(super) fn write(chan: &dyn Channel, pid: u16, value: Value) -> Result<()> {
     };
     // Profile 1, AllRegion. The one-byte payload is its own GATT write.
     let tx = transaction();
+    crate::catalog::scenes::require_management()?;
     chan.send(&[tx, 1, 0, 0, 0x10, 5, 1, 0])?;
+    crate::catalog::scenes::require_management()?;
     chan.send(&[raw])?;
     let ack = response(chan, tx)?;
     ensure!(
@@ -205,10 +207,12 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
+    use std::sync::{Arc, atomic::AtomicBool};
 
     #[derive(Default)]
     struct Script {
         tx: Cell<u8>,
+        handoff: Option<Arc<AtomicBool>>,
         sends: RefCell<Vec<Vec<u8>>>,
         replies: RefCell<VecDeque<Vec<u8>>>,
     }
@@ -218,6 +222,11 @@ mod tests {
             if data.len() == 8 {
                 assert!(data[0] < 31);
                 self.tx.set(data[0]);
+                if let Some(flag) = &self.handoff
+                    && data[1] == 1
+                {
+                    flag.store(true, Ordering::Release);
+                }
             }
             self.sends.borrow_mut().push(data.to_vec());
             Ok(())
@@ -354,6 +363,31 @@ mod tests {
         assert_eq!(sent[1][1..], [0, 0, 0, 16, 133, 1, 4]);
         assert_eq!(sent[2][1..], [1, 0, 0, 16, 5, 1, 0]);
         assert_eq!(sent[3], [207]);
+    }
+
+    #[test]
+    fn lighting_handoff_skips_the_remaining_cushion_transfers() {
+        for after_header in [false, true] {
+            let blocked = Arc::<AtomicBool>::default();
+            let io = Script {
+                handoff: after_header.then(|| blocked.clone()),
+                ..Default::default()
+            };
+            io.reply(&[4]);
+            io.reply(&[95]);
+            let result = crate::catalog::scenes::with_management(&blocked, || {
+                assert_eq!(read(&io, CUSHION)?, Value::Brightness(95));
+                if !after_header {
+                    blocked.store(true, Ordering::Release);
+                }
+                write(&io, CUSHION, Value::Brightness(207))
+            });
+            assert_eq!(io.sends.borrow().len(), 2 + usize::from(after_header));
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                crate::catalog::scenes::MANAGEMENT_DISABLED
+            );
+        }
     }
 
     #[test]

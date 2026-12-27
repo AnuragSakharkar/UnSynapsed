@@ -220,6 +220,8 @@ impl App {
             let ready = self.confirmation.is_none() && self.pending.is_none() && ui.is_enabled();
             if let Some(r) = self.hardware.mixer.preview_input(ui, pid, ready) {
                 self.send(Job::SystemAudio(r));
+            } else {
+                self.channel_report_button(ui, pid, crate::catalog::levels::Flow::Capture);
             }
         }
         let mic = self.hardware.mixer.preview_channel(pid);

@@ -151,12 +151,33 @@ Choose **…** beside the profile name to add, import, link, rename, duplicate, 
 
 Where available, **Reset** lets you clear both assignment layers or all settings for the selected local profile. Your macro library and onboard slots stay intact. **Settings > Profiles** manages local copies even when the device is disconnected.
 
+### Checking a save
+
+A named profile can save on your computer even when the device is asleep. Check the result after you release a slider or save an assignment.
+
+| Message | What it means |
+| --- | --- |
+| Saved on this computer | The change is in your local library. To run a local assignment, keep UnSynapsed open or in the tray. |
+| Active while UnSynapsed is running | The app is managing a rule, such as switching polling rates when a game opens. |
+| No device write needed | The edit only changed an app preference, or the setting already matched. |
+| Device confirmed | The device reported the requested value. |
+| Onboard slot is active | The device reported the requested slot after switching. |
+| Verified in onboard slot | The app checked the setting in the numbered slot. Other slots keep their own settings. |
+| Live change verified | The active device setting matched. Switching profiles or reconnecting can replace a live setting. |
+| Sent to the device | The command went through, but the app could not verify the value. Check the device before retrying. |
+| The requested change was not sent | A check stopped the write. Review the connection and active profile. |
+| Could not confirm the change | The outcome is uncertain. The device may have accepted a change even if the reply timed out. |
+
+If the device reports a different value, compare the requested value with the reading. For example, a receiver can be running at 500 Hz while the selected slot still holds 1,000 Hz. These are configured rates. Measuring how many movement reports reach a game requires a separate test.
+
+Choose **Read controls** where offered to check again without repeating the edit. A failed activation does not replace the profile that UnSynapsed remembers for the next launch. If you switched slots, changed a side plate or moved to a different connection, check the active device and profile first. You can also [copy a device report](#copy-a-device-report).
+
 ### What happens on reconnect
 
 UnSynapsed remembers the profile you activated on this computer. When you reopen the app or reconnect a recognized device, it checks the device and the active slot before restoring supported settings. On controllers that manage their own profiles, the controller chooses the active slot.
 
 - **Local profiles** can resume compatible live controls without taking up a slot. Imported profiles, previews and unconfirmed edits stay local until you activate or apply them.
-- **Linked profiles** can switch back to a known slot. Edits you confirmed for that slot can update it again if its contents have changed. A missing macro still needs approval to upload. A full profile transfer still needs review.
+- **Linked profiles** can switch back to a known slot. Edits you confirmed for that slot can update it again if its contents have changed. If a mouse reports a blank identifier for a named slot, UnSynapsed skips automatic replay. Check the slot before applying changes again. A missing macro still needs approval to upload. A full profile transfer still needs review.
 - **Device settings** such as an idle timer can apply across profiles. A profile switch alone does not reapply those settings. Firmware-managed controls keep their current device values.
 
 On supported dual-link receivers, waking the mouse or keyboard can reset a static color to Spectrum even though the USB receiver stayed connected. While UnSynapsed is running, it checks the receiver for sleep and wake when it has a confirmed static color for the current profile. After a verified wake, it restores only zones that returned to Spectrum. A timeout, another color or a custom lighting stream won't trigger a write. To let another app control lighting, disable lighting management in Settings.
@@ -401,6 +422,19 @@ If a profile makes your library unreadable, choose **Review recovery** at startu
 
 The library, button labels, desktop settings and Wi-Fi light list use separate writer locks. An empty file ending in `.lock` can remain after shutdown. Only a running writer holds the lock. If another instance changed a file, reopen the app before saving. Desktop settings retain compatible fields added by newer builds and reject unknown schema versions.
 
+### Portable backup (beta)
+
+**Keep the original workspace.** This beta exports files and previews a restore in a temporary library. It cannot replace or merge your library.
+
+1. Open **Settings > UnSynapsed > Portable backup** and choose **Review export**. The review captures this workspace’s saved profiles, macros, quick lighting scenes and Studio timelines. If you make more edits, start a new review to include them.
+2. Check **Skipped**. The app counts skipped assignments and settings separately from entire profiles and macros.
+3. Choose an existing private local folder and select **Export**. UnSynapsed verifies the file before saving it as `UnSynapsed Backup.unsynapsed-backup`. It adds a number if that name is taken. The file is unencrypted and can contain names and recorded keystrokes.
+4. Choose **Preview restore**, select a local `.unsynapsed-backup` file up to 16 MiB and click **Preview**. This checks the file and compares names with the current workspace. Previewing leaves your files, settings and devices unchanged.
+
+The preview lists duplicate names, unknown models, unsupported connections and missing macro references. Profiles on different models can share a name. A matching name in your library cannot replace a missing macro in a backup. Conflicting keypad numbers are left unassigned so both mappings can survive.
+
+The archive leaves out device slots, pairing credentials, app permissions, game links, automatic playback, launch approvals and screen captures. Macros that type text, open an app or website, run commands, or switch profiles or lighting are skipped, along with dependent calls and assignments. Supported macros keep their events, timing, loops and folders.
+
 ## Managing local profiles
 
 **Settings → Profiles** lists connected devices with profile controls and devices with saved profiles, even when unplugged. **Load** opens a profile in its editor. For a linked slot, **Switch** requests activation. Where available, **Preview** opens the local copy without switching. **Remove** deletes the local profile and its assignments. The macro library, profiles on other devices and onboard settings stay intact.
@@ -639,7 +673,7 @@ Gamer Room separates Studio, Quick Effects, Lighting Scenes, Ambient and Wi-Fi L
 
 ### Import Studio lighting
 
-1. In **Gamer Room > Studio**, choose **Import** and select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
+1. In **Gamer Room > Studio**, choose **Import** and select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. To review several packs together, drop them on the app or the import window. Each file has its own heading. A batch starts with nothing selected and shares the 16 MiB file and XML limits, with up to 32 files and 256 timelines in all. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
 2. Choose **Review**. Expand the layer count to see groups, effects, devices, opacity and LED counts or zone IDs. Check the warnings for skipped lights and effects. If a scene exceeds 32 layers, Studio separates it by device and splits larger groups into numbered timelines. Each timeline plays separately.
 3. Synapse 3 timelines start unchecked. Pick the ones you want or choose **Select all**, then **Import selected**. Studio skips identical copies and gives different timelines with the same name unique names. Import saves your choices locally without starting playback or changing the hardware.
 
@@ -715,6 +749,12 @@ On supported devices, open **Lighting → Switch Off Lighting**. When desktop po
 
 UnSynapsed tries to switch off live lighting when the system signals sleep or, on Windows, shutdown. Windows can finish shutting down before the device responds. After waking, check the brightness if the device disconnected, you changed profiles or another rule or controller adjusted the level.
 
+### Display and idle rules on Wayland
+
+**When display is turned off** turns the lighting off once every active display is asleep. Waking one display restores the lighting unless another rule still applies. UnSynapsed reads the compositor’s output power state or Umbriel’s local output list. Where neither is available, it checks for connected Linux DRM outputs whose names match the desktop. Missing or ambiguous information can leave this option unavailable.
+
+**When idle** uses Wayland idle notifications. It starts counting when the rule starts, respects the desktop’s idle inhibitors and resets after input. This works independently of display power. Neither rule requires screen sharing, root access or a new driver.
+
 ### Linux sleep and shutdown
 
 Open a supported device’s **Lighting → Switch Off Lighting** card and enable **Sleep or Shutdown**. Leave UnSynapsed running. On Linux systems with logind, the app asks for a short delay to turn off live lighting before sleep or shutdown. It skips this step during receiver pairing. When you wake the computer or cancel shutdown, brightness returns unless another rule still dims the device or another controller changed the level. This setting is off by default and leaves onboard profiles unchanged.
@@ -740,6 +780,8 @@ Games that require Razer’s native SDK libraries or its secure WebSocket servic
 3. Select **Windows Dynamic Lighting settings**. In Windows 11, enable **Use Dynamic Lighting on my devices** and choose your effects. [Microsoft’s guide](https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/lighting-dynamic-lamparray) explains how foreground apps and background controllers share control.
 
 Choose **UnSynapsed** to edit effects in the app again. If the controller could not be verified, reconnect and choose **Refresh** before retrying. While Windows controls the device, UnSynapsed also pauses Chroma game lighting and blocks saves that would replace its lighting. You can still save profiles without lighting changes.
+
+If the controller cannot be verified over wireless, wake the device and refresh. For a direct receiver, run `UnSynapsed --read-controls 00AB` with the receiver’s own USB product ID (here, the original Basilisk V3 Pro). The **Lighting controller** line distinguishes a missing LampArray from a failed ownership check. A missing LampArray by itself is normal on older firmware.
 
 The switch appears only on supported Windows builds when the connection exposes a USB HID LampArray and a verified, reversible controller setting. Support can differ between a cable and a receiver. For example, the Kraken V4 Pro checks the headset over its cable or OLED hub. This setting does not control the hub’s screen. The wired Kraken V4 X, Kraken V4 X Sensa HD Haptics, Kraken Kitty V3 and Kitsune each use their own control connection. Bluetooth, paired receiver children and devices with no verified handoff do not get a switch. The portable executable does not register itself as a Windows background lighting controller.
 
@@ -939,7 +981,7 @@ Choose the archive for your operating system and processor from the [latest rele
 
 ```sh
 python -m pip install "cryptography>=41"
-python tools/verify-release.py --version 0.4.0 ../downloads/UnSynapsed-Windows-x64.zip
+python tools/verify-release.py --version 0.5.0 ../downloads/UnSynapsed-Windows-x64.zip
 ```
 
 The verifier checks both Ed25519 signatures and matches the file name, size and SHA-256 checksum to the signed release. It also accepts standalone executables with their signatures. Stop if any check fails. Extract a verified archive before running it. For a standalone executable, rename it to `UnSynapsed.exe` on Windows or `UnSynapsed` on Linux and macOS. On Unix, use `chmod +x UnSynapsed` if needed.
@@ -972,11 +1014,23 @@ Save device edits first. **Yes, install and restart** downloads the matching por
 
 The portable app needs its original filename and a writable folder. The updater replaces only the executable. Use a full archive when companion files change.
 
-**Upgrading on Linux?** The in-app updater leaves installed rules unchanged. If a device or pairing scan reports a permission error, open **Settings → General → Linux device permissions**. You can review a command for that device or receiver. The 0.4.0 archive also includes updated [device and pairing rules](#linux-device-permissions) and the [USB audio rules](#usb-audio-permissions).
+**Upgrading on Linux?** The in-app updater leaves installed rules unchanged. If a device or pairing scan reports a permission error, open **Settings → General → Linux device permissions**. You can review a command for that device or receiver. The Linux archive also includes the [device and pairing rules](#linux-device-permissions) and the [USB audio rules](#usb-audio-permissions).
 
 Maintainers can find build and signing instructions in [Preparing a release](releasing.md).
 
 ### Diagnostics
+
+#### Copy a device report
+
+Choose **Copy device report** beside a failed setting. If the device won't open, try **Devices & Modules > Connected hardware** or **Settings > General > Connection status**. You can also find the report in device help or **Overview** on supported pages.
+
+Review the English report, then choose **Copy report** to put exactly that text on the clipboard. Save details shown above the report stay local. Opening or copying the report uses the current session’s information. It sends no hardware commands, runs no diagnostics and uploads nothing. To update a reading, close the preview, select **Read controls** or **Rescan USB**, then reopen the report.
+
+The report includes the build, OS family and inventory result. Where available it also includes the catalog model and connection IDs, route, active slot number, last matching operation, read counts and a numeric device status. An `unknown` field means the app could not verify it. The report omits serials, paths, usernames, profile names, macros, assignments, tokens, screen contents, raw error text and device replies.
+
+#### Run a diagnostic
+
+The report suggests a command you can run separately. Exit UnSynapsed from the tray before running a hardware check. Review any terminal output before sharing it.
 
 On Windows, the portable executable opens as a desktop application. PowerShell can return the prompt before diagnostics finish. Use a pipeline when you need to wait for output.
 
@@ -991,6 +1045,7 @@ On Windows, the portable executable opens as a desktop application. PowerShell c
 | `UnSynapsed --audit-catalog` | Emits the compiled model and connection inventory as JSON. No device access or profile reads. |
 | `UnSynapsed --read-controls PID` | Reads controls by hexadecimal connection ID. On supported models it also checks button layers, the active slot or the special-key report format without recording input. A supported Bluetooth ID requests a scan of the paired device family. Use the desktop app for network lights. |
 | `UnSynapsed --test-polling PID` | Windows only. Use the USB ID of the connected mouse, receiver or dock from `--inventory`. Keep the test window active and move in wide, fast circles until it closes. The first second is excluded. The next ten measure reports delivered to Windows. Motion, foreground focus and Smart Polling can affect the result. |
+| `UnSynapsed --read-controls 0096` | Checks the Naga X scroll click and side buttons in slot 1. The layer check reports which selectors the mouse echoed without printing the assignments. |
 | `UnSynapsed --read-controls 00B7 --via 00B3` | Checks a paired DeathAdder V3 Pro through its HyperPolling Wireless Dongle. Substitute the mouse and receiver IDs for another supported pair. Reports the polling source and available rates when the receiver answers. |
 | `UnSynapsed --read-controls 0116` | Checks Switchblade key and display access separately, without sending images or reading keystrokes. Use `0114` for the DeathStalker Ultimate. |
 | `UnSynapsed --read-controls 02A7` | Checks actuation, Rapid Trigger and Continuous Rapid Trigger on a wired Huntsman V3 Pro Tenkeyless. The switch checks report counts and availability, without individual settings or profile names. Use `02A6` for the full-size keyboard or `02B0` for the Mini. |

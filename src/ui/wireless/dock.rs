@@ -344,8 +344,7 @@ impl App {
                     self.pair.checking = true;
                     self.send(Job::InspectDock(receiver));
                     if self.pending.is_none() {
-                        self.pair.checking = false;
-                        self.pair.message = self.msg.clone();
+                        self.pair.checked(Err(self.msg.clone()));
                     }
                 }
             }
@@ -537,6 +536,7 @@ mod tests {
             .inspected(&mut app.hardware, Err("Timed out".into()));
         let failed = render(&mut app);
         assert!(!failed.contains("Scan for mouse") && !failed.contains("No paired devices."));
+        assert!(failed.contains("Copy device report"));
         for (pid, expected) in [(0xa8, "Asleep"), (0x42, "unknown pairing")] {
             let occupied = receiver(DOCK_PRO, [2, 0, 0, pid, 0, 255, 255]);
             app.pair.checked(Ok(occupied.receiver_slots[&DOCK_PRO]));
@@ -544,6 +544,7 @@ mod tests {
             assert!(rows.contains(expected));
             assert!(!rows.contains("Scan for mouse") && !rows.contains("No paired devices."));
             assert_eq!(rows.contains("Unpair…"), pid == 0xa8);
+            assert_eq!(rows.contains("Copy device report"), pid == 0x42);
         }
 
         app.pair.receiver_for(DOCK);
@@ -559,6 +560,12 @@ mod tests {
         let rows = render(&mut app);
         assert!(rows.contains("Checking the receiver…") && !rows.contains("discoverable"));
         assert!(rows.contains("Stopping the check cannot undo a pairing already sent."));
+        app.pair.finished(Ok(0xe8));
+        assert!(!render(&mut app).contains("Copy device report"));
+        app.pair.unpaired(Err("Timed out".into()));
+        assert!(render(&mut app).contains("Copy device report"));
+        app.pair.unpaired(Ok(both.receiver_slots[&DOCK]));
+        assert!(!render(&mut app).contains("Copy device report"));
     }
 
     #[test]

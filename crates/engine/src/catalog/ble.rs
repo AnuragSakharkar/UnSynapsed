@@ -146,7 +146,12 @@ fn is_headset_event(family: Family, data: &[u8]) -> bool {
         && matches!(data, [_, 2, len, payload @ ..] if *len != 0 && usize::from(*len) == payload.len())
 }
 
+const KITTY_SET_BRIGHTNESS: u8 = 193;
+
 fn kitty(io: &dyn Channel, cmd: u8, arg: Option<u8>, len: usize) -> Result<Vec<u8>> {
+    if cmd == KITTY_SET_BRIGHTNESS {
+        crate::catalog::scenes::require_management()?;
+    }
     let data = [cmd, 0, u8::from(arg.is_some()), arg.unwrap_or_default()];
     io.send(&data[..3 + usize::from(arg.is_some())])?;
     let reply = io.receive()?;
@@ -298,7 +303,10 @@ impl Session {
                     ),
                     "Wrong headset brightness scale"
                 );
-                ensure!(kitty(io, 193, Some(v), 1)? == [0], "Brightness rejected");
+                ensure!(
+                    kitty(io, KITTY_SET_BRIGHTNESS, Some(v), 1)? == [0],
+                    "Brightness rejected"
+                );
             }
             (Family::Rz30, Control::BluetoothLight, Value::Brightness(_)) => {
                 accessory::write(io, pid, c.next)?

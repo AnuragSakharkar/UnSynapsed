@@ -349,11 +349,11 @@ impl Plan {
         }
         Ok(())
     }
-    fn read(&self, l: &mut Link, control: Control) -> Result<Value> {
+    fn read(&self, l: &mut Link, control: Control, baseline: Option<u8>) -> Result<Value> {
         if let Some(request) = self.storage() {
             control.read_at(l, request.slot.id)
         } else {
-            control.read(l)
+            control.read_checked(l, baseline)
         }
     }
     fn change(
@@ -392,6 +392,26 @@ impl Plan {
             control.change(l, old, new)
         }
     }
+    /// The reviewed gesture may be a preview that differs from what is on
+    /// disk. This compares the intended values only, never device readback.
+    pub fn matches_preferences(&self, level: Option<u8>, effect: Option<Value>) -> bool {
+        if let Some(action) = &self.write_only {
+            return effect
+                == Some(match action {
+                    WriteOnly::Static(frame) => Value::Effect(1, frame.color),
+                    WriteOnly::Standard(command) => command.effect,
+                });
+        }
+        !self.edits.is_empty()
+            && self.edits.iter().all(|edit| match edit.next {
+                Value::Brightness(raw) => level == Some(raw),
+                Value::Effect(id, _) if monochrome(self.pid) => {
+                    matches!(effect, Some(Value::Effect(saved, _)) if saved == id)
+                }
+                value => effect == Some(value),
+            })
+    }
+
     pub fn write_only(&self) -> bool {
         self.write_only.is_some()
     }
@@ -533,6 +553,14 @@ impl Session {
     }
 
     pub fn apply_quick_lighting(&mut self, plan: Plan) -> Result<()> {
+        self.apply_quick_lighting_observed(plan, &mut None)
+    }
+    pub fn apply_quick_lighting_observed(
+        &mut self,
+        plan: Plan,
+        evidence: &mut Option<super::WriteEvidence>,
+    ) -> Result<()> {
+        *evidence = Some(super::WriteEvidence::NotSent);
         ensure!(
             plan.stored.as_ref().is_none_or(|s| s.approved),
             "Review and confirm the onboard color before saving"
@@ -549,6 +577,7 @@ impl Session {
         );
         plan.guard(&mut l, slot)?;
         if let Some(action) = &plan.write_only {
+            *evidence = None;
             return match action {
                 WriteOnly::Static(frame) => frame.apply(&mut l, &allowed),
                 WriteOnly::Standard(command) => command.apply(&mut l, &allowed),
@@ -558,12 +587,13 @@ impl Session {
         for c in &plan.edits {
             let live = plan.stored.as_ref().map_or(c.previous, |s| s.live);
             ensure!(
-                allowed.contains(&(c.control, live)) && c.control.read(&mut l)? == live,
+                allowed.contains(&(c.control, live))
+                    && c.control.read_checked(&mut l, slot)? == live,
                 "Lighting changed since the last read"
             );
             if plan.stored.is_some() {
                 ensure!(
-                    plan.read(&mut l, c.control)? == c.previous,
+                    plan.read(&mut l, c.control, slot)? == c.previous,
                     "Stored lighting changed since review"
                 );
             }
@@ -580,18 +610,21 @@ impl Session {
                 plan.guard(&mut l, slot)?;
                 if let Some(stored) = &plan.stored {
                     ensure!(
-                        plan.read(&mut l, c.control)? == c.previous
+                        plan.read(&mut l, c.control, slot)? == c.previous
                             && c.control.read(&mut l)? == stored.live,
                         "Stored or live color changed. Review again."
                     );
                 }
                 plan.change(&mut l, slot, c.control, c.previous, c.next, || {
+                    // A later failure can trigger a partial rollback. Do not
+                    // describe a transient value from before that rollback.
+                    *evidence = None;
                     attempted.push(*c)
                 })?;
             }
             for c in &plan.edits {
                 ensure!(
-                    plan.read(&mut l, c.control)? == c.next,
+                    plan.read(&mut l, c.control, slot)? == c.next,
                     "Lighting changed during verification"
                 );
             }
@@ -602,7 +635,7 @@ impl Session {
             for c in attempted.iter().rev() {
                 let restore = (|| -> Result<()> {
                     plan.guard(&mut l, slot)?;
-                    let actual = plan.read(&mut l, c.control)?;
+                    let actual = plan.read(&mut l, c.control, slot)?;
                     if actual == c.previous {
                         return Ok(());
                     }
@@ -620,6 +653,7 @@ impl Session {
             );
             return Err(e);
         }
+        *evidence = None;
         Ok(())
     }
 }

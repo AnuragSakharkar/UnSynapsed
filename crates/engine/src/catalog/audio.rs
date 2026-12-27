@@ -596,6 +596,7 @@ impl Transport for Feature {
             query[5..8].copy_from_slice(&[80, 0, 0xbf]);
             self.transmit(&self.layout.encode(&query)?)?;
             ensure!(marci_active(&self.recv()?), "No single connected chair");
+            crate::catalog::scenes::require_management()?;
         }
         self.transmit(&wire)
     }

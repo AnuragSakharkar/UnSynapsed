@@ -7,8 +7,73 @@ use crate::catalog::system::{self, banks::Supply, follow};
 use crate::catalog::{PRODUCTS, Session as Editor, onboard, polling::Guarded};
 use crate::catalog::{turn, units::Unit};
 use actuation::priority::{GamingGate, GateRequest, GateStatus};
+#[cfg(test)]
+mod power_tests;
 
 impl Session {
+    pub(super) fn dispatch_editor(&mut self, job: Job, send: &impl Fn(Reply)) -> Dispatch {
+        // The post-write panel opens a fresh connection. If it observes
+        // a different slot, the next physical-switch poll already sees
+        // that slot as current and cannot notify the editor of the change.
+        let panel = match &job {
+            Job::Change(c) | Job::ManualRate(c, _) => Some(c.pid),
+            Job::QuickLighting(p) => Some(p.pid),
+            _ => None,
+        };
+        let before = panel
+            .and_then(|pid| self.extra.get(pid).observed_panel())
+            .filter(|(pid, _, _)| Some(*pid) == panel);
+        // An opt-out can arrive during preflight GETs, long before the
+        // next worker message. Keep the same permission through each SET.
+        // Mixed reconnect requests scope it to individual fields instead.
+        let (mut result, status, write) = if matches!(
+            job,
+            Job::Backlight(_)
+                | Job::Emote(Some(_))
+                | Job::Switchblade(..)
+                | Job::QuickLighting(_)
+                | Job::Change(_)
+                | Job::PowerLight(_)
+                | Job::Edit(_, _, Area::Lights, ..)
+                | Job::Apply(Area::Lights, ..)
+        ) && job.writes_lighting()
+        {
+            let blocked = self.lighting_revoked.clone();
+            if self.lighting_disabled || blocked.load(Ordering::Acquire) {
+                return (
+                    Ok(aborted(job, scenes::MANAGEMENT_DISABLED.into())),
+                    None,
+                    Some(WriteEvidence::NotSent),
+                );
+            }
+            scenes::with_management(&blocked, || self.dispatch_report(job))
+        } else {
+            self.dispatch_report(job)
+        };
+        if let Some((pid, reviewed, prior)) = before
+            && let Some((current, slot, key)) = self.extra.get(pid).observed_panel()
+            && current == pid
+            && (reviewed != slot || matches!((&prior, &key), (Some(a), Some(b)) if a != b))
+        {
+            self.extra.get(pid).invalidate_controls();
+            // Some panels report the bank identity themselves. For the
+            // others the queued inspection will read it, if available.
+            self.extra.switched(pid, slot, key, send);
+            match &mut result {
+                Ok(
+                    Reply::Controls(_, rows)
+                    | Reply::QuickLighting(_, _, rows)
+                    | Reply::UnverifiedLighting(_, rows),
+                ) if rows.is_ok() => {
+                    *rows = Err("The active profile changed. Read controls again.".into());
+                }
+                Ok(Reply::RefreshedAfterError(_, rows, _)) => rows.clear(),
+                _ => {}
+            }
+        }
+        (result, status, write)
+    }
+
     pub(super) fn replace_turns(
         &mut self,
         mut rules: Vec<(Unit, turn::Rule)>,
@@ -432,14 +497,12 @@ impl Devices {
         mut request: crate::catalog::restore::Request,
         master: crate::catalog::units::Unit,
         radios: &crate::pairing::radio::Routes,
-        lighting: bool,
+        lighting: Option<&Arc<AtomicBool>>,
         activated: &mut Option<Status>,
     ) -> Result<usize> {
         use crate::catalog::{Change, Control};
         let pid = request.unit.pid;
-        if !lighting || self.power.contains_key(&pid) {
-            request.skip_lighting();
-        }
+        let lighting = lighting.filter(|_| !self.power.contains_key(&pid));
         let rules = request.rules.clone();
         let unit = request.unit;
         if rules.activate_polling {
@@ -451,7 +514,7 @@ impl Devices {
         if rules.polling.is_some() {
             request.skip_polling();
         }
-        let count = request.restore(master, radios, |control| {
+        let count = request.restore(master, radios, lighting, |control| {
             self.presets.requested(pid, control)
                 || control == Control::SmartDimming
                     && !crate::catalog::smart_dimming::available(pid, radios.get(&pid).copied())
@@ -495,12 +558,15 @@ impl Devices {
                 .copied()
                 .context("Read the current game setting before resuming")?;
             if previous != next {
-                self.select_audio(Change {
-                    pid,
-                    control,
-                    previous,
-                    next,
-                })?;
+                self.select_audio(
+                    Change {
+                        pid,
+                        control,
+                        previous,
+                        next,
+                    },
+                    &mut None,
+                )?;
             }
         }
         Ok(count)
@@ -591,7 +657,47 @@ impl Devices {
         }))
     }
 
-    pub fn select_audio(&mut self, change: crate::catalog::Change) -> Result<()> {
+    /// These controls use Link for every SET. A rule selection can
+    /// succeed with a GET alone, and stages check a fresh table before
+    /// sending. Observe only the edit, never the following panel read.
+    pub(super) fn observed_change(
+        &mut self,
+        change: crate::catalog::Change,
+        write: &mut Option<WriteEvidence>,
+    ) -> Result<()> {
+        use crate::catalog::Control;
+        use crate::link::EditWrite;
+        let stored_eq = change.control == Control::PlaybackEq
+            && crate::catalog::bands::order::supports(change.pid);
+        if !stored_eq
+            && !matches!(
+                change.control,
+                Control::GameMode { .. }
+                    | Control::BladeGame
+                    | Control::Listening(Audio::Latency)
+                    | Control::SmartDimming
+                    | Control::Stages { .. }
+            )
+        {
+            return self.select_audio(change, write);
+        }
+        let (result, transfer) = crate::link::observe_edit(|| self.select_audio(change, write));
+        match transfer {
+            EditWrite::NotSent => *write = Some(WriteEvidence::NotSent),
+            // An EQ rollback can acknowledge its own command after failure.
+            EditWrite::Acknowledged if !stored_eq && result.is_err() && write.is_none() => {
+                *write = Some(WriteEvidence::Sent);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    fn select_audio(
+        &mut self,
+        change: crate::catalog::Change,
+        write: &mut Option<crate::catalog::WriteEvidence>,
+    ) -> Result<()> {
         if matches!(
             change.control,
             crate::catalog::Control::GameMode { .. } | crate::catalog::Control::BladeGame
@@ -628,7 +734,7 @@ impl Devices {
             }
         }
         if change.control != crate::catalog::Control::Listening(Audio::Latency) {
-            self.get(change.pid).apply(change)?;
+            self.get(change.pid).apply_observed(change, write)?;
             self.presets.manual(change.pid, change.control);
             return Ok(());
         }
@@ -894,6 +1000,7 @@ impl Devices {
     pub fn stop_all(
         &mut self,
         only: Option<u16>,
+        lighting: &Arc<AtomicBool>,
         protected: &impl Fn(u16) -> Option<crate::catalog::units::Unit>,
         send: &impl Fn(Reply),
     ) -> Result<()> {
@@ -934,7 +1041,9 @@ impl Devices {
             }
         }
         while let Some((pid, mut rule)) = take_rule(&mut self.power, only) {
-            if let Err(e) = rule.restore(self.get(pid)) {
+            if let Err(e) =
+                lighting_groups::temporary_lighting(lighting, || rule.restore(self.get(pid)))
+            {
                 result = Err(e);
             }
         }
@@ -1166,12 +1275,22 @@ impl Devices {
             }
         }
     }
+    fn switched(&mut self, pid: u16, slot: u8, key: Option<Slot>, send: &impl Fn(Reply)) {
+        self.local.remove(&pid);
+        self.gaming.remove(&pid);
+        if let Some(gate) = self.snap_tap.get_mut(&pid)
+            && matches!(gate.status(), GateStatus::Running | GateStatus::Stopping)
+        {
+            gate.pause();
+            send(Reply::SnapTapGateStopped(pid));
+        }
+        send(Reply::CatalogSlot(pid, slot, key));
+    }
     pub fn tick(
         &mut self,
         scope: &impl Fn(u16) -> (Option<Unit>, Option<Unit>),
         send: &impl Fn(Reply),
     ) {
-        self.tick_power(send);
         for (pid, result) in self
             .screens
             .values_mut()
@@ -1179,22 +1298,16 @@ impl Devices {
         {
             send(Reply::ScreenStatus(pid, result.map(Box::new)));
         }
-        for session in self.linked.values_mut() {
-            if let Some((pid, slot)) = session.physical_switch() {
-                self.local.remove(&pid);
-                self.gaming.remove(&pid);
-                if let Some(gate) = self.snap_tap.get_mut(&pid)
-                    && matches!(gate.status(), GateStatus::Running | GateStatus::Stopping)
-                {
-                    gate.pause();
-                    send(Reply::SnapTapGateStopped(pid));
-                }
-                send(Reply::CatalogSlot(
-                    pid,
-                    slot,
-                    session.observed_control_key(),
-                ));
-            }
+        let switched: Vec<_> = self
+            .linked
+            .values_mut()
+            .filter_map(|session| {
+                let (pid, slot) = session.physical_switch()?;
+                Some((pid, slot, session.observed_control_key()))
+            })
+            .collect();
+        for (pid, slot, key) in switched {
+            self.switched(pid, slot, key, send);
         }
         let fullscreen = self.gaming.values().any(|rule| rule.fullscreen());
         let full = if fullscreen || !self.policies.is_empty() {
@@ -1267,32 +1380,46 @@ impl Devices {
         }
         Ok(())
     }
-    fn tick_power(&mut self, send: &impl Fn(Reply)) {
-        if self.power.is_empty() {
-            return;
+}
+impl Session {
+    pub(super) fn tick_power(&mut self, send: &impl Fn(Reply)) {
+        if !self.extra.power.is_empty() {
+            self.update_power(|| (Supply::sample(), crate::activity::sample()), send);
         }
-        let supply = Supply::sample();
-        let sample = crate::activity::sample();
-        self.power.retain(|&pid, rule| {
-            let Some(session) = self.linked.get_mut(&pid) else {
-                return false;
-            };
-            match rule.tick(session, supply, sample) {
-                Ok(changes) => {
-                    if !changes.is_empty() {
-                        send(Reply::PowerChanged(pid, changes));
+    }
+    fn update_power(
+        &mut self,
+        sample: impl FnOnce() -> (Supply, crate::activity::Activity),
+        send: &impl Fn(Reply),
+    ) {
+        self.managed_lighting(|state| {
+            let (supply, activity) = sample();
+            let devices = &mut state.extra;
+            devices.power.retain(|&pid, rule| {
+                let Some(session) = devices.linked.get_mut(&pid) else {
+                    return false;
+                };
+                let result = rule.tick(session, supply, activity);
+                if state.lighting_revoked.load(Ordering::Acquire) {
+                    return false;
+                }
+                match result {
+                    Ok(changes) => {
+                        if !changes.is_empty() {
+                            send(Reply::PowerChanged(pid, changes));
+                        }
+                        true
                     }
-                    true
+                    Err(e) => {
+                        let more = rule
+                            .restore(session)
+                            .err()
+                            .map_or(String::new(), |e| format!("\n{e:#}"));
+                        send(Reply::Error(format!("Power lighting stopped. {e:#}{more}")));
+                        false
+                    }
                 }
-                Err(e) => {
-                    let more = rule
-                        .restore(session)
-                        .err()
-                        .map_or(String::new(), |e| format!("\n{e:#}"));
-                    send(Reply::Error(format!("Power lighting stopped. {e:#}{more}")));
-                    false
-                }
-            }
+            });
         });
     }
 }

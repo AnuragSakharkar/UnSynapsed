@@ -89,6 +89,39 @@ pub struct Edit {
     pub overlay: Option<String>,
 }
 
+impl Edit {
+    /// Perfect 180 and the assignment that replaces it update slot one.
+    /// Other immediate button edits target the live selector.
+    pub fn touches_turn(&self) -> bool {
+        self.old[0] == 22 || self.binding.kind == ActionKind::Perfect180
+    }
+
+    pub fn saved_in(&self, target: Target, library: &crate::model::Library) -> bool {
+        let Some(product) = PRODUCTS.get(&target.pid) else {
+            return false;
+        };
+        let Some(stored) = library
+            .products
+            .get(&product.model)
+            .filter(|set| set.selected == self.profile)
+            .and_then(|set| set.entries.get(&self.profile))
+            .and_then(|layers| {
+                layers[usize::from(target.shift)].get(target.input_id(product).ok()?)
+            })
+        else {
+            return false;
+        };
+        if stored.binding != self.binding {
+            return false;
+        }
+        match (&self.sequence, &stored.name) {
+            (Some(seq), Some(name)) if self.binding.kind.is_macro() => &seq.name == name,
+            (None, None) => !self.binding.kind.is_macro(),
+            _ => false,
+        }
+    }
+}
+
 /// Only a button read or edit that can arm a held wheel gesture needs
 /// this proof. Keep ordinary button inspection usable without it.
 pub struct WheelReview {
@@ -211,6 +244,17 @@ fn mouse_inventory(link: &mut Link, tx: u8) -> Result<Vec<u8>> {
 }
 
 impl Target {
+    fn input_id(self, p: &Product) -> Result<&'static str> {
+        let mut inputs = p.layout().buttons.iter().filter(|input| {
+            input.assignment_allowed(p)
+                && input.layer_editable(p, self.shift)
+                && physical(p, &input.input, &input.view) == Some(self.id)
+        });
+        let input = inputs.next().context("Unavailable mouse input")?;
+        ensure!(inputs.next().is_none(), "Ambiguous mouse input");
+        Ok(&input.id)
+    }
+
     fn address(self) -> [u8; 3] {
         [0, self.id, u8::from(self.shift)]
     }
@@ -447,6 +491,7 @@ impl Session {
         // different bank must never authorize the expected mouse button.
         let check = |link: &mut Link| wheel.map_or(Ok(()), |review| review.check(link, self.2));
         check(link)?;
+        let turn = change.as_ref().is_some_and(Edit::touches_turn);
         let Some(Edit {
             old,
             mut binding,
@@ -497,7 +542,7 @@ impl Session {
             before.action == old,
             "Assignment changed. Read the button again"
         );
-        if next[0] == 22 || old[0] == 22 {
+        if turn {
             super::onboard::guard(link, self.2)?;
             return target.turn_write(link, old, next);
         }

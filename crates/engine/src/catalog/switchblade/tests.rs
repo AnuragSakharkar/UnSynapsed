@@ -132,3 +132,25 @@ fn raster_matches_preview_and_bounded_portable_profile() -> Result<()> {
     assert!(serde_json::from_str::<Screens>("[null]").is_err());
     Ok(())
 }
+
+#[test]
+fn lighting_handoff_stops_the_next_display_transfer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut screens = Screens::blank(Target(1));
+    screens.0[2] = screens.0[1].clone();
+    for after in 0..4 {
+        let blocked = Arc::new(AtomicBool::new(after == 0));
+        let mut sent = 0;
+        let result = crate::catalog::scenes::with_management(&blocked, || {
+            usb::transfer(&screens, |_, data| {
+                sent += 1;
+                if sent == after {
+                    blocked.store(true, Ordering::Release);
+                }
+                Ok(data.len())
+            })
+        });
+        assert_eq!(sent, after);
+        assert!(result.is_err());
+    }
+}

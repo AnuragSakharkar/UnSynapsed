@@ -53,7 +53,7 @@ impl Local {
         link: &mut Link,
         upload: bool,
         active: &mut Option<LocalState>,
-    ) -> Result<Option<KeyRead>> {
+    ) -> Result<Option<(KeyRead, Applied)>> {
         ensure!(
             link.pid == self.pid && self.profile.target == Target::Mouse,
             "Mouse connection changed. Select the profile again."
@@ -74,7 +74,9 @@ impl Local {
         {
             return Ok(None);
         }
-        *active = LocalState::switch(link, &check, &self.from, &p, active.as_ref(), Some(dpi))?;
+        let (state, applied) =
+            LocalState::switch(link, &check, &self.from, &p, active.as_ref(), Some(dpi))?;
+        *active = state;
         let resolved = self
             .profile
             .maps
@@ -84,10 +86,13 @@ impl Local {
             })
             .map(|(&k, _)| (k, p.maps[&k].clone()))
             .collect();
-        Ok(Some(KeyRead::Applied {
-            resolved,
-            local: self.macros.clone(),
-        }))
+        Ok(Some((
+            KeyRead::Applied {
+                resolved,
+                local: self.macros.clone(),
+            },
+            applied,
+        )))
     }
 }
 
@@ -245,6 +250,7 @@ impl Session {
             });
         }
         let l = self.link.as_mut().context("Connect the mouse first")?;
+        let connection = l.polling_route().connection;
         ensure!(
             l.pid == ticket.pid && self.observed_slot == Some(l.slot()?),
             "The connected mouse or profile changed."
@@ -298,6 +304,10 @@ impl Session {
             "The profile changed before the device read finished."
         );
         let polling_route = l.polling_route();
+        ensure!(
+            polling_route.connection == connection,
+            "Device connection changed. Refresh the mouse"
+        );
         if let Some(previous) = &self.policy
             && snap.shared_hz.is_none()
             && !over_limit
@@ -387,6 +397,10 @@ impl Session {
                 "Profile changed during polling activation. Refresh the mouse."
             );
         }
+        ensure!(
+            l.polling_route().connection == connection,
+            "Device connection changed. Refresh the mouse"
+        );
         self.remember_snapshot(polling_route, &snap);
         if has_rule || changed {
             self.policy = next_policy;

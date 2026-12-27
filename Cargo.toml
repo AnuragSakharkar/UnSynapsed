@@ -189,7 +189,10 @@ cpal = "=0.18.2"
 libc = "0.2"
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 futures-lite = "2.7"
+rustix = { version = "1.1", features = ["event", "net", "process"] }
 wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon-dl = "0.4"
 x11rb = { version = "0.13", features = ["dpms", "screensaver", "xtest", "randr", "xinput"] }
 ksni = { version = "=0.3.9", features = ["blocking"] }
@@ -199,7 +202,7 @@ zbus = { version = "=5.19.0", default-features = false, features = ["blocking-ap
 
 [package]
 name = "unsynapsed"
-version = "0.4.0"
+version = "0.5.0"
 edition.workspace = true
 license.workspace = true
 description = "Offline control panel for Razer devices"
@@ -267,6 +270,7 @@ zbus.workspace = true
 [dev-dependencies]
 unsynapsed-engine = { workspace = true, features = ["test-support"] }
 unsynapsed-import = { workspace = true, features = ["test-support"] }
+unsynapsed-runtime = { workspace = true, features = ["test-support"] }
 
 [profile.dev.package.pulseaudio]
 # Keep the audio server protocol loop responsive during debug playback.

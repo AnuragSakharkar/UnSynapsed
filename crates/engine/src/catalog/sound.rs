@@ -438,6 +438,7 @@ fn kraken(io: &mut dyn Reports, region: Option<u8>, new: Option<u8>) -> Result<u
         } else {
             data[3] = value;
         }
+        crate::catalog::scenes::require_management()?;
         io.output(&data)?;
         thread::sleep(Duration::from_millis(30));
         return Ok(value);
@@ -899,6 +900,7 @@ impl Session {
                 kraken(io, zone, Some(level))?;
             }
             (Device::Avnera, Setting::Light, Value::Brightness(level)) => {
+                crate::catalog::scenes::require_management()?;
                 avnera(io, &[255, 4, 18, 241, 3, 113, level], &[], 0)?;
             }
             (Device::Avnera, Setting::Power | Setting::Timeout, value) => {

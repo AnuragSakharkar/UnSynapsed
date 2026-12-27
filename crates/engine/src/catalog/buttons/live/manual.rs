@@ -55,8 +55,7 @@ impl Applied {
     ) -> Result<[u8; 7]> {
         if self.slot != editor.observed().map(|(_, s)| s)
             || edit.overlay.as_deref() != Some(self.name.as_str())
-            || edit.old[0] == 22
-            || edit.binding.kind == ActionKind::Perfect180
+            || edit.touches_turn()
         {
             return editor.checked_button(target, Some(edit), wheel);
         }

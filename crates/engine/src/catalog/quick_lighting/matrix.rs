@@ -101,7 +101,7 @@ fn encode(mask: u16, effect: Value) -> Result<Vec<u8>> {
 pub(super) struct Command {
     pid: u16,
     before: Vec<(Control, Value)>,
-    effect: Value,
+    pub(super) effect: Value,
 }
 
 impl Command {

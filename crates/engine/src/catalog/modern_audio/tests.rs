@@ -1635,3 +1635,76 @@ fn speaker_microphone_presence_is_separate_from_headphones_and_aux() {
     }
     assert!(model(0x577).unwrap().parse(&p).is_err());
 }
+
+#[test]
+fn lighting_handoff_interrupts_headset_level_switch_and_rollback() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let m = model(0x568).unwrap();
+    // Revoke during the radio check, after the switch, or on a failed
+    // brightness SET which would normally restore the previous switch.
+    for after in 0..=2 {
+        let blocked = Arc::<AtomicBool>::default();
+        let mut on = 0;
+        let mut writes = 0;
+        let result = crate::catalog::scenes::with_management(&blocked, || {
+            m.transact(&packet([3, 15, 4, 1, 0, 100]), |cmd, v| {
+                if v.is_some() {
+                    writes += 1;
+                }
+                if writes == after {
+                    blocked.store(true, Ordering::Release);
+                }
+                match (cmd, v) {
+                    (Connected, None) => Ok(1),
+                    (ChromaEnabled, Some(n)) => {
+                        on = n;
+                        Ok(0)
+                    }
+                    (ChromaEnabled, None) => Ok(on),
+                    (Brightness, None) => Ok(1),
+                    (Brightness, Some(_)) => bail!("Level rejected"),
+                    _ => panic!("Unexpected headset operation"),
+                }
+            })
+        });
+        assert!(result.is_err());
+        assert_eq!(writes, after);
+        assert_eq!(on, u16::from(after > 0));
+    }
+}
+
+#[test]
+fn lighting_handoff_during_a_radio_check_blocks_effects_and_keeps_reads_available() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    for (op, effect) in [(2, 8), (0x82, 0)] {
+        let blocked = Arc::<AtomicBool>::default();
+        let mut writes = 0;
+        let result = crate::catalog::scenes::with_management(&blocked, || {
+            model(0x568)
+                .unwrap()
+                .transact(&packet([1, 15, op, effect, 0, 0]), |cmd, v| {
+                    if cmd == Connected {
+                        blocked.store(true, Ordering::Release);
+                        return Ok(1);
+                    }
+                    assert_eq!(cmd, ChromaEffect);
+                    writes += usize::from(v.is_some());
+                    Ok(8)
+                })
+        });
+        assert_eq!(writes, 0);
+        assert!(blocked.load(Ordering::Acquire));
+        if op == 2 {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result?[8], 8);
+        }
+    }
+    Ok(())
+}

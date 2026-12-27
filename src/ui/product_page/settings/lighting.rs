@@ -44,6 +44,15 @@ impl SavedLighting {
         self.brightness || self.effects
     }
 }
+fn requested_level<'a>(get: impl Fn(&str) -> Option<&'a Preference>) -> Option<u8> {
+    if get(&brightness("Enabled")) == Some(&Preference::Toggle(false)) {
+        return Some(0);
+    }
+    match get(&brightness("Brightness")) {
+        Some(Preference::Number(n @ 0..=100)) => Some(((*n * 255 + 50) / 100) as u8),
+        _ => None,
+    }
+}
 fn percent(raw: u8) -> u8 {
     ((u16::from(raw) * 100 + 127) / 255) as u8
 }
@@ -133,17 +142,17 @@ pub(super) fn merge_edits(
         return;
     }
     saved.retain(|k, _| {
-        let dynamic = |prefix: &str| {
-            k.strip_prefix(prefix)
-                .is_some_and(|zone| zone.parse::<u8>().is_ok())
-        };
-        !(effect && dynamic("effect-")
-            || level
-                && (dynamic("zone-")
-                    || p.controls.iter().any(|c| {
-                        matches!(c, Control::Brightness { extended: true, .. }) && c.label() == k
-                    })))
+        !(level && zone_override(p, k, true) || effect && zone_override(p, k, false))
     });
+}
+
+fn zone_override(p: &Product, key: &str, level: bool) -> bool {
+    key.strip_prefix(if level { "zone-" } else { "effect-" })
+        .is_some_and(|zone| zone.parse::<u8>().is_ok())
+        || level
+            && p.controls.iter().any(|c| {
+                matches!(c, Control::Brightness { extended: true, .. }) && c.label() == key
+            })
 }
 
 impl Form {
@@ -187,13 +196,7 @@ impl Form {
         }
     }
     fn live_level(&self) -> Option<u8> {
-        if self.get(&brightness("Enabled")) == Some(&Preference::Toggle(false)) {
-            return Some(0);
-        }
-        match self.get(&brightness("Brightness")) {
-            Some(Preference::Number(n @ 0..=100)) => Some(((*n * 255 + 50) / 100) as u8),
-            _ => None,
-        }
+        requested_level(|key| self.get(key))
     }
     fn preset(&self) -> anyhow::Result<Option<Value>> {
         presets::from_preferences(|name| self.get(&effects(name)))
@@ -269,22 +272,38 @@ impl Form {
     }
 }
 impl App {
-    fn saved_static(&self, pid: u16) -> Option<[u8; 3]> {
+    // A gesture writes preferences, a separate Preview button may submit
+    // a draft. Use the persisted profile, respecting explicit zone overrides.
+    fn saved_lighting(&self, pid: u16, level: bool) -> Option<Value> {
         let product = PRODUCTS.get(&pid)?;
-        let profiles = self.library.products.get(&product.model)?;
-        let name = &profiles.selected;
-        let prefs = profiles.preferences.get(name)?;
-        // Explicit per-zone settings take precedence over a model-wide preset.
-        if !presets::together(product.model, false, |k| prefs.get(k))
-            || profiles
+        let set = self.library.products.get(&product.model)?;
+        let prefs = set.preferences.get(&set.selected)?;
+        if !presets::together(product.model, level, |k| prefs.get(k))
+            || set
                 .settings
-                .get(name)
+                .get(&set.selected)
                 .and_then(|m| m.get(&pid))
-                .is_some_and(|values| values.keys().any(|k| k.starts_with("effect-")))
+                .is_some_and(|values| values.keys().any(|k| zone_override(product, k, level)))
         {
             return None;
         }
-        match presets::from_preferences(|k| prefs.get(&effects(k))).ok()? {
+        if level {
+            requested_level(|k| prefs.get(k)).map(Value::Brightness)
+        } else {
+            presets::from_preferences(|k| prefs.get(&effects(k)))
+                .ok()
+                .flatten()
+        }
+    }
+    pub(in crate::ui) fn saved_quick_lighting(&self, plan: &Plan) -> bool {
+        let level = match self.saved_lighting(plan.pid, true) {
+            Some(Value::Brightness(raw)) => Some(raw),
+            _ => None,
+        };
+        plan.matches_preferences(level, self.saved_lighting(plan.pid, false))
+    }
+    fn saved_static(&self, pid: u16) -> Option<[u8; 3]> {
+        match self.saved_lighting(pid, false) {
             Some(Value::Effect(1, color)) => Some(color),
             _ => None,
         }
@@ -912,6 +931,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod workflows;
+
     fn zones(levels: [u8; 2]) -> Vec<(Control, Value)> {
         [4, 5]
             .into_iter()
@@ -1247,6 +1268,46 @@ mod tests {
             assert!(app.pending.is_none() && app.confirmation.is_none());
             assert_eq!(before, app.library);
         }
+    }
+
+    #[test]
+    fn a_lighting_preview_does_not_claim_a_local_save_for_the_wrong_field_or_a_zone_override() {
+        let mut app = App::workspace(&Context::default());
+        let pid = 0xaa;
+        let rows = zones([127, 127]);
+        let color = [12, 34, 56];
+        let level = Plan::build(pid, &rows, Some(56), None).unwrap();
+        let effect = Value::Effect(1, color);
+        let both = Plan::build(pid, &rows, Some(56), Some(effect)).unwrap();
+        let set = app.library.products.entry(pid).or_default();
+        set.preferences.insert(
+            set.selected.clone(),
+            Preferences::from([
+                (brightness("Brightness"), Preference::Number(22)),
+                (effects("Quick Effect"), Preference::Choice("Static".into())),
+                (effects("Color"), Preference::Color(color)),
+            ]),
+        );
+        assert!(app.saved_quick_lighting(&level));
+        assert!(app.saved_quick_lighting(&both));
+        let preview = Plan::build(pid, &rows, Some(200), Some(effect)).unwrap();
+        assert!(!app.saved_quick_lighting(&preview));
+        let set = app.library.products.get_mut(&pid).unwrap();
+        set.settings
+            .entry(set.selected.clone())
+            .or_default()
+            .entry(pid)
+            .or_default()
+            .insert("effect-4".into(), Value::Effect(3, [0; 3]));
+        assert!(!app.saved_quick_lighting(&both));
+        assert!(app.saved_quick_lighting(&level));
+        let set = app.library.products.get_mut(&pid).unwrap();
+        set.preferences
+            .get_mut(&set.selected)
+            .unwrap()
+            .insert(brightness("Enabled"), Preference::Toggle(false));
+        assert!(!app.saved_quick_lighting(&level));
+        assert!(app.saved_quick_lighting(&Plan::build(pid, &rows, Some(0), None).unwrap()));
     }
 
     #[test]

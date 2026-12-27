@@ -124,6 +124,8 @@ impl App {
         self.welcome.is_some()
             || self.updates.modal()
             || self.import_modal()
+            || self.report.showing()
+            || self.backup_writing()
             || self.onboard.is_some()
     }
 
@@ -212,7 +214,7 @@ impl App {
 impl App {
     // A paired receiver can synthesize a cable card for display. Match
     // release notes and feature badges to the real connection instead.
-    fn inventory_available(&self) -> bool {
+    pub(super) fn inventory_available(&self) -> bool {
         !self.stopped && !self.hardware.inventory_failed() && !self.devices.detached
     }
 

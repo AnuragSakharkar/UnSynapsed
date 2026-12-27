@@ -18,6 +18,8 @@ Full parity still needs work, particularly physical hardware validation, native 
 
 Search the [device catalog](https://remesis.github.io/UnSynapsed/) by model or USB ID to see what works on your operating system. You can also check **Devices & Modules** in the app or [explore lighting, audio and cooling controls](docs/controls.md).
 
+If a setting doesn’t stick, check [what the save message means](docs/guide.md#checking-a-save) and [preview a device report](docs/guide.md#copy-a-device-report) before sharing it.
+
 ## Get started
 
 ### Download a signed build
@@ -47,6 +49,8 @@ On first launch, review **Connected hardware** and choose **Import profiles and 
 Choose **Review import** to see what will be added or skipped. You can select individual macros from a detected library without exporting them first, or open an export file. Your original files and device settings stay unchanged.
 
 Prefer to start fresh? Choose **Continue to Dashboard** on the hardware page. You can [reopen setup](docs/guide.md#first-launch) anytime under **Settings → UnSynapsed → Open setup**.
+
+You can also [export a portable backup](docs/guide.md#portable-backup-beta) of saved profiles, macros and lighting. The beta can preview a restore. Keep your original workspace.
 
 ## Supported languages
 

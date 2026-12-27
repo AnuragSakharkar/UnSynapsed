@@ -73,7 +73,7 @@ impl LocalState {
         profile: &Profile,
         previous: Option<&Self>,
         dpi: Option<[u16; 2]>,
-    ) -> Result<Option<Self>> {
+    ) -> Result<(Option<Self>, feedback::Applied)> {
         ensure!(
             check.destination() == 0
                 && check.area == Area::Keys
@@ -121,6 +121,10 @@ impl LocalState {
                 .dpi
                 .release(link)?,
         };
+        let mut applied = feedback::Applied::default();
+        if dpi.is_some() {
+            applied.live_keys(&plan);
+        }
         if let Err(error) = link.commit_keys(check, 0, plan) {
             if let Some(change) = change
                 && let Err(restore) = check.verify(link).and_then(|()| change.restore(link))
@@ -129,7 +133,7 @@ impl LocalState {
             }
             return Err(error);
         }
-        Ok(change.filter(|_| dpi.is_some()).map(|mut dpi| {
+        let active = change.filter(|_| dpi.is_some()).map(|mut dpi| {
             if let Some(prev) = previous {
                 dpi.inherit(prev.dpi);
             }
@@ -139,6 +143,7 @@ impl LocalState {
                 dpi,
                 lighting: None,
             }
-        }))
+        });
+        Ok((active, applied))
     }
 }

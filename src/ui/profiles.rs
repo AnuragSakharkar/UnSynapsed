@@ -322,6 +322,7 @@ impl App {
             return;
         }
         if saved {
+            self.saved_mouse_draft(Target::Mouse);
             self.msg = format!("Button saved to “{}”.", self.profile_label(Target::Mouse));
         } else {
             self.msg = "Save a named profile to keep this assignment locally.".into();

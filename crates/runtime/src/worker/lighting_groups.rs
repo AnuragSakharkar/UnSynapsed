@@ -544,12 +544,21 @@ impl Session {
         self.panels.stop(None, None, Some(pid))
     }
     pub(super) fn read_base_controls(&mut self, pid: u16) -> Result<crate::catalog::Readings> {
+        self.inspect_controls(pid, &mut None)
+    }
+    pub(super) fn inspect_controls(
+        &mut self,
+        pid: u16,
+        status: &mut Option<DeviceStatus>,
+    ) -> Result<crate::catalog::Readings> {
         let editor = self.extra.get(pid);
-        let mut rows = editor.read_via(pid, &self.radios)?;
+        let mut failure = crate::catalog::ReadFailure::default();
+        let mut rows = editor.read_via_observed(pid, &self.radios, &mut failure)?;
         self.adaptive.overlay(pid, editor, &mut rows);
         self.panels.overlay(pid, editor, &mut rows);
         self.headset_lights.overlay(pid, editor, &mut rows);
         self.extra.overlay_audio(pid, &mut rows);
+        *status = failure.status(&rows);
         Ok(rows)
     }
 }
@@ -978,6 +987,43 @@ mod tests {
             session.link.as_mut().unwrap().read_light_raw(1, 0)?.0.rgb,
             [73; 3]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_lighting_yields_to_ambient_then_honors_an_opt_out() -> Result<()> {
+        let (mut session, group) = ambient_pair()?;
+        let arrivals = session.arrivals.clone();
+        let mut batch = AmbientBatch::solid(group.token, SCREEN, [73; 3]);
+        session.play_group_in(group.clone(), &arrivals, &mut batch)?;
+        let playing = session.scene_tokens();
+        for target in [Target::Mouse, Target::Dock] {
+            let job = Job::Edit(
+                DOCK,
+                EditTarget::Live(group.slot),
+                Area::Lights,
+                Box::new(Profile {
+                    target,
+                    ..Default::default()
+                }),
+                Fields {
+                    restoring: true,
+                    ..Default::default()
+                },
+            );
+            assert!(session.before_lighting_change(&job).is_err());
+            assert_eq!(session.scene_tokens(), playing);
+        }
+        session.manage_lighting(false);
+        assert!(session.scene_tokens().is_empty());
+        session.arrivals.insert(DOCK, Unit::new(DOCK, b"dock", 2));
+        let request = Job::StartupScene(group, session.arrivals.clone(), None);
+        assert!(session.before_lighting_change(&request).is_err());
+        session.restore()?;
+        for id in [1, DOCK_ZONE] {
+            let light = session.link.as_mut().unwrap().read_light_raw(id, 0)?;
+            assert_eq!(light.0.rgb, [73; 3]);
+        }
         Ok(())
     }
 

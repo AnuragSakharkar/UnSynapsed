@@ -53,6 +53,7 @@ impl Headset {
         // A frame has no interrupt acknowledgement. In particular, don't
         // leave a synthetic reply queued ahead of the next checked read.
         thread::sleep(Duration::from_millis(10));
+        crate::catalog::scenes::require_management()?;
         #[cfg(target_os = "macos")]
         let Device::Interrupt(device) = &self.device else {
             bail!("Wrong USB audio model")

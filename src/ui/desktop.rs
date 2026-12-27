@@ -212,6 +212,63 @@ impl App {
     pub(super) fn info(&mut self, s: impl Into<String>) {
         self.desk.message = Some(s.into());
     }
+    pub(super) fn info_dialog(&mut self, ctx: &Context) {
+        if self.report.showing() {
+            return;
+        }
+        let Some(message) = self.desk.message.as_ref().map(notice) else {
+            return;
+        };
+        let bounds = ctx.content_rect();
+        let mut read = false;
+        let m = Modal::new(Id::new("info")).show(ctx, |ui| {
+            ui.set_width((bounds.width() - 62.).clamp(200., 420.));
+            heading(ui, crate::APP_NAME);
+            ScrollArea::vertical()
+                .max_height((bounds.height() - 180.).max(80.))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    // Some fonts draw stacked tone marks above the line box.
+                    // Leave room inside the scroll clip at either end.
+                    ui.add_space(5.);
+                    ui.label(message);
+                    ui.add_space(5.);
+                });
+            let review = self.mouse_review();
+            if review.is_some()
+                || self.switch_report_prompt()
+                || self.page == Screen::Macro && self.failed_onboard_macro_report()
+                || matches!(
+                    self.page.group(),
+                    Workspace::Mouse | Workspace::Dock | Workspace::Product
+                )
+            {
+                ui.horizontal_wrapped(|ui| {
+                    if review.is_some() {
+                        let available = self.ready()
+                            && !self.edits_pending()
+                            && !self.switching_busy()
+                            && !self.pair.busy()
+                            && !self.stopped
+                            && !self.closing
+                            && self.confirmation.is_none()
+                            && self.recorder.is_none();
+                        read = primary(ui, tr("Read controls"), available);
+                    }
+                    self.device_report_button(ui, None);
+                });
+            }
+            command(ui, tr("Close")).clicked()
+        });
+        if read || m.inner || m.should_close() {
+            self.desk.message = None;
+        }
+        if read {
+            // Refresh the current snapshot in place. Reopening a session
+            // could release the live profile or replay remembered settings.
+            self.read_assignments();
+        }
+    }
     pub(super) fn jump(&mut self, forward: bool) {
         if self.defer_assignment(assignment::Leave::Back(forward)) {
             return;
@@ -1213,6 +1270,7 @@ impl App {
                     if let Some(e) = &self.load_error {
                         ui.colored_label(GREEN, notice(e));
                     }
+                    self.device_report_button(ui, None);
                 });
                 #[cfg(target_os = "linux")]
                 self.linux_permissions(ui);

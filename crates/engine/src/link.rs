@@ -77,6 +77,12 @@ fn control_collection(
 ) -> bool {
     // Windows lists individual HID collections. A pointer or keyboard
     // collection cannot carry this route's 90-byte feature reports.
+    // Windows gives a USB LampArray its own HID path, sometimes with
+    // the same interface number as the vendor control collection. It is
+    // evidence for Dynamic Lighting, never a Razer feature transport.
+    if cfg!(windows) && usage == (0x59, 1) {
+        return false;
+    }
     if cfg!(windows)
         && let Some(r) = ROUTES.iter().find(|r| r.pid == pid)
     {
@@ -165,10 +171,75 @@ fn packet(tx: u8, class: u8, op: u8, len: u8, args: &[u8]) -> Result<[u8; 90]> {
     b[88] = crc(&b);
     Ok(b)
 }
+/// rzDevice25 rotates the transaction counters in the low five bits.
+/// Only for devices addressed directly on the base transaction channel.
+pub(crate) fn fresh_transaction() -> u8 {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static NEXT: AtomicU8 = AtomicU8::new(0);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some((v + 1) % 31))
+        .unwrap()
+}
+
 pub struct Link {
     pub pid: u16,
     pub io: Box<dyn Transport>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditWrite {
+    NotSent,
+    Attempted,
+    Acknowledged,
+}
+
+thread_local! {
+    static EDIT_WRITE: std::cell::Cell<Option<EditWrite>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn edit_write() -> Option<EditWrite> {
+    EDIT_WRITE.get()
+}
+
+/// Reviewed edits run synchronously on one worker. Observe the last SET
+/// that reached the transport, after any receiver checks. An attempt alone
+/// never proves acknowledgement or authorizes another write.
+pub fn observe_edit<T>(edit: impl FnOnce() -> T) -> (T, EditWrite) {
+    struct Restore(Option<EditWrite>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EDIT_WRITE.set(self.0);
+        }
+    }
+    let _scope = Restore(EDIT_WRITE.replace(Some(EditWrite::NotSent)));
+    (edit(), EDIT_WRITE.get().unwrap_or(EditWrite::Attempted))
+}
+
+/// A matching, checksum-validated rejection. Preserve the usual diagnostic
+/// text, but let a worker retain the numeric status without parsing a message
+/// that can also contain paths, profile names or other user data.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceStatus {
+    pid: u16,
+    class: u8,
+    op: u8,
+    code: u8,
+}
+impl DeviceStatus {
+    pub fn code_for(self, pid: u16) -> Option<u8> {
+        (self.pid == pid).then_some(self.code)
+    }
+}
+impl std::fmt::Display for DeviceStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02X}/{:02X} ", self.class, self.op)?;
+        if self.code == 5 {
+            f.write_str("unsupported")
+        } else {
+            write!(f, "device status {}", self.code)
+        }
+    }
+}
+impl std::error::Error for DeviceStatus {}
 
 // Hybrid's UI LED reader and worker-owned mode guard open separate handles
 // to the same feature-report collection. A SET/GET pair must not interleave
@@ -292,6 +363,7 @@ impl Link {
             self.lighting_row(0x3f, row as u8, pair.as_flattened().as_flattened())?;
             thread::sleep(Duration::from_millis(4));
         }
+        crate::catalog::scenes::require_management()?;
         self.io.send(&packet(0x3f, 0x0f, 2, 12, &[0, 0, 8])?)?;
         thread::sleep(Duration::from_millis(5));
         Ok(())
@@ -309,6 +381,8 @@ impl Link {
         written: Option<&std::cell::Cell<bool>>,
     ) -> Result<Vec<u8>> {
         let cmd = packet(tx, class, op, len, args)?;
+        #[cfg(any(windows, test))]
+        let mut cmd = cmd;
         #[cfg(any(windows, test))]
         let _gate = hybrid_report_gate(self.pid)
             .map(|gate| {
@@ -339,13 +413,35 @@ impl Link {
             1
         };
         for attempt in 1..=attempts {
+            // A receiver can keep returning a stale Force Chroma reply.
+            // Retain the registered ID on the first try, then spend only
+            // the remaining GET attempts with fresh rzDevice25 IDs. The
+            // transaction is outside the report checksum.
+            #[cfg(any(windows, test))]
+            if attempt > 1
+                && (class, op, len) == (15, 0x90, 1)
+                && args.is_empty()
+                && crate::catalog::dynamic_lighting::receiver_query(self, tx)
+            {
+                cmd[1] = fresh_transaction();
+            }
             // A live lighting job may lose permission during a preceding
             // read. Never interrupt a GET, an acknowledgement or readback.
             if op < 128 {
                 crate::catalog::scenes::require_management()?;
-            }
-            if let Some(written) = written {
-                self.io.send_observed(&cmd, written)?;
+                if EDIT_WRITE.get().is_some() {
+                    let observed = std::cell::Cell::new(false);
+                    let flag = written.unwrap_or(&observed);
+                    let sent = self.io.send_observed(&cmd, flag);
+                    if flag.get() {
+                        EDIT_WRITE.set(Some(EditWrite::Attempted));
+                    }
+                    sent?;
+                } else if let Some(written) = written {
+                    self.io.send_observed(&cmd, written)?;
+                } else {
+                    self.io.send(&cmd)?;
+                }
             } else {
                 self.io.send(&cmd)?;
             }
@@ -380,7 +476,7 @@ impl Link {
                     }));
                 }
                 let b = self.io.recv()?;
-                if b[1] != tx || b[6..8] != cmd[6..8] || b[5] > 80 {
+                if b[1] != cmd[1] || b[6..8] != cmd[6..8] || b[5] > 80 {
                     continue;
                 }
                 if !valid_checksum(&b) {
@@ -480,8 +576,12 @@ impl Link {
                             (15, 0x82) => reply.get(1) == args.get(1),
                             _ => reply.starts_with(args),
                         };
-                        if op >= 128 && !matches {
-                            break;
+                        if op >= 128 {
+                            if !matches {
+                                break;
+                            }
+                        } else if EDIT_WRITE.get() == Some(EditWrite::Attempted) {
+                            EDIT_WRITE.set(Some(EditWrite::Acknowledged));
                         }
                         return Ok(reply.to_vec());
                     }
@@ -490,7 +590,12 @@ impl Link {
                         if data.starts_with(args) || data.iter().all(|v| *v == 0) {
                             return Err(DefaultNameRejected.into());
                         }
-                        bail!("05/88 device status 3")
+                        bail!(DeviceStatus {
+                            pid: self.pid,
+                            class,
+                            op,
+                            code: 3
+                        })
                     }
                     // rzDevice25 reports USB IN timeouts as status 4, including
                     // 05/84 on the wired Basilisk V3 Pro 35K. Spend only the
@@ -509,8 +614,12 @@ impl Link {
                     5 if (class, op, len) == (15, 0x80, 80) && args.is_empty() => {
                         return Err(RegionsUnavailable.into());
                     }
-                    5 => bail!("{class:02X}/{op:02X} unsupported"),
-                    s => bail!("{class:02X}/{op:02X} device status {s}"),
+                    code => bail!(DeviceStatus {
+                        pid: self.pid,
+                        class,
+                        op,
+                        code
+                    }),
                 }
             }
         }
@@ -705,6 +814,27 @@ pub fn inventory() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn lamp_array_never_competes_for_the_vendor_control_path() {
+        for (pid, interface) in [(0xab, 0), (0xcd, 0), (0x25c, 2)] {
+            assert!(!control_collection(
+                pid,
+                interface,
+                None,
+                interface,
+                (0x59, 1)
+            ));
+            assert!(control_collection(pid, interface, None, interface, (1, 3)));
+            assert!(!control_collection(
+                pid,
+                interface,
+                None,
+                interface + 1,
+                (1, 3)
+            ));
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn emote_only_uses_the_display_consumer_collection() {
@@ -845,7 +975,15 @@ mod tests {
             };
             let args: &[u8] = if op == 4 { &[1] } else { &[] };
             let err = link.request(MOUSE, 5, op, 1, args).unwrap_err();
-            assert!(err.to_string().starts_with(&format!("05/{op:02X} ")));
+            let expected = if status == 5 {
+                "unsupported".to_owned()
+            } else {
+                format!("device status {status}")
+            };
+            assert_eq!(err.to_string(), format!("05/{op:02X} {expected}"));
+            let rejection = err.downcast_ref::<DeviceStatus>().unwrap();
+            assert_eq!(rejection.code_for(WIRED), Some(status));
+            assert_eq!(rejection.code_for(DONGLE), None);
         }
     }
 

@@ -135,14 +135,16 @@ pub(super) fn transfer(
         );
         let (ep, header) = target.packet();
         for data in [header.as_slice(), &frame.0] {
-            let result = write(ep, data).and_then(|length| {
-                ensure!(
-                    length == data.len(),
-                    "Incomplete USB transfer ({length} of {} bytes)",
-                    data.len()
-                );
-                Ok(())
-            });
+            let result = crate::catalog::scenes::require_management()
+                .and_then(|()| write(ep, data))
+                .and_then(|length| {
+                    ensure!(
+                        length == data.len(),
+                        "Incomplete USB transfer ({length} of {} bytes)",
+                        data.len()
+                    );
+                    Ok(())
+                });
             result.with_context(|| format!(
                 "Stopped at {} after {sent} complete image(s). The last image may be incomplete. No retries were sent",
                 target.label()

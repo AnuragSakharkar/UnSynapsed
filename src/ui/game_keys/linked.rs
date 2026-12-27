@@ -895,6 +895,9 @@ impl App {
 }
 
 #[cfg(test)]
+mod workflows;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

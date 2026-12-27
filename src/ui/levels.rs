@@ -402,6 +402,18 @@ impl MicSource {
     }
 }
 impl App {
+    pub(super) fn channel_report_button(&mut self, ui: &mut Ui, pid: u16, flow: Flow) {
+        if self
+            .hardware
+            .mixer
+            .0
+            .get(&(pid, flow))
+            .is_some_and(|p| matches!(p.result, Some(Err(_))))
+        {
+            self.audio_report_button(ui, pid, report::Audio::Channels(flow));
+        }
+    }
+
     // These adapters have no model settings to save. Keep both faders on
     // the chosen physical endpoint, never on the system default or a profile.
     pub(super) fn system_audio_panel(&mut self, ui: &mut Ui, p: &crate::catalog::Product) {
@@ -434,6 +446,7 @@ impl App {
                                 self.hardware
                                     .mixer
                                     .show(ui, p.pid, b, ready, (None, None), false);
+                            self.channel_report_button(ui, p.pid, flow);
                             if ready && let Some(request) = shown.request {
                                 self.send(Job::SystemAudio(request));
                             }
@@ -447,12 +460,11 @@ impl App {
 
     pub(super) fn speaker_microphone(&mut self, ui: &mut Ui, pid: u16) {
         let connected = self.hardware.connected.contains(&pid);
-        if let Some(request) =
-            self.hardware
-                .mic_source
-                .show(ui, pid, connected, self.pending.is_none())
-        {
+        let ready = self.pending.is_none() && self.confirmation.is_none() && ui.is_enabled();
+        if let Some(request) = self.hardware.mic_source.show(ui, pid, connected, ready) {
             self.send(Job::MicSource(request));
+        } else if connected && matches!(self.hardware.mic_source.state, Some(Err(_))) {
+            self.audio_report_button(ui, pid, report::Audio::Source);
         }
     }
 }

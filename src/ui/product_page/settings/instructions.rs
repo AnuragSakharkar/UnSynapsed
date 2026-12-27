@@ -128,6 +128,7 @@ impl App {
                         .hardware
                         .mixer
                         .show(ui, p.pid, b, ready, (None, None), false);
+                    self.channel_report_button(ui, p.pid, Flow::Playback);
                     if ready && let Some(request) = shown.request {
                         self.send(Job::SystemAudio(request));
                     }

@@ -41,6 +41,7 @@ pub(super) fn write(io: &mut dyn Reports, value: Value) -> Result<()> {
     out[..6].copy_from_slice(&[64, 1, 1, 15, p[2], p[5]]);
     out[6..p.len()].copy_from_slice(&p[6..]);
     idle(io)?;
+    crate::catalog::scenes::require_management()?;
     io.output(&out)?;
     thread::sleep(Duration::from_millis(30));
     Ok(())

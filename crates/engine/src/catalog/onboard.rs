@@ -7,7 +7,10 @@ use crate::{bindings::Sequence, device::onboard_meta, link::Link, product::Layer
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub mod actuation;
@@ -304,26 +307,44 @@ enum ModeRead {
     Lighting,
 }
 
-// Synapse 2.5 getDeviceMode (e.g. product 661, rzDevice25) decodes
-// 00:84 as a mode and a separate parameter. Only normal and driver
-// modes are eligible. In particular, 02 is a factory test mode.
+// rzDevice25.getDeviceMode decodes mode and param separately. For example,
+// product 599 (Huntsman Mini) can omit param on 00/84. Synapse compares
+// mode alone and still sends [mode, 0] on SET. Never infer a missing byte
+// on a different route or extend profile permission to input interception.
+fn accepts_mode_only(l: &Link, tx: u8, purpose: ModeRead) -> bool {
+    let Some(s) = spec(l.pid).filter(|s| s.tx == tx) else {
+        return false;
+    };
+    let p = &PRODUCTS[&l.pid];
+    if p.family != "Keyboard" {
+        return false;
+    }
+    // V4 Pro and V4 Pro 75% have separate evidence for live input sessions.
+    if matches!((l.pid, tx), (0x028d | 0x02b3 | 0x02b4, 0)) {
+        return true;
+    }
+    match purpose {
+        ModeRead::Lighting => matches!(s.protocol, "rz25" | "oled"),
+        ModeRead::Inputs => false,
+        ModeRead::Buttons => matches!((l.pid, tx, s.protocol), (0x0228 | 0x0295, 0, "rz25")),
+        // Restrict short profile replies to wired-only keyboards. Dual-link
+        // models can use a separate handler even on a cable.
+        ModeRead::Profiles => {
+            s.protocol == "rz25"
+                && tx == 0
+                && p.variant == "Main"
+                && l.io.paired_receiver().is_none()
+                && !PRODUCTS
+                    .values()
+                    .any(|other| other.model == p.model && other.variant == "Receiver")
+        }
+    }
+}
+
 fn mode_bytes(l: &mut Link, tx: u8, purpose: ModeRead) -> Result<(u8, Option<u8>)> {
     let data = l.request(tx, 0, 0x84, 2, &[])?;
-    // BlackWidow V4 Pro (#20) and V4 Pro 75% (#26) can return the
-    // mode alone. Products 653 and 691 compare only jsonData.mode and
-    // still send two bytes for SET. The wired and receiver variants of
-    // 691 share the same decoder. Keep the reply shape for live checks.
-    // Products 552 (BlackWidow Elite, #30) and 661 (DeathStalker V2,
-    // #16) compare only mode before sending [3, 0] or [0, 0] on their
-    // USB route. Profiles and temporary media controls pin the shape.
     let lighting = matches!(purpose, ModeRead::Lighting);
-    let short = matches!((l.pid, tx), (0x028d | 0x02b3 | 0x02b4, 0))
-        || (matches!(purpose, ModeRead::Profiles | ModeRead::Buttons)
-            && matches!((l.pid, tx), (0x0228 | 0x0295, 0))
-            && spec(l.pid).is_some_and(|s| s.protocol == "rz25" && s.tx == tx))
-        || (lighting
-            && PRODUCTS[&l.pid].family == "Keyboard"
-            && spec(l.pid).is_some_and(|s| s.tx == tx && matches!(s.protocol, "rz25" | "oled")));
+    let short = data.len() != 2 && accepts_mode_only(l, tx, purpose);
     let (mode, param) = match data[..] {
         [mode, param] => (mode, Some(param)),
         [mode] if short => (mode, None),
@@ -774,7 +795,21 @@ impl Review {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn store(&self, l: &mut Link) -> Result<Inventory> {
+        self.store_managed(l, None)
+    }
+
+    fn store_managed(&self, l: &mut Link, revoked: Option<&Arc<AtomicBool>>) -> Result<Inventory> {
+        let lighting = revoked.filter(|_| self.settings.has_lighting());
+        let check_lighting = || -> Result<()> {
+            ensure!(
+                !lighting.is_some_and(|flag| flag.load(Ordering::Acquire)),
+                super::scenes::MANAGEMENT_DISABLED
+            );
+            Ok(())
+        };
+        check_lighting()?;
         let temporary = self.address.is_some_and(|a| a.temporary());
         if let Some(map) = self.address {
             self.inventory.recheck(l)?;
@@ -793,6 +828,7 @@ impl Review {
             *self == current,
             "The device changed after review. Read the profiles again."
         );
+        check_lighting()?;
         let plan = if self.inventory.slots.contains_key(&self.slot) {
             current
         } else {
@@ -819,6 +855,7 @@ impl Review {
         };
         let inv = &plan.inventory;
         inv.recheck(l)?;
+        check_lighting()?;
         let ids = plan.uploads.resolve(l, inv)?;
         if !ids.is_empty() {
             let verified = macros::Plan::review(l, plan.keys.macro_names(), &plan.source.macros)?;
@@ -828,7 +865,8 @@ impl Review {
             );
         }
         inv.recheck(l)?;
-        onboard_settings::store(l, &plan.settings, |l| inv.check(l))?;
+        check_lighting()?;
+        onboard_settings::store_managed(l, &plan.settings, lighting, |l| inv.check(l))?;
         if let Some(dial) = &plan.dial {
             dial.commit(l, |l| inv.check(l))?;
         }
@@ -952,6 +990,12 @@ impl super::Session {
     pub fn observed(&self) -> Option<(u16, u8)> {
         Some((self.0.as_ref()?.0.pid, self.2?))
     }
+    /// Native Smart Dimming reads the profile header with the other
+    /// controls. Reuse it on refresh without querying another bank or mode.
+    pub fn observed_panel(&self) -> Option<(u16, u8, Option<crate::model::Slot>)> {
+        let (pid, slot) = self.observed()?;
+        Some((pid, slot, self.3.as_ref().map(|r| r.key.clone())))
+    }
     pub fn observed_key(&mut self) -> Option<crate::model::Slot> {
         let (_, slot) = self.observed()?;
         active_key(&mut self.0.as_mut()?.0, slot)
@@ -971,20 +1015,37 @@ impl super::Session {
     }
     pub fn physical_switch(&mut self) -> Option<(u16, u8)> {
         let (pid, slot) = self.observed()?;
-        let (link, allowed) = self.0.as_mut()?;
-        let current = active(link).ok()?;
+        let current = active(&mut self.0.as_mut()?.0).ok()?;
         if slot == current {
             return None;
         }
-        // Discard old read authorizations before notifying the editor.
-        allowed.clear();
+        self.invalidate_controls();
         self.2 = Some(current);
         Some((pid, current))
+    }
+    /// Keep monitoring the profile while discarding authorizations for
+    /// rows that no longer belong to the panel shown by the editor.
+    pub fn invalidate_controls(&mut self) {
+        if let Some((_, allowed)) = &mut self.0 {
+            allowed.clear();
+        }
+        self.3 = None;
     }
     pub fn memory(
         &mut self,
         routes: &crate::pairing::radio::Routes,
         request: Request,
+    ) -> Result<Response> {
+        self.memory_with_lighting(routes, request, None)
+    }
+
+    /// Keep the worker's original lighting permission through a stored
+    /// profile's final writes without interrupting macro or keymap cleanup.
+    pub fn memory_with_lighting(
+        &mut self,
+        routes: &crate::pairing::radio::Routes,
+        request: Request,
+        revoked: Option<&Arc<AtomicBool>>,
     ) -> Result<Response> {
         let pid = request.pid();
         if bluetooth(pid) {
@@ -1035,7 +1096,7 @@ impl super::Session {
             }
             Request::Store(plan) => {
                 let now = plan
-                    .store(l)
+                    .store_managed(l, revoked)
                     .context("Profile storage could not be verified. Partial changes may remain. Refresh before retrying")?;
                 let keymap = plan.keymap();
                 Response::Stored(now, plan.source.name, plan.slot, keymap)

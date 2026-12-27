@@ -341,6 +341,20 @@ impl App {
                 if has {
                     self.preferences_links(ui, g.name);
                 }
+                if let Some((name, problem)) = &form.report
+                    && *name == g.name
+                {
+                    ui.add_space(6.);
+                    caption(ui, problem);
+                    ui.horizontal_wrapped(|ui| {
+                        if self.hardware.connected.contains(&p.pid)
+                            && primary(ui, tr("Read controls"), self.pending.is_none())
+                        {
+                            self.send(Job::Inspect(p.pid));
+                        }
+                        self.device_report_button(ui, Some(p.pid));
+                    });
+                }
             });
         if let Some(tip) = tip {
             let polling_tip = (g.hardware == Some("Polling Rate") && p.switching()).then(|| {

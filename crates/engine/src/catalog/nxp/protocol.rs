@@ -97,6 +97,10 @@ impl<T: Read + Write> Board<'_, T> {
     fn exchange(&mut self, q: Query, edit: Option<State>) -> Result<Vec<u8>> {
         let frame = q.frame(edit)?;
         let (op, extension, offset) = q.code(edit.is_some())?;
+        // Shared by manual edits, game frames and restoration.
+        if edit.is_some() && matches!(q, Query::Color | Query::Level) {
+            crate::catalog::scenes::require_management()?;
+        }
         self.0.write_all(&frame)?;
         let until = Instant::now() + Duration::from_secs(2);
         for _ in 0..16 {

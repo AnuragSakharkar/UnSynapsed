@@ -238,3 +238,65 @@ fn lost_or_misdirected_rate_confirmation_never_rearms_the_old_rule() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_refresh_cannot_attach_the_previous_rate_rule_to_a_replaced_mouse_bank() -> Result<()> {
+    for fault in [Fault::Replaced, Fault::Profile] {
+        let mut a = Active::with_override()?;
+        a.fault.set(fault);
+        // The active number did not change. An ordinary key scan already
+        // reads the profile header along with the rest of its snapshot.
+        let result = a.session.dispatch(Job::ReadKeys(DOCK, BTreeMap::new()));
+        assert!(result.is_err(), "{fault:?} was reported as a valid panel");
+        assert!(a.session.observed_slot.is_none() && a.session.observed_key.is_none());
+        assert!(a.session.policy.is_none() && a.session.local_profile.is_none());
+        a.fault.set(Fault::Replaced);
+        let Some(Reply::SlotChanged(next)) = a.session.tick() else {
+            panic!("expected a fresh view of the replaced bank");
+        };
+        assert_eq!(next.slot, 2);
+        assert_ne!(next.active_key().unwrap(), a.key);
+        assert!(a.writes.borrow().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_erased_named_bank_cannot_receive_reconnect_writes() -> Result<()> {
+    for blank in [0, u8::MAX] {
+        let mut link = two_slot_mouse(Rc::new(Cell::new(2)), false);
+        link.io = Box::new(Port {
+            base: link.io,
+            fault: Rc::new(Cell::new(Fault::EmptyBank(blank))),
+            snapshot: false,
+            read_rate: false,
+        });
+        let (mut session, writes) = recording_session(link);
+        let key = session.observed_key.clone().unwrap();
+        assert_eq!(key.identity, Some([blank; 16]));
+        let mut p = Box::<Profile>::default();
+        p.maps.insert(65, Binding::new(ActionKind::Disabled));
+        let buttons = session.dispatch(Job::RestoreKeys(DOCK, key.clone(), p, vec![]));
+        let settings = session.dispatch(Job::Edit(
+            DOCK,
+            EditTarget::Stored(key),
+            Area::Power,
+            Box::new(Profile {
+                low: 20,
+                ..Default::default()
+            }),
+            Fields {
+                low: true,
+                restoring: true,
+                ..Default::default()
+            },
+        ));
+        assert!(
+            writes.borrow().is_empty(),
+            "unexpected reconnect writes: {:?}",
+            *writes.borrow()
+        );
+        assert!(buttons.is_err() && settings.is_err());
+    }
+    Ok(())
+}

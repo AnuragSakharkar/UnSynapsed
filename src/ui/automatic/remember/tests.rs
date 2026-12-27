@@ -539,3 +539,45 @@ fn scope_preserves_deliberate_edits_while_import_replacement_and_unknown_slots_d
     assert!(replacement.read(&book).is_none());
     Ok(())
 }
+
+#[test]
+fn an_erased_named_bank_cannot_authorize_replay_on_another_arrival() {
+    for blank in [0, u8::MAX] {
+        let slot = Slot {
+            id: 2,
+            label: "Games".into(),
+            identity: Some([blank; 16]),
+        };
+        let current = |epoch| {
+            workspace(
+                epoch,
+                Snapshot {
+                    slot: 2,
+                    named_slot: Some(slot.clone()),
+                    profile: Profile {
+                        low: 5,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+        };
+        let original = current(1);
+        let owner = original.owner_of(Target::Mouse).unwrap();
+        // An older build may already have recorded this value.
+        let legacy = vec![Saved {
+            key: owner.key(),
+            edits: vec![Value::Threshold(20)],
+        }];
+        let replacement = current(2);
+        let active = replacement.owner_of(Target::Mouse).unwrap();
+        assert!(
+            replacement
+                .restored_edit(&active, Section::Power, &legacy)
+                .is_none()
+        );
+        let mut book = Book::new();
+        owner.record(&mut book, vec![Value::Threshold(20)]);
+        assert!(book.is_empty());
+    }
+}

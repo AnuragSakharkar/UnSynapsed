@@ -171,6 +171,17 @@ impl App {
     }
 
     fn advance_exit(&mut self, ctx: &Context, exit: bool) {
+        if let Some(error) = self.poll_backup_write(ctx)
+            && (exit || self.exit_after_io || self.close_after_edits)
+        {
+            self.exit_after_io = false;
+            self.close_after_edits = false;
+            self.info(error);
+            if let Some(tray) = &self.tray {
+                tray.show();
+            }
+            return;
+        }
         if exit {
             // Tray Exit can wait for a worker reply before request_exit.
             self.product.stop_previews();
@@ -234,6 +245,7 @@ impl App {
         self.writing_import()
             || self.wifi.busy()
             || self.studio_writing()
+            || self.backup_writing()
             || self.edits_pending()
             || self.pending.is_some()
     }

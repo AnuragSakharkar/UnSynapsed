@@ -779,6 +779,32 @@ fn a_confirmed_mouse_threshold_cancels_a_conflicting_restore_on_the_other_transp
         save(&mut book, unit, 13, 13);
     }
     let old = Some(13);
+    let threshold = PRODUCTS[&radio.pid]
+        .controls
+        .iter()
+        .find(|c| matches!(c, Control::Threshold(_)))
+        .copied()
+        .unwrap();
+    // 13 and 14 both display 5%. Avoid rewriting an already matching
+    // preference on reconnect, but a new save must confirm the exact byte.
+    let edit = Change {
+        pid: radio.pid,
+        control: threshold,
+        previous: Value::Threshold(39),
+        next: Value::Threshold(13),
+    };
+    let rounded = Value::Threshold(14);
+    assert_eq!(
+        difference(radio.pid, threshold, rounded, edit.next).unwrap(),
+        None
+    );
+    assert_eq!(
+        edit.readback(&vec![(threshold, Ok(rounded))]),
+        crate::catalog::Readback::Different {
+            actual: rounded,
+            saved_rate: None
+        }
+    );
     save(&mut book, cable, 26, 39);
     assert_eq!(level(&book, radio), old);
     save(&mut book, cable, 26, 26);
@@ -786,6 +812,9 @@ fn a_confirmed_mouse_threshold_cancels_a_conflicting_restore_on_the_other_transp
     assert_eq!(level(&book, twin), old);
     assert_eq!(level(&book, other), old);
     assert_eq!(level(&book, cable), Some(26));
+    save(&mut book, radio, 13, 14);
+    assert_eq!(level(&book, cable), Some(26));
+    assert!(level(&book, radio).is_none());
     save(&mut book, radio, 13, 13);
     assert!(level(&book, cable).is_none());
     assert_eq!(level(&book, twin), old);
@@ -1360,4 +1389,137 @@ fn wireless_wake_repairs_only_a_confirmed_static_zone_reset_to_spectrum() -> Res
         .remove("effect-4");
     assert!(wake(&profiles, &saved).is_none());
     Ok(())
+}
+
+#[test]
+fn matching_live_mouse_dpi_can_be_checked_without_authorizing_a_restore() -> Result<()> {
+    use crate::simulation::{dimming_mouse, with_control_links};
+    let mut routes = std::collections::BTreeSet::new();
+    for p in PRODUCTS
+        .values()
+        .filter(|p| p.family == "Mouse" && !p.bluetooth && multi_slot(p.pid))
+    {
+        let pid = p.pid;
+        let Some(&dpi) = p
+            .controls
+            .iter()
+            .find(|&&c| matches!(c, Control::Dpi { .. }) && eligible(pid, c))
+        else {
+            continue;
+        };
+        routes.insert(pid);
+        let unit = Unit::new(pid, b"mouse", 1);
+        let key = Slot {
+            id: 2,
+            label: "Work".into(),
+            identity: Some([4; 16]),
+        };
+
+        let mut moved = key.clone();
+        moved.id += 1;
+        let mut renamed = key.clone();
+        renamed.label = "Home".into();
+        let mut replaced = key.clone();
+        replaced.identity = Some([5; 16]);
+
+        for (actual, desired, polling, success) in [
+            (key.clone(), 800, None, true),
+            (key.clone(), 1200, None, false),
+            (key.clone(), 800, Some(1000), false),
+            (moved, 800, None, false),
+            (renamed, 800, None, false),
+            (replaced, 800, None, false),
+        ] {
+            // The device answers live DPI and profile reads but cannot
+            // validate the mode needed for any write or policy activation.
+            let mut link = dimming_mouse(actual, false, move |q| {
+                assert!(q[7] >= 128, "Unexpected write without a verified mode");
+                if success {
+                    assert_ne!(q[6..8], [0, 0x84]);
+                }
+            });
+            link.pid = pid;
+            let target = Target::Setting(Value::Dpi(desired, desired));
+            let mut request = Request::assemble(
+                unit,
+                vec![(dpi, target)],
+                BTreeMap::new(),
+                Some(key.clone()),
+            )
+            .unwrap();
+            request.rules.desktop_polling = polling;
+            let result = with_control_links(vec![link], || {
+                request.restore(unit, &Default::default(), None, |_| false)
+            });
+            if success {
+                assert_eq!(
+                    result.with_context(|| format!("Matching DPI on {pid:04X}"))?,
+                    0
+                );
+            } else {
+                assert!(result.is_err(), "Unverified restore on {pid:04X}");
+            }
+        }
+    }
+    assert!(routes.contains(&0xcc) && routes.contains(&0xcd));
+    Ok(())
+}
+
+#[test]
+fn stopping_game_mode_without_a_readback_revokes_only_the_matching_rule() {
+    let pid = 0x0228;
+    let control = Control::GameMode { live: false };
+    let unit = Unit::new(pid, b"board", 1);
+    let other = Unit::new(pid, b"other", 1);
+    let slot = Some(Slot::named(1, "Work"));
+    let off = Value::Toggle(false);
+    for rule in [Value::GameOnly, Value::FullscreenOnly] {
+        let mut book = Book::new();
+        let edit = |u, profile: &str, previous, next| {
+            Edit::new(
+                u,
+                profile.into(),
+                Change {
+                    pid,
+                    control,
+                    previous,
+                    next,
+                },
+            )
+            .unwrap()
+            .pin(slot.clone())
+            .unwrap()
+        };
+        for (u, profile) in [(unit, "Work"), (unit, "Home"), (other, "Work")] {
+            edit(u, profile, off, rule).confirm(&vec![(control, Ok(rule))], &mut book);
+        }
+        let key = setting_key(control);
+        let before = book.clone();
+        edit(
+            unit,
+            "Work",
+            if rule == Value::GameOnly {
+                Value::FullscreenOnly
+            } else {
+                Value::GameOnly
+            },
+            off,
+        )
+        .revoke_stopped_rule(&mut book);
+        assert!(book == before);
+        edit(unit, "Work", rule, off).confirm(&vec![(control, Err("timeout".into()))], &mut book);
+        let fields = BTreeMap::from([(key.clone(), rule)]);
+        for (u, profile, retained) in [
+            (unit, "Work", false),
+            (unit, "Home", true),
+            (other, "Work", true),
+        ] {
+            let saved = &book[&u.folder()].profiles[profile];
+            assert_eq!(saved.values.contains_key(&key), retained);
+            assert_eq!(
+                Request::new(u, saved, Some(&fields)).and_then(|r| r.rules.game),
+                retained.then_some((control, rule))
+            );
+        }
+    }
 }

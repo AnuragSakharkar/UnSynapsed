@@ -8,8 +8,8 @@ use serde::{
 };
 use std::{collections::HashSet, sync::LazyLock};
 
-pub const TAG: &str = "v0.4.0";
-const BUNDLED: &[u8] = include_bytes!("../../assets/changelog/v0.4.0.json");
+pub const TAG: &str = "v0.5.0";
+const BUNDLED: &[u8] = include_bytes!("../../assets/changelog/v0.5.0.json");
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_PREVIEW: usize = 32 * 1024;
 
@@ -243,6 +243,10 @@ pub enum Capability {
     SensitivityClutch,
     ButtonMapping,
     SnapTap,
+    SoftwareSnapTap,
+    StudioLighting,
+    AmbientLighting,
+    SleepLighting,
     #[serde(alias = "chroma")]
     RgbLighting,
     LightingEffects,
@@ -402,10 +406,20 @@ mod tests {
         assert_eq!(TAG, format!("v{}", doc.version));
         assert_eq!(doc.version, super::super::CURRENT);
         assert!(current().is_some());
-        let previous = include_bytes!("../../assets/changelog/v0.3.0.json");
-        assert!(Document::parse(previous, "v0.3.0").is_ok());
-        assert!(bundled(previous, super::super::CURRENT).is_none());
-        assert!(bundled(BUNDLED, "0.3.0").is_none());
+        for (tag, previous) in [
+            (
+                "v0.3.0",
+                include_bytes!("../../assets/changelog/v0.3.0.json").as_slice(),
+            ),
+            (
+                "v0.4.0",
+                include_bytes!("../../assets/changelog/v0.4.0.json").as_slice(),
+            ),
+        ] {
+            let doc = Document::parse(previous, tag).unwrap();
+            assert!(bundled(previous, super::super::CURRENT).is_none());
+            assert!(bundled(BUNDLED, &doc.version).is_none());
+        }
         assert!(bundled(b"", super::super::CURRENT).is_none());
         assert!(bundled(b"{", super::super::CURRENT).is_none());
         let url = release_url(TAG).unwrap();

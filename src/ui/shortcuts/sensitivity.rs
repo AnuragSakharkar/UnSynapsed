@@ -1,5 +1,6 @@
 use super::*;
-use crate::catalog::sensitivity::shared_wheel_source;
+pub(super) use crate::catalog::sensitivity::{FLY_ENABLED, FLY_STEP};
+use crate::catalog::sensitivity::{shared_wheel_source, wheel_choices};
 use std::sync::Arc;
 use std::time::Instant;
 mod wheel;
@@ -372,9 +373,6 @@ fn editor_layout(ui: &mut Ui, d: &mut Destination, key: Chord, card: bool) -> bo
     true
 }
 
-// Software-only preferences, scoped to the selected local profile.
-pub(super) const FLY_STEP: &str = "on-the-fly-dpi-step";
-pub(super) const FLY_ENABLED: &str = "on-the-fly-enabled";
 pub(super) const HOLD_KEY: &str = if cfg!(target_os = "macos") {
     "Hold F13–F20 and scroll to change DPI."
 } else {
@@ -385,14 +383,6 @@ pub(in crate::ui) const WHEEL_SCOPE: &str = if cfg!(target_os = "macos") {
 } else {
     "Hold the shortcut and turn this mouse’s wheel. With multiple mice, apps also scroll."
 };
-fn wheel_choices(f: &crate::panels::Field) -> impl Iterator<Item = u16> {
-    let grid = f.input_step.map(i32::from).unwrap_or(f.step);
-    [1u16, 10, 25, 50, 100, 200, 500]
-        .into_iter()
-        .filter(move |step| {
-            grid > 0 && i32::from(*step) % grid == 0 && i32::from(*step) <= f.max - f.min
-        })
-}
 pub(super) fn fly_steps(model: u16) -> Vec<u16> {
     crate::panels::sensitivity(model)
         .into_iter()

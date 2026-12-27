@@ -1,3 +1,5 @@
+pub mod feedback;
+pub use feedback::{Difference, SaveResult};
 mod flash;
 pub use flash::DeleteTicket;
 mod lights;
@@ -11,7 +13,7 @@ mod onboard_settings;
 pub use onboard::simulated_mouse;
 pub use onboard::{OnboardRequest, OnboardReview};
 mod polling;
-pub use polling::{Polling, PollingReading};
+pub use polling::{Polling, PollingProfileChanged, PollingReading};
 mod preflight;
 pub use preflight::{ApplyCheck, EditTarget, Fields};
 
@@ -51,6 +53,7 @@ impl fmt::Display for Unavailable {
 
 impl Snapshot {
     pub fn update_polling(&mut self, reading: Option<PollingReading>) {
+        self.save = None;
         self.hz = reading.and_then(PollingReading::live).map(|rate| rate.hz);
         self.shared_hz = match reading {
             Some(PollingReading::SharedDock(hz)) => {
@@ -178,6 +181,8 @@ impl Snapshot {
 }
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    /// Only the immediate reply to a dedicated edit. Consume before caching.
+    pub save: Option<SaveResult>,
     pub tracking: Option<Tracking>,
     pub native_dim: Option<(bool, usize)>,
     // The editor may display a live effect instead of the stored zone.
@@ -336,10 +341,13 @@ impl Link {
         let [raw @ 12..=255] = value[..] else {
             bail!("Unrecognized low power threshold");
         };
+        Ok(Self::threshold_percent(raw))
+    }
+    fn threshold_percent(raw: u8) -> u8 {
         // Older builds used floor encoding (12 for 5%, 63 for 25%).
         // Decode the nearest 5% tick for those values, but write Synapse's ceiling.
         let pct = u16::from(raw) * 100;
-        Ok((((pct + 637) / 1275) * 5).clamp(5, 100) as u8)
+        (((pct + 637) / 1275) * 5).clamp(5, 100) as u8
     }
     pub fn power(&mut self) -> Result<(u8, bool)> {
         let charging = match cmd::CHARGING.read(self, 2, &[0])?.as_slice() {
@@ -461,7 +469,9 @@ impl Link {
         );
         check.verify_profile(self)?;
         cmd::SMART_DIMMING.write(self, 3, &[slot, u8::from(next.0), 2 - next.1 as u8])?;
-        self.confirm(|l| Ok(l.smart_dim(slot)? == next), "Smart Dimming")
+        self.confirm_setting("Smart Dimming", |l| {
+            Ok((l.smart_dim(slot)? != next).then_some(Difference::Other))
+        })
     }
     pub fn snapshot(&mut self, read_keys: bool) -> Result<Snapshot> {
         self.verify()?;
@@ -495,14 +505,19 @@ impl Link {
                 s.unavailable.push(Unavailable::Stages)
             }
         }
-        s.update_polling(self.observe_polling(s.slot).ok());
+        s.update_polling(match self.observe_polling(s.slot) {
+            Err(e) if e.is::<PollingProfileChanged>() => return Err(e),
+            reading => reading.ok(),
+        });
         let p = &mut s.profile;
         if let Some(hz) = s.hz {
-            if self.polling_route().receiver_polling() && s.slot != 0 {
-                s.stored_hz = self
-                    .rate_at(s.slot)
-                    .ok()
-                    .filter(|_| self.slot().ok() == Some(s.slot));
+            if self.polling_route().receiver_polling()
+                && s.slot != 0
+                && let Ok(saved) = self.rate_at(s.slot)
+                && let Ok(active) = self.slot()
+            {
+                ensure!(active == s.slot, PollingProfileChanged);
+                s.stored_hz = Some(saved);
             }
             p.hz = s.stored_hz.unwrap_or(hz);
         } else if let Some(hz) = s.shared_hz {
@@ -530,29 +545,34 @@ impl Link {
             }
         }
         if model.wheel {
-            for (command, d) in [
-                (cmd::WHEEL_MODE, &mut p.mode),
-                (cmd::WHEEL_STAGES, &mut p.enabled),
-                (cmd::WHEEL_SENSITIVITY, &mut p.sensitivity),
-                (cmd::WHEEL_SPEED, &mut p.speed),
+            for (command, d, max) in [
+                (cmd::WHEEL_MODE, &mut p.mode, 2),
+                (cmd::WHEEL_STAGES, &mut p.enabled, 7),
+                (cmd::WHEEL_SENSITIVITY, &mut p.sensitivity, 4),
+                (cmd::WHEEL_SPEED, &mut p.speed, 4),
             ] {
-                if let Ok(v) = command.byte(self, 2, &[0], 1) {
+                if let Ok(v) = command.byte(self, 2, &[0], 1)
+                    && v <= max
+                {
                     *d = v
                 } else {
                     s.unavailable.push(Unavailable::Wheel(command.operation()))
                 }
             }
-            p.mode = p.mode.min(2);
-            p.enabled = (p.enabled & 7) | (1 << p.mode);
-            p.sensitivity = p.sensitivity.min(4);
-            p.speed = p.speed.min(4);
+            // A usable draft always contains the active mode. The inferred bit
+            // must never become evidence for a save or a reconnect.
+            if p.enabled & (1 << p.mode) == 0 {
+                s.unavailable
+                    .push(Unavailable::Wheel(cmd::WHEEL_STAGES.operation()));
+                p.enabled |= 1 << p.mode;
+            }
             match cmd::SMART_REEL.byte(self, 2, &[0], 1) {
-                Ok(v) => p.reel = v != 0,
-                Err(_) => s.unavailable.push(Unavailable::SmartReel),
+                Ok(v @ 0..=1) => p.reel = v != 0,
+                _ => s.unavailable.push(Unavailable::SmartReel),
             }
             match cmd::WHEEL_ACCELERATION.byte(self, 2, &[0], 1) {
-                Ok(v) => p.accel = v != 0,
-                Err(_) => s.unavailable.push(Unavailable::Acceleration),
+                Ok(v @ 0..=1) => p.accel = v != 0,
+                _ => s.unavailable.push(Unavailable::Acceleration),
             }
         }
         for &(id, name) in model.zones.iter().chain([(15, "Dock")].iter()) {
@@ -760,9 +780,17 @@ impl Link {
         }
         Ok(plan)
     }
-    fn apply_keys(&mut self, check: &ApplyCheck, p: &Profile) -> Result<()> {
+    fn apply_keys(
+        &mut self,
+        check: &ApplyCheck,
+        p: &Profile,
+        applied: &mut feedback::Applied,
+    ) -> Result<()> {
         let slot = check.destination();
         let plan = self.key_plan(slot, p, false)?;
+        if slot == 0 {
+            applied.live_keys(&plan);
+        }
         self.commit_keys(check, slot, plan)
     }
 
@@ -776,7 +804,8 @@ impl Link {
         local: &[Sequence],
     ) -> Result<()> {
         ensure!(
-            p.target == Target::Mouse
+            slot.identifies_bank()
+                && p.target == Target::Mouse
                 && !p.maps.is_empty()
                 && p.maps.iter().all(|(&key, b)| {
                     key as u8 != 1
@@ -1036,6 +1065,11 @@ impl Link {
     }
 
     pub fn apply_prepared(&mut self, check: ApplyCheck, p: &Profile) -> Result<()> {
+        self.apply_reviewed(check, p).map(|_| ())
+    }
+
+    pub fn apply_reviewed(&mut self, check: ApplyCheck, p: &Profile) -> Result<feedback::Applied> {
+        let mut applied = feedback::Applied::default();
         let area = check.area;
         let fields = check.fields;
         let r = route(self.pid);
@@ -1053,7 +1087,10 @@ impl Link {
                 let data = stage_data(slot, p);
                 check.verify_profile(self)?;
                 cmd::DPI_STAGES.write(self, data.len() as u8, &data)?;
-                self.confirm(|l| Ok(l.read_stages(slot)? == expected), "Stages")?;
+                self.confirm_setting("Stages", |l| {
+                    let (active, stages) = l.read_stages(slot)?;
+                    Ok(Difference::stages(p, active, &stages))
+                })?;
             }
             let [x, y] = p.stages[p.active];
             // A stage write can change live DPI without updating the independent
@@ -1065,10 +1102,15 @@ impl Link {
                 let [a, b] = x.to_be_bytes();
                 let [c, d] = y.to_be_bytes();
                 cmd::DPI.write(self, 7, &[slot, a, b, c, d, 0, 0])?;
-                self.confirm(
-                    |l| Ok(onboard_settings::dpi(l, slot)? == [x, y] && l.read_dpi()? == [x, y]),
-                    "DPI",
-                )?;
+                self.confirm_setting("DPI", |l| {
+                    let saved = onboard_settings::dpi(l, slot)?;
+                    let actual = if saved != [x, y] {
+                        saved
+                    } else {
+                        l.read_dpi()?
+                    };
+                    Ok((actual != [x, y]).then_some(Difference::Dpi([x, y], actual)))
+                })?;
             }
             check.verify_slot(self)?;
         }
@@ -1083,10 +1125,11 @@ impl Link {
         {
             check.verify_slot(self)?;
             cmd::SLEEP.write(self, 2, &p.sleep.to_be_bytes())?;
-            self.confirm(
-                |l| Ok(word(&cmd::SLEEP.read(l, 2, &[])?, 0)? == p.sleep),
-                "Sleep",
-            )?;
+            self.confirm_setting("Sleep", |l| {
+                let actual = word(&cmd::SLEEP.read(l, 2, &[])?, 0)?;
+                ensure!((60..=900).contains(&actual), "Unrecognized sleep interval");
+                Ok((actual != p.sleep).then_some(Difference::Sleep(p.sleep, actual)))
+            })?;
         }
         if r.model.wireless && fields.low {
             let raw = (u16::from(p.low) * 255).div_ceil(100) as u8;
@@ -1098,24 +1141,32 @@ impl Link {
             if current != [raw] {
                 check.verify_slot(self)?;
                 cmd::LOW_POWER.write(self, 1, &[raw])?;
-                self.confirm(
-                    |l| Ok(cmd::LOW_POWER.read(l, 1, &[])? == [raw]),
-                    "Battery threshold",
-                )?;
+                self.confirm_setting("Battery threshold", |l| {
+                    let value = cmd::LOW_POWER.read(l, 1, &[])?;
+                    let [actual @ 12..=255] = value[..] else {
+                        bail!("Unrecognized low power threshold");
+                    };
+                    let percent = Self::threshold_percent(actual);
+                    Ok((actual != raw).then_some(if percent != p.low {
+                        Difference::Threshold(p.low, percent)
+                    } else {
+                        Difference::Other
+                    }))
+                })?;
             }
         }
         if matches!(area, Area::Lights | Area::All) {
             check.verify_slot(self)?;
-            self.apply_lights(p, &check)?;
+            applied.native_dim = self.apply_lights(p, &check)?;
         }
         if matches!(area, Area::Keys | Area::All) {
             check.verify_slot(self)?;
-            self.apply_keys(&check, p)?
+            self.apply_keys(&check, p, &mut applied)?
         }
         if check.destination() != 0 {
             check.verify_profile(self)?;
         }
-        Ok(())
+        Ok(applied)
     }
 }
 #[cfg(test)]

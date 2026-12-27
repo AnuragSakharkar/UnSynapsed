@@ -65,7 +65,7 @@ pub(super) fn read(l: &mut Link) -> Result<Value> {
 }
 
 pub(super) struct Review {
-    key: crate::model::Slot,
+    pub(super) key: crate::model::Slot,
     receiver: Option<(u16, bool)>,
 }
 impl Review {
