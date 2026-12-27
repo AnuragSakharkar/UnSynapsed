@@ -106,10 +106,8 @@ jobs:
         if: needs.plan.outputs.mode == 'build' && runner.os == 'Linux'
         shell: bash
         run: |
-          if ! command -v mksquashfs >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y squashfs-tools
-          fi
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y squashfs-tools patchelf libxkbcommon-x11-0
           python3 tools/package-appimage.py candidates/UnSynapsed-Linux-x64 --download-runtime
           candidates/UnSynapsed-Linux-x64 --catalog > "$RUNNER_TEMP/catalog.txt"
           candidates/UnSynapsed-Linux-x64.AppImage --appimage-extract-and-run --catalog > "$RUNNER_TEMP/appimage.txt"

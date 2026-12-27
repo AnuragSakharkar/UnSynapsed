@@ -15,15 +15,15 @@ Write the GitHub body in Markdown using the [example](release-notes-template.md)
 
 ### Linux x64 AppImage
 
-Collect `UnSynapsed-Linux-x64.AppImage` alongside the Linux executable in `candidates-Linux`. CI compares their catalog output. Check a normal launch on a Linux desktop and compare the extracted `squashfs-root/AppRun` byte for byte with the Linux executable. Also check the five optional rules and third-party notices in `squashfs-root/usr/share/doc/UnSynapsed/`.
+Collect `UnSynapsed-Linux-x64.AppImage` alongside the Linux executable in `candidates-Linux`. CI compares their catalog output. Check a normal launch on a Linux desktop. The packager sets a relative library search path on `squashfs-root/AppRun` for the bundled XKB libraries. The portable executable remains unchanged. Also check the five optional rules and third-party notices in `squashfs-root/usr/share/doc/UnSynapsed/`.
 
-To package locally on Linux, use Python 3.11+, `squashfs-tools` 4.6+, the locked Cargo cache and a clean staging folder. The [packager](../tools/package-appimage.py) verifies both the [upstream x86-64 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) and its license against pinned SHA-256 values.
+To package locally, use Ubuntu 24.04 amd64, Python 3.11+, `squashfs-tools`, `patchelf`, `libxkbcommon-x11-0` and its dependencies, the locked Cargo cache and a clean staging folder. Use `--sysroot PATH` if the Ubuntu libraries and notices are staged outside the system root. The [packager](../tools/package-appimage.py) verifies both the [upstream x86-64 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) and its license against pinned SHA-256 values.
 
 ```sh
 python3 tools/package-appimage.py ../staging/UnSynapsed-Linux-x64 --runtime-dir ../runtime
 ```
 
-Provide `runtime-x86_64` and `LICENSE.runtime` (the upstream tag’s `LICENSE`) in that folder. On a connected build machine, replace `--runtime-dir ../runtime` with `--download-runtime` to fetch the two files using curl. The packager includes the same Linux executable and leaves it in place for the portable archive.
+Provide `runtime-x86_64` and `LICENSE.runtime` (the upstream tag’s `LICENSE`) in that folder. On a connected build machine, replace `--runtime-dir ../runtime` with `--download-runtime` to fetch the two files using curl. The packager leaves the original executable in place for the portable archive.
 
 ## Sign offline
 

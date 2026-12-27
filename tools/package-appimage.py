@@ -93,7 +93,26 @@ def copy(source, dest, mode=0o644):
     dest.chmod(mode)
 
 
-def assemble(binary, runtime, root):
+def bundle_keyboard_libraries(root, doc, sysroot):
+    # winit loads XKB at runtime, so checking the ELF dependencies alone
+    # misses these libraries. Set RUNPATH on the image copies only. Changing
+    # LD_LIBRARY_PATH would affect programs launched by shortcuts and macros.
+    libs = root / "usr/lib"
+    for package, name in [
+        ("libxkbcommon0", "libxkbcommon.so.0"),
+        ("libxcb-xkb1", "libxcb-xkb.so.1"),
+        ("libxkbcommon-x11-0", "libxkbcommon-x11.so.0"),
+    ]:
+        source = sysroot / "usr/lib/x86_64-linux-gnu" / name
+        copy(source, libs / name)
+        copy(sysroot / "usr/share/doc" / package / "copyright",
+             doc / "licenses" / package / "copyright")
+    subprocess.run(["patchelf", "--set-rpath", "$ORIGIN", libs / "libxkbcommon-x11.so.0"],
+                   check=True)
+    subprocess.run(["patchelf", "--set-rpath", "$ORIGIN/usr/lib", root / "AppRun"], check=True)
+
+
+def assemble(binary, runtime, root, sysroot):
     with binary.open("rb") as f:
         elf = f.read(20)
     if (elf[:7] != b"\x7fELF\x02\x01\x01" or elf[18:20] != b"\x3e\x00"
@@ -132,6 +151,7 @@ X-AppImage-Version={version}
         copy(rule, doc / "devices" / rule.name)
     copy(runtime / "LICENSE.runtime", doc / "LICENSE.runtime")
     rust_notices(doc)
+    bundle_keyboard_libraries(root, doc, sysroot)
     # Files belong to root in the image even when built with a private umask.
     entry.chmod(0o644)
     root.chmod(0o755)
@@ -140,14 +160,14 @@ X-AppImage-Version={version}
             directory.chmod(0o755)
 
 
-def build(binary, runtime):
+def build(binary, runtime, sysroot):
     output = binary.with_name(NAME)
     if output.exists() or output.is_symlink():
         raise ValueError(f"Output already exists: {output}")
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         runtime_files(runtime or work, runtime is None)
-        assemble(binary, runtime or work, work / "AppDir")
+        assemble(binary, runtime or work, work / "AppDir", sysroot)
         subprocess.run([
             "mksquashfs", work / "AppDir", work / "payload", "-comp", "zstd",
             "-all-root", "-no-xattrs", "-noappend", "-no-progress", "-quiet",
@@ -164,11 +184,13 @@ def build(binary, runtime):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="Linux x64 executable in a clean staging directory")
+    parser.add_argument("--sysroot", type=Path, default=Path("/"),
+                        help="Ubuntu amd64 root with XKB libraries and copyright notices")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--runtime-dir", type=Path, help="Offline folder with runtime-x86_64 and LICENSE.runtime")
     group.add_argument("--download-runtime", action="store_true", help="Fetch the pinned runtime and license")
     args = parser.parse_args()
     try:
-        build(args.binary, args.runtime_dir)
+        build(args.binary, args.runtime_dir, args.sysroot)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"AppImage build failed: {error}\n")

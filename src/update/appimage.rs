@@ -1,4 +1,4 @@
-//! Our AppDir runs the unmodified Linux binary at its root as AppRun.
+//! Our AppDir runs the Linux executable at its root as AppRun.
 //! A terminal or another launcher may export AppImage variables too.
 //! Ignore them unless our executable is the entry point in that mount.
 use anyhow::{Context, Result, ensure};

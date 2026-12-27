@@ -910,7 +910,7 @@ UnSynapsed reads the system management controller without elevated access. It di
 
 ### Run the AppImage
 
-Linux x64 builds after 0.5.0 also include `UnSynapsed-Linux-x64.AppImage`. It uses the same executable and system libraries as the Linux archive. Keep the image in a writable folder and run it directly. For a release, [verify the file](#verify-a-download) first. Test builds from GitHub Actions are unsigned.
+Linux x64 builds after 0.5.0 also include `UnSynapsed-Linux-x64.AppImage`. It bundles the XKB keyboard libraries and uses your system’s graphics drivers. Keep the image in a writable folder and run it directly. For a release, [verify the file](#verify-a-download) first. Test builds from GitHub Actions are unsigned.
 
 ```sh
 chmod +x UnSynapsed-Linux-x64.AppImage
