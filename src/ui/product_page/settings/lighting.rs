@@ -1,5 +1,5 @@
-//! A quick edit changes one property on the discovered live zones. A model's
-//! stored logo or onboard slot is a separate destination.
+//! Quick effects use discovered zones. Single-backlight keyboards can
+//! expose their own profile brightness independently of the live effect.
 use super::*;
 use crate::catalog::{
     Control, Value, presets,
@@ -49,6 +49,7 @@ fn percent(raw: u8) -> u8 {
 }
 
 struct Live {
+    keyboard_level: bool,
     directions: &'static [u8],
     levels: Vec<(&'static str, u8)>,
     effect: Option<Value>,
@@ -57,15 +58,17 @@ struct Live {
 impl Live {
     fn read(pid: u16, rows: &[(Control, Value)]) -> Option<Self> {
         let zones = Zone::read(pid, rows).ok()?;
-        let levels = zones
-            .iter()
-            .map(|&z| {
-                let label = z
-                    .control()
+        // A missing keyboard level blocks just brightness, not effects.
+        let levels = Zone::levels(pid, rows, &zones).unwrap_or_default();
+        let keyboard_level = matches!(levels.as_slice(), [(Control::Brightness { .. }, _)]);
+        let levels = levels
+            .into_iter()
+            .map(|(control, level)| {
+                let label = control
                     .label()
                     .trim_start_matches("Live ")
                     .trim_end_matches(" brightness");
-                (label, z.level)
+                (label, level)
             })
             .collect();
         let effect = zones.first()?.effect.map(|(_, v)| v).filter(|v| {
@@ -81,6 +84,7 @@ impl Live {
         Some(Self {
             directions: presets::quick_field(pid).map_or(&[], |f| f.directions.as_slice()),
             levels,
+            keyboard_level,
             effect,
             common_mask,
         })
@@ -150,7 +154,7 @@ impl Form {
     fn show_device(&mut self, live: &Live, mut keep: SavedLighting) {
         keep.include(&self.draft);
         self.mixed_levels.clear();
-        if !keep.brightness {
+        if !keep.brightness && !live.levels.is_empty() {
             let first = percent(live.levels[0].1);
             if live.levels.iter().all(|&(_, v)| percent(v) == first) {
                 self.saved
@@ -321,7 +325,10 @@ impl App {
         })
     }
     fn live_rows(&self, pid: u16) -> Vec<(Control, Value)> {
-        if self.hardware.selected != Some(pid) || !self.hardware.connected.contains(&pid) {
+        if self.hardware.selected != Some(pid)
+            || !self.hardware.connected.contains(&pid)
+            || self.hardware.pending_read(pid)
+        {
             return Vec::new();
         }
         let incomplete =
@@ -393,6 +400,17 @@ impl App {
         form: &mut Form,
     ) {
         let level = g.name == "Brightness";
+        if level
+            && self.hardware.connected.contains(&p.pid)
+            && !self.catalog_preview(p.pid)
+            && p.controls
+                .iter()
+                .any(|c| matches!(c, Control::Zone { .. } | Control::Chroma(_)))
+            && !self.brightness_zones_ready(p.pid)
+        {
+            ui.add_enabled_ui(false, |ui| form.level_fields(ui));
+            return;
+        }
         let actual = self.live_rows(p.pid);
         let live = Live::read(p.pid, &actual);
         let preview = self.catalog_preview(p.pid);
@@ -402,6 +420,22 @@ impl App {
         } else {
             matrix::mask(p.pid, &actual)
         };
+        if level
+            && !preview
+            && let Some(state) = &live
+        {
+            if state.levels.is_empty() {
+                ui.add_enabled_ui(false, |ui| form.level_fields(ui));
+                caption(ui, tr("Read the live brightness levels first"));
+                return;
+            }
+            if state.keyboard_level {
+                caption(
+                    ui,
+                    tr("Brightness changes apply to the keyboard’s active profile."),
+                );
+            }
+        }
         let can_write = (live.is_some() || frame || standard.is_some()) && !preview;
         let extras = g
             .fields
@@ -494,6 +528,7 @@ impl App {
             } else {
                 form.effect_fields(ui, "Lighting", g, mask);
                 if battery_effect(p.pid, form.get(&effects("Quick Effect"))) {
+                    crate::ui::style::FeatureDisclosure::software_with_origin(true, false).show(ui);
                     caption(
                         ui,
                         tr(
@@ -899,6 +934,168 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn offline_and_inactive_profiles_can_edit_brightness_without_a_live_job() {
+        let p = &PRODUCTS[&0xa7];
+        assert!(
+            p.controls
+                .iter()
+                .any(|c| matches!(c, Control::Chroma(_) | Control::Zone { .. }))
+        );
+        for preview in [false, true] {
+            let ctx = Context::default();
+            let mut app = App::workspace(&ctx);
+            app.open_product(p.pid);
+            app.load_error = Some("No library I/O in an offscreen test".into());
+            if preview {
+                app.hardware.connected.push(p.pid);
+                app.hardware.selected = Some(p.pid);
+                app.hardware.received(
+                    p.pid,
+                    Ok(zones([128, 128])
+                        .into_iter()
+                        .map(|(c, v)| (c, Ok(v)))
+                        .collect()),
+                );
+                app.product.preview = true;
+                app.product.edit_locally = true;
+                assert!(app.catalog_preview(p.pid));
+            }
+            // Preload the expected values. Completing the gesture needs no disk write.
+            let values = Preferences::from([
+                (brightness("Brightness"), Preference::Number(33)),
+                (brightness("Enabled"), Preference::Toggle(true)),
+            ]);
+            merge_edits(p, app.library.products.entry(p.model).or_default(), &values);
+            let group = groups(&app, p, "Lighting")
+                .into_iter()
+                .find(|g| g.name == "Brightness")
+                .unwrap();
+            let mut form = Form::default();
+            let mut render = |events| {
+                crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(390.);
+                        app.render_group(ui, p, "Lighting", &group, &mut form, true);
+                    },
+                )
+            };
+            let pos = render(vec![])
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == tr("Use 33% default") => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for pressed in [true, false] {
+                render(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::default(),
+                    },
+                ]);
+            }
+            assert_eq!(form.saved, values);
+            assert!(app.pending.is_none() && app.confirmation.is_none());
+        }
+    }
+
+    #[test]
+    fn elite_slider_toggle_and_preview_share_one_backlight_reading() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let p = &PRODUCTS[&0x0228];
+        let fixed = Control::Brightness {
+            tx: 0x1f,
+            extended: true,
+            zone: 5,
+        };
+        let zone = Control::Zone { tx: 0x1f, zone: 5 };
+        app.open_product(p.pid);
+        app.hardware.connected.push(p.pid);
+        app.hardware.selected = Some(p.pid);
+        app.hardware.received(
+            p.pid,
+            Ok(vec![
+                (fixed, Ok(Value::Brightness(56))),
+                (zone, Ok(Value::Brightness(255))),
+            ]),
+        );
+        let mut form = Form::default();
+        app.prepare_quick_lighting(p.pid, &mut form);
+        assert_eq!(
+            form.get(&brightness("Brightness")),
+            Some(&Preference::Number(22))
+        );
+        let rows = app.live_rows(p.pid);
+        let live = Live::read(p.pid, &rows).unwrap();
+        assert!(live.keyboard_level);
+        assert_eq!(live.changed_level(form.live_level()), None);
+        form.set(brightness("Enabled"), Preference::Toggle(false));
+        let off = live.changed_level(form.live_level());
+        assert_eq!(off, Some(0));
+        let plan = Plan::build(p.pid, &rows, off, None).unwrap();
+        assert_eq!(plan.live_edits()[0].control, fixed);
+        assert_eq!(plan.live_edits()[0].previous, Value::Brightness(56));
+        form.set(brightness("Enabled"), Preference::Toggle(true));
+        assert_eq!(form.live_level(), Some(56));
+        for pending in [false, true] {
+            app.hardware.reading = pending.then_some(p.pid);
+            let group = groups(&app, p, "Lighting")
+                .into_iter()
+                .find(|g| g.name == "Brightness")
+                .unwrap();
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(390.);
+                app.render_group(ui, p, "Lighting", &group, &mut form, true);
+            });
+            let labels = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"BRIGHTNESS"), "{labels:?}");
+            assert!(!labels.contains(&"Live backlight brightness"));
+        }
+        assert!(app.pending.is_none() && app.confirmation.is_none());
+    }
+
+    #[test]
+    fn a_stale_or_incomplete_read_cannot_drive_linked_zone_edits() {
+        let mut app = App::workspace(&Context::default());
+        let pid = 0xa7;
+        app.hardware.connected.push(pid);
+        app.hardware.selected = Some(pid);
+        app.hardware.received(
+            pid,
+            Ok(zones([128, 128])
+                .into_iter()
+                .map(|(c, v)| (c, Ok(v)))
+                .collect()),
+        );
+        assert!(Live::read(pid, &app.live_rows(pid)).is_some());
+        app.hardware.reading = Some(pid);
+        assert!(app.live_rows(pid).is_empty());
+        app.hardware.reading = None;
+        app.hardware.readings[2].1 = Err("unavailable".into());
+        assert!(app.live_rows(pid).is_empty());
+        assert!(app.pending.is_none() && app.confirmation.is_none());
     }
 
     #[test]

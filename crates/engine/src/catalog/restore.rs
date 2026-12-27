@@ -304,6 +304,14 @@ impl Edit {
         if matches!(control, Control::Effect { .. }) {
             saved.dock_battery = false;
         }
+        // A confirmed single backlight replaces the old, separate Chroma
+        // level. Never route an old zone receipt to a stored setting.
+        if matches!(control, Control::Brightness { zone: 5, .. })
+            && super::quick_lighting::single_backlight(self.unit.pid, rows.iter().map(|(c, _)| *c))
+                == Some(control)
+        {
+            saved.values.remove("zone-5");
+        }
         if matches!(control, Control::Camera(super::camera::Property::Picture)) {
             use super::camera::Property::*;
             for component in [Brightness, Contrast, Saturation, Balance, Sharpness, Gain] {
@@ -423,6 +431,14 @@ pub struct Request {
     slot: Option<Slot>,
 }
 impl Request {
+    /// Automatic restore can contain a native indicator write or resume a
+    /// Gaming Mode rule. Both need the same worker exclusion as manual edits.
+    pub fn touches_gaming_mode(&self) -> bool {
+        let gaming = |c| matches!(c, Control::GameMode { .. } | Control::BladeGame);
+        self.fields.iter().any(|(c, _)| gaming(*c))
+            || self.rules.game.is_some_and(|(c, _)| gaming(c))
+    }
+
     /// A radio wake is not a new USB arrival. Never let it replay assignments,
     /// rates, stored slots or other settings. Check the approved setting again
     /// against the current profile and the slot pinned at the original edit.
@@ -539,7 +555,28 @@ impl Request {
             .cloned()
             .unwrap_or_default();
         if let Some(prefs) = set.preferences.get(&set.selected) {
-            let (level, effect) = super::onboard_settings::unified(&PRODUCTS[&unit.pid], prefs);
+            let p = &PRODUCTS[&unit.pid];
+            let (level, effect) = super::onboard_settings::unified(p, prefs);
+            if let Some(raw) = level
+                && p.family == "Keyboard"
+                && p.controls.iter().any(|c| matches!(c, Control::Chroma(_)))
+                && let Some((control, _)) = saved.controls(unit.pid, false).find(|(c, _)| {
+                    matches!(
+                        c,
+                        Control::Brightness {
+                            extended: true,
+                            zone: 5,
+                            ..
+                        }
+                    )
+                })
+            {
+                // Only match the same setting on the same connection and
+                // slot. Self::new also requires the exact confirmed value.
+                fields
+                    .entry(setting_key(control))
+                    .or_insert(Value::Brightness(raw));
+            }
             // Do not grant a newly discovered region permission from an old
             // combined edit. Use the per-zone receipt, with unlinked edits
             // taking precedence over the combined value.
@@ -587,13 +624,12 @@ impl Request {
             {
                 result.rules.desktop_polling = Some(rule.desktop);
             }
-            if let Some(options) = saved
-                .lighting
-                .filter(|o| o.enabled() && adaptive::candidate(unit.pid))
-            {
+            if let Some(options) = saved.lighting.filter(|o| {
+                o.enabled() && adaptive::candidate(unit.pid) && !super::system::dual_power(unit.pid)
+            }) {
                 // A direct edit may have enabled just one part of an imported
                 // lighting policy. Never arm the remaining draft switches.
-                let current = adaptive::options(p.model, prefs, true);
+                let current = adaptive::options(p.pid, prefs, true);
                 if (!options.display || current.display)
                     && (!options.sleep() || current.sleep())
                     && (options.minutes.is_none() || options.minutes == current.minutes)
@@ -656,7 +692,7 @@ impl Request {
         fields.retain(|&(c, t)| match (c, t) {
             (
                 Control::GameMode { .. } | Control::BladeGame,
-                Target::Setting(value @ Value::GameOnly),
+                Target::Setting(value @ (Value::GameOnly | Value::FullscreenOnly)),
             )
             | (
                 Control::Listening(listening::Field::Latency),
@@ -807,7 +843,10 @@ impl Request {
             if matches!(previous, Value::Effect(8, _))
                 || matches!(
                     target,
-                    Value::Effect(8, _) | Value::GameOnly | Value::UsbMode(_)
+                    Value::Effect(8, _)
+                        | Value::GameOnly
+                        | Value::FullscreenOnly
+                        | Value::UsbMode(_)
                 )
             {
                 continue;

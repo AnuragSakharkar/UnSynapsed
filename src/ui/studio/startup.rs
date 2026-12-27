@@ -142,6 +142,23 @@ impl App {
             && self.scene_ready()
     }
 
+    pub(in crate::ui) fn poll_studio_lighting(&mut self, ctx: &Context, holding_wheel: bool) {
+        // Both jobs use send(), which ends a held DPI gesture even between
+        // wheel ticks. A Hybrid transition can also end before release, so
+        // consume its conflicting startup now without queuing any work.
+        if holding_wheel {
+            let mut armed = std::mem::take(&mut self.studio.startup);
+            armed.retain(|&target, _| {
+                self.startup_endpoint(target)
+                    .is_none_or(|(_, unit)| !self.hybrid_blocks_startup(unit))
+            });
+            self.studio.startup = armed;
+            return;
+        }
+        self.poll_panels(ctx);
+        self.poll_startup_lighting(ctx);
+    }
+
     pub(super) fn scene_unit(&self, pid: u16) -> Option<Unit> {
         let unit = self.hardware.arrival(pid)?;
         if unit.bluetooth
@@ -183,7 +200,7 @@ impl App {
             .is_some_and(|route| route.is_none_or(|old| old == (pid, unit)))
             && self.startup_ready(ctx)
             && self.startup_endpoint(target) == Some((pid, unit))
-            && !self.startup_conflict(target, pid)
+            && !self.startup_conflict(target, pid, unit)
     }
 
     fn startup_approval(&self, target: Output, name: &str, program: &Program) -> Option<Startup> {
@@ -226,10 +243,11 @@ impl App {
         })
     }
 
-    fn startup_conflict(&self, target: Output, pid: u16) -> bool {
+    fn startup_conflict(&self, target: Output, pid: u16, unit: Unit) -> bool {
         self.playing_on(target)
             || self.studio.requested.contains_key(&target)
             || self.game_owns_profile(pid)
+            || self.hybrid_blocks_startup(unit)
             // The Windows Tartarus V2 exception permits an inspection only.
             || self.playback.get(&pid).is_some_and(|s| s.replacing() != 0 && s.needs_mode())
             || self.hardware.power_rules.contains_key(&pid)
@@ -252,7 +270,7 @@ impl App {
                 return Some((target, false));
             }
             let (pid, unit) = self.startup_endpoint(target)?;
-            if self.startup_conflict(target, pid)
+            if self.startup_conflict(target, pid, unit)
                 || matches!(self.studio.panels.get(&pid), Some((old, Err(_))) if *old == unit)
             {
                 return Some((target, false));

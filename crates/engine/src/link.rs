@@ -170,6 +170,21 @@ pub struct Link {
     pub io: Box<dyn Transport>,
 }
 
+// Hybrid's UI LED reader and worker-owned mode guard open separate handles
+// to the same feature-report collection. A SET/GET pair must not interleave
+// with another handle's command or the firmware's reply can be overwritten.
+// Restrict serialization to the two registered direct Hybrid connections.
+#[cfg(any(windows, test))]
+fn hybrid_report_gate(pid: u16) -> Option<&'static std::sync::Mutex<()>> {
+    static WIRED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static RECEIVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    match pid {
+        0x02b3 => Some(&WIRED),
+        0x02b4 => Some(&RECEIVER),
+        _ => None,
+    }
+}
+
 /// A matching negative reply to the first page of the factory slot's
 /// name. Callers must distinguish it from a timeout or a truncated read.
 #[derive(Debug)]
@@ -191,6 +206,17 @@ impl std::fmt::Display for LivePollingUnsupported {
     }
 }
 impl std::error::Error for LivePollingUnsupported {}
+
+/// The device explicitly lacks a region table. A transport error or a
+/// malformed reply must never grant permission to use a fallback selector.
+#[derive(Debug)]
+pub(crate) struct RegionsUnavailable;
+impl std::fmt::Display for RegionsUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("0F/80 unsupported")
+    }
+}
+impl std::error::Error for RegionsUnavailable {}
 impl Link {
     pub fn connect(pid: u16) -> Result<Self> {
         let r = ROUTES
@@ -246,6 +272,13 @@ impl Link {
         data[2] = row;
         data[4] = (rgb.len() / 3 - 1) as u8;
         data[5..len].copy_from_slice(rgb);
+        #[cfg(any(windows, test))]
+        let _gate = hybrid_report_gate(self.pid)
+            .map(|gate| {
+                gate.lock()
+                    .map_err(|_| anyhow::anyhow!("Keyboard report lock unavailable"))
+            })
+            .transpose()?;
         crate::catalog::scenes::require_management()?;
         self.io.send(&packet(tx, 15, 3, len as u8, &data[..len])?)?;
         thread::sleep(Duration::from_millis(1));
@@ -276,6 +309,13 @@ impl Link {
         written: Option<&std::cell::Cell<bool>>,
     ) -> Result<Vec<u8>> {
         let cmd = packet(tx, class, op, len, args)?;
+        #[cfg(any(windows, test))]
+        let _gate = hybrid_report_gate(self.pid)
+            .map(|gate| {
+                gate.lock()
+                    .map_err(|_| anyhow::anyhow!("Keyboard report lock unavailable"))
+            })
+            .transpose()?;
         // On the V3 dock, after assigning the top button the unused second
         // layer can echo layer 1 with the checksum for layer 0. Accept only
         // this exact empty frame on three separate GETs. Strict reads (in
@@ -291,13 +331,14 @@ impl Link {
         let mut empty_reads = 0;
         // Only GETs may be reissued on timeout. A flash write is ambiguous.
         let mut busy_retries = 2;
-        for _ in 0..if op == 0x8c || (class == 4 && op == 0x86) {
+        let attempts = if op == 0x8c || (class == 4 && op == 0x86) {
             10
         } else if op >= 128 {
             4
         } else {
             1
-        } {
+        };
+        for attempt in 1..=attempts {
             // A live lighting job may lose permission during a preceding
             // read. Never interrupt a GET, an acknowledgement or readback.
             if op < 128 {
@@ -319,21 +360,25 @@ impl Link {
             let dock_write =
                 (assignment || profile_write || (class, op) == (0, 4)) && self.pid == DOCK;
             for poll in 0..if dock_write { 10 } else { 22 } {
-                thread::sleep(Duration::from_millis(if profile_write && poll == 0 {
-                    50
-                } else if dock_write {
-                    25
-                } else if assignment || catalog_button {
-                    // rzDevice25 waits 5 ms before reading and between polls,
-                    // including consecutive single-button layer GETs.
-                    5
-                } else if class == 6 && op < 128 {
-                    35
-                } else if class == 2 {
-                    3
-                } else {
-                    6
-                }));
+                // Scripted replies are ready when recv() is called. Keep the
+                // real transport's timing and every retry limit unchanged.
+                if !crate::TEST_SUPPORT {
+                    thread::sleep(Duration::from_millis(if profile_write && poll == 0 {
+                        50
+                    } else if dock_write {
+                        25
+                    } else if assignment || catalog_button {
+                        // rzDevice25 waits 5 ms before reading and between polls,
+                        // including consecutive single-button layer GETs.
+                        5
+                    } else if class == 6 && op < 128 {
+                        35
+                    } else if class == 2 {
+                        3
+                    } else {
+                        6
+                    }));
+                }
                 let b = self.io.recv()?;
                 if b[1] != tx || b[6..8] != cmd[6..8] || b[5] > 80 {
                     continue;
@@ -447,12 +492,22 @@ impl Link {
                         }
                         bail!("05/88 device status 3")
                     }
+                    // rzDevice25 reports USB IN timeouts as status 4, including
+                    // 05/84 on the wired Basilisk V3 Pro 35K. Spend only the
+                    // remaining GET budget. Never resend an ambiguous SET.
+                    4 if op >= 128 && attempt < attempts => {
+                        empty_reads = 0;
+                        break;
+                    }
                     5 if self.pid == DOCK
                         && (tx, class, op, len) == (MOUSE, 0, 0xc0, 2)
                         && args == [0]
                         && (b[5] == 0 || (b[5] == 2 && b[8] == 0)) =>
                     {
                         return Err(LivePollingUnsupported.into());
+                    }
+                    5 if (class, op, len) == (15, 0x80, 80) && args.is_empty() => {
+                        return Err(RegionsUnavailable.into());
                     }
                     5 => bail!("{class:02X}/{op:02X} unsupported"),
                     s => bail!("{class:02X}/{op:02X} device status {s}"),
@@ -730,6 +785,15 @@ mod tests {
         }
     }
     #[test]
+    fn hybrid_report_gates_are_shared_per_connection_not_per_handle() {
+        let wired = hybrid_report_gate(0x02b3).unwrap();
+        let receiver = hybrid_report_gate(0x02b4).unwrap();
+        assert!(std::ptr::eq(wired, hybrid_report_gate(0x02b3).unwrap()));
+        assert!(!std::ptr::eq(wired, receiver));
+        assert!(hybrid_report_gate(0x00f1).is_none());
+    }
+
+    #[test]
     fn only_the_repeated_empty_dock_layer_is_accepted_for_non_destructive_reads() {
         struct Reply([u8; 90]);
         impl Transport for Reply {
@@ -760,6 +824,31 @@ mod tests {
         raw[11] = 3;
         assert!(read(DOCK, raw, false).is_err());
     }
+    #[test]
+    fn timeouts_never_repeat_a_set_or_turn_rejections_into_retries() {
+        struct Rejected(u8, [u8; 90]);
+        impl Transport for Rejected {
+            fn send(&mut self, cmd: &[u8; 90]) -> Result<()> {
+                assert_eq!(self.1[0], 0, "unexpected second transfer");
+                self.1 = *cmd;
+                self.1[0] = self.0;
+                Ok(())
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                Ok(self.1)
+            }
+        }
+        for (op, status) in [(4, 4), (0x84, 3), (0x84, 5)] {
+            let mut link = Link {
+                pid: WIRED,
+                io: Box::new(Rejected(status, [0; 90])),
+            };
+            let args: &[u8] = if op == 4 { &[1] } else { &[] };
+            let err = link.request(MOUSE, 5, op, 1, args).unwrap_err();
+            assert!(err.to_string().starts_with(&format!("05/{op:02X} ")));
+        }
+    }
+
     #[test]
     fn reject_other_mice() {
         assert!(alone(&[1, 1, 0, 232], DONGLE));

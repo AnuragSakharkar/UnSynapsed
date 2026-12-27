@@ -1,4 +1,5 @@
-//! Quick edits target the live decorative zones on this connection.
+//! Quick edits target live decorative zones, or the keyboard's own
+//! brightness control when the only zone is its backlight.
 //! Saving a verified static color to a slot needs its own review and
 //! confirmation. A separately confirmed write-only command never edits a zone.
 use super::{
@@ -41,6 +42,37 @@ pub(super) fn fixed_effect(pid: u16, c: Control) -> Option<Control> {
     }
 }
 
+/// A keyboard can report a live Chroma level for its whole backlight
+/// yet ignore changes to selector zero (BlackWidow Elite, 0228). Use
+/// the catalog's existing 0F/84 + 0F/04 backlight route, which knows
+/// the connection's transaction ID and the active profile. Do not infer
+/// an all-regions write, or reinterpret live scene and idle commands.
+pub fn single_backlight(pid: u16, controls: impl IntoIterator<Item = Control>) -> Option<Control> {
+    let p = PRODUCTS.get(&pid)?;
+    if p.family != "Keyboard" {
+        return None;
+    }
+    let mut zones = controls
+        .into_iter()
+        .filter(|c| matches!(c, Control::Zone { .. }));
+    let Control::Zone { tx, zone: 5 } = zones.next()? else {
+        return None;
+    };
+    if zones.next().is_some() || !p.controls.contains(&Control::Chroma(tx)) {
+        return None;
+    }
+    p.controls.iter().copied().find(|c| {
+        matches!(
+            c,
+            Control::Brightness {
+                extended: true,
+                zone: 5,
+                ..
+            }
+        )
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Zone {
     pub tx: u8,
@@ -54,6 +86,23 @@ impl Zone {
             tx: self.tx,
             zone: self.id,
         }
+    }
+    /// Use the same reading for the slider, the review and the write.
+    /// A failed backlight read must not silently switch destinations.
+    pub fn levels(
+        pid: u16,
+        actual: &[(Control, Value)],
+        zones: &[Self],
+    ) -> Result<Vec<(Control, u8)>> {
+        if let Some(control) = single_backlight(pid, zones.iter().copied().map(Self::control)) {
+            let mut rows = actual.iter().filter(|(c, _)| *c == control);
+            let Some(&(_, Value::Brightness(level))) = rows.next() else {
+                bail!("Read the live brightness levels first")
+            };
+            ensure!(rows.next().is_none(), "Ambiguous lighting zone");
+            return Ok(vec![(control, level)]);
+        }
+        Ok(zones.iter().map(|z| (z.control(), z.level)).collect())
     }
     pub fn read(pid: u16, actual: &[(Control, Value)]) -> Result<Vec<Self>> {
         ensure!(
@@ -150,8 +199,8 @@ pub struct Plan {
     zones: Vec<Control>,
 }
 impl Plan {
-    /// Only direct live-zone changes can be repeated after reconnect. A
-    /// reviewed slot write and a streamed frame have different lifetimes.
+    /// Direct zone and keyboard edits can resume in their original scope.
+    /// A reviewed static color and a streamed frame have different lifetimes.
     pub fn live_edits(&self) -> &[Change] {
         if self.stored.is_none() && self.write_only.is_none() {
             &self.edits
@@ -248,11 +297,11 @@ impl Plan {
             }
         }
         if let Some(raw) = level {
-            for &zone in &zones {
+            for (control, previous) in Zone::levels(pid, actual, &zones)? {
                 edits.push(Change {
                     pid,
-                    control: zone.control(),
-                    previous: Value::Brightness(zone.level),
+                    control,
+                    previous: Value::Brightness(previous),
                     next: Value::Brightness(raw),
                 });
             }
@@ -307,12 +356,39 @@ impl Plan {
             control.read(l)
         }
     }
-    fn change(&self, l: &mut Link, control: Control, old: Value, new: Value) -> Result<()> {
-        if let Some(request) = self.storage() {
+    fn change(
+        &self,
+        l: &mut Link,
+        baseline: Option<u8>,
+        control: Control,
+        old: Value,
+        new: Value,
+        attempted: impl FnOnce(),
+    ) -> Result<()> {
+        if matches!(control, Control::Brightness { .. }) {
+            // Pin the reviewed bank even if the user cycles profiles during
+            // verification. A late acknowledgement only warrants another GET.
+            let slot = baseline.unwrap_or(1);
+            ensure!(
+                control.read_at(l, slot)? == old,
+                "Lighting changed since the last read"
+            );
+            self.verify_zones(l)?;
+            onboard::guard(l, baseline)?;
+            attempted();
+            control.write_at(l, slot, old, new)?;
+            ensure!(
+                super::settled_value(old, || control.read_at(l, slot))? == new,
+                "Device did not confirm the new value"
+            );
+            Ok(())
+        } else if let Some(request) = self.storage() {
             let slot = request.slot.id;
+            attempted();
             control.write_at(l, slot, old, new)?;
             l.confirm(|l| Ok(control.read_at(l, slot)? == new), control.label())
         } else {
+            attempted();
             control.change(l, old, new)
         }
     }
@@ -356,6 +432,12 @@ impl Plan {
         }
         if self.stored.is_some() {
             msg.push_str("\n\nOnly the listed effects will change. Brightness, assignments and other slots stay unchanged.");
+        } else if self
+            .edits
+            .iter()
+            .any(|c| matches!(c.control, Control::Brightness { .. }) && c.previous != c.next)
+        {
+            msg.push_str("\n\nBrightness changes apply to the keyboard’s active profile.");
         } else {
             msg.push_str("\n\nOnboard profile settings stay unchanged.");
         }
@@ -503,8 +585,9 @@ impl Session {
                         "Stored or live color changed. Review again."
                     );
                 }
-                attempted.push(*c);
-                plan.change(&mut l, c.control, c.previous, c.next)?;
+                plan.change(&mut l, slot, c.control, c.previous, c.next, || {
+                    attempted.push(*c)
+                })?;
             }
             for c in &plan.edits {
                 ensure!(
@@ -527,7 +610,7 @@ impl Session {
                         actual == c.next && !matches!(c.previous, Value::Effect(8, _)),
                         "Previous lighting cannot be restored"
                     );
-                    plan.change(&mut l, c.control, c.next, c.previous)
+                    plan.change(&mut l, slot, c.control, c.next, c.previous, || {})
                 })();
                 uncertain += usize::from(restore.is_err());
             }
@@ -545,6 +628,32 @@ mod tests {
     use super::*;
     const TX: u8 = 0x1f;
     const ZONES: [u8; 2] = [4, 5];
+    #[test]
+    fn only_a_single_known_keyboard_backlight_uses_the_profile_control() {
+        for p in PRODUCTS.values() {
+            for &c in &p.controls {
+                let Control::Chroma(tx) = c else { continue };
+                let zone = Control::Zone { tx, zone: 5 };
+                let logo = Control::Zone { tx, zone: 4 };
+                let target = single_backlight(p.pid, [zone]);
+                let expected = p.controls.iter().copied().find(|c| {
+                    p.family == "Keyboard"
+                        && matches!(
+                            c,
+                            Control::Brightness {
+                                tx: 0x1f | 0x3f | 0x9f,
+                                extended: true,
+                                zone: 5,
+                            }
+                        )
+                });
+                assert_eq!(target, expected, "{:04X}", p.pid);
+                assert_eq!(single_backlight(p.pid, [zone, logo]), None);
+                assert_eq!(single_backlight(p.pid, [zone, zone]), None);
+                assert_eq!(single_backlight(p.pid, [logo]), None);
+            }
+        }
+    }
     #[test]
     fn united_lighting_requires_both_live_zones_and_ignores_saved_logo() {
         let mut actual = vec![(

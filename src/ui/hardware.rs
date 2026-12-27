@@ -25,6 +25,8 @@ use crate::product::{Preference, StageOptions, preference_key};
 #[derive(Default)]
 pub(super) struct Browser {
     pub lighting_disabled: bool,
+    // A valid empty scan is different from startup or an inventory outage.
+    pub(super) inventory_current: bool,
     // Only for comparing the next successful scan with the worker's retained
     // sessions. Never expose these as connected devices during an outage.
     before_failure: Option<(Vec<u16>, crate::pairing::radio::Routes)>,
@@ -50,6 +52,8 @@ pub(super) struct Browser {
     batteries: std::collections::BTreeMap<u16, (u8, bool)>,
     pub(super) plates: std::collections::BTreeMap<u16, u8>,
     pub lighting_rules: crate::catalog::scenes::adaptive::Status,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub desktop_power_capabilities: unsynapsed_base::power_events::Capabilities,
     pub power_rules: crate::catalog::system::follow::Active,
     pub screen: Option<Result<Box<crate::catalog::system::screen::View>, String>>,
     pub oled_profile: Option<(u16, String)>,
@@ -211,6 +215,22 @@ impl Browser {
             .get(self.radios.get(&pid).unwrap_or(&pid))
             .copied()
     }
+    pub(super) fn lighting_arrival(&self, pid: u16) -> Option<crate::catalog::units::Unit> {
+        #[cfg(target_os = "linux")]
+        if pid == crate::catalog::display::FAST {
+            return self.raptors.lighting_arrival(self.raptor.as_ref());
+        }
+        self.arrival(pid).filter(|unit| !unit.bluetooth)
+    }
+    pub(super) fn smart_dimming_arrival(&self, pid: u16) -> Option<crate::catalog::units::Unit> {
+        // Unlike the worker's USB list, connected includes radio children.
+        // A duplicate child cannot authorize choosing one of its routes.
+        if !self.allows_lighting(pid) || self.connected.iter().filter(|&&id| id == pid).count() != 1
+        {
+            return None;
+        }
+        crate::worker::smart_dimming_arrival(pid, &self.connected, &self.radios, &self.arrivals)
+    }
     pub(super) fn route_charge(&self, id: u16) -> Option<(u8, bool)> {
         let r = route(id);
         if !self.connected.contains(&r.pid)
@@ -323,6 +343,7 @@ impl Browser {
         result: Result<crate::worker::Inventory, String>,
         explicit: bool,
     ) {
+        self.inventory_current = result.is_ok();
         match result {
             Ok(mut data) => {
                 let previous = self.editor_route().map(|r| r.id);
@@ -416,6 +437,9 @@ impl Browser {
         }
     }
     pub fn discovered(&mut self, result: Result<Vec<u16>, String>) {
+        if result.is_err() {
+            self.arriving = None;
+        }
         self.batteries.clear();
         self.plates.clear();
         self.paired_routes.clear();
@@ -845,6 +869,10 @@ impl App {
         let Some(pid) = self.hardware.queued else {
             return;
         };
+        // A queued refresh must not cancel the held DPI gesture between detents.
+        if self.fly_controls_pid(pid) {
+            return;
+        }
         if self.stopped
             || self.closing
             || self.page != Screen::Product
@@ -1196,6 +1224,36 @@ impl App {
         }
     }
 
+    // Use only the selected device's successful polling reading. The same
+    // predicate controls both the heading and removal of the old caption.
+    pub(super) fn polling_header_saved(&self, pid: u16, tab: &str) -> Option<(u8, u16)> {
+        if self.hardware.selected != Some(pid)
+            || !self.hardware.connected.contains(&pid)
+            || self.polling_preview(pid)
+            || self.polling_profile_pending(pid)
+            || self.hardware.pending_read(pid)
+        {
+            return None;
+        }
+        let mut readings = self
+            .hardware
+            .readings
+            .iter()
+            .filter_map(|(c, result, next)| {
+                if c.tab_for(pid) == tab
+                    && control_group(*c) == "Polling Rate"
+                    && matches!(result, Ok(Value::Polling(_)))
+                    && matches!(next, Some(Value::Polling(_)))
+                {
+                    c.saved_polling()
+                } else {
+                    None
+                }
+            });
+        let saved = readings.next()?;
+        readings.next().is_none().then_some(saved)
+    }
+
     pub(super) fn product_controls(&mut self, ui: &mut Ui, pid: u16, filter: Option<(&str, &str)>) {
         let p = &PRODUCTS[&pid];
         if self.hardware.selected != Some(pid) && !self.hardware.readings.is_empty() {
@@ -1204,10 +1262,19 @@ impl App {
             caption(ui, tr("Read the device to check its current settings."));
             return;
         }
+        // Devices & Modules lists controls without the product page's
+        // group filter. Do not expose a second editor for the same motion rule.
+        let local_dim = self.prefer_local_dimming(p);
         let wheel_card = filter == Some(("Customize", "Scroll Wheel"));
         let power_card = matches!(
             filter,
-            Some(("Power", "Wireless Power Saving" | "Low Power Mode"))
+            Some((
+                "Power",
+                "Wireless Power Saving"
+                    | "Low Power Mode"
+                    | "Dim Lighting"
+                    | "Low Battery Warning Display"
+            ))
         );
         let performance_card = p.family == "Mouse"
             && matches!(
@@ -1218,6 +1285,11 @@ impl App {
         let preview = self.catalog_preview(pid);
         let polling_preview = self.polling_preview(pid);
         let polling_pending = self.polling_profile_pending(pid);
+        let header_saved = filter.and_then(|(tab, group)| {
+            (group == "Polling Rate")
+                .then(|| self.polling_header_saved(pid, tab))
+                .flatten()
+        });
         let fallback = crate::product::Profiles::default();
         let profiles = self.library.products.get(&p.model).unwrap_or(&fallback);
         let name = profiles.selected.clone();
@@ -1309,7 +1381,24 @@ impl App {
             views,
             curves,
         };
-        let show_single = filter.is_none() || !self.hardware.integrated_stages(pid, &settings);
+        let fly_separate = filter.is_some_and(|(_, group)| group == "Sensitivity")
+            && self.fly_stage_row_available(p);
+        let show_single =
+            !fly_separate && (filter.is_none() || !self.hardware.integrated_stages(pid, &settings));
+        // Stage zero is a UI label for the independent live DPI, never a
+        // hardware stage index or an entry in the saved stage table.
+        let independent_dpi = filter.is_some_and(|(_, group)| group == "Sensitivity")
+            && show_single
+            && self.hardware.readings.iter().any(|(c, result, next)| {
+                matches!(c, Control::Stages { .. })
+                    && matches!(result, Ok(Value::Stages { .. }))
+                    && matches!(next, Some(Value::Stages { .. }))
+            })
+            && self.hardware.readings.iter().any(|(c, result, next)| {
+                matches!(c, Control::Dpi { .. })
+                    && matches!(result, Ok(Value::Dpi(..)))
+                    && matches!(next, Some(Value::Dpi(..)))
+            });
         let mut dependencies = DependentControls::default();
         let mut save = None;
         let mut sensor_edit = false;
@@ -1324,7 +1413,11 @@ impl App {
             return;
         }
         if filter.is_some_and(|(_, group)| group == "Polling Rate")
-            && self.hardware.readings.is_empty()
+            && !self
+                .hardware
+                .readings
+                .iter()
+                .any(|(c, _, _)| c.polling_control())
             && online
             && !preview
         {
@@ -1340,6 +1433,7 @@ impl App {
             for (i, c) in p.controls.iter().enumerate().filter(|(_, c)| {
                 c.tab_for(pid) == tab
                     && control_group(**c) == group
+                    && !(local_dim && **c == Control::SmartDimming)
                     && !camera::covers(pid, **c)
                     && (show_single || !matches!(c, Control::Dpi { .. }))
             }) {
@@ -1351,7 +1445,9 @@ impl App {
                     if c.label() == "Polling" && !performance_card {
                         ui.label(tr("The frequency (Hz) of data updates in a second."));
                     }
-                    let show_name = c.label() != "Polling" && !group.eq_ignore_ascii_case(c.label());
+                    let show_name = c.label() != "Polling"
+                        && !group.eq_ignore_ascii_case(c.label())
+                        && !(group == "LED Indicator" && matches!(c, Control::Indicator(_)));
                     let initial = match *c {
                         Control::Camera(crate::catalog::camera::Property::Picture) => crate::catalog::camera::Picture::draft(pid).map(Value::Picture),
                         Control::Camera(prop) => settings
@@ -1388,7 +1484,7 @@ impl App {
                         if wheel_card && matches!(c, Control::SmartReel) {
                             ui.separator();
                         }
-                        let choice = profile_menu(ui, pid, *c, *draft, stored, None, show_name);
+                        let choice = profile_menu(ui, pid, *c, *draft, stored, None, (show_name, false));
                         if choice == Choice::Load
                             && let Some(value) = stored
                         {
@@ -1480,6 +1576,7 @@ impl App {
             && self.hardware.selected == Some(pid)
             && self.pending.is_none()
             && self.confirmation.is_none();
+        let dimming_ready = self.hardware.smart_dimming_arrival(pid).is_some();
         let active_polling = self.active_rate(pid);
         let owns_rule = active_polling.is_none_or(|s| self.editing_rate_owner(s));
         let shown_rule = active_polling.map(|s| self.shown_rule(s));
@@ -1511,7 +1608,17 @@ impl App {
             None
         };
         let mut write = None;
+        let keyboard_backlight = crate::catalog::quick_lighting::single_backlight(
+            pid,
+            self.hardware.readings.iter().map(|(c, _, _)| *c),
+        );
         for (i, (c, result, next)) in self.hardware.readings.iter_mut().enumerate() {
+            if keyboard_backlight.is_some() && matches!(c, Control::Zone { zone: 5, .. }) {
+                continue;
+            }
+            if local_dim && *c == Control::SmartDimming && result.is_ok() {
+                continue;
+            }
             if !show_single && matches!(c, Control::Dpi { .. }) {
                 continue;
             }
@@ -1531,16 +1638,22 @@ impl App {
                     caption(ui, trf!("{0} · Manage device lighting is off in Settings.", tr(c.label())));
                     return;
                 }
-                let show_name = filter.is_none_or(|(_, group)| !group.eq_ignore_ascii_case(control_title(pid, *c)));
+                let show_name = filter.is_none_or(|(_, group)| {
+                    !(group == "Polling Rate" && c.label() == "Polling"
+                        || group.eq_ignore_ascii_case(control_title(pid, *c)))
+                });
                 if wheel_card {
                     if matches!(c, Control::SmartReel) {
                         ui.separator();
                     }
                 } else if show_name
-                    && !matches!(c, Control::Processor(_))
-                    && !(performance_card || power_card && power_description(pid, *c).is_some())
+                    && !matches!(c, Control::Processor(_) | Control::GameMode { .. } | Control::BladeGame)
+                    && !(performance_card || power_card || c.polling_control())
                 {
                     ui.separator();
+                }
+                if power_card && matches!(c, Control::Timer(crate::catalog::timers::Field::DimTime(_) | crate::catalog::timers::Field::SleepTime(_), _)) {
+                    ui.add_space(2.);
                 }
                 let menu = filter.is_some()
                     && !c.live_only_for(pid)
@@ -1549,7 +1662,9 @@ impl App {
                     && result.is_ok()
                     && next.is_some()
                     && !matches!(next, Some(Value::StreamLevel(_)));
-                if !menu && show_name {
+                if !(menu || !show_name
+                    || matches!(next, Some(Value::Toggle(_)) if idle_power_toggle(pid, *c))
+                    || power_card && compact_idle_duration(pid, *c) && result.is_ok() && next.is_some()) {
                     overline(ui, tr(control_title(pid, *c)));
                 }
                 let (Ok(old), Some(edit)) = (result.as_ref(), next.as_mut()) else {
@@ -1612,7 +1727,7 @@ impl App {
                     ui.add_enabled_ui(available, |ui| {
                         if menu {
                             let value = Value::Polling(loaded.unwrap_or(selected));
-                            match profile_menu(ui, pid, *c, value, stored, Some(Value::Polling(desktop)), show_name) {
+                            match profile_menu(ui, pid, *c, value, stored, Some(Value::Polling(desktop)), (show_name, false)) {
                                 Choice::Load => if let Some(Value::Polling(hz)) = stored { loaded = Some(hz); },
                                 Choice::Device => loaded = None,
                                 Choice::Save if available => save = Some((key, value, StageOptions::default())),
@@ -1667,12 +1782,21 @@ impl App {
                         caption(ui, trf!("Up to {0} Hz on this connection.", rate_limit));
                     }
                     if let Some(note) = crate::catalog::polling::mouse_hint(pid, polling_receiver, shared_dock, *c) {
-                        caption(ui, notice(note));
+                        let prefix = c.saved_polling().filter(|saved| Some(*saved) == header_saved)
+                            .map(|(slot, hz)| format!("Slot {slot} saved rate {hz} Hz."));
+                        let remaining = prefix.as_deref().and_then(|prefix| note.strip_prefix(prefix))
+                            .unwrap_or(&note).trim();
+                        if !remaining.is_empty() {
+                            caption(ui, notice(remaining));
+                        }
                     }
                     return;
                 }
                 let ready = if matches!(c, Control::Threshold(_)) && let Some(warning) = threshold_warning {
                     caption(ui, notice(warning));
+                    false
+                } else if *c == Control::SmartDimming && !preview && !dimming_ready {
+                    caption(ui, tr("Could not verify the lighting controller. Refresh the device."));
                     false
                 } else {
                     ready
@@ -1694,10 +1818,13 @@ impl App {
                     live.custom = saved.custom;
                 }
                 let choice = if menu {
-                    profile_menu(ui, pid, *c, *edit, stored, Some(*old), show_name)
+                    profile_menu(ui, pid, *c, *edit, stored, Some(*old), (show_name, independent_dpi && matches!(c, Control::Stages { .. })))
                 } else {
                     Choice::Keep
                 };
+                if independent_dpi && matches!(c, Control::Dpi { .. }) {
+                    ui.label(RichText::new(tr("DPI 0 · Live sensitivity")).color(INK));
+                }
                 match choice {
                     Choice::Load => {
                         if let Some(v) = stored {
@@ -1765,14 +1892,25 @@ impl App {
                         pid, polling_receiver, shared_dock, *c,
                     )
                 {
-                    caption(ui, notice(note));
+                    let prefix = c.saved_polling().filter(|saved| Some(*saved) == header_saved)
+                        .map(|(slot, hz)| format!("Slot {slot} saved rate {hz} Hz."));
+                    let remaining = prefix.as_deref().and_then(|prefix| note.strip_prefix(prefix))
+                        .unwrap_or(&note).trim();
+                    if !remaining.is_empty() {
+                        caption(ui, notice(remaining));
+                    }
                 }
                 if has_stage_options(pid, *edit) {
                     self.hardware.stage_draft = Some((*edit, options.clone()));
                 }
                 let can_save = savable(pid, *c, *edit);
-                let committed = finished_edit(ui, ui.id().with("live"), Some(before), Some(*edit))
-                    || (rate_click && ui.input(|i| i.focused));
+                let committed = if *c == Control::SmartDimming {
+                    // Both widgets are discrete clicks, not drag previews.
+                    ready && ui.is_enabled() && before != *edit
+                } else {
+                    finished_edit(ui, ui.id().with("live"), Some(before), Some(*edit))
+                        || (rate_click && ui.input(|i| i.focused))
+                };
                 let change = Change {
                     pid,
                     control: *c,
@@ -2346,6 +2484,59 @@ struct CardProfiles {
     entries: Vec<CardProfileEntry>,
     model_values: Vec<String>,
 }
+// Reserve only a compact header slot; the existing editor still owns the
+// toggle, its enabled state, profile actions and completed-edit handling.
+pub(in crate::ui) fn idle_power_heading(ui: &mut Ui, title: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(crate::i18n::uppercase(title))
+                .size(15.)
+                .color(GREEN),
+        );
+        let (rect, _) = ui.allocate_exact_size(vec2(32., 26.), Sense::hover());
+        if let Some(id) = ui.data(|d| d.get_temp::<Id>(card_scope())) {
+            ui.data_mut(|d| d.insert_temp(id.with("idle-power-header"), rect));
+        }
+    });
+    ui.add_space(6.);
+}
+
+fn idle_power_header_switch(ui: &mut Ui, on: &mut bool, label: &str) -> bool {
+    let Some(id) = ui.data(|d| d.get_temp::<Id>(card_scope())) else {
+        return false;
+    };
+    let Some(rect) = ui.data_mut(|d| {
+        let key = id.with("idle-power-header");
+        let rect = d.get_temp::<Rect>(key);
+        d.remove::<Rect>(key);
+        rect
+    }) else {
+        return false;
+    };
+    let mut header = child(ui, rect, "idle-power-header-switch");
+    header_switch(&mut header, on, label);
+    true
+}
+
+fn idle_power_switch(ui: &mut Ui, on: &mut bool, label: &str) {
+    if !idle_power_header_switch(ui, on, label) {
+        field_switch(ui, on, label);
+    }
+}
+
+fn compact_idle_duration(pid: u16, c: Control) -> bool {
+    idle_power_toggle(pid, c)
+        && matches!(
+            c,
+            Control::Timer(
+                crate::catalog::timers::Field::DimTime(_)
+                    | crate::catalog::timers::Field::SleepTime(_),
+                _
+            ) | Control::SilenceTimeout
+                | Control::Sleep(_)
+        )
+}
+
 fn card_scope() -> Id {
     Id::new("device-card-profile-scope")
 }
@@ -2396,10 +2587,14 @@ fn card_options(ui: &mut Ui, card: &CardProfiles) {
 pub(in crate::ui) fn end_card_profiles(ui: &mut Ui, id: Id, at: Pos2, tip: &str) {
     let card = ui.data_mut(|d| {
         d.remove::<Id>(card_scope());
+        d.remove::<Rect>(id.with("idle-power-header"));
         d.remove_temp::<CardProfiles>(id).unwrap_or_default()
     });
+    let profile_only = tip.is_empty();
     if card.entries.is_empty() && card.model_values.is_empty() {
-        help(ui, at, tip);
+        if !profile_only {
+            help(ui, at, tip);
+        }
         return;
     }
     let r = Rect::from_center_size(at, Vec2::splat(20.));
@@ -2413,7 +2608,9 @@ pub(in crate::ui) fn end_card_profiles(ui: &mut Ui, id: Id, at: Pos2, tip: &str)
             |ui| {
                 ui.set_min_width(186.);
                 ui.set_max_width(312.);
-                ui.label(tip);
+                if !profile_only {
+                    ui.label(tip);
+                }
                 // A combined card can include many controls. Keep actions at
                 // the bottom reachable, even on a short display.
                 ScrollArea::vertical()
@@ -2425,6 +2622,18 @@ pub(in crate::ui) fn end_card_profiles(ui: &mut Ui, id: Id, at: Pos2, tip: &str)
             },
         )
         .response;
+    if profile_only {
+        text(
+            ui,
+            response.rect.center(),
+            Align2::CENTER_CENTER,
+            "•••",
+            13.,
+            INK,
+        );
+        response.on_hover_text(tr("Open profile options and device values."));
+        return;
+    }
     // Paint the same circular treatment as the standard card help icon.
     ui.painter().circle_filled(
         response.rect.center(),
@@ -2456,12 +2665,13 @@ fn profile_menu(
     value: Value,
     stored: Option<Value>,
     live: Option<Value>,
-    show_name: bool,
+    (show_name, omit_performance_description): (bool, bool),
 ) -> Choice {
     let mut action = Choice::Keep;
     // Switches already have a label. Anchor the menu beside the switch,
     // leaving the full width for any manual slider below it.
     use crate::catalog::camera::{Feature, Property};
+    let compact_power_toggle = matches!(value, Value::Toggle(_)) && idle_power_toggle(pid, c);
     let switch = matches!((c,value),(Control::Camera(p),Value::Optics(d)) if
         d.auto.is_some() || p==Property::LowLight || matches!(p,Property::Isp(f) if f.toggle()||f==Feature::Compression));
     let dsp = matches!(c, Control::Processor(_));
@@ -2472,7 +2682,7 @@ fn profile_menu(
         && matches!(control_group(c), "Sensitivity" | "Polling Rate");
     let power_detail = power_description(pid, c);
     let tracking = c == Control::Tracking;
-    let inline = wheel && ui.available_width() >= 310.
+    let inline = (wheel || compact_power_toggle) && ui.available_width() >= 310.
         || (gaming
             || switch && ui.available_width() >= 310.
             || dsp && ui.available_width() >= 398.)
@@ -2535,7 +2745,7 @@ fn profile_menu(
             ui.label(tr("Choose the same lift-off distance for all surfaces."));
         } else if let Some(detail) = power_detail {
             ui.label(RichText::new(detail).color(INK));
-        } else if performance {
+        } else if performance && !omit_performance_description {
             ui.label(match c {
                 Control::Dpi { .. } | Control::Stages { .. } => {
                     tr("The number of dots-per-inch (DPI) of mouse movement.")
@@ -2543,6 +2753,8 @@ fn profile_menu(
                 _ => tr("The frequency (Hz) of data updates in a second."),
             });
         } else if show_name
+            && !compact_idle_duration(pid, c)
+            && !compact_power_toggle
             && !switch
             && !dsp
             && !gaming
@@ -2562,7 +2774,7 @@ fn profile_menu(
             ui.label(tr("Choose the same lift-off distance for all surfaces."));
         } else if let Some(detail) = power_detail {
             ui.label(RichText::new(detail).color(INK));
-        } else if performance {
+        } else if performance && !omit_performance_description {
             let detail = match c {
                 Control::Dpi { .. } => tr("The number of dots-per-inch (DPI) of mouse movement."),
                 Control::Stages { .. } => {
@@ -2571,7 +2783,7 @@ fn profile_menu(
                 _ => tr("The frequency (Hz) of data updates in a second."),
             };
             ui.label(RichText::new(detail).color(INK));
-        } else if show_name && !switch && !dsp && !gaming && !wheel {
+        } else if show_name && !compact_power_toggle && !switch && !dsp && !gaming && !wheel {
             if live.is_some() {
                 overline(ui, tr(control_title(pid, c)));
             } else {
@@ -2675,9 +2887,15 @@ fn support_text(p: &crate::catalog::Product) -> String {
         .join(" · ")
 }
 
+fn idle_power_toggle(pid: u16, c: Control) -> bool {
+    c.tab_for(pid) == "Power"
+        && matches!(control_group(c), "Dim Lighting" | "Wireless Power Saving")
+}
+
 fn control_title(pid: u16, c: Control) -> &'static str {
     match c {
         Control::FreeSpin => "Scrolling Mode",
+        Control::Indicator(_) => "LED Indicator",
         Control::SilenceDetection | Control::SilenceTimeout
             if crate::catalog::PRODUCTS
                 .get(&pid)
@@ -2820,42 +3038,56 @@ pub(crate) fn control_group(c: Control) -> &'static str {
 }
 // Share the same responsive rate row between the desktop and full-screen
 // selectors. The caller supplies the connection-specific rates and limit.
-fn rate_width(available: f32, gap: f32, count: usize) -> f32 {
-    ((available - gap * count.saturating_sub(1) as f32) / count.max(1) as f32)
-        .floor()
-        .clamp(62., 90.)
-}
 pub(super) fn rate_choices(
     ui: &mut Ui,
     rates: &[u16],
     limit: u16,
     selected: Option<u16>,
 ) -> Option<u16> {
-    let count = rates.iter().filter(|&&hz| hz <= limit).count();
-    let width = rate_width(ui.available_width(), ui.spacing().item_spacing.x, count);
-    let mut choice = None;
-    ui.horizontal_wrapped(|ui| {
-        for &rate in rates.iter().filter(|&&hz| hz <= limit) {
-            let title = RichText::new(rate.to_string()).color(INK);
-            if ui
-                .add(
-                    Button::new(title)
-                        .min_size(vec2(width, 28.))
-                        .fill(BG)
-                        .stroke(Stroke::new(
-                            1.,
-                            if selected == Some(rate) { GREEN } else { EDGE },
-                        ))
-                        .corner_radius(3.),
-                )
-                .on_hover_text(format!("{rate} Hz"))
-                .clicked()
-            {
-                choice = Some(rate);
-            }
-        }
+    numeric_choices(ui, rates, limit, selected, "Hz")
+}
+pub(super) fn numeric_choices(
+    ui: &mut Ui,
+    rates: &[u16],
+    limit: u16,
+    selected: Option<u16>,
+    unit: &str,
+) -> Option<u16> {
+    let available: Vec<_> = rates
+        .iter()
+        .copied()
+        .filter(|&rate| rate <= limit)
+        .collect();
+    if available.is_empty() {
+        return None;
+    }
+    let labels: Vec<_> = available.iter().map(u16::to_string).collect();
+    let names: Vec<_> = labels.iter().map(String::as_str).collect();
+    let index = available.iter().position(|&rate| Some(rate) == selected);
+    let strip = ui.push_id((unit, &available), |ui| {
+        numeric_strip_click(ui, &names, index).map(|i| available[i])
     });
-    choice
+    strip
+        .response
+        .on_hover_text(format!("{} {unit}", names.join(" / ")));
+    strip.inner
+}
+// Keep unsupported readbacks unchanged until the user explicitly selects a preset.
+fn power_presets<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    value: &mut T,
+    choices: &[T],
+    label: impl Fn(T) -> String,
+) {
+    let labels: Vec<_> = choices.iter().copied().map(label).collect();
+    let names: Vec<_> = labels.iter().map(String::as_str).collect();
+    let selected = choices
+        .iter()
+        .position(|v| *v == *value)
+        .unwrap_or(usize::MAX);
+    if let Some(index) = option_strip(ui, &names, selected) {
+        *value = choices[index];
+    }
 }
 fn polling_editor(ui: &mut Ui, pid: u16, c: Control, hz: &mut u16, limit: u16) -> bool {
     let choice = rate_choices(ui, c.rates_for(pid), limit, Some(*hz));
@@ -3135,6 +3367,120 @@ fn wheel_editor(ui: &mut Ui, c: Control, edit: &mut Value) -> bool {
     true
 }
 
+fn tracking_caption(ui: &mut Ui, label: &str) {
+    ui.label(RichText::new(label).size(14.).color(INK));
+}
+
+fn asymmetric_fields(ui: &mut Ui, lift: &mut u8, land: &mut u8, limit: u8) {
+    tracking_caption(ui, tr("LIFT-OFF DISTANCE"));
+    if amount(ui, "lift", lift, 2..=limit, 1, "", true) {
+        *land = (*land).min(*lift - 1);
+    }
+    tracking_caption(ui, tr("LANDING DISTANCE"));
+    if amount(ui, "land", land, 1..=limit - 1, 1, "", true) {
+        *lift = (*lift).max(*land + 1);
+    }
+}
+
+/// Illustrate selected settings, not a measured sensor height.
+fn tracking_diagram(ui: &mut Ui, family: crate::catalog::calibration::Family, sensor: Distances) {
+    let (lift, landing, lift_label) = match sensor {
+        Distances::Standard(distance) => {
+            let levels = family.levels();
+            let Some(index) = levels.iter().position(|&(n, _)| n == distance) else {
+                return;
+            };
+            let fraction = (index + 1) as f32 / levels.len() as f32;
+            (fraction, None, crate::i18n::uppercase(tr(levels[index].1)))
+        }
+        Distances::Asymmetric { lift, land } => {
+            let Some(max) = family.maximum() else {
+                return;
+            };
+            let max = f32::from(max);
+            (
+                f32::from(lift) / max,
+                Some((
+                    f32::from(land) / max,
+                    format!("{} · {land}", tr("LANDING DISTANCE")),
+                )),
+                format!("{} · {lift}", tr("LIFT-OFF DISTANCE")),
+            )
+        }
+    };
+    // Keep translated labels above the plot. Adjacent values can be closer
+    // together than one line of text on the 26-step sensor.
+    let width = ui.available_width();
+    let label_width = if landing.is_some() {
+        width / 2. - 22.
+    } else {
+        width - 32.
+    };
+    let label = |s, ink| {
+        ui.painter()
+            .layout(s, FontId::proportional(12.), ink, label_width.max(1.))
+    };
+    let lift_label = label(lift_label, GREEN);
+    let landing = landing.map(|(fraction, text)| (fraction, label(text, INK)));
+    let legend = lift_label
+        .size()
+        .y
+        .max(landing.as_ref().map_or(0., |(_, s)| s.size().y));
+    let (r, _) = ui.allocate_exact_size(vec2(width, 126. + legend), Sense::hover());
+    let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    painter.rect_filled(r, 3, Color32::from_gray(41));
+    let left = r.left() + 12.;
+    let right = r.right() - 12.;
+    let base = r.bottom() - 16.;
+    let center = r.center().x;
+    let height = 96.;
+    let y = |fraction: f32| base - height * fraction.clamp(0., 1.);
+    let lift_y = y(lift);
+    painter.rect_filled(
+        Rect::from_min_max(pos2(left, lift_y), pos2(right, base)),
+        0,
+        Color32::from_rgba_unmultiplied(68, 214, 44, 12),
+    );
+    for fraction in [0.25, 0.5, 0.75, 1.] {
+        painter.line_segment(
+            [pos2(left, y(fraction)), pos2(right, y(fraction))],
+            Stroke::new(1., Color32::from_gray(53)),
+        );
+    }
+    let dashed = |at: f32, color: Color32| {
+        let mut x = left;
+        while x < right {
+            painter.line_segment(
+                [pos2(x, at), pos2((x + 6.).min(right), at)],
+                Stroke::new(1.5, color),
+            );
+            x += 10.;
+        }
+    };
+    painter.line_segment(
+        [pos2(center, base), pos2(center, lift_y)],
+        Stroke::new(1.5, GREEN),
+    );
+    dashed(lift_y, GREEN);
+    painter.circle_filled(pos2(center, lift_y), 4.5, GREEN);
+    painter.galley(pos2(left + 4., r.top() + 6.), lift_label, GREEN);
+    if let Some((fraction, label)) = landing {
+        let land_y = y(fraction);
+        dashed(land_y, INK);
+        painter.circle_filled(pos2(center, land_y), 4., INK);
+        painter.galley(pos2(right - 4. - label.size().x, r.top() + 6.), label, INK);
+    }
+    painter.line_segment([pos2(left, base), pos2(right, base)], Stroke::new(2., SOFT));
+    let mut x = left + 6.;
+    while x <= right {
+        painter.line_segment(
+            [pos2(x, base + 2.), pos2(x - 6., base + 9.)],
+            Stroke::new(1., EDGE),
+        );
+        x += 12.;
+    }
+}
+
 /// Map the rail to the supported level indices, not raw protocol values.
 fn tracking_distance_rail(ui: &mut Ui, levels: &[(u8, &str)], distance: &mut u8) {
     let Some(index) = levels.iter().position(|&(n, _)| n == *distance) else {
@@ -3146,7 +3492,7 @@ fn tracking_distance_rail(ui: &mut Ui, levels: &[(u8, &str)], distance: &mut u8)
         return;
     }
     let mut fraction = index as f32 / steps as f32;
-    let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+    let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
     let track = Rect::from_min_size(bounds.min, vec2(bounds.width(), 20.));
     let enabled = ui.is_enabled();
     if rail(
@@ -3163,7 +3509,7 @@ fn tracking_distance_rail(ui: &mut Ui, levels: &[(u8, &str)], distance: &mut u8)
         }
     }
     for (i, &(_, name)) in levels.iter().enumerate() {
-        let x = bounds.left() + bounds.width() * i as f32 / steps as f32;
+        let x = bounds.left() + 8. + (bounds.width() - 16.).max(1.) * i as f32 / steps as f32;
         let align = if i == 0 {
             Align2::LEFT_CENTER
         } else if i == steps {
@@ -3173,7 +3519,7 @@ fn tracking_distance_rail(ui: &mut Ui, levels: &[(u8, &str)], distance: &mut u8)
         };
         text(
             ui,
-            pos2(x, bounds.top() + 31.),
+            pos2(x, bounds.top() + 29.),
             align,
             crate::i18n::uppercase(tr(name)),
             14.,
@@ -3207,6 +3553,24 @@ fn value_editor(
         return;
     }
     match (c, edit) {
+        (Control::SmartDimming, Value::SmartDimming(on, level)) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.;
+                field_switch(ui, on, tr("SMART DIMMING"));
+                if crate::catalog::smart_dimming::unofficial_native(pid) {
+                    crate::ui::style::FeatureDisclosure::UNOFFICIAL_NATIVE_BETA.show(ui);
+                }
+            });
+            caption(
+                ui,
+                tr("Auto-dim mouse lighting during use in wireless mode to conserve battery."),
+            );
+            ui.add_enabled_ui(*on, |ui| {
+                if let Some(i) = option_strip(ui, &["0%", "25%", "50%"], usize::from(*level / 25)) {
+                    *level = i as u8 * 25;
+                }
+            });
+        }
         (Control::Ports, Value::Ports(p)) => super::ports::edit(ui, pid, p),
         (Control::CoolingLights, Value::CoolingLights(x, y)) => super::cooler::levels(ui, x, y),
         (Control::Cooler(part), Value::Cooler(v)) => super::cooler::modes(ui, part, v),
@@ -3228,10 +3592,8 @@ fn value_editor(
             }
         }
         (Control::BluetoothSleep, Value::PowerMinutes(minutes)) => {
-            ui.horizontal_wrapped(|ui| {
-                for n in [0, 5, 15, 30, 45, 60] {
-                    ui.selectable_value(minutes, n, notice(Value::PowerMinutes(n).display()));
-                }
+            power_presets(ui, minutes, &[0, 5, 15, 30, 45, 60], |n| {
+                notice(Value::PowerMinutes(n).display())
             });
         }
         (
@@ -3448,10 +3810,8 @@ fn value_editor(
             }
         }
         (Control::Gamepad(_), Value::Deadzone(n)) => {
-            ui.horizontal_wrapped(|ui| {
-                for pct in crate::catalog::gamepad::DEADZONES {
-                    ui.selectable_value(n, pct, format!("{pct}%"));
-                }
+            power_presets(ui, n, &crate::catalog::gamepad::DEADZONES, |pct| {
+                format!("{pct}%")
             });
             if *n < 7 {
                 caption(
@@ -3461,10 +3821,8 @@ fn value_editor(
             }
         }
         (Control::Gamepad(_), Value::Clutch(n)) => {
-            ui.horizontal_wrapped(|ui| {
-                for pct in crate::catalog::gamepad::CLUTCH {
-                    ui.selectable_value(n, pct, format!("{pct}%"));
-                }
+            power_presets(ui, n, &crate::catalog::gamepad::CLUTCH, |pct| {
+                format!("{pct}%")
             });
             caption(
                 ui,
@@ -3624,6 +3982,7 @@ fn value_editor(
                 );
             }
             if *mode == crate::catalog::listening::Mode::Smart {
+                crate::ui::style::FeatureDisclosure::software_with_origin(true, false).show(ui);
                 caption(
                     ui,
                     tr(
@@ -3738,38 +4097,17 @@ fn value_editor(
                 ui.label(tr("This function applies to the entire OLED display."));
                 amount(ui, "oled", n, Setting::minimum(pid)..=100, 1, "%", true);
             } else if matches!(s, Setting::Home | Setting::Dim) {
-                ui.label(if s == Setting::Home {
-                    tr("Show the home screen after (seconds)")
-                } else {
-                    tr("Dim the display after (minutes)")
-                });
-                ui.horizontal_wrapped(|ui| {
-                    for &choice in s.choices(pid) {
-                        let label = if choice == 0 {
-                            notice(s.describe(choice))
-                        } else if s == Setting::Home {
-                            (u16::from(choice) * 5).to_string()
-                        } else {
-                            choice.to_string()
-                        };
-                        if ui
-                            .add(
-                                Button::new(label)
-                                    .min_size(vec2(46., 26.))
-                                    .fill(BG)
-                                    .stroke(Stroke::new(
-                                        1.,
-                                        if *n == choice { GREEN } else { EDGE },
-                                    ))
-                                    .corner_radius(3.),
-                            )
-                            .on_hover_text(notice(s.describe(choice)))
-                            .clicked()
-                        {
-                            *n = choice;
-                        }
+                power_presets(ui, n, s.choices(pid), |choice| {
+                    if choice == 0 {
+                        notice(s.describe(choice))
+                    } else if s == Setting::Home {
+                        trf!("{0} sec", u16::from(choice) * 5)
+                    } else {
+                        trf!("{0} min", choice)
                     }
                 });
+            } else if s == Setting::Warning {
+                power_presets(ui, n, s.choices(pid), |choice| notice(s.describe(choice)));
             } else {
                 ui.horizontal_wrapped(|ui| {
                     for &choice in s.choices(pid) {
@@ -3814,10 +4152,8 @@ fn value_editor(
             }
         }
         (Control::Gamepad(_), Value::Sleep(seconds)) => {
-            ui.horizontal_wrapped(|ui| {
-                for sec in crate::catalog::gamepad::TIMEOUTS {
-                    ui.selectable_value(seconds, sec, trf!("{0} min", sec / 60));
-                }
+            power_presets(ui, seconds, &crate::catalog::gamepad::TIMEOUTS, |sec| {
+                trf!("{0} min", sec / 60)
             });
         }
         (Control::Dpi { max, .. }, value @ Value::Dpi(..))
@@ -3903,22 +4239,23 @@ fn value_editor(
                         .unwrap_or_else(|| family.fallback(asymmetric))
                 });
             }
+            ui.add_space(8.);
+            if !family.supports(*sensor) {
+                ui.label(tr("Unknown tracking distance"));
+                return;
+            }
+            tracking_diagram(ui, family, *sensor);
+            ui.add_space(8.);
             match sensor {
                 Standard(distance) => {
-                    ui.add_space(22.);
-                    ui.label(tr("TRACKING DISTANCE"));
+                    tracking_caption(ui, tr("TRACKING DISTANCE"));
                     tracking_distance_rail(ui, family.levels(), distance);
                 }
                 Asymmetric { lift, land } => {
                     let Some(limit) = family.maximum() else {
                         return;
                     };
-                    ui.label(tr("Lift-off distance"));
-                    amount(ui, "lift", lift, 2..=limit, 1, "", true);
-                    *land = (*land).min(*lift - 1);
-                    ui.label(tr("Landing distance"));
-                    amount(ui, "land", land, 1..=limit - 1, 1, "", true);
-                    *lift = (*lift).max(*land + 1);
+                    asymmetric_fields(ui, lift, land, limit);
                 }
             }
         }
@@ -3988,6 +4325,9 @@ fn value_editor(
                 *gaming = i != 0;
             }
         }
+        (_, Value::Toggle(on)) if idle_power_toggle(pid, c) => {
+            idle_power_switch(ui, on, tr(control_title(pid, c)));
+        }
         (_, Value::Toggle(on)) => {
             ui.horizontal(|ui| {
                 let (b, _) = ui.allocate_exact_size(vec2(32., 18.), Sense::hover());
@@ -4010,15 +4350,8 @@ fn value_editor(
             };
             match range {
                 Range::Presets => {
-                    ui.horizontal_wrapped(|ui| {
-                        for choice in PRESETS {
-                            ui.selectable_value(
-                                seconds,
-                                u16::from(choice) * 60,
-                                trf!("{0} min", choice),
-                            );
-                        }
-                    });
+                    let choices = PRESETS.map(|choice| u16::from(choice) * 60);
+                    power_presets(ui, seconds, &choices, |time| trf!("{0} min", time / 60));
                 }
                 Range::Minutes(min, max) => {
                     let mut n = (*seconds / 60).clamp(u16::from(min), u16::from(max)) as u8;
@@ -4122,9 +4455,9 @@ fn value_editor(
             });
         }
         (_, Value::Indicator(mode)) => {
-            ui.horizontal_wrapped(|ui| {
+            ui.vertical(|ui| {
                 for m in 1..=3 {
-                    ui.selectable_value(mode, m, notice(Value::Indicator(m).display()));
+                    ui.radio_value(mode, m, notice(Value::Indicator(m).display()));
                 }
             });
         }
@@ -4229,6 +4562,96 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_inventory_requires_a_completed_scan() {
+        let mut b = Browser::default();
+        assert!(!b.inventory_current);
+        b.refresh(Ok(crate::worker::Inventory::default()), false);
+        assert!(b.inventory_current && b.connected_models().is_empty());
+        b.refresh(Err("Unavailable".into()), false);
+        assert!(!b.inventory_current);
+        b.refresh(Ok(crate::worker::Inventory::default()), false);
+        assert!(b.inventory_current);
+    }
+
+    #[test]
+    fn smart_dimming_does_not_commit_a_click_without_a_unique_usb_arrival() {
+        use crate::catalog::units::Unit;
+        for (pid, radio) in [(0xaa, None), (0xab, Some(crate::pairing::DOCK_PRO))] {
+            let ctx = Context::default();
+            let mut app = App::workspace(&ctx);
+            let master = radio.unwrap_or(pid);
+            let unit = Unit::new(master, b"port", 1);
+            app.open_product(pid);
+            app.hardware.connected.push(master);
+            if let Some(receiver) = radio {
+                app.hardware.radios.insert(pid, receiver);
+                app.hardware.connected.push(pid);
+            }
+            let before = Value::SmartDimming(true, 25);
+            app.hardware
+                .received(pid, Ok(vec![(Control::SmartDimming, Ok(before))]));
+            let library = app.library.clone();
+            for filter in [Some(("Lighting", "Smart Dimming")), None] {
+                let frame = |app: &mut App, events| {
+                    crate::ui::offscreen_frame(
+                        &ctx,
+                        RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            ui.set_width(560.);
+                            app.product_controls(ui, pid, filter);
+                        },
+                    )
+                };
+                let warning = |out: &FullOutput| {
+                    let text = tr("Could not verify the lighting controller. Refresh the device.");
+                    out.shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text))
+                };
+                app.hardware.arrivals.remove(&master);
+                assert!(app.hardware.smart_dimming_arrival(pid).is_none());
+                let out = frame(&mut app, vec![]);
+                assert!(warning(&out));
+                let pos = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == "50%" => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .expect("Dimming percentage");
+                frame(&mut app, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(
+                        &mut app,
+                        vec![Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        }],
+                    );
+                }
+                assert_eq!(app.hardware.readings[0].2, Some(before));
+                app.hardware.arrivals.insert(master, unit);
+                assert_eq!(app.hardware.smart_dimming_arrival(pid), Some(unit));
+                assert!(!warning(&frame(&mut app, vec![])));
+                app.hardware.connected.push(pid);
+                assert!(app.hardware.smart_dimming_arrival(pid).is_none());
+                assert!(warning(&frame(&mut app, vec![])));
+                app.hardware.connected.pop();
+                assert!(app.pending.is_none() && app.confirmation.is_none());
+                assert!(!app.writes.in_progress() && app.library == library);
+            }
+        }
+    }
+
+    #[test]
     fn switching_pages_cannot_seed_a_different_devices_edit_buffer() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
@@ -4281,13 +4704,216 @@ mod tests {
     }
 
     #[test]
-    fn polling_rate_rows_fit_wide_cards_and_keep_minimum_button_width() {
-        for count in [1, 3, 5, 6] {
-            let width = rate_width(520., 8., count);
-            assert!(width * count as f32 + 8. * (count - 1) as f32 <= 520.);
-            assert!((62.0..=90.0).contains(&width));
+    fn tracking_diagram_draws_selected_distances() {
+        use crate::catalog::calibration::Family;
+        let ctx = Context::default();
+        configure_fonts(&ctx);
+        for (family, sensor) in [
+            (Family::LowHigh, Distances::Standard(3)),
+            (Family::Orca, Distances::Asymmetric { lift: 13, land: 8 }),
+            (Family::Pixart, Distances::Asymmetric { lift: 3, land: 2 }),
+        ] {
+            let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(520.);
+                tracking_diagram(ui, family, sensor);
+            });
+            assert!(frame.shapes.iter().any(|shape| {
+                matches!(&shape.shape, Shape::Text(t) if !t.galley.text().is_empty())
+            }));
         }
-        assert_eq!(rate_width(250., 8., 6), 62.);
+    }
+
+    #[test]
+    fn narrow_tracking_diagram_keeps_adjacent_translated_labels_separate() {
+        use crate::catalog::calibration::Family;
+        let previous = Language::current();
+        Language::French.activate();
+        let ctx = Context::default();
+        configure_fonts(&ctx);
+        let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(230.);
+            tracking_diagram(
+                ui,
+                Family::Orca,
+                Distances::Asymmetric { lift: 26, land: 25 },
+            );
+        });
+        previous.activate();
+        let labels: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let Shape::Text(t) = &shape.shape {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(labels.len(), 2);
+        assert!(!labels[0].intersects(labels[1]));
+    }
+
+    #[test]
+    fn unknown_tracking_values_are_not_normalized_when_the_editor_opens() {
+        use crate::catalog::calibration::Family;
+        let pid = *PRODUCTS
+            .keys()
+            .find(|&&id| Family::for_pid(id) == Some(Family::Orca))
+            .unwrap();
+        let ctx = Context::default();
+        for (lift, land) in [(0, 0), (13, 13), (27, 12), (26, 255)] {
+            let reported = Value::Tracking(Distances::Asymmetric { lift, land });
+            let mut edit = reported;
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(250.);
+                value_editor(
+                    ui,
+                    pid,
+                    Control::Tracking,
+                    &mut edit,
+                    &mut StageOptions::default(),
+                    EditorOptions::default(),
+                );
+            });
+            assert_eq!(edit, reported);
+        }
+    }
+
+    #[test]
+    fn tracking_asymmetric_fields_preserve_values_without_input() {
+        let ctx = Context::default();
+        let mut lift = 13;
+        let mut land = 12;
+        crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+            ui.set_width(520.);
+            asymmetric_fields(ui, &mut lift, &mut land, 26);
+        });
+        assert_eq!((lift, land), (13, 12));
+    }
+
+    #[test]
+    fn polling_rate_strip_preserves_selection_without_input() {
+        let ctx = Context::default();
+        style::configure(&ctx);
+        for width in [180., 250., 520.] {
+            crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+                ui.set_width(width);
+                assert_eq!(
+                    rate_choices(ui, &[125, 250, 500, 1000, 2000, 4000], 2000, Some(1000)),
+                    None
+                );
+                assert_eq!(rate_choices(ui, &[125, 500, 1000], 1000, Some(2000)), None);
+                assert_eq!(rate_choices(ui, &[125, 500, 1000], 0, None), None);
+                let mut delay = 27_u16;
+                power_presets(ui, &mut delay, &[0, 5, 15, 30, 45, 60], |n| n.to_string());
+                power_presets(ui, &mut delay, &[], |n| n.to_string());
+                assert_eq!(delay, 27);
+            });
+        }
+    }
+
+    #[test]
+    fn numeric_choices_fit_narrow_cards_and_the_fixed_device_row_at_each_scale() {
+        let ctx = Context::default();
+        style::configure(&ctx);
+        let original = Language::current();
+        let rates = [125, 500, 1000, 2000, 4000, 8000];
+        let steps = [1, 10, 25, 50, 100, 200, 500];
+        for &language in Language::ALL {
+            language.activate();
+            for scale in [0.71875, 1., 1.25, 1.5, 1.75, 2., 2.5] {
+                let mut input = RawInput::default();
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                for (width, height, options, unit) in [
+                    (180., 150., &steps[..], "DPI"),
+                    (180., 150., &rates, "Hz"),
+                    (295., 100., &rates, "Hz"),
+                    // The dedicated device page has a fixed 36-point row.
+                    (520., 36., &rates, "Hz"),
+                ] {
+                    let bounds = rect(Pos2::ZERO, 10., 10., width, height);
+                    let frame = crate::ui::offscreen_frame(&ctx, input.clone(), |ui| {
+                        let mut row = child(ui, bounds, "numeric");
+                        assert_eq!(
+                            numeric_choices(&mut row, options, u16::MAX, Some(500), unit),
+                            None
+                        );
+                        assert!(
+                            bounds.contains_rect(row.min_rect()),
+                            "{language:?} at {scale}x {width}pt"
+                        );
+                    });
+                    let labels: Vec<_> = frame
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| {
+                            let Shape::Text(t) = &shape.shape else {
+                                return None;
+                            };
+                            let text = Rect::from_min_size(t.pos, t.galley.size());
+                            assert!(
+                                shape.clip_rect.contains_rect(text),
+                                "{language:?} at {scale}x {width}pt: {text:?}"
+                            );
+                            t.galley.text().parse::<u16>().ok()
+                        })
+                        .collect();
+                    assert_eq!(labels, options, "{language:?} at {scale}x {width}pt");
+                }
+            }
+        }
+        original.activate();
+    }
+
+    #[test]
+    fn wrapped_rate_clicks_address_their_own_row_and_respect_the_limit() {
+        let ctx = Context::default();
+        style::configure(&ctx);
+        let draw = |events, limit| {
+            let mut clicked = None;
+            let frame = crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(180., 250.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    clicked =
+                        rate_choices(ui, &[125, 500, 1000, 2000, 4000, 8000], limit, Some(1000));
+                },
+            );
+            (frame, clicked)
+        };
+        let (frame, clicked) = draw(vec![], 8000);
+        assert_eq!(clicked, None);
+        let pos = frame
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == "8000" => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            })
+            .unwrap();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            draw(vec![Event::PointerMoved(pos), click(true)], 8000).1,
+            None
+        );
+        assert_eq!(draw(vec![click(false)], 8000).1, Some(8000));
+        assert_eq!(draw(vec![], 8000).1, None);
+        assert_eq!(draw(vec![click(true)], 8000).1, None);
+        assert_eq!(draw(vec![click(false)], 1000).1, None);
     }
 
     #[test]
@@ -5050,6 +5676,11 @@ mod tests {
             if control != bundled {
                 app.hardware.radios.insert(pid, HYPERPOLLING);
             }
+            let expected = &[125, 500, 1000, 2000, 4000, 8000][..n];
+            // Verify the transport's supported rates independently of the
+            // visible choices at each scale.
+            assert_eq!(control.rates_for(pid), expected);
+            assert!(app.hardware.rate_limit(pid) >= *expected.last().unwrap());
             app.hardware
                 .received(pid, Ok(vec![(control, Ok(Value::Polling(current)))]));
             for (width, scale) in [(295., 1.5), (540., 1.)] {
@@ -5077,7 +5708,7 @@ mod tests {
                     .iter()
                     .filter_map(|s| s.parse::<u16>().ok())
                     .collect();
-                assert_eq!(rates, [125, 500, 1000, 2000, 4000, 8000][..n], "{labels:?}");
+                assert_eq!(rates, expected, "{labels:?}");
                 assert!(
                     caption.is_empty() || labels.iter().any(|s| s.contains(caption)),
                     "{labels:?}"
@@ -5363,6 +5994,36 @@ mod tests {
         b.refresh(Ok(scan), false);
         assert!(b.readings.is_empty());
         assert_eq!(b.arriving, None);
+    }
+
+    #[test]
+    fn failed_discovery_keeps_arrival_comparison_but_no_cached_readings() {
+        use crate::{catalog::units::Unit, worker::Inventory};
+        let mut b = Browser::default();
+        let mut next = Inventory {
+            usb: vec![DOCK, WIRED],
+            radios: [(0xa8, DOCK)].into(),
+            arrivals: [
+                (DOCK, Unit::new(DOCK, b"dock", 1)),
+                (WIRED, Unit::new(WIRED, b"mouse", 2)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        b.refresh(Ok(next.clone()), true);
+        assert!(b.lost_connections(&next).is_empty());
+        for _ in 0..2 {
+            b.refresh(Err("Scan interrupted".into()), false);
+            assert!(b.inventory_failed() && b.connected.is_empty() && b.radios.is_empty());
+            assert!(b.arriving.is_none() && b.lost_connections(&next).is_empty());
+        }
+        next.arrivals.insert(DOCK, Unit::new(DOCK, b"dock", 3));
+        assert_eq!(b.lost_connections(&next), [DOCK, 0xa8]);
+        next.arrivals.insert(WIRED, Unit::new(WIRED, b"other", 4));
+        assert_eq!(b.lost_connections(&next), [DOCK, WIRED, 0xa8]);
+        b.refresh(Ok(next.clone()), false);
+        assert!(!b.inventory_failed() && b.lost_connections(&next).is_empty());
+        assert_eq!(b.connected, [DOCK, WIRED, 0xa8]);
     }
 
     #[test]

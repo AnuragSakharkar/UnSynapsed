@@ -14,6 +14,7 @@ pub(super) struct Pane {
     preview: Option<ScreenPreview>,
     texture: Option<TextureHandle>,
     frame: Option<Thumbnail>,
+    owner: Id,
     opened: Option<Monitor>,
     area: Area,
     drawn: bool,
@@ -22,13 +23,14 @@ pub(super) struct Pane {
 }
 
 impl Pane {
-    pub(super) fn start(monitor: Option<Monitor>, bounds: [i32; 4]) -> Option<Self> {
+    pub(super) fn start(owner: Id, monitor: Option<Monitor>, bounds: [i32; 4]) -> Option<Self> {
         let area = region(bounds)?;
         let preview = ScreenPreview::open(area, monitor).ok()?;
         Some(Self {
             preview: Some(preview),
             texture: None,
             frame: None,
+            owner,
             opened: monitor,
             area,
             drawn: false,
@@ -43,6 +45,10 @@ impl Pane {
 
     pub(super) fn failed(&self) -> bool {
         self.failed
+    }
+
+    pub(super) fn belongs_to(&self, owner: Id) -> bool {
+        self.owner == owner
     }
 
     pub(super) fn display(&self) -> Option<Monitor> {
@@ -198,7 +204,7 @@ mod tests {
 
     #[test]
     fn start_reports_unavailable_capture_in_tests() {
-        assert!(Pane::start(None, [0, 0, 100, 100]).is_none());
+        assert!(Pane::start(Id::NULL, None, [0, 0, 100, 100]).is_none());
     }
 
     #[test]
@@ -230,6 +236,7 @@ mod tests {
             preview: None,
             texture: None,
             frame: Some(frame()),
+            owner: Id::NULL,
             opened: None,
             area: Area([0, 0, 100, 100]),
             drawn: false,

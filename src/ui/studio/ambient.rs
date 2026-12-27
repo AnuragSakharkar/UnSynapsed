@@ -261,6 +261,28 @@ pub(in crate::ui) fn ambient_rate(
 }
 
 impl State {
+    /// Ambient and Studio are separate tabs. Keep the eyedropper beside
+    /// an explicit preview in Properties, using the same display and crop.
+    pub(in crate::ui) fn color_preview(
+        &mut self,
+        ui: &mut Ui,
+        preset: Option<Preset>,
+        armed: bool,
+    ) -> Option<crate::studio::Rgb> {
+        let wayland = wayland();
+        let bounds = preset.map_or(self.ambient.area, |p| p.region.map(i32::from));
+        ui.collapsing(tr("Ambient preview"), |ui| {
+            if self.ambient.displays.draw(ui, wayland) {
+                self.ambient.screen_preview(ui, wayland, bounds, armed)
+            } else {
+                self.ambient.preview = None;
+                None
+            }
+        })
+        .body_returned
+        .flatten()
+    }
+
     pub(in crate::ui) fn stop_ambient_preview(&mut self) {
         self.ambient.preview = None;
         self.ambient.preview_notice = false;
@@ -278,6 +300,13 @@ impl State {
             self.stop_ambient_preview();
         }
     }
+}
+
+struct AmbientView<'a> {
+    ready: bool,
+    wayland: bool,
+    scope: Id,
+    runs: &'a BTreeMap<u64, Run>,
 }
 
 impl Controls {
@@ -380,9 +409,14 @@ impl Controls {
         &mut self,
         ui: &mut Ui,
         wayland: bool,
+        area: [i32; 4],
         armed: bool,
     ) -> Option<crate::studio::Rgb> {
-        if self.preview.as_ref().is_some_and(preview_pane::Pane::stale) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.stale() || !p.belongs_to(ui.id()))
+        {
             self.preview = None;
         }
         let open = self.preview.is_some();
@@ -392,7 +426,7 @@ impl Controls {
             if open {
                 self.preview = None;
             } else {
-                self.preview = preview_pane::Pane::start(self.displays.selected(), self.area);
+                self.preview = preview_pane::Pane::start(ui.id(), self.displays.selected(), area);
                 self.preview_notice = self.preview.is_none();
             }
         }
@@ -411,7 +445,7 @@ impl Controls {
             self.preview = None;
             return None;
         }
-        let picked = pane.show(ui, self.area, armed);
+        let picked = pane.show(ui, area, armed);
         if pane.failed() {
             self.preview = None;
             self.preview_notice = true;
@@ -419,61 +453,82 @@ impl Controls {
         picked
     }
 
-    #[cfg(test)]
-    fn draw(
+    fn device_controls(
         &mut self,
         ui: &mut Ui,
         choices: &BTreeMap<Output, (Unit, usize)>,
-        ready: bool,
-        wayland: bool,
-        scope: Id,
-        runs: &BTreeMap<u64, Run>,
-    ) -> bool {
-        self.draw_picking(ui, choices, ready, wayland, scope, runs, false)
-            .0
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_picking(
-        &mut self,
-        ui: &mut Ui,
-        choices: &BTreeMap<Output, (Unit, usize)>,
-        ready: bool,
-        wayland: bool,
-        scope: Id,
-        runs: &BTreeMap<u64, Run>,
-        armed: bool,
-    ) -> (bool, Option<crate::studio::Rgb>) {
-        self.checked.retain(|target, unit| {
-            choices
-                .get(target)
-                .is_some_and(|(current, _)| current == unit)
-        });
+        thumbnail: &mut impl FnMut(&mut Ui, Output),
+    ) {
         if !choices.is_empty() {
-            ui.label(tr("Devices"));
-        }
-        for (&target, &(unit, lights)) in choices {
-            let mut enabled = self.checked.contains_key(&target);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .push_id(("ambient-target", target, unit), |ui| {
-                        ui.checkbox(&mut enabled, output_name(target)).changed()
-                    })
-                    .inner
-                {
-                    if enabled {
-                        self.checked.insert(target, unit);
-                    } else {
-                        self.checked.remove(&target);
+            ui.label(RichText::new(tr("Devices")).strong());
+            ui.push_id(("ambient-bulk", choices), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if command(ui, tr("Select all")).clicked() {
+                        self.checked = choices.iter().map(|(&t, &(unit, _))| (t, unit)).collect();
                     }
-                }
-                if lights == 0 {
-                    ui.weak(tr("Zones"));
-                } else {
-                    ui.weak(format!("{} · {lights}", tr("LEDs")));
-                }
+                    if command(ui, tr("Deselect all")).clicked() {
+                        self.checked.clear();
+                    }
+                })
             });
+            for (&target, &(unit, lights)) in choices {
+                let mut enabled = self.checked.contains_key(&target);
+                ui.push_id(("ambient-target", target, unit), |ui| {
+                    let width = ui.available_width().max(1.);
+                    if width >= 240. {
+                        let (row, _) = ui.allocate_exact_size(vec2(width, 46.), Sense::hover());
+                        let image = Rect::from_min_size(row.min + vec2(0., 3.), vec2(40., 40.));
+                        thumbnail(&mut child(ui, image, "photo"), target);
+                        let (name, status) = (
+                            Rect::from_min_max(
+                                row.min + vec2(48., 0.),
+                                pos2(row.right() - 96., row.bottom()),
+                            ),
+                            Rect::from_min_max(pos2(row.right() - 90., row.top()), row.max),
+                        );
+                        let mut name_ui = child(ui, name, "name");
+                        // A sized checkbox centers the entire label in its rectangle.
+                        // Keep the checkbox adjacent to the actual device thumbnail.
+                        if name_ui
+                            .with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.checkbox(&mut enabled, output_name(target))
+                            })
+                            .inner
+                            .changed()
+                        {
+                            if enabled {
+                                self.checked.insert(target, unit);
+                            } else {
+                                self.checked.remove(&target);
+                            }
+                        }
+                        let label = if lights == 0 {
+                            tr("Zones").to_owned()
+                        } else {
+                            format!("{} · {lights}", tr("LEDs"))
+                        };
+                        fit_label(ui, status, Align::Max, &label, 12., SOFT);
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            thumbnail(ui, target);
+                            if ui.checkbox(&mut enabled, output_name(target)).changed() {
+                                if enabled {
+                                    self.checked.insert(target, unit);
+                                } else {
+                                    self.checked.remove(&target);
+                                }
+                            }
+                            if lights == 0 {
+                                ui.weak(tr("Zones"));
+                            } else {
+                                ui.weak(format!("{} · {lights}", tr("LEDs")));
+                            }
+                        });
+                    }
+                });
+            }
         }
+        ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.spatial, true, tr("Map colors to LEDs"));
             ui.selectable_value(&mut self.spatial, false, tr("One color"));
@@ -481,27 +536,68 @@ impl Controls {
         if self.spatial {
             caption(
                 ui,
-                tr("Use Move to arrange the devices. Devices limited to zones show one color."),
+                tr(
+                    "Use Studio > Move to arrange the devices. Devices limited to zones show one color.",
+                ),
             );
         }
+    }
+
+    fn region_controls(
+        &mut self,
+        ui: &mut Ui,
+        wayland: bool,
+        runs: &BTreeMap<u64, Run>,
+        has_devices: bool,
+    ) -> bool {
         // A saved Wayland display can always be forgotten, including after
         // the last light is unplugged or management has been turned off.
-        let found = (wayland || !choices.is_empty()) && self.displays.draw(ui, wayland);
+        let found = (wayland || has_devices) && self.displays.draw(ui, wayland);
         region::interactive_region(
             ui,
             &mut self.area,
             self.displays.selected(),
             found.then(|| (runs, self.displays.choice(wayland))),
         );
-        let picked = if found {
-            self.screen_preview(ui, wayland, armed)
+        if found {
+            self.screen_preview(ui, wayland, self.area, false);
         } else {
             self.preview = None;
-            None
-        };
+        }
         if let Some(rate) = ambient_rate(ui, "Refresh Rate", Some(self.rate)) {
             self.rate = rate;
         }
+        found
+    }
+
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        choices: &BTreeMap<Output, (Unit, usize)>,
+        view: AmbientView<'_>,
+        mut thumbnail: impl FnMut(&mut Ui, Output),
+    ) -> bool {
+        let AmbientView {
+            ready,
+            wayland,
+            scope,
+            runs,
+        } = view;
+        self.checked.retain(|target, unit| {
+            choices
+                .get(target)
+                .is_some_and(|(current, _)| current == unit)
+        });
+        let found = if ui.available_width() >= 760. {
+            ui.columns(2, |columns| {
+                self.device_controls(&mut columns[0], choices, &mut thumbnail);
+                self.region_controls(&mut columns[1], wayland, runs, !choices.is_empty())
+            })
+        } else {
+            self.device_controls(ui, choices, &mut thumbnail);
+            ui.separator();
+            self.region_controls(ui, wayland, runs, !choices.is_empty())
+        };
         self.adjust(ui);
         ui.checkbox(
             &mut self.keep,
@@ -521,16 +617,14 @@ impl Controls {
             self.overlay.then_some((self.blend, self.opacity)),
             self.displays.choice(wayland),
         );
-        let start = ui
-            .push_id(request, |ui| {
-                primary(
-                    ui,
-                    tr("Start Ambient"),
-                    found && ready && !self.checked.is_empty(),
-                )
-            })
-            .inner;
-        (start, picked)
+        ui.push_id(request, |ui| {
+            primary(
+                ui,
+                tr("Start Ambient"),
+                found && ready && !self.checked.is_empty(),
+            )
+        })
+        .inner
     }
 }
 
@@ -567,32 +661,24 @@ impl App {
         ui: &mut Ui,
         positions: &BTreeMap<Output, [i16; 2]>,
         add_layer: bool,
-        armed: bool,
-    ) -> Option<crate::studio::Rgb> {
+    ) {
         let stored = self.ambient_draft().ambient;
         self.studio.ambient.restore(stored);
         if add_layer {
             self.studio.ambient.overlay = true;
             self.edit_ambient_preset(self.studio.ambient.preset(), false);
         }
-        let expand = add_layer || self.studio.ambient.focus.is_some();
-        let response = CollapsingHeader::new(tr("Ambient"))
-            .open(expand.then_some(true))
-            .show(ui, |ui| self.ambient_controls(ui, positions, armed));
-        if expand {
-            response.header_response.scroll_to_me(Some(Align::Min));
-        }
-        response.body_returned.flatten()
+        compact_card(ui, |ui| {
+            heading(ui, tr("Ambient"));
+            self.ambient_controls(ui, positions);
+        });
     }
-    fn ambient_controls(
-        &mut self,
-        ui: &mut Ui,
-        positions: &BTreeMap<Output, [i16; 2]>,
-        armed: bool,
-    ) -> Option<crate::studio::Rgb> {
+
+    fn ambient_controls(&mut self, ui: &mut Ui, positions: &BTreeMap<Output, [i16; 2]>) {
         let mut choices = BTreeMap::new();
         let mut targets = BTreeMap::new();
         let mut dedicated = BTreeMap::new();
+        let mut unavailable = Vec::new();
         for (&target, &position) in positions
             .iter()
             .filter(|_| !self.hardware.lighting_disabled)
@@ -603,7 +689,32 @@ impl App {
             } else if let Some(unit) = self.dedicated_ambient_unit(target) {
                 choices.insert(target, (unit, 0));
                 dedicated.insert(target, position);
+            } else if let Output::Product(model) = target
+                && let Some(panel) = self.prepared_panel(model)
+                && scenes::ambient_candidate(panel.pid)
+                && self.hardware.arrival(panel.pid).is_some()
+                && self.panel_playback_profile(&panel).is_some()
+                && panel.ambient_lights().is_none()
+            {
+                unavailable.push((target, panel.pid, panel.frame_check().err()));
             }
+        }
+        for (target, pid, issue) in unavailable {
+            ui.horizontal_wrapped(|ui| {
+                output_thumbnail(ui, &mut self.photos, &self.artwork, target, 32.);
+                ui.label(output_name(target));
+                ui.weak(match issue {
+                    Some(
+                        issue @ (scenes::FrameIssue::Dimensions(_)
+                        | scenes::FrameIssue::NotRgb
+                        | scenes::FrameIssue::OtherRegions),
+                    ) => frame_issue(issue),
+                    _ => tr("Check the lighting layout and live frame support").to_owned(),
+                });
+                if command(ui, tr("Check lighting again")).clicked() {
+                    self.studio.refresh_panel(pid);
+                }
+            });
         }
         if choices.is_empty() {
             if self.hardware.lighting_disabled {
@@ -636,20 +747,26 @@ impl App {
         ));
         let controls = &mut self.studio.ambient;
         controls.focus_device(&choices);
-        let (start, picked) = controls.draw_picking(
+        let photos = &mut self.photos;
+        let artwork = &self.artwork;
+        let start = controls.draw(
             ui,
             &choices,
-            ready,
-            wayland,
-            scope,
-            &self.studio.current,
-            armed,
+            AmbientView {
+                ready,
+                wayland,
+                scope,
+                runs: &self.studio.current,
+            },
+            |ui, target| {
+                output_thumbnail(ui, photos, artwork, target, 40.);
+            },
         );
         let preset = controls.preset();
         self.edit_ambient_preset(preset, ui.input(|i| i.pointer.primary_down()));
         if !start {
             self.studio.ambient_preview(ui);
-            return picked;
+            return;
         }
         let controls = &self.studio.ambient;
         targets.retain(|t, _| controls.checked.contains_key(t));
@@ -676,7 +793,6 @@ impl App {
             Ok(programs) => self.start_scene(tr("Ambient").into(), programs, false),
             Err(e) => self.info(format!("{e:#}")),
         }
-        picked
     }
 }
 
@@ -716,7 +832,19 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| start |= state.draw(ui, &choices, ready, false, scope.get(), &BTreeMap::new()),
+                |ui| {
+                    start |= state.draw(
+                        ui,
+                        &choices,
+                        AmbientView {
+                            ready,
+                            wayland: false,
+                            scope: scope.get(),
+                            runs: &BTreeMap::new(),
+                        },
+                        |_, _| {},
+                    )
+                },
             );
             (frame, start)
         };
@@ -1208,9 +1336,7 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(920., 1650.))),
                     ..Default::default()
                 },
-                |ui| {
-                    let _ = app.studio_ambient(ui, &BTreeMap::new(), add_layer, false);
-                },
+                |ui| app.studio_ambient(ui, &BTreeMap::new(), add_layer),
             )
         };
         draw(false);
@@ -1269,10 +1395,13 @@ mod tests {
             assert!(!controls.draw(
                 ui,
                 &BTreeMap::new(),
-                false,
-                true,
-                Id::NULL,
-                &BTreeMap::new()
+                AmbientView {
+                    ready: false,
+                    wayland: true,
+                    scope: Id::NULL,
+                    runs: &BTreeMap::new()
+                },
+                |_, _| {}
             ));
         });
         point(&output, tr("Remember this display on Wayland"));
@@ -1301,23 +1430,27 @@ mod tests {
                         assert!(!controls.draw(
                             ui,
                             &choices,
-                            true,
-                            wayland,
-                            Id::NULL,
-                            &BTreeMap::new()
+                            AmbientView {
+                                ready: true,
+                                wayland,
+                                scope: Id::NULL,
+                                runs: &BTreeMap::new()
+                            },
+                            |_, _| {}
                         ));
                     },
                 );
                 for label in [
                     ambient_notice(wayland),
-                    tr("Refresh Rate"),
                     tr("Map colors to LEDs"),
                     tr("Start Ambient"),
                     tr("Left edge"),
                     tr("Right edge"),
                     tr("Top edge"),
                     tr("Bottom edge"),
-                    tr("Use Move to arrange the devices. Devices limited to zones show one color."),
+                    tr(
+                        "Use Studio > Move to arrange the devices. Devices limited to zones show one color.",
+                    ),
                 ] {
                     assert!(
                         out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
@@ -1329,7 +1462,6 @@ mod tests {
         }
         old.activate();
     }
-
     #[test]
     fn preview_starts_only_on_request_and_reports_unavailable_capture() {
         let ctx = Context::default();
@@ -1346,10 +1478,13 @@ mod tests {
                     let _ = state.draw(
                         ui,
                         &[(Output::Product(0x78), (Unit::new(0x78, b"preview", 1), 0))].into(),
-                        false,
-                        false,
-                        Id::NULL,
-                        &BTreeMap::new(),
+                        AmbientView {
+                            ready: false,
+                            wayland: false,
+                            scope: Id::NULL,
+                            runs: &BTreeMap::new(),
+                        },
+                        |_, _| {},
                     );
                 },
             )

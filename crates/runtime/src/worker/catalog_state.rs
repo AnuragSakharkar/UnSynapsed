@@ -6,6 +6,7 @@ use crate::catalog::listening::{Field as Audio, Guarded as Latency};
 use crate::catalog::system::{self, banks::Supply, follow};
 use crate::catalog::{PRODUCTS, Session as Editor, onboard, polling::Guarded};
 use crate::catalog::{turn, units::Unit};
+use actuation::priority::{GamingGate, GateRequest, GateStatus};
 
 impl Session {
     pub(super) fn replace_turns(
@@ -63,6 +64,9 @@ pub(super) struct Devices {
     turns: Vec<(Unit, turn::Switch)>,
     latency: BTreeMap<u16, Latency>,
     gaming: BTreeMap<u16, crate::catalog::gaming::Rule>,
+    hybrid_deferred: BTreeMap<u16, crate::catalog::units::Unit>,
+    snap_tap: BTreeMap<u16, GamingGate>,
+    snap_tap_power: Option<(Instant, bool)>,
     power: BTreeMap<u16, follow::Rule>,
     cooling: BTreeMap<u16, system::cooling::session::Rule>,
     fans: BTreeMap<u16, crate::catalog::vent::session::Rule>,
@@ -77,6 +81,51 @@ fn take_rule<T>(rules: &mut BTreeMap<u16, T>, only: Option<u16>) -> Option<(u16,
         Some(pid) => rules.remove_entry(&pid),
         None => rules.pop_first(),
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AutomaticGate {
+    Ready,
+    Wait(Unit),
+    Stale,
+}
+
+fn automatic_gate(
+    previous: Option<Unit>,
+    arrival: Option<Unit>,
+    protected: Option<Unit>,
+) -> AutomaticGate {
+    if let Some(previous) = previous
+        && arrival != Some(previous)
+    {
+        return if arrival.is_none() && protected == Some(previous) {
+            AutomaticGate::Wait(previous)
+        } else {
+            AutomaticGate::Stale
+        };
+    }
+    protected.map_or(AutomaticGate::Ready, AutomaticGate::Wait)
+}
+
+#[test]
+fn sleeping_and_resumed_workers_reject_old_snap_tap_requests() {
+    let mut devices = Devices::default();
+    let send = |_| panic!("No gate is active");
+    let before = Instant::now();
+    assert!(devices.allows_snap_tap(before));
+    devices.pause_snap_tap(true, &send);
+    let during = Instant::now();
+    assert!(!devices.allows_snap_tap(before));
+    assert!(!devices.allows_snap_tap(during));
+    assert!(!devices.allows_snap_tap(during + Duration::from_secs(1)));
+    devices.pause_snap_tap(false, &send);
+    assert!(!devices.allows_snap_tap(before));
+    assert!(!devices.allows_snap_tap(during));
+    assert!(devices.allows_snap_tap(Instant::now() + Duration::from_secs(1)));
+    // Sleep and resume may coalesce into a single wake.
+    let before = Instant::now();
+    devices.pause_snap_tap(false, &send);
+    assert!(!devices.allows_snap_tap(before));
 }
 
 #[test]
@@ -212,6 +261,161 @@ impl Devices {
             &mut self.other
         }
     }
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub fn pause_snap_tap(&mut self, blocked: bool, send: &impl Fn(Reply)) {
+        // Never perform a table write during a power transition. A dirty
+        // table needs a fresh read and a gesture after resume.
+        self.snap_tap_power = Some((Instant::now(), blocked));
+        self.snap_tap.retain(|&pid, gate| {
+            if matches!(gate.status(), GateStatus::Running | GateStatus::Stopping) {
+                gate.pause();
+                send(Reply::SnapTapGateStopped(pid));
+            }
+            gate.retain()
+        });
+    }
+
+    fn allows_snap_tap(&self, requested: Instant) -> bool {
+        self.snap_tap_power
+            .is_none_or(|(changed, blocked)| !blocked && requested > changed)
+    }
+
+    pub fn actuation(
+        &mut self,
+        mut request: actuation::Request,
+        unit: Option<crate::catalog::units::Unit>,
+        radios: &crate::pairing::radio::Routes,
+    ) -> Result<Box<actuation::Snapshot>> {
+        use actuation::priority::Feature;
+        let pid = request.pid;
+        self.snap_tap.retain(|_, gate| gate.retain());
+        if let Some(command) = request.gate.take() {
+            anyhow::ensure!(
+                self.allows_snap_tap(command.requested_at()),
+                "Snap Tap session ended"
+            );
+            anyhow::ensure!(request.edit.is_none(), "Invalid Snap Tap request");
+            let unit = unit.context("Reconnect the keyboard and read switches")?;
+            anyhow::ensure!(
+                pid == unit.pid && !radios.contains_key(&pid),
+                "Snap Tap connection changed"
+            );
+            match command {
+                GateRequest::Start(start) => {
+                    anyhow::ensure!(
+                        !self.snap_tap.contains_key(&pid),
+                        "Snap Tap session already active"
+                    );
+                    let mut gate = start.open(pid, unit, radios)?;
+                    let result = gate
+                        .tick()
+                        .and_then(|_| gate.view())
+                        .map_err(|e| Self::snap_tap_error(&mut gate, e));
+                    if gate.retain() {
+                        self.snap_tap.insert(pid, gate);
+                    }
+                    return result.map(Box::new);
+                }
+                GateRequest::Restore(recovery) => {
+                    let gate = self
+                        .snap_tap
+                        .get_mut(&pid)
+                        .context("Snap Tap session ended")?;
+                    gate.recover(recovery, unit)?;
+                    self.snap_tap.remove(&pid);
+                    return request.run(radios);
+                }
+            }
+        }
+        if let Some(gate) = self.snap_tap.get(&pid) {
+            anyhow::ensure!(Some(gate.unit()) == unit, "Snap Tap connection changed");
+            anyhow::ensure!(
+                request
+                    .edit
+                    .as_ref()
+                    .is_none_or(|(_, delta)| !delta.priority.contains_key(&Feature::Tap)),
+                "Turn off the Gaming Mode condition before editing native Snap Tap"
+            );
+        }
+        let mut snapshot = request.run(radios).inspect_err(|_| {
+            if let Some(gate) = self.snap_tap.get_mut(&pid)
+                && gate.status() == GateStatus::Running
+            {
+                // An unreadable table cannot keep running behind an
+                // editor showing only the local profile.
+                gate.pause();
+            }
+        })?;
+        if let Some(gate) = self.snap_tap.get_mut(&pid)
+            && gate.status() == GateStatus::Running
+            && let Err(e) = gate.overlay(&mut snapshot)
+        {
+            // Never discard the only trusted before-image on a conflicting read.
+            gate.pause();
+            return Err(e);
+        }
+        Ok(snapshot)
+    }
+    fn snap_tap_error(gate: &mut GamingGate, error: anyhow::Error) -> anyhow::Error {
+        match gate.finish() {
+            Ok(()) => error,
+            Err(restore) => error.context(format!(
+                "Could not safely restore native Snap Tap: {restore:#}"
+            )),
+        }
+    }
+    fn snap_tap_stopped(&mut self, pid: u16, restore: bool, send: &impl Fn(Reply)) -> Result<()> {
+        if let Some(gate) = self.snap_tap.get_mut(&pid)
+            && matches!(gate.status(), GateStatus::Running | GateStatus::Stopping)
+        {
+            let result = if restore {
+                gate.finish()
+            } else {
+                gate.pause();
+                Ok(())
+            };
+            send(Reply::SnapTapGateStopped(pid));
+            result?;
+        }
+        self.snap_tap.retain(|_, gate| gate.retain());
+        Ok(())
+    }
+    pub fn tick_snap_tap(
+        &mut self,
+        arrivals: &BTreeMap<u16, crate::catalog::units::Unit>,
+        radios: &crate::pairing::radio::Routes,
+        send: &impl Fn(Reply),
+    ) {
+        self.snap_tap.retain(|&pid, gate| {
+            if !gate.retain() {
+                return false;
+            }
+            if radios.contains_key(&pid) || arrivals.get(&pid) != Some(&gate.unit()) {
+                // Dropping the owner records any possible unconfirmed write.
+                // Never open a replacement device for cleanup.
+                send(Reply::SnapTapGateStopped(pid));
+                send(Reply::Error("Snap Tap connection changed".into()));
+                return false;
+            }
+            let result = match gate.status() {
+                GateStatus::Running => match gate.tick() {
+                    Ok(()) => return true,
+                    Err(e) => Err(Self::snap_tap_error(gate, e)),
+                },
+                GateStatus::Stopping => gate.finish(),
+                // Physical returns never arm, poll or automatically restore
+                // a suspended table. Wait for the explicit recovery gesture.
+                _ => return gate.retain(),
+            };
+            send(Reply::SnapTapGateStopped(pid));
+            if let Err(e) = result {
+                send(Reply::Error(format!(
+                    "Native Snap Tap automation stopped. Read switches again. {e:#}"
+                )));
+            }
+            gate.retain()
+        });
+    }
     pub fn game_presets(
         &mut self,
         request: crate::catalog::game_audio::Request,
@@ -249,6 +453,8 @@ impl Devices {
         }
         let count = request.restore(master, radios, |control| {
             self.presets.requested(pid, control)
+                || control == Control::SmartDimming
+                    && !crate::catalog::smart_dimming::available(pid, radios.get(&pid).copied())
                 || !control.rates_for(pid).is_empty() && self.policies.keys().any(|k| k.0 == pid)
                 || matches!(control, Control::GameMode { .. } | Control::BladeGame)
                     && self.gaming.contains_key(&pid)
@@ -324,7 +530,6 @@ impl Devices {
         }
         // Capture the foreground before choosing a rate. No focus debounce
         // or intermediate desktop restore on an approved profile switch.
-        let previous = self.policies.remove(&key);
         let full = if rules.polling.is_some() {
             foreground::polling_active()
                 .context("Full-screen detection unavailable")?
@@ -332,10 +537,15 @@ impl Devices {
         } else {
             false
         };
+        // Revalidate using a fresh editor. read_via clears its target first;
+        // a transient open/read error must not destroy the running editor.
+        let mut fresh = Editor::default();
+        crate::catalog::units::Scope::Device(master).run(|| fresh.read_via(pid, radios))?;
+        *self.get(pid) = fresh;
+        let mut previous = self.policies.remove(&key);
         let policy =
             crate::catalog::units::Scope::Device(master).run(|| -> Result<Option<Guarded>> {
                 let editor = self.get(pid);
-                editor.read_via(pid, radios)?;
                 // Guarded verifies the full profile identity before any write.
                 // A stop without a replacement must verify the same target.
                 if desired.is_none() {
@@ -344,22 +554,31 @@ impl Devices {
                         "The active slot no longer matches this profile"
                     );
                 }
-                if let Some(old) = &previous {
-                    old.verify_handover(editor)?;
-                }
                 if let Some(rule) = desired {
-                    let policy = Guarded::activate(
+                    let policy = Guarded::handover(
                         editor,
                         rule,
                         full,
                         rules.desktop_polling == Some(rule.desktop),
                         rules.slot.as_ref(),
-                    )?;
-                    Ok(rules.polling.map(|_| policy))
+                        &mut previous,
+                    );
+                    match policy {
+                        Ok(policy) => Ok(rules.polling.map(|_| policy)),
+                        Err(error) => {
+                            // The engine returns an owner only after a
+                            // verified failure before any possible SET.
+                            if let Some(old) = previous {
+                                self.policies.insert(key, old);
+                            }
+                            Err(error)
+                        }
+                    }
                 } else {
                     // No approved incoming rate: safely retire the old rule
                     // without granting writes to an unconfirmed local draft.
                     if let Some(old) = previous {
+                        old.verify_handover(editor)?;
                         old.finish(editor)?;
                     }
                     Ok(None)
@@ -378,14 +597,35 @@ impl Devices {
             crate::catalog::Control::GameMode { .. } | crate::catalog::Control::BladeGame
         ) {
             let pid = change.pid;
+            let game = if change.next == crate::catalog::Value::FullscreenOnly {
+                // Do not replace an existing rule or write a guessed state
+                // when the foreground query fails.
+                foreground::polling_active()
+                    .map(|(full, _)| full)
+                    .context("Could not read fullscreen state. Try again.")?
+            } else {
+                self.game
+            };
             let prior = self.gaming.remove(&pid);
-            let game = self.game;
-            if let Some(rule) =
-                crate::catalog::gaming::Rule::select(self.get(pid), prior, change, game)?
-            {
-                self.gaming.insert(pid, rule);
+            match crate::catalog::gaming::Rule::select(self.get(pid), prior, change, game) {
+                Ok(rule) => {
+                    self.hybrid_deferred.remove(&pid);
+                    if let Some(rule) = rule {
+                        self.gaming.insert(pid, rule);
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    if let Some(rule) = prior
+                        && rule.verify_current(self.get(pid)).is_ok()
+                    {
+                        self.gaming.insert(pid, rule);
+                    } else {
+                        self.hybrid_deferred.remove(&pid);
+                    }
+                    return Err(error);
+                }
             }
-            return Ok(());
         }
         if change.control != crate::catalog::Control::Listening(Audio::Latency) {
             self.get(change.pid).apply(change)?;
@@ -395,10 +635,22 @@ impl Devices {
         let pid = change.pid;
         let prior = self.latency.remove(&pid);
         let game = self.game;
-        if let Some(rule) = Latency::select(self.get(pid), prior, change, game)? {
-            self.latency.insert(pid, rule);
+        match Latency::select(self.get(pid), prior, change, game) {
+            Ok(rule) => {
+                if let Some(rule) = rule {
+                    self.latency.insert(pid, rule);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(rule) = prior
+                    && rule.verify_current(self.get(pid)).is_ok()
+                {
+                    self.latency.insert(pid, rule);
+                }
+                Err(error)
+            }
         }
-        Ok(())
     }
     pub fn overlay_audio(&mut self, pid: u16, rows: &mut crate::catalog::Readings) {
         if let Some(rule) = self.gaming.get(&pid).copied()
@@ -410,13 +662,59 @@ impl Devices {
             self.latency.remove(&pid);
         }
     }
-    pub fn audio_games(&mut self, game: bool, send: &impl Fn(Reply)) {
-        if self.game == game {
-            return;
-        }
-        self.game = game;
+    pub(super) fn hybrid_pending(&self) -> std::collections::BTreeSet<crate::catalog::units::Unit> {
+        self.hybrid_deferred
+            .iter()
+            .filter(|entry| self.gaming.contains_key(entry.0))
+            .map(|(_, unit)| *unit)
+            .collect()
+    }
+
+    fn advance_gaming(
+        &mut self,
+        linked: bool,
+        fullscreen: Option<bool>,
+        scope: &impl Fn(u16) -> (Option<Unit>, Option<Unit>),
+        send: &impl Fn(Reply),
+    ) {
         for (pid, mut rule) in std::mem::take(&mut self.gaming) {
-            match rule.transition(self.get(pid), game) {
+            let (arrival, protection) = scope(pid);
+            let gate = automatic_gate(self.hybrid_deferred.get(&pid).copied(), arrival, protection);
+            if gate == AutomaticGate::Stale {
+                self.hybrid_deferred.remove(&pid);
+                // The old rule's link/slot is no longer authorized. The
+                // ordinary profile/editor refresh can create a new rule.
+                continue;
+            }
+            let target = if rule.fullscreen() {
+                fullscreen
+            } else if linked || self.hybrid_deferred.contains_key(&pid) {
+                Some(self.game)
+            } else {
+                None
+            };
+            let Some(target) = target else {
+                self.gaming.insert(pid, rule);
+                continue;
+            };
+            if !rule.needs_transition(target) {
+                // A game/fullscreen state change may cancel a queued OFF.
+                let was_deferred = self.hybrid_deferred.remove(&pid).is_some();
+                if was_deferred || !linked || rule.fullscreen() || gate != AutomaticGate::Ready {
+                    self.gaming.insert(pid, rule);
+                    continue;
+                }
+                // Preserve the existing Native linked-game read validation.
+            }
+            if let AutomaticGate::Wait(unit) = gate {
+                // The worker does not wait on the UI or restore another
+                // owner's Guard. The visible owner sees this exact arrival.
+                self.hybrid_deferred.insert(pid, unit);
+                self.gaming.insert(pid, rule);
+                continue;
+            }
+            self.hybrid_deferred.remove(&pid);
+            match rule.transition(self.get(pid), target) {
                 Ok(()) => {
                     self.gaming.insert(pid, rule);
                 }
@@ -427,6 +725,40 @@ impl Devices {
                 }
             }
         }
+        self.hybrid_deferred
+            .retain(|pid, _| self.gaming.contains_key(pid));
+    }
+
+    pub(super) fn retry_hybrid_automatic(
+        &mut self,
+        scope: &impl Fn(u16) -> (Option<Unit>, Option<Unit>),
+        send: &impl Fn(Reply),
+    ) {
+        if self.hybrid_deferred.is_empty() {
+            return;
+        }
+        // A canceled rule or physical profile change cannot leave a stale
+        // request. Recompute foreground state rather than storing old ON/OFF.
+        let fullscreen = self
+            .hybrid_deferred
+            .keys()
+            .any(|pid| self.gaming.get(pid).is_some_and(|rule| rule.fullscreen()))
+            .then(|| foreground::polling_active().map(|(full, _)| full))
+            .flatten();
+        self.advance_gaming(false, fullscreen, scope, send);
+    }
+
+    pub fn audio_games(
+        &mut self,
+        game: bool,
+        scope: &impl Fn(u16) -> (Option<Unit>, Option<Unit>),
+        send: &impl Fn(Reply),
+    ) {
+        if self.game == game {
+            return;
+        }
+        self.game = game;
+        self.advance_gaming(true, None, scope, send);
         for (pid, mut rule) in std::mem::take(&mut self.latency) {
             match rule.transition(self.get(pid), game) {
                 Ok(()) => {
@@ -457,6 +789,9 @@ impl Devices {
         self.local.retain(|pid, _| connected.contains(pid));
         self.linked.retain(|pid, _| connected.contains(pid));
         self.gaming.retain(|pid, _| connected.contains(pid));
+        self.hybrid_deferred
+            .retain(|pid, _| connected.contains(pid));
+        self.snap_tap.retain(|pid, _| connected.contains(pid));
         self.latency.retain(|pid, _| connected.contains(pid));
         self.power.retain(|pid, _| connected.contains(pid));
         self.cooling.retain(|pid, _| connected.contains(pid));
@@ -489,7 +824,7 @@ impl Devices {
         };
         let observed = editor.observed();
         let key = if explicit && let Some((device, slot)) = observed {
-            let key = editor.observed_key();
+            let key = editor.observed_control_key();
             send(Reply::CatalogSlot(device, slot, key.clone()));
             key
         } else {
@@ -514,8 +849,17 @@ impl Devices {
         }
     }
     pub fn start(&mut self, rule: Rule, slot: Option<&Slot>) -> Result<()> {
+        let reviewed = (rule.pid, slot.map_or(0, |key| key.id));
+        anyhow::ensure!(
+            !self.policies.contains_key(&reviewed),
+            "Stop switching on this profile first."
+        );
         let policy = Guarded::start_reviewed(self.get(rule.pid), rule, slot)?;
         let key = (rule.pid, policy.status().slot);
+        anyhow::ensure!(
+            key == reviewed,
+            "Active polling profile changed. Read controls again"
+        );
         anyhow::ensure!(
             !self.policies.contains_key(&key),
             "Stop switching on this profile first."
@@ -547,7 +891,12 @@ impl Devices {
         }
         Ok(())
     }
-    pub fn stop_all(&mut self, only: Option<u16>, send: &impl Fn(Reply)) -> Result<()> {
+    pub fn stop_all(
+        &mut self,
+        only: Option<u16>,
+        protected: &impl Fn(u16) -> Option<crate::catalog::units::Unit>,
+        send: &impl Fn(Reply),
+    ) -> Result<()> {
         let keys = self
             .policies
             .keys()
@@ -589,8 +938,24 @@ impl Devices {
                 result = Err(e);
             }
         }
+        let gates: Vec<_> = self
+            .snap_tap
+            .keys()
+            .copied()
+            .filter(|pid| only.is_none_or(|id| id == *pid))
+            .collect();
+        for pid in gates {
+            if let Err(e) = self.snap_tap_stopped(pid, true, send) {
+                result = Err(e.context("Could not restore native Snap Tap"));
+            }
+        }
         while let Some((pid, rule)) = take_rule(&mut self.gaming, only) {
-            if let Err(e) = rule.finish(self.get(pid)) {
+            self.hybrid_deferred.remove(&pid);
+            if protected(pid).is_some() {
+                result = Err(anyhow::anyhow!(
+                    "Advanced Shortcut Control restoration unconfirmed. Reconnect the device."
+                ));
+            } else if let Err(e) = rule.finish(self.get(pid)) {
                 result = Err(e.context("Could not restore Gaming Mode"));
             }
         }
@@ -624,17 +989,38 @@ impl Devices {
                 "Stop the current fan rule before changing the performance mode."
             );
         }
+        // A local or onboard profile handover retires a native table
+        // override before the old bank is left. A physical switch has
+        // already left it: never try to restore into the incoming bank.
+        let tap_change = match job {
+            Job::Switch(t) if !t.mouse => Some((t.pid, !t.resume_only)),
+            Job::Memory(R::Activate(inv, ..)) => Some((inv.pid, true)),
+            Job::Memory(R::Store(plan)) => Some((plan.source.pid, true)),
+            Job::SelectMap(pid, ..) => Some((*pid, true)),
+            Job::CalibrateKeys(r) if !r.reads_only() => Some((r.pid, true)),
+            _ => None,
+        };
+        if let Some((pid, restore)) = tap_change {
+            self.snap_tap_stopped(pid, restore, send)?;
+            // Allow navigation back to the old slot for recovery. A store,
+            // calibration or map change could erase its identity or table.
+            anyhow::ensure!(
+                !self.snap_tap.contains_key(&pid)
+                    || matches!(job, Job::Switch(_) | Job::Memory(R::Activate(..))),
+                "Check the original Snap Tap table before changing this keyboard."
+            );
+        }
         let changed = match job {
             Job::Switch(t) if !t.mouse => Some(t.pid),
             Job::Memory(R::Activate(inv, ..)) => Some(inv.pid),
             Job::Memory(R::Store(plan)) => Some(plan.source.pid),
-            Job::Button(t, Some(_)) => Some(t.pid),
+            Job::Button(t, Some(_), ..) => Some(t.pid),
             Job::StoreButton(review) => Some(review.target().pid),
             _ => None,
         };
         if let Some(pid) = changed {
             let paused = self.pause_turns(Some(pid));
-            if let Job::Button(target, Some(_)) = job {
+            if let Job::Button(target, Some(_), ..) = job {
                 // The button editor supersedes the previous game rule. Wait
                 // for the UI's verified replacement, even on a failed write.
                 self.turns.retain(|(_, s)| s.rule.target != *target);
@@ -780,7 +1166,11 @@ impl Devices {
             }
         }
     }
-    pub fn tick(&mut self, send: &impl Fn(Reply)) {
+    pub fn tick(
+        &mut self,
+        scope: &impl Fn(u16) -> (Option<Unit>, Option<Unit>),
+        send: &impl Fn(Reply),
+    ) {
         self.tick_power(send);
         for (pid, result) in self
             .screens
@@ -793,13 +1183,33 @@ impl Devices {
             if let Some((pid, slot)) = session.physical_switch() {
                 self.local.remove(&pid);
                 self.gaming.remove(&pid);
-                send(Reply::CatalogSlot(pid, slot, session.observed_key()));
+                if let Some(gate) = self.snap_tap.get_mut(&pid)
+                    && matches!(gate.status(), GateStatus::Running | GateStatus::Stopping)
+                {
+                    gate.pause();
+                    send(Reply::SnapTapGateStopped(pid));
+                }
+                send(Reply::CatalogSlot(
+                    pid,
+                    slot,
+                    session.observed_control_key(),
+                ));
             }
         }
+        let fullscreen = self.gaming.values().any(|rule| rule.fullscreen());
+        let full = if fullscreen || !self.policies.is_empty() {
+            foreground::polling_active().map(|(full, _)| full)
+        } else {
+            None
+        };
         if !self.policies.is_empty() {
-            self.rates(foreground::polling_active().map(|(full, _)| full), send);
+            self.rates(full, send);
         }
+        // Unknown foreground is not a transition. Pending linked-game
+        // rules are retried here even when the game's state did not change.
+        self.advance_gaming(false, full, scope, send);
     }
+
     fn rates(&mut self, full: Option<bool>, send: &impl Fn(Reply)) {
         let mut changes = BTreeMap::<u16, String>::new();
         let now = std::time::Instant::now();
@@ -973,5 +1383,38 @@ impl Devices {
             }
         }
         active
+    }
+}
+
+#[cfg(test)]
+mod hybrid_automatic_gate_tests {
+    use super::*;
+
+    #[test]
+    fn deferred_automatic_write_requires_same_native_arrival() {
+        let usb = Unit::new(0x02b3, b"fixture", 1);
+        let replacement = Unit::new(0x02b3, b"fixture", 2);
+        let receiver = Unit::new(0x02b4, b"receiver", 1);
+        assert_eq!(
+            automatic_gate(None, Some(usb), Some(usb)),
+            AutomaticGate::Wait(usb)
+        );
+        assert_eq!(
+            automatic_gate(Some(usb), Some(usb), None),
+            AutomaticGate::Ready
+        );
+        assert_eq!(
+            automatic_gate(Some(usb), Some(replacement), None),
+            AutomaticGate::Stale
+        );
+        assert_eq!(
+            automatic_gate(Some(usb), None, Some(usb)),
+            AutomaticGate::Wait(usb)
+        );
+        assert_eq!(automatic_gate(Some(usb), None, None), AutomaticGate::Stale);
+        assert_eq!(
+            automatic_gate(None, Some(receiver), None),
+            AutomaticGate::Ready
+        );
     }
 }

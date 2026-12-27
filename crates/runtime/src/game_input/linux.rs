@@ -20,11 +20,27 @@ mod blackwidow;
 pub(super) fn scan(usage: u8) -> Option<u8> {
     u8::try_from(code(usage)? + 8).ok()
 }
+fn key_pressed(keys: &[u8; 32], key: u8) -> bool {
+    keys[usize::from(key) / 8] & (1 << (key % 8)) != 0
+}
+fn check_display(display: &str) -> Result<()> {
+    ensure!(
+        crate::foreground::x11::local_display(display),
+        "Local key playback requires a local X11 session"
+    );
+    Ok(())
+}
+pub(super) fn preflight_pairs() -> Result<()> {
+    // This check never opens a server connection or grabs a key.
+    check_display(&std::env::var("DISPLAY").unwrap_or_default())
+}
 struct WindowKeys {
     target: Target,
     window: Window,
+    root: Window,
     conn: RustConnection,
     pairs: State,
+    failed_swap: Option<u8>,
     switches: BTreeMap<u8, u8>,
     macro_keys: blackwidow::Keys,
     buttons: BTreeMap<u8, u8>,
@@ -33,14 +49,12 @@ struct WindowKeys {
 impl WindowKeys {
     fn new(target: &Target, config: &Config) -> Result<Self> {
         let display = std::env::var("DISPLAY").unwrap_or_default();
-        ensure!(
-            crate::foreground::x11::local_display(&display),
-            "Local key playback requires a local X11 session"
-        );
+        check_display(&display)?;
         let (conn, idx) = x11rb::connect(Some(&format!("unix/{display}")))?;
         let window = Window::try_from(target.window)?;
+        let root = conn.setup().roots[idx].root;
         ensure!(
-            window != conn.setup().roots[idx].root && window != 0 && target.focused(),
+            window != root && window != 0 && target.focused(),
             "Select the game window"
         );
         let mut buttons = BTreeMap::new();
@@ -97,11 +111,22 @@ impl WindowKeys {
             .check()
             .context("A paired key is already in use in this game")?;
         }
+        let mut pairs = State::open(config, target)?;
+        if !switches.is_empty() {
+            let pressed = conn.query_keymap()?.reply()?.keys;
+            pairs.inherited.extend(
+                switches
+                    .iter()
+                    .filter_map(|(&key, &usage)| key_pressed(&pressed, key).then_some(usage)),
+            );
+        }
         Ok(Self {
             target: target.clone(),
             window,
+            root,
             conn,
-            pairs: State::open(config, target)?,
+            pairs,
+            failed_swap: None,
             switches,
             macro_keys,
             buttons,
@@ -180,7 +205,10 @@ impl WindowKeys {
                 let mut replay = true;
                 if let Some(&usage) = self.switches.get(&e.detail) {
                     match self.pairs.change(usage, true) {
-                        Change::Swap { up, .. } => self.edge(e, up, false)?,
+                        Change::Swap { up, .. } => {
+                            self.failed_swap = Some(up);
+                            self.edge(e, up, false)?;
+                        }
                         Change::Consume => replay = false,
                         Change::Pass => {}
                     }
@@ -191,14 +219,13 @@ impl WindowKeys {
                     self.conn.ungrab_keyboard(e.time)?;
                 }
                 self.conn.flush()?;
+                self.failed_swap = None;
             }
             Event::KeyRelease(e) if e.response_type == KEY_RELEASE_EVENT => {
                 if let Some(&usage) = self.switches.get(&e.detail) {
                     // Core X11 auto-repeat can deliver a release/press
                     // pair while the selected key is still physically down.
-                    let bit = usize::from(e.detail);
-                    let held =
-                        self.conn.query_keymap()?.reply()?.keys[bit / 8] & (1 << (bit % 8)) != 0;
+                    let held = key_pressed(&self.conn.query_keymap()?.reply()?.keys, e.detail);
                     if !held && let Change::Swap { down, .. } = self.pairs.change(usage, false) {
                         self.edge(e, down, true)?;
                         self.conn.flush()?;
@@ -206,7 +233,12 @@ impl WindowKeys {
                 }
             }
             Event::FocusOut(e) if e.mode == NotifyMode::NORMAL => return Ok(false),
-            Event::DestroyNotify(_) | Event::UnmapNotify(_) => return Ok(false),
+            Event::DestroyNotify(e) if e.window == self.window => {
+                // Never address a destroyed window, even if its XID is reused.
+                self.window = 0;
+                return Ok(false);
+            }
+            Event::UnmapNotify(_) => return Ok(false),
             Event::Error(_) => bail!("X11 stopped key playback for this window"),
             _ => {}
         }
@@ -214,16 +246,15 @@ impl WindowKeys {
     }
     fn run(mut self, rx: mpsc::Receiver<()>) -> Result<()> {
         let result = self.listen(rx);
-        self.pairs.routing.finish()?;
-        result
+        self.release().and(result)
     }
     fn listen(&mut self, rx: mpsc::Receiver<()>) -> Result<()> {
         let mut heartbeat = Instant::now();
         let mut check = Instant::now();
-        loop {
+        'poll: loop {
             while let Some(event) = self.conn.poll_for_event()? {
                 if !self.event(event)? {
-                    return Ok(());
+                    break 'poll;
                 }
             }
             if !self.macro_keys.drain(&self.target, &mut self.pairs)? {
@@ -291,13 +322,18 @@ fn pending_button_releases(
         })
     })
 }
-impl Drop for WindowKeys {
-    fn drop(&mut self) {
-        let root = self.conn.setup().roots[0].root;
+impl WindowKeys {
+    fn release(&mut self) -> Result<()> {
+        let window = std::mem::take(&mut self.window);
+        if window == 0 {
+            return self.pairs.routing.finish();
+        }
+        let root = self.root;
+        let mut result = Ok(());
         if self.chord.values().any(|&consumed| !consumed) {
             let pointer = self
                 .conn
-                .query_pointer(self.window)
+                .query_pointer(window)
                 .ok()
                 .and_then(|request| request.reply().ok())
                 .unwrap_or(QueryPointerReply {
@@ -305,44 +341,70 @@ impl Drop for WindowKeys {
                     same_screen: true,
                     ..Default::default()
                 });
-            for event in pending_button_releases(&self.chord, self.window, pointer) {
-                let _ = self
-                    .conn
-                    .send_event(false, self.window, EventMask::BUTTON_RELEASE, event);
+            for event in pending_button_releases(&self.chord, window, pointer) {
+                let send = || -> Result<()> {
+                    self.conn
+                        .send_event(false, window, EventMask::BUTTON_RELEASE, event)?
+                        .check()?;
+                    Ok(())
+                };
+                result = result.and(send());
             }
         }
         let _ = self.conn.ungrab_keyboard(0u32);
         if !self.buttons.is_empty() {
             let _ = self.conn.ungrab_pointer(0u32);
             for &b in self.buttons.keys() {
-                let _ = self.conn.ungrab_button(b.into(), self.window, ModMask::ANY);
+                let _ = self.conn.ungrab_button(b.into(), window, ModMask::ANY);
             }
         }
         for &k in self.switches.keys() {
-            let _ = self.conn.ungrab_key(k, self.window, ModMask::ANY);
+            let _ = self.conn.ungrab_key(k, window, ModMask::ANY);
         }
-        for usage in self.pairs.held() {
-            let _ = self.edge(
-                KeyPressEvent {
-                    root,
-                    same_screen: true,
-                    ..Default::default()
-                },
-                usage,
-                false,
-            );
-        }
-        // Wait for the X server to process all releases before closing our
-        // connection. A final flush alone can lose them on focus changes.
-        if let Ok(sync) = self.conn.get_input_focus() {
-            let _ = sync.reply();
-        }
+        // Wait for the X server to process each final release before
+        // dropping the connection. Surface failures to the session owner.
+        let output = self.pairs.finish_output(self.failed_swap.take(), |usage| {
+            let event = KeyReleaseEvent {
+                response_type: KEY_RELEASE_EVENT,
+                detail: scan(usage).context("Unsupported X11 key")?,
+                event: window,
+                root,
+                same_screen: true,
+                ..Default::default()
+            };
+            self.conn
+                .send_event(false, window, EventMask::KEY_RELEASE, event)?
+                .check()?;
+            Ok(())
+        });
+        // A release just forwarded by listen() can still be pending when
+        // there were no additional held pairs to release above.
+        self.conn.get_input_focus()?.reply()?;
+        result.and(output)
+    }
+}
+impl Drop for WindowKeys {
+    fn drop(&mut self) {
+        let _ = self.release();
     }
 }
 pub(super) struct Guard {
     driver_enabled: bool,
     ping: Option<mpsc::SyncSender<()>>,
     thread: Option<thread::JoinHandle<Result<()>>>,
+}
+#[cfg(test)]
+pub(super) fn declining_guard() -> Guard {
+    // Exercise the real release and join path without an X11 connection.
+    let (tx, rx) = mpsc::sync_channel(1);
+    Guard {
+        driver_enabled: false,
+        ping: Some(tx),
+        thread: Some(thread::spawn(move || {
+            while rx.recv().is_ok() {}
+            bail!("declined release")
+        })),
+    }
 }
 impl Guard {
     pub(super) fn legacy_macros_enabled(&self) -> bool {
@@ -386,6 +448,29 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let _ = self.finish();
     }
+}
+
+#[test]
+fn inherited_key_state_is_limited_to_the_requested_keycode() {
+    for selected in 0..=u8::MAX {
+        let mut keys = [0; 32];
+        keys[usize::from(selected) / 8] = 1 << (selected % 8);
+        for key in 0..=u8::MAX {
+            assert_eq!(key_pressed(&keys, key), key == selected);
+        }
+    }
+}
+
+#[test]
+fn pair_preflight_requires_the_same_local_session_as_focus_tracking() {
+    for name in ["", "host:0", "localhost:10", ":not-a-display"] {
+        assert!(check_display(name).is_err());
+    }
+    // A valid DISPLAY can also belong to XWayland.
+    assert_eq!(
+        check_display(":0").is_ok(),
+        !crate::foreground::LINUX_SESSION.wayland
+    );
 }
 
 #[test]

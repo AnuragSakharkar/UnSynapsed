@@ -43,7 +43,7 @@ fn run(ctx: &Context, editor: &mut Editor, events: Vec<Event>, modifiers: Modifi
             },
         )]
         .into();
-        editor.draw(ui, &zones, &maps, None, &mut Vec::new(), false);
+        editor.draw(ui, &zones, &maps, None);
     })
 }
 fn label(f: &FullOutput, name: &str) -> Pos2 {
@@ -105,16 +105,7 @@ fn disconnected_frame(editor: &mut Editor) -> FullOutput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 1200.))),
             ..Default::default()
         },
-        |ui| {
-            editor.draw(
-                ui,
-                &Zones::new(),
-                &Maps::new(),
-                None,
-                &mut Vec::new(),
-                false,
-            )
-        },
+        |ui| editor.draw(ui, &Zones::new(), &Maps::new(), None),
     )
 }
 fn selected(e: &Editor) -> Vec<u8> {
@@ -157,6 +148,10 @@ fn move_uses_the_connected_edition_and_keeps_offline_defaults_offline() {
     assert_eq!(
         canvas.arrangement_map(target, &maps, &draft),
         layout::find(0x226, 1)
+    );
+    assert_eq!(
+        canvas.overview_map(target, &maps, &draft),
+        layout::find(0x226, 12)
     );
     maps.get_mut(&target).unwrap().id = None;
     assert!(canvas.arrangement_map(target, &maps, &draft).is_none());
@@ -569,6 +564,64 @@ fn arrangement_is_scoped_and_survives_saving_a_timeline() {
 }
 
 #[test]
+fn gamer_room_default_overview_cards_do_not_overlap() {
+    for extent in [220., 420., 800., 1280.] {
+        for count in 1..=4 {
+            let half = overview_half_extent(extent, count, 145.);
+            let spacing = (extent - 2. * half - 12.) / count as f32;
+            assert!(spacing >= 2. * half + 5.9);
+        }
+    }
+}
+
+#[test]
+fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instruction() {
+    let ctx = Context::default();
+    let mut e = keyboard();
+    let plain = Modifiers::NONE;
+    run(&ctx, &mut e, vec![], plain);
+    let frame = run(&ctx, &mut e, vec![], plain);
+    let before = e.draft.clone();
+    assert!(!e.rack.open_ambient);
+    click(&ctx, &mut e, label(&frame, tr("Ambient")), plain);
+    assert!(e.rack.open_ambient);
+    assert_eq!(e.draft, before);
+}
+
+#[test]
+fn room_overview_shows_zone_swatches_without_guessing_a_keyboard_layout() {
+    let ctx = Context::default();
+    let target = Output::Product(0x226);
+    let zones = Zones::from([(target, vec![(5, "Backlight")])]);
+    let maps = Maps::from([(
+        target,
+        StudioMap {
+            id: None,
+            frames: Ok(()),
+            ports: None,
+        },
+    )]);
+    let mut canvas = Canvas::default();
+    let t = Timeline::default();
+    assert!(canvas.overview_map(target, &maps, &t).is_none());
+    let selected = t.selected(target);
+    let rgb = selected.sample(0, 5, 0, None, 0.).unwrap();
+    let expected = swatch(rgb).gamma_multiply(selected.level as f32 / 100.);
+    let frame = crate::ui::offscreen_frame(&ctx, RawInput::default(), |ui| {
+        ui.set_width(450.);
+        canvas.overview(ui, &t, &zones, &maps, (0, None));
+    });
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Rect(r)
+        if r.fill==expected && r.rect.width()>6. && s.clip_rect.contains_rect(r.rect)))
+    );
+    assert_eq!(t, Timeline::default());
+}
+
+#[test]
 fn canvas_tools_use_synapse_labels_and_clear_selection_removes_lights() {
     let ctx = Context::default();
     let mut e = keyboard();
@@ -710,19 +763,6 @@ fn right_click_menu_does_not_swallow_drag_select_or_paint_strokes() {
     assert!(selected(&e).contains(&7));
 }
 
-#[test]
-fn ambient_palette_entry_requests_the_live_editor_without_adding_a_capture_instruction() {
-    let ctx = Context::default();
-    let mut e = keyboard();
-    let plain = Modifiers::NONE;
-    run(&ctx, &mut e, vec![], plain);
-    let frame = run(&ctx, &mut e, vec![], plain);
-    let before = e.draft.clone();
-    assert!(!e.rack.open_ambient);
-    click(&ctx, &mut e, label(&frame, tr("Ambient")), plain);
-    assert!(e.rack.open_ambient);
-    assert_eq!(e.draft, before);
-}
 #[test]
 fn shade_slider_changes_the_active_color_live() {
     let ctx = Context::default();

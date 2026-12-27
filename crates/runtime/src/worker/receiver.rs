@@ -9,6 +9,7 @@ impl Session {
         unit: Unit,
         slots: pairing::Inventory,
         removing: Option<u16>,
+        modes: &input_mode::Modes,
         blocked: &AtomicBool,
         send: &impl Fn(Reply),
     ) -> Result<()> {
@@ -20,6 +21,10 @@ impl Session {
                 && unit.pid == receiver
                 && removing.is_none_or(|pid| slots.devices().any(|d| d.pid == pid)),
             "Check the receiver again."
+        );
+        anyhow::ensure!(
+            !modes.hybrid_protected(unit),
+            "Stop Advanced Shortcut Control before changing the receiver."
         );
         self.last_scan = None;
         for device in slots.devices() {
@@ -75,7 +80,11 @@ impl Session {
                     send(reply);
                 }
                 self.release_receiver_lighting(pid)?;
-                self.extra.stop_all(Some(pid), send)?;
+                self.extra.stop_all(
+                    Some(pid),
+                    &protected_hybrid(&self.arrivals, &self.radios, modes),
+                    send,
+                )?;
             }
             if remove {
                 self.radios.remove(&pid);

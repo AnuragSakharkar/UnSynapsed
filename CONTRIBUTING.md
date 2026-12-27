@@ -37,6 +37,12 @@ For changes to the optional Windows accessory driver, follow the [driver guide](
 
 For [macro imports](docs/guide.md#supported-macro-sources), use a small synthetic example. Check the actions, timing, loops and repeat imports. Keep imported commands inert. The import preview must leave the library and hardware unchanged.
 
+### Shared features
+
+- Check the feature on each eligible connection. Reuse the [shared UI labels](AGENTS.md#feature-disclosures-and-welcome) to explain when a feature requires the running app or a particular operating system. Welcome should use the same checks as the device page. Test both the available and unavailable cases.
+- Keep previews read-only and keep temporary overrides separate from saved profiles and device memory. Test recovery after a timeout and after replacing a device with the same model.
+- For [local API](docs/local-api.md) changes, keep the [schema](docs/local-api.openapi.json), documentation and tests in sync. Use existing cached readings, preserve unknown values and keep access optional, authenticated and read-only.
+
 ### Test a device change
 
 Start with the [catalog audit](docs/catalog-audit.md) and [device implementation guide](docs/adding-a-mouse.md). Test with simulated replies first. If a model has a [device file](docs/device-files.md), keep that test fixture in sync with the catalog.
@@ -67,3 +73,5 @@ Remove and reapply a label to repeat the request. Leaving it on a PR has no effe
 Each code push to `main` produces one set of `candidates-` artifacts for the final commit. Find them under [Native checks](https://github.com/remesis/UnSynapsed/actions/workflows/ci.yml) for five days. Use **Run workflow** for a fresh build. The `fixed-on-main` label means a fix is available there ahead of a signed release.
 
 Maintainers can find the signing and verification steps in [Preparing a release](docs/releasing.md).
+
+For the in-app release notes, follow the [changelog guide](docs/changelog-agent.md). It includes the offline validator and a sample file.

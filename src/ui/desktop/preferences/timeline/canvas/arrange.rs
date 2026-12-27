@@ -200,10 +200,8 @@ impl Canvas {
             tr("Drag a device to move it. Drag its lower-right corner to resize its Ambient area."),
         );
         let width = ui.available_width().max(1.);
-        let (canvas, _) = ui.allocate_exact_size(
-            vec2(width, (width * 0.68).clamp(264., 460.)),
-            Sense::hover(),
-        );
+        let height = self.display_height(ui);
+        let (canvas, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let painter = ui.painter_at(canvas);
         painter.rect_filled(canvas, 5, Color32::from_gray(11));
         let area = canvas.shrink2(vec2((width * 0.06).min(24.), 26.));
@@ -327,6 +325,7 @@ impl Canvas {
                 taken.push(bg);
             }
         }
+        self.drawn_preview_height = Some(height);
         self.placement = Some(next);
     }
 }

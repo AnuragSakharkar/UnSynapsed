@@ -28,11 +28,6 @@ fn place(plan: &Plan, name: &str) -> Option<(Column, usize)> {
             .map(|index| (c, index))
     })
 }
-pub(super) fn with_switch(plan: &Plan, name: &str) -> bool {
-    plan.switches
-        .iter()
-        .any(|s| group_name(s).eq_ignore_ascii_case(group_name(name)))
-}
 fn actions(name: &str) -> &'static [Pane] {
     use Pane::*;
     match name {
@@ -65,6 +60,19 @@ fn extras(model: u16, section: &str) -> impl Iterator<Item = &'static str> + '_ 
         })
 }
 
+const MATCHER: &str = "Sensitivity Matcher";
+
+pub(super) fn unofficial_matcher(p: &Product) -> bool {
+    p.family == "Mouse"
+        && p.controls.iter().any(|c| {
+            matches!(
+                c,
+                crate::catalog::Control::Dpi { .. } | crate::catalog::Control::Stages { .. }
+            )
+        })
+        && !extras(p.model, "Performance").any(|name| name == MATCHER)
+}
+
 // Device search includes the local tools and instructions that aren't
 // ordinary firmware fields. Use the same registration as the visible cards.
 pub(in crate::ui) fn matches_extra(p: &Product, query: &str) -> bool {
@@ -80,11 +88,18 @@ pub(in crate::ui) fn matches_extra(p: &Product, query: &str) -> bool {
                 if pairing_card(p, "Customize") {
                     words.push(PAIRING);
                 }
+                if crate::game_keys::software_snap_tap(p) {
+                    words.push(crate::game_keys::PANEL);
+                }
+                if crate::catalog::gaming::software(p) {
+                    words.push(crate::catalog::gaming::TITLE);
+                }
                 (p.pid, words.join("\n").to_lowercase())
             })
             .collect()
     });
     INDEX.get(&p.pid).is_some_and(|s| s.contains(query))
+        || (unofficial_matcher(p) && "sensitivity matcher".contains(query))
 }
 
 pub(super) const PAIRING: &str = "HyperSpeed Multi-Device Pairing";
@@ -113,6 +128,17 @@ pub(super) fn supplement(p: &Product, section: &str, groups: &mut Vec<Group>) {
     if pairing_card(p, section) && !groups.iter().any(|g| g.name == PAIRING) {
         groups.push(Group {
             name: PAIRING,
+            hardware: None,
+            fields: vec![],
+            model_fields: vec![],
+        });
+    }
+    if section == "Performance"
+        && unofficial_matcher(p)
+        && !groups.iter().any(|g| g.name.eq_ignore_ascii_case(MATCHER))
+    {
+        groups.push(Group {
+            name: MATCHER,
             hardware: None,
             fields: vec![],
             model_fields: vec![],
@@ -170,6 +196,9 @@ impl App {
                 }
             });
         });
+        if name == "Mouse Properties" {
+            self.mouse_status_rows(ui);
+        }
     }
 
     fn render_card(
@@ -185,17 +214,28 @@ impl App {
         let only_link =
             has && g.fields.is_empty() && g.hardware.is_none() && !screens::handles(p.pid, g.name);
         let inset = ((ui.available_width() - 430.) / 4.).clamp(18., 40.) as i8;
-        let compact_power =
-            section == "Power" && matches!(g.name, "Wireless Power Saving" | "Low Power Mode");
+        let compact_power = section == "Power"
+            && matches!(
+                g.name,
+                "Wireless Power Saving"
+                    | "Low Power Mode"
+                    | "Dim Lighting"
+                    | "Low Battery Warning Display"
+            );
         let padding = Margin::symmetric(
             inset,
-            if compact_power || section == "OLED" || g.name == "Scroll Wheel" {
+            if g.hardware == Some("LED Indicator") {
+                16
+            } else if compact_power || section == "OLED" || g.name == "Scroll Wheel" {
                 24
             } else {
                 30
             },
         );
         let tip = match (section, g.name) {
+            (_, "LED Indicator") if g.hardware == Some("LED Indicator") => Some(""),
+            ("Power", "Low Battery Warning Display") => Some(""),
+            ("Power", "Dim Lighting") => Some(tr("Dim lighting when idle")),
             ("Power", "Wireless Power Saving") => Some(tr(
                 "Set the idle timeout before the device enters sleep mode.",
             )),
@@ -212,10 +252,13 @@ impl App {
             ("Performance", "Sensitivity") if p.family == "Mouse" => Some(tr(
                 "Select a DPI stage. Hover over a row for axis settings where available.",
             )),
-            (_, "Polling Rate") if p.switching() => Some(tr(
+            (_, _) if g.hardware == Some("Polling Rate") && p.switching() => Some(tr(
                 "Choose a rate supported by this connection. Confirm before starting Smart Polling.",
             )),
             ("Performance", "Mouse Properties") => Some(tr("Open system mouse settings.")),
+            ("Performance", "Sensitivity Matcher") if unofficial_matcher(p) => Some(tr(
+                "Calibrate against another mouse or apply a saved calibration. Not officially supported by Razer on this device. UnSynapsed uses existing DPI controls.",
+            )),
             ("Performance", "Sensitivity Matcher") => Some(tr(
                 "Calibrate against another mouse or apply a saved calibration.",
             )),
@@ -228,9 +271,28 @@ impl App {
             ("Lighting", "Switch Off Lighting") => Some(tr(
                 "Configure lighting rules for display power and inactivity.",
             )),
-            ("Lighting", "Smart Dimming") => {
-                Some(tr("Dim lighting during wireless use to save power."))
+            ("Lighting", "Smart Dimming")
+                if g.hardware.is_some()
+                    && crate::catalog::smart_dimming::official_native(p.pid) =>
+            {
+                Some(tr(
+                    "Native firmware dimming during wireless mouse movement.",
+                ))
             }
+            ("Lighting", "Smart Dimming")
+                if g.hardware.is_some()
+                    && crate::catalog::smart_dimming::unofficial_native(p.pid) =>
+            {
+                Some(tr(EXPERIMENTAL_NATIVE_DIMMING))
+            }
+            ("Lighting", "Smart Dimming")
+                if crate::catalog::scenes::adaptive::unofficial_dimming(p.pid) =>
+            {
+                Some(tr(
+                    "Reduce lighting during wireless mouse movement. Not officially supported by Razer on this device. UnSynapsed provides software-based dimming while running.",
+                ))
+            }
+            ("Lighting", "Smart Dimming") => Some(tr(POINTER_DIMMING)),
             ("OLED", "Home Screen Display") => {
                 Some(tr("Choose the home screen shown after inactivity."))
             }
@@ -238,10 +300,8 @@ impl App {
                 Some(tr("This function applies to the entire OLED display."))
             }
             ("OLED", "OLED Language") => Some(tr("Read or change the display menu language.")),
-            ("OLED", "Time to Home Screen") => {
-                Some(tr("Choose the delay before the home screen appears."))
-            }
-            ("OLED", "Dim OLED Display") => Some(tr("Choose when the display dims.")),
+            ("OLED", "Time to Home Screen") => Some(tr("Show the home screen after (seconds)")),
+            ("OLED", "Dim OLED Display") => Some(tr("Dim the display after (minutes)")),
             ("OLED", "Screen Saver" | "Screen Timeout Options") => {
                 Some(tr("Choose what appears after the OLED display dims."))
             }
@@ -283,11 +343,57 @@ impl App {
                 }
             });
         if let Some(tip) = tip {
+            let polling_tip = (g.hardware == Some("Polling Rate") && p.switching()).then(|| {
+                format!("{tip}\n{}", tr("Use a separate polling rate for full-screen apps while UnSynapsed is running."))
+            });
             hardware::end_card_profiles(
                 ui,
                 card_id,
+                rendered.response.rect.right_top()
+                    + if tip.is_empty() && g.hardware != Some("LED Indicator") {
+                        vec2(-f32::from(inset) - 10., 33.)
+                    } else {
+                        vec2(-17., 17.)
+                    },
+                polling_tip.as_deref().unwrap_or(tip),
+            );
+        }
+        // Keep these tooltips separate from the existing profile menu.
+        let corner_tip = match g.name {
+            name if name.eq_ignore_ascii_case("Gaming Mode") => {
+                let mut tip = tr(AUTO_GAMING_MODE).to_owned();
+                if cfg!(windows) && crate::catalog::gaming::hybrid::test_connection(p.pid) {
+                    tip.push('\n');
+                    tip.push_str(tr("Alt+Tab and Alt+F4 pass through unless selected for blocking. Uses the native Gaming Mode indicator; optional blocking affects all keyboards."));
+                }
+                Some(tip)
+            }
+            "Snap Tap" => Some(tr("Prioritize the latest pressed key. Set up Local key playback for a game. Gaming Mode can additionally gate Snap Tap.").to_owned()),
+            _ => None,
+        };
+        if g.name == "On-the-fly Sensitivity" {
+            let tip = format!(
+                "{}\n{}\n{}\n{}",
+                tr("Hold the assigned mouse button and scroll to adjust DPI."),
+                tr("Live adjustment only"),
+                tr(crate::ui::shortcuts::sensitivity::WHEEL_SCOPE),
+                trf!(
+                    "Select a mouse button in {0}, choose {1} from the action list, and save the assignment.",
+                    tr("Customize"),
+                    tr("On-the-fly Sensitivity")
+                ),
+            );
+            help(
+                ui,
                 rendered.response.rect.right_top() + vec2(-17., 17.),
-                tip,
+                &tip,
+            );
+        }
+        if let Some(tip) = corner_tip {
+            help(
+                ui,
+                rendered.response.rect.right_top() + vec2(-17., 17.),
+                &tip,
             );
         }
         ui.add_space((20. - ui.spacing().item_spacing.y).max(0.));
@@ -376,25 +482,35 @@ impl<'a> Columns<'a> {
                 Some(Column::Right) | None => result.right.push(g),
             }
         }
+        // Keep the optional live DPI card immediately before Mouse Properties,
+        // in the same column, for every device that exposes both cards.
+        if let Some(fly) = groups.iter().find(|g| g.name == "On-the-fly Sensitivity")
+            && groups.iter().any(|g| g.name == "Mouse Properties")
+        {
+            for column in [
+                &mut result.left,
+                &mut result.right,
+                &mut result.wide,
+                &mut result.center,
+            ] {
+                column.retain(|g| g.name != fly.name);
+            }
+            for column in [
+                &mut result.left,
+                &mut result.right,
+                &mut result.wide,
+                &mut result.center,
+            ] {
+                if let Some(index) = column.iter().position(|g| g.name == "Mouse Properties") {
+                    column.insert(index, fly);
+                    break;
+                }
+            }
+        }
         result
     }
 }
 
-pub(super) fn switch_title(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
-    let r = ui
-        .horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.;
-            ui.label(
-                RichText::new(crate::i18n::uppercase(tr(name)))
-                    .size(15.)
-                    .color(GREEN),
-            );
-            field_switch(ui, on, "").on_hover_text(tr(name))
-        })
-        .inner;
-    ui.add_space(8.);
-    r
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +564,60 @@ mod tests {
         assert!(has_pane(719, "Customize", "Input Settings"));
         assert!(has_pane(563, "Customize", "Trackpad"));
         assert!(!has_pane(515, "Customize", "Trackpad"));
+    }
+
+    #[test]
+    fn on_the_fly_precedes_mouse_properties() {
+        let groups =
+            ["Sensitivity", "Mouse Properties", "On-the-fly Sensitivity"].map(|name| Group {
+                name,
+                hardware: None,
+                fields: vec![],
+                model_fields: vec![],
+            });
+        let cols = Columns::new(plan(190, "Performance"), &groups);
+        assert_eq!(
+            cols.left.iter().map(|g| g.name).collect::<Vec<_>>(),
+            ["Sensitivity", "On-the-fly Sensitivity", "Mouse Properties"]
+        );
+    }
+
+    #[test]
+    fn unofficial_matcher_reuses_dpi_capability_and_is_searchable() {
+        assert!(!unofficial_matcher(&PRODUCTS[&190]));
+        let mut count = 0;
+        for p in PRODUCTS.values().filter(|p| unofficial_matcher(p)) {
+            count += 1;
+            assert!(p.tabs().contains(&"Performance"));
+            assert!(matches_extra(p, "sensitivity matcher"));
+            let mut groups = vec![];
+            supplement(p, "Performance", &mut groups);
+            supplement(p, "Performance", &mut groups);
+            assert_eq!(groups.iter().filter(|g| g.name == MATCHER).count(), 1);
+            let mut lighting = vec![];
+            supplement(p, "Lighting", &mut lighting);
+            assert!(!lighting.iter().any(|g| g.name == MATCHER));
+        }
+        assert!(count > 0);
+    }
+
+    #[test]
+    fn snap_tap_and_gaming_mode_are_searchable_without_a_layout() {
+        // Legacy keypads may gain button layouts independently of search.
+        let keypad = &PRODUCTS[&0x0113];
+        assert!(matches_extra(keypad, "snap tap"));
+        assert!(matches_extra(keypad, "gaming mode"));
+        for p in PRODUCTS.values() {
+            assert_eq!(
+                p.matches_setting("snap tap") || matches_extra(p, "snap tap"),
+                crate::game_keys::software_keyboard(p),
+                "{:04X}",
+                p.pid
+            );
+            if crate::catalog::gaming::software(p) {
+                assert!(matches_extra(p, "gaming mode"), "{:04X}", p.pid);
+            }
+        }
     }
 
     #[test]

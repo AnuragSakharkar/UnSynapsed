@@ -553,7 +553,11 @@ fn render_pattern(pattern: &Pattern, fields: Vec<&str>, depth: u8) -> String {
             .starts_with("{0}\n\nLinked Games → Local profiles can remap ordinary keys")
         || matches!(
             pattern.key,
-            "The pad now reports {0}." | "Could not read the current setting ({0})."
+            "The pad now reports {0}."
+                | "Could not read the current setting ({0})."
+                | "Advanced Shortcut Control input release: {0}; restoration: {1}"
+                | "Advanced Shortcut Control input: {0}; restore: {1}"
+                | "{0}; Advanced Shortcut Control cleanup: {1}"
         )
     {
         failure = translate(values[0], depth + 1);
@@ -696,6 +700,10 @@ fn translate(text: &str, depth: u8) -> String {
 
 pub(crate) fn notice(text: impl AsRef<str>) -> String {
     let text = text.as_ref();
+    if text == "Hybrid restoration unconfirmed. Reconnect the device." {
+        return tr("Advanced Shortcut Control restoration unconfirmed. Reconnect the device.")
+            .to_owned();
+    }
     if Language::current() == Language::English {
         text.to_owned()
     } else {
@@ -932,6 +940,31 @@ mod tests {
             )
         );
         Language::English.activate();
+    }
+
+    #[test]
+    fn shortcut_recovery_localizes_both_diagnostics() {
+        let original = Language::current();
+        let errors = [
+            "Advanced Shortcut Control input closed",
+            "Advanced Shortcut Control device lease lost",
+        ];
+        for &language in Language::ALL {
+            language.activate();
+            for pattern in [
+                "Advanced Shortcut Control input release: {0}; restoration: {1}",
+                "Advanced Shortcut Control input: {0}; restore: {1}",
+                "{0}; Advanced Shortcut Control cleanup: {1}",
+            ] {
+                let actual = notice(render(pattern, &errors));
+                assert_eq!(
+                    actual,
+                    render(tr(pattern), &[tr(errors[0]), tr(errors[1])]),
+                    "{language:?} · {pattern}"
+                );
+            }
+        }
+        original.activate();
     }
 
     #[test]
@@ -1578,6 +1611,7 @@ mod tests {
             "Shade",
             "Drag to darken or lighten the active color. 50 keeps the selected color.",
             "Eyedropper",
+            "Ambient preview",
             "Click the preview to pick a color.",
             "Open the Ambient preview to use the eyedropper.",
             "Swatches",

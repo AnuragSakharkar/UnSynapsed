@@ -3,7 +3,10 @@
 use super::*;
 use crate::catalog::onboard::{Inventory as Slots, Request, Response};
 use crate::link::commands;
+mod polling;
 use anyhow::{bail, ensure};
+pub(super) use polling::RatePolicy;
+use polling::activate_rate;
 
 /// A user-selected local mouse profile. Never turn a live selection into
 /// an Area::All write, even if the current slot is linked to another profile.
@@ -246,6 +249,7 @@ impl Session {
             l.pid == ticket.pid && self.observed_slot == Some(l.slot()?),
             "The connected mouse or profile changed."
         );
+        let has_rule = ticket.rule.is_some();
         let mut rules = ticket.rule.take().map(|p| {
             let mut r = *p;
             [r.hz, r.game_hz] = r.rates(ticket.pid);
@@ -282,15 +286,32 @@ impl Session {
             self.local_profile = None;
         }
         let l = self.link.as_mut().unwrap();
-        let mut snap = l.snapshot(true)?;
-        l.verify()?;
+        let mut snap = l
+            .snapshot(true)
+            .context("Request completed, refresh failed")?;
+        l.verify().context("Request completed, refresh failed")?;
         ensure!(
-            snap.slot == selected.id
+            snap.active_key().as_ref() == Some(&selected)
+                && l.onboard_mode()? == 0
                 && l.slot()? == selected.id
                 && l.mouse_key(selected.id)? == selected,
             "The profile changed before the device read finished."
         );
         let polling_route = l.polling_route();
+        if let Some(previous) = &self.policy
+            && snap.shared_hz.is_none()
+            && !over_limit
+        {
+            // A same-slot selection is still a handover. Do not silently
+            // adopt an external change as the new polling baseline.
+            let now = Polling::from_snapshot(polling_route, &snap)
+                .context("The polling rate or onboard profile changed or could not be verified.")?;
+            if !previous.matches(&snap) || !previous.standalone_owner() || Some(now) != self.rate {
+                self.policy = None;
+                self.rate = None;
+                bail!("The polling rate or onboard profile changed or could not be verified.");
+            }
+        }
         // The profile is active. Keep its other settings available without
         // applying a rate that the shared receiver cannot confirm.
         let unsupported_polling = over_limit
@@ -320,7 +341,7 @@ impl Session {
             && let Err(e) = l.restart_receiver(current, &selected)
         {
             self.policy = None;
-            snap.hz = l.polling().ok().map(|rate| rate.hz);
+            snap.update_polling(l.observe_polling(selected.id).ok());
             ensure!(
                 l.slot()? == selected.id && l.mouse_key(selected.id)? == selected,
                 "Profile changed during polling recovery. Refresh the mouse."
@@ -329,16 +350,46 @@ impl Session {
                 "Profile active. Check the live receiver rate. {e:#}"
             ));
         }
-        self.remember_snapshot(polling_route, &snap);
+        let mut next_policy = None;
         if let Some(p) = rules
             && warning.is_none()
         {
-            let current = self.rate.context(
-                "Profile active. Check the polling rate before resuming automatic rules.",
-            )?;
-            // The dock's selector is shared. Returning from a high-rate profile
-            // must also restore a second profile that has no automatic rules.
-            self.policy = (p.smart || p.eco || current.hz != p.hz).then_some(p);
+            let focus = p.smart.then(foreground::polling_active).flatten();
+            let incoming = RatePolicy::standalone(selected.clone(), p);
+            match activate_rate(l, &incoming, &snap, focus, &mut self.policy) {
+                Ok(rate) => {
+                    snap.update_polling(Some(PollingReading::Live(rate)));
+                    snap.unavailable
+                        .retain(|field| !matches!(field, crate::device::Unavailable::Polling));
+                    snap.profile.hz = snap.stored_hz.unwrap_or(rate.hz);
+                    next_policy =
+                        (incoming.profile.smart || incoming.profile.eco).then_some(incoming);
+                }
+                Err(e) if self.policy.is_some() => {
+                    // Read-only preparation failed on the same bank.
+                    // Recovery will revalidate the previous owner.
+                    return Err(e);
+                }
+                Err(e) => {
+                    // Do not retry a possibly applied write. A fresh read is
+                    // display-only; nothing re-arms the failed policy here.
+                    snap.update_polling(l.observe_polling(selected.id).ok());
+                    warning = Some(format!(
+                        "Profile active. Check the live receiver rate. {e:#}"
+                    ));
+                }
+            }
+            l.verify()?;
+            ensure!(
+                l.onboard_mode()? == 0
+                    && l.slot()? == selected.id
+                    && l.mouse_key(selected.id)? == selected,
+                "Profile changed during polling activation. Refresh the mouse."
+            );
+        }
+        self.remember_snapshot(polling_route, &snap);
+        if has_rule || changed {
+            self.policy = next_policy;
         }
         snap.rules = self.lighting.options();
         self.live.overlay(&mut snap.profile);
@@ -362,7 +413,10 @@ impl Session {
         {
             s.profile.hz = hz;
         }
-        if let Some(policy) = &self.policy {
+        if let Some(rule) = &self.policy
+            && rule.matches(s)
+        {
+            let policy = &rule.profile;
             s.cap_threshold = policy.eco.then_some(policy.low);
             s.profile.eco = policy.eco;
             s.profile.eco_hz = policy.eco_hz;
@@ -401,10 +455,10 @@ mod tests {
         let mut session = Session {
             observed_slot: Some(1),
             link: Some(link),
-            policy: Some(Profile {
+            policy: Some(RatePolicy::default_bank(Profile {
                 smart: true,
                 ..Default::default()
-            }),
+            })),
             ..Default::default()
         };
         let switch = Switch {
@@ -417,7 +471,37 @@ mod tests {
         };
         assert!(session.switch_profile(switch).is_err());
         assert_eq!(session.observed_slot, Some(1));
-        assert!(session.policy.is_some_and(|p| p.smart));
+        assert!(session.policy.is_some_and(|p| p.profile.smart));
+    }
+
+    #[test]
+    fn profile_polling_applies_the_live_target_without_changing_the_saved_bank() {
+        let mut link = crate::simulation::mock(false);
+        let key = Slot::named(1, "Default");
+        let snap = link.snapshot(false).unwrap();
+        let rule = Profile {
+            hz: 1000,
+            game_hz: 4000,
+            smart: true,
+            ..Default::default()
+        };
+        let before = link.polling().unwrap();
+        let incoming = RatePolicy::standalone(key, rule);
+        assert_eq!(
+            activate_rate(&mut link, &incoming, &snap, None, &mut None).unwrap(),
+            before
+        );
+        let actual = activate_rate(
+            &mut link,
+            &incoming,
+            &snap,
+            Some((true, "game.exe".into())),
+            &mut None,
+        )
+        .unwrap();
+        assert_eq!(actual.hz, 4000);
+        assert_eq!(link.polling().unwrap(), actual);
+        assert_eq!(link.get(0, 0x40, 2, &[1]).unwrap(), [1, 8]);
     }
 
     #[test]

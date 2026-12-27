@@ -26,7 +26,7 @@ fn additional(ui: &mut Ui, edit: &mut Editor, fill: bool, monitor: Option<Monito
             });
         }
         "Audio Meter" => {
-            ui.collapsing(tr("Additional effect settings"), |ui| {
+            expandable_subcard(ui, "Additional effect settings", None, |ui| {
                 edit.color(ui, "Color", [0, 255, 0], fill)
             });
             let mut gain = value(edit, "Color boost", 100);
@@ -239,6 +239,7 @@ impl App {
             }
         };
         let ambient = program.screen();
+        crate::ui::style::FeatureDisclosure::software_with_origin(true, false).show(ui);
         if ambient {
             if !self.studio.ambient_source(ui, &mut program) {
                 return;

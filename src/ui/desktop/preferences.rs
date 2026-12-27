@@ -2,7 +2,7 @@
 use super::*;
 use crate::catalog::levels::surround::broadcast::Bank as MixerBank;
 use crate::ui::studio::Startup;
-use crate::ui::units::LightingPreference;
+use crate::ui::units::{LightingPreference, WindowOptions};
 mod scene_options;
 mod timeline;
 use anyhow::{Result, ensure};
@@ -81,11 +81,16 @@ const CMD: &str = if cfg!(target_os = "macos") {
 struct Preferences {
     // Compatible additions survive round trips through this version.
     schema_version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_api: Option<crate::local_api::Config>,
     #[serde(flatten)]
     extensions: BTreeMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
     welcome_complete: bool,
+    show_changelog_after_updates: bool,
+    changelog_devices_expanded: bool,
+    last_changelog_version: Option<String>,
     manage_lighting: bool,
     game_lighting: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -170,9 +175,13 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            local_api: None,
             extensions: Default::default(),
             language: None,
             welcome_complete: false,
+            show_changelog_after_updates: true,
+            changelog_devices_expanded: true,
+            last_changelog_version: None,
             manage_lighting: true,
             game_lighting: false,
             closed_tabs: Default::default(),
@@ -348,9 +357,30 @@ impl DesktopStartup {
     }
 }
 
+enum ApiSuspension {
+    Unavailable,
+    // Prepared for storage, never the token supplied through the environment.
+    Unsaved(crate::local_api::Config),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RoomTab {
+    #[default]
+    Studio,
+    Quick,
+    Scenes,
+    Ambient,
+    Wifi,
+}
+
 #[derive(Default)]
 pub(super) struct State {
+    room_tab: RoomTab,
+    quick_light: Light,
+    quick_name: String,
     data: Preferences,
+    // A configuration failure must never fall back to an environment token.
+    api_suspended: Option<ApiSuspension>,
     #[cfg(test)]
     test_file: Option<std::path::PathBuf>,
     launch: Option<Result<bool, String>>,
@@ -599,7 +629,7 @@ impl App {
     }
 
     pub(in crate::ui) fn start_in_tray(&self) -> bool {
-        self.desk.prefs.data.start_in_tray
+        self.window_options().start_in_tray
     }
     #[cfg(test)]
     pub(in crate::ui) fn test_desktop(&mut self, dir: &tempfile::TempDir) {
@@ -612,6 +642,7 @@ impl App {
     }
 
     pub(in crate::ui) fn init_desktop(&mut self, startup: DesktopStartup) -> bool {
+        self.desk.prefs.api_suspended = startup.0.is_err().then_some(ApiSuspension::Unavailable);
         // A failed read cannot prove whether the main library reserved a
         // shortcut or paused automatic mappings in a retained workspace.
         self.devices.desktop_unavailable = startup.0.is_err();
@@ -665,9 +696,14 @@ impl App {
     pub(in crate::ui) fn save_language(&mut self, language: Language) -> bool {
         let mut next = self.desk.prefs.data.clone();
         next.language = Some(language.code().into());
+        self.store_preserving_status(next)
+    }
+
+    // First launch, language selection and version bookkeeping must not
+    // hide device status. Report save failures through the usual dialog.
+    fn store_preserving_status(&mut self, next: Preferences) -> bool {
         let status = self.msg.clone();
         let saved = self.store_preferences(next);
-        // A first launch or language change shouldn't hide device status.
         if saved {
             self.msg = status;
         }
@@ -1075,6 +1111,59 @@ impl App {
             self.store_preferences(next);
         }
     }
+    pub(in crate::ui) fn window_options(&self) -> WindowOptions {
+        if self.devices.current.is_some() {
+            return self.devices.window;
+        }
+        let prefs = &self.desk.prefs.data;
+        WindowOptions {
+            start_in_tray: prefs.start_in_tray,
+            show_changelog_after_updates: prefs.show_changelog_after_updates,
+            changelog_devices_expanded: prefs.changelog_devices_expanded,
+        }
+    }
+
+    pub(in crate::ui) fn request_window_option(&mut self, change: impl FnOnce(&mut WindowOptions)) {
+        let current = self.window_options();
+        change(self.devices.window_request.get_or_insert(current));
+    }
+
+    pub(in crate::ui) fn save_window_options(&mut self, options: WindowOptions) -> bool {
+        let mut next = self.desk.prefs.data.clone();
+        next.start_in_tray = options.start_in_tray;
+        next.show_changelog_after_updates = options.show_changelog_after_updates;
+        next.changelog_devices_expanded = options.changelog_devices_expanded;
+        self.store_preferences(next)
+    }
+
+    pub(in crate::ui) fn changelog_startup(&mut self) -> bool {
+        let current = crate::update::CURRENT;
+        let data = &self.desk.prefs.data;
+        let previous = data
+            .last_changelog_version
+            .as_deref()
+            .and_then(|v| semver::Version::parse(v).ok());
+        let Some(current) = semver::Version::parse(current).ok() else {
+            return false;
+        };
+        let newer = previous
+            .as_ref()
+            .is_some_and(|old| current.cmp_precedence(old).is_gt());
+        if newer && data.show_changelog_after_updates {
+            return true;
+        }
+        if previous.is_none() || newer {
+            self.changelog_seen();
+        }
+        false
+    }
+
+    pub(in crate::ui) fn changelog_seen(&mut self) {
+        let mut next = self.desk.prefs.data.clone();
+        next.last_changelog_version = Some(crate::update::CURRENT.into());
+        self.store_preserving_status(next);
+    }
+
     fn store_preferences(&mut self, data: Preferences) -> bool {
         if data == self.desk.prefs.data {
             return true;
@@ -1168,6 +1257,163 @@ impl App {
         }
     }
 
+    pub(in crate::ui) fn api_config(&self) -> &crate::local_api::Config {
+        if self.desk.prefs.api_suspended.is_some() {
+            static OFF: std::sync::LazyLock<crate::local_api::Config> =
+                std::sync::LazyLock::new(Default::default);
+            return &OFF;
+        }
+        self.configured_api()
+    }
+
+    fn configured_api(&self) -> &crate::local_api::Config {
+        self.desk
+            .prefs
+            .data
+            .local_api
+            .as_ref()
+            .unwrap_or_else(|| crate::local_api::Config::initial())
+    }
+
+    fn save_api_config(&mut self, mut config: crate::local_api::Config, rotate: bool) {
+        // Retire the old listener even if generating or saving its replacement fails.
+        self.devices.api.revoke();
+        if !config.enabled {
+            config.token.clear();
+        } else if (rotate || self.desk.prefs.data.local_api.is_none() || !config.valid_token())
+            && let Err(e) = config.regenerate()
+        {
+            self.desk.prefs.api_suspended = Some(ApiSuspension::Unavailable);
+            self.info(e.to_string());
+            return;
+        }
+        // A token supplied through the environment stays in memory. The first
+        // explicit Settings change creates a separate credential for the file.
+        self.persist_api_config(config);
+    }
+
+    fn persist_api_config(&mut self, config: crate::local_api::Config) {
+        let mut next = self.desk.prefs.data.clone();
+        next.local_api = Some(config.clone());
+        // Even reverting to the last known settings must check the file. A
+        // concurrent writer may have enabled the API since our last read.
+        self.desk.prefs.api_suspended =
+            (!self.persist_preferences(next)).then_some(ApiSuspension::Unsaved(config));
+    }
+
+    fn retry_api_config(&mut self, enable: bool) {
+        let Some(ApiSuspension::Unsaved(config)) = &self.desk.prefs.api_suspended else {
+            return;
+        };
+        let mut retry = config.clone();
+        if !enable && retry.enabled {
+            retry = crate::local_api::Config {
+                port: self.configured_api().port,
+                ..Default::default()
+            };
+        }
+        self.persist_api_config(retry);
+    }
+
+    fn local_api_settings(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            heading(ui, tr("Local API"));
+            caption(
+                ui,
+                tr("Read-only access to cached device information on this computer."),
+            );
+            if self.devices.current.is_some() {
+                caption(ui, tr("Manage the local API from the main workspace."));
+                return;
+            }
+            if let Some(reason) = &self.desk.prefs.api_suspended {
+                caption(
+                    ui,
+                    tr(
+                        "Local API stopped for this session. Saved settings may enable it again on restart.",
+                    ),
+                );
+                if let ApiSuspension::Unsaved(config) = reason {
+                    ui.label(format!("127.0.0.1:{}", config.port));
+                    let enable = config.enabled
+                        && ui
+                            .add(Button::new(tr("Retry saving and enable Local API")).wrap())
+                            .clicked();
+                    if enable
+                        || ui
+                            .add(Button::new(tr("Save with Local API disabled")).wrap())
+                            .clicked()
+                    {
+                        self.retry_api_config(enable);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                return;
+            }
+            let mut config = self.api_config().clone();
+            let mut changed = ui
+                .checkbox(&mut config.enabled, tr("Enable Local API"))
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label("127.0.0.1:");
+                // Keep the current listener until the port edit is committed.
+                let draft = ui.id().with("port");
+                let mut port = ui
+                    .data_mut(|d| d.remove_temp::<u16>(draft))
+                    .unwrap_or(config.port);
+                let edit = ui.add(
+                    DragValue::new(&mut port)
+                        .range(1..=65535)
+                        // A malformed environment port is represented as zero.
+                        // Rendering Settings must never enable a different port.
+                        .clamp_existing_to_range(false)
+                        .update_while_editing(false),
+                );
+                if edit.dragged() {
+                    ui.data_mut(|d| d.insert_temp(draft, port));
+                } else if (edit.changed() || edit.drag_stopped()) && port != config.port {
+                    config.port = port;
+                    changed = true;
+                }
+            });
+            let rotate = ui
+                .horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            config.enabled && !changed && self.devices.api.serving(&config),
+                            Button::new(tr("Copy API token")),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(config.token.clone());
+                    }
+                    ui.add_enabled(config.enabled, Button::new(tr("Regenerate API token")))
+                        .clicked()
+                })
+                .inner;
+            if changed || rotate {
+                self.save_api_config(config, rotate);
+                ui.ctx().request_repaint();
+            }
+            if self
+                .desk
+                .prefs
+                .data
+                .local_api
+                .as_ref()
+                .is_some_and(|saved| saved.enabled && saved.valid_token())
+            {
+                caption(
+                    ui,
+                    tr("The API token is stored in desktop.json. Keep the file and token private."),
+                );
+            }
+            if let Some(status) = self.devices.api.status(self.devices.game_lighting) {
+                caption(ui, tr(status));
+            }
+        });
+    }
+
     pub(in crate::ui) fn preferences(&mut self, ui: &mut Ui) {
         ui.add_space(20.);
         Frame::NONE
@@ -1176,6 +1422,7 @@ impl App {
                 ui.columns(2, |columns| {
                     self.launch_and_device_settings(&mut columns[0]);
                     self.shortcut_and_file_settings(&mut columns[1]);
+                    self.local_api_settings(&mut columns[0]);
                 });
             });
     }
@@ -1216,9 +1463,7 @@ impl App {
                 )
                 .changed()
             {
-                let mut next = self.desk.prefs.data.clone();
-                next.start_in_tray = tray;
-                self.store_preferences(next);
+                self.request_window_option(|options| options.start_in_tray = tray);
             }
             caption(
                 ui,
@@ -1334,8 +1579,12 @@ impl App {
                 tr("Progress indicators and hardware confirmations always appear."),
             );
         });
-        if let Some(url) = self.updates.card(left) {
+        let mut show = self.window_options().show_changelog_after_updates;
+        if let Some(url) = self.updates.card(left, &mut show) {
             self.open_website(url.into());
+        }
+        if show != self.window_options().show_changelog_after_updates {
+            self.request_window_option(|options| options.show_changelog_after_updates = show);
         }
         self.firmware_card(left);
         card(left, |ui| {
@@ -1564,9 +1813,89 @@ impl App {
         });
     }
 
-    pub(super) fn gamer_room(&mut self, ui: &mut Ui) {
-        self.studio_editor(ui);
-        card(ui, |ui| {
+    pub(in crate::ui) fn open_ambient_tab(&mut self) {
+        self.desk.prefs.room_tab = RoomTab::Ambient;
+    }
+
+    pub(in crate::ui) fn open_wifi_tab(&mut self) {
+        self.go(Screen::GamerRoom);
+        if self.page == Screen::GamerRoom {
+            self.desk.prefs.room_tab = RoomTab::Wifi;
+        }
+    }
+
+    pub(in crate::ui) fn room_scroll_key(&self) -> u8 {
+        self.desk.prefs.room_tab as u8
+    }
+
+    pub(in crate::ui) fn gamer_room(&mut self, ui: &mut Ui) {
+        let width = (ui.available_width().min(1880.) - 32.).max(1.);
+        let width = if self.desk.prefs.room_tab == RoomTab::Studio {
+            width
+        } else {
+            width.min(1160.)
+        };
+        ui.vertical_centered(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(width, ui.available_height()),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(width);
+                    self.room_content(ui);
+                },
+            );
+        });
+    }
+
+    fn room_content(&mut self, ui: &mut Ui) {
+        compact_card(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                let tabs = [
+                    RoomTab::Studio,
+                    RoomTab::Quick,
+                    RoomTab::Scenes,
+                    RoomTab::Ambient,
+                    RoomTab::Wifi,
+                ];
+                let labels = [
+                    tr("Studio"),
+                    tr("Quick Effects"),
+                    tr("Lighting scenes"),
+                    tr("Ambient"),
+                    tr("Wi-Fi lights"),
+                ];
+                let mut selected = self.desk.prefs.room_tab as usize;
+                let (bounds, _) = ui
+                    .allocate_exact_size(vec2(ui.available_width().min(960.), 38.), Sense::hover());
+                selectable_segments(ui, bounds, "room-tabs", &labels, &mut selected, |_| true);
+                self.desk.prefs.room_tab = tabs[selected];
+            });
+        });
+        if self.desk.prefs.room_tab == RoomTab::Studio {
+            self.studio_editor(ui);
+        } else {
+            ScrollArea::vertical()
+                .id_salt(("room-content", self.room_scroll_key()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.scene_stop_controls(ui);
+                    if self.desk.prefs.room_tab != RoomTab::Wifi {
+                        self.studio.panel_status(ui);
+                    }
+                    match self.desk.prefs.room_tab {
+                        RoomTab::Quick => self.room_quick_effect(ui),
+                        RoomTab::Scenes => self.room_scene_editor(ui),
+                        RoomTab::Ambient => self.room_ambient(ui),
+                        RoomTab::Wifi => self.room_wifi(ui),
+                        RoomTab::Studio => {}
+                    }
+                    crate::ui::focus::reveal(ui);
+                });
+        }
+    }
+
+    fn room_wifi(&mut self, ui: &mut Ui) {
+        compact_card(ui, |ui| {
             heading(ui, tr("Wi-Fi lights"));
             ui.horizontal_wrapped(|ui| {
                 if primary(ui, tr("Add WiFi Device"), true) {
@@ -1575,25 +1904,75 @@ impl App {
                 if command(ui, "Philips Hue").clicked() {
                     self.open_product(0x301);
                 }
-                for i in 0..self.wifi.lights.len() {
-                    let light = self.wifi.lights[i];
+            });
+            if self.wifi.lights.is_empty() {
+                caption(ui, tr("No saved Wi-Fi light"));
+            }
+            for i in 0..self.wifi.lights.len() {
+                let light = self.wifi.lights[i];
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(p) = crate::catalog::PRODUCTS.get(&light.pid) {
+                        let (bounds, _) = ui.allocate_exact_size(Vec2::splat(48.), Sense::hover());
+                        if !self.photos.draw(ui, p.model, bounds) {
+                            self.artwork
+                                .device_symbol(ui, p.family, bounds.center(), 30.);
+                        }
+                    }
                     if command(ui, format!("{} · {}", light.name(), light.suffix())).clicked() {
                         self.open_light(ui.ctx(), light);
                     }
+                });
+            }
+        });
+    }
+
+    fn room_quick_effect(&mut self, ui: &mut Ui) {
+        let state = &mut self.desk.prefs;
+        compact_card(ui, |ui| {
+            heading(ui, tr("Quick Effects"));
+            ui.horizontal_wrapped(|ui| {
+                for (name, source) in &state.data.scenes {
+                    if ui
+                        .selectable_label(*name == state.quick_name, name)
+                        .clicked()
+                    {
+                        state.quick_name.clone_from(name);
+                        state.quick_light = *source;
+                    }
                 }
             });
+            let before = state.quick_light;
+            room_effect_controls(ui, &mut state.quick_light);
+            if before != state.quick_light {
+                state.quick_name.clear();
+            }
         });
-        let mut removed = None;
-        let mut next = self.desk.prefs.data.clone();
+        let chosen = self.desk.prefs.quick_light;
+        let name = self.desk.prefs.quick_name.clone();
+        self.scene_play_controls(
+            ui,
+            if name.is_empty() {
+                tr("Quick Effects")
+            } else {
+                &name
+            },
+            &crate::studio::Program::Preset(chosen),
+        );
+    }
+
+    fn room_scene_editor(&mut self, ui: &mut Ui) {
+        let mut update = None;
+        let mut remove = None;
         let state = &mut self.desk.prefs;
-        card(ui, |ui| {
+        compact_card(ui, |ui| {
             heading(ui, tr("Lighting scenes"));
             caption(
                 ui,
                 tr("Design a lighting effect and save it locally to reuse across profiles."),
             );
             ui.horizontal_wrapped(|ui| {
-                for (name, source) in &next.scenes {
+                for (name, source) in &state.data.scenes {
                     if ui.selectable_label(*name == state.name, name).clicked() {
                         state.name.clone_from(name);
                         state.light = *source;
@@ -1602,43 +1981,7 @@ impl App {
                 }
             });
             let l = &mut state.light;
-            ui.horizontal(|ui| {
-                ComboBox::from_id_salt("scene-effect")
-                    .width(160.)
-                    .selected_text(tr(FX[l.effect as usize]))
-                    .show_ui(ui, |ui| {
-                        for (i, name) in FX.iter().enumerate() {
-                            if (i != 10 || crate::meter::AVAILABLE)
-                                && ui
-                                    .selectable_value(&mut l.effect, i as u8, tr(name))
-                                    .changed()
-                            {
-                                l.random = false;
-                            }
-                        }
-                    });
-                if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
-                    ui.label(tr("Color"));
-                    ui.color_edit_button_srgb(&mut l.rgb);
-                    if matches!(l.effect, 6 | 9 | 10) {
-                        ui.label(tr("Second color"));
-                        ui.color_edit_button_srgb(&mut l.alt);
-                    }
-                }
-            });
-            if l.effect != 0 {
-                ui.add(
-                    Slider::new(&mut l.level, 0..=100)
-                        .suffix("%")
-                        .text(tr("Brightness")),
-                );
-            }
-            if matches!(l.effect, 4 | 5) {
-                ui.add(Slider::new(&mut l.speed, 1..=3).text(tr("Speed")));
-            }
-            if l.effect == 4 {
-                ui.checkbox(&mut l.reverse, tr("Reverse direction"));
-            }
+            room_effect_controls(ui, l);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -1653,7 +1996,7 @@ impl App {
                     state.delete = false;
                 }
                 let key = state.name.trim();
-                let existing = next.scenes.get(key);
+                let existing = state.data.scenes.get(key);
                 if primary(
                     ui,
                     if existing.is_some() {
@@ -1662,22 +2005,16 @@ impl App {
                         tr("Save scene")
                     },
                     !key.is_empty()
+                        && key.len() <= 256
+                        && !key.chars().any(char::is_control)
                         && existing != Some(l)
-                        && (existing.is_some() || !next.scene_name_taken(key)),
+                        && (existing.is_some() || !state.data.scene_name_taken(key)),
                 ) {
-                    next.scenes.insert(key.to_owned(), *l);
-                    state.delete = false;
+                    update = Some((key.to_owned(), *l));
                 } else if existing.is_some() {
                     if state.delete {
                         if command(ui, tr("Remove scene and its links")).clicked() {
-                            next.global.retain(|link| !link.uses_scene(key));
-                            next.scenes.remove(key);
-                            removed = Some(key.to_owned());
-                            for game in next.games.values_mut() {
-                                game.scenes.retain(|_, s| s != key);
-                            }
-                            state.name.clear();
-                            state.delete = false;
+                            remove = Some(key.to_owned());
                         }
                         if command(ui, tr("Cancel")).clicked() {
                             state.delete = false;
@@ -1688,10 +2025,34 @@ impl App {
                 }
             });
         });
-        if self.store_preferences(next)
-            && let Some(name) = removed
-        {
-            self.retarget_stand_scene(&name, None);
+        // An external settings change or storage error must not make the
+        // editor appear to have removed/saved a scene that is still on disk.
+        if update.is_some() || remove.is_some() {
+            let mut next = self.desk.prefs.data.clone();
+            if let Some(key) = remove.as_deref() {
+                next.global.retain(|link| !link.uses_scene(key));
+                next.scenes.remove(key);
+                for game in next.games.values_mut() {
+                    game.scenes.retain(|_, s| s.as_str() != key);
+                }
+            } else if let Some((key, light)) = update {
+                next.scenes.insert(key, light);
+            }
+            if self.store_preferences(next) {
+                if let Some(name) = remove {
+                    self.retarget_stand_scene(&name, None);
+                    self.desk.prefs.name.clear();
+                }
+                let state = &mut self.desk.prefs;
+                state.delete = false;
+                // Preserve the independent Quick Effects draft. Only clear
+                // its saved-scene selection when that source no longer matches.
+                if !state.quick_name.is_empty()
+                    && state.data.scenes.get(&state.quick_name) != Some(&state.quick_light)
+                {
+                    state.quick_name.clear();
+                }
+            }
         }
         if self.hardware.lighting_disabled {
             caption(
@@ -1704,7 +2065,6 @@ impl App {
         }
         let chosen = self.desk.prefs.light;
         let name = self.desk.prefs.name.clone();
-        self.scene_stop_controls(ui);
         self.scene_play_controls(
             ui,
             if name.is_empty() {
@@ -1796,6 +2156,46 @@ impl App {
             });
         });
     }
+}
+
+// A single local editor for both preset drafts. Only explicit playback or
+// saving a named scene changes anything outside these UI fields.
+fn room_effect_controls(ui: &mut Ui, l: &mut Light) {
+    ui.horizontal_wrapped(|ui| {
+        for (i, name) in FX.iter().enumerate() {
+            if (i != 10 || crate::meter::AVAILABLE)
+                && ui
+                    .selectable_value(&mut l.effect, i as u8, tr(name))
+                    .changed()
+            {
+                l.random = false;
+            }
+        }
+    });
+    ui.add_space(8.);
+    ui.horizontal_wrapped(|ui| {
+        if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
+            ui.label(tr("Color"));
+            ui.color_edit_button_srgb(&mut l.rgb);
+            if matches!(l.effect, 6 | 9 | 10) {
+                ui.label(tr("Second color"));
+                ui.color_edit_button_srgb(&mut l.alt);
+            }
+        }
+        if l.effect != 0 {
+            ui.add(
+                Slider::new(&mut l.level, 0..=100)
+                    .suffix("%")
+                    .text(tr("Brightness")),
+            );
+        }
+        if matches!(l.effect, 4 | 5) {
+            ui.add(Slider::new(&mut l.speed, 1..=3).text(tr("Speed")));
+        }
+        if l.effect == 4 {
+            ui.checkbox(&mut l.reverse, tr("Reverse direction"));
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -1945,6 +2345,168 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_tokens_are_scoped_to_explicit_settings_and_failures_stop_access() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("desktop.json");
+        let mut app = App::workspace(&Context::default());
+        app.test_desktop(&temp);
+        let environment = crate::local_api::Config {
+            enabled: true,
+            port: 8765,
+            token: "external_only".repeat(3),
+        };
+        app.save_api_config(environment.clone(), false);
+        let saved = app.api_config().clone();
+        assert!(saved.enabled && saved.valid_token());
+        assert_ne!(saved.token, environment.token);
+        assert!(!fs::read_to_string(&path)?.contains(&environment.token));
+        app.save_api_config(saved.clone(), true);
+        let mut second = app.api_config().clone();
+        assert_ne!(saved.token, second.token);
+        second.enabled = false;
+        app.save_api_config(second.clone(), false);
+        assert!(app.start_desktop());
+        assert!(!app.api_config().enabled && app.api_config().token.is_empty());
+        assert!(!fs::read_to_string(&path)?.contains(&second.token));
+        app.save_api_config(saved.clone(), true);
+        assert!(app.api_config().enabled);
+        fs::write(&path, b"{")?;
+        app.save_api_config(second, false);
+        assert!(!app.api_config().enabled);
+        assert!(!app.start_desktop());
+        assert!(!app.api_config().enabled);
+        assert_eq!(fs::read(&path)?, b"{");
+        Ok(())
+    }
+
+    #[test]
+    fn suspended_api_requires_explicit_retry_and_preserves_saved_settings() -> Result<()> {
+        let ctx = Context::default();
+        configure(&ctx);
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("desktop.json");
+        let mut app = App::workspace(&ctx);
+        app.test_desktop(&temp);
+        app.save_api_config(
+            crate::local_api::Config {
+                enabled: true,
+                port: 9123,
+                ..Default::default()
+            },
+            false,
+        );
+        let original = fs::read(&path)?;
+        let saved = app.api_config().clone();
+        let mut next = saved.clone();
+        next.port = 9124;
+        let concurrent = br#"{"hide_notices":true}"#;
+        fs::write(&path, concurrent)?;
+        app.devices.api.configure(saved.clone());
+        assert!(app.devices.api.status(false).is_some());
+        app.save_api_config(next.clone(), false);
+        assert!(!app.api_config().enabled && app.configured_api() == &saved);
+
+        // Rendering the failure must not silently overwrite the other writer,
+        // show a misleading Disabled status or reveal either token.
+        assert_eq!(app.devices.api.status(false), None);
+        app.devices.api.configure(Default::default());
+        let frame = offscreen_frame(&ctx, RawInput::default(), |ui| app.local_api_settings(ui));
+        let labels: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&tr("Retry saving and enable Local API")));
+        assert!(labels.contains(&tr("Save with Local API disabled")));
+        assert!(!labels.contains(&tr("Disabled")));
+        assert!(labels.iter().all(|label| !label.contains(&saved.token)));
+        app.retry_api_config(true);
+        assert!(!app.api_config().enabled);
+        assert_eq!(fs::read(&path)?, concurrent);
+
+        fs::write(&path, original)?;
+        app.retry_api_config(true);
+        assert!(app.api_config() == &next);
+        let enabled = fs::read(&path)?;
+        fs::write(&path, concurrent)?;
+        next.enabled = false;
+        app.save_api_config(next, false);
+        assert!(!app.api_config().enabled && app.configured_api().enabled);
+        fs::write(&path, &enabled)?;
+        app.retry_api_config(false);
+        assert!(app.start_desktop());
+        assert!(!app.api_config().enabled && app.api_config().token.is_empty());
+        assert_eq!(app.api_config().port, 9124);
+        assert!(!fs::read_to_string(&path)?.contains(&saved.token));
+
+        // An unchanged in-memory disabled preference cannot acknowledge an
+        // external edit that actually enables the API on the next startup.
+        fs::write(&path, &enabled)?;
+        app.save_api_config(saved, false);
+        app.retry_api_config(false);
+        assert!(app.desk.prefs.api_suspended.is_some());
+        assert_eq!(fs::read(&path)?, enabled);
+        assert!(!app.api_config().enabled);
+
+        // Suspension is session-local. The next instance follows the last
+        // successfully saved configuration, as the retry warning explains.
+        let mut restarted = App::workspace(&ctx);
+        restarted.test_desktop(&temp);
+        assert!(restarted.api_config().enabled);
+        assert_eq!(restarted.api_config().port, 9124);
+        assert_eq!(fs::read(&path)?, enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn opening_api_settings_preserves_an_invalid_configuration_and_never_shows_secrets() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut app = App::workspace(&ctx);
+        let temp = tempfile::tempdir().unwrap();
+        app.test_desktop(&temp);
+        let config = crate::local_api::Config {
+            enabled: true,
+            port: 0,
+            token: "synthetic_only".repeat(3),
+        };
+        app.desk.prefs.data.local_api = Some(config.clone());
+        app.devices.api.configure(config.clone());
+        for &language in Language::ALL {
+            language.activate();
+            configure_fonts(&ctx);
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(398., 560.))),
+                ..Default::default()
+            };
+            let frame = offscreen_frame(&ctx, input, |ui| app.local_api_settings(ui));
+            let mut labels = Vec::new();
+            for shape in &frame.shapes {
+                if let Shape::Text(text) = &shape.shape {
+                    let label = text.galley.text();
+                    assert!(!label.contains(&config.token));
+                    assert!(
+                        shape
+                            .clip_rect
+                            .expand(1.)
+                            .contains_rect(text.visual_bounding_rect()),
+                        "{language:?} {label}"
+                    );
+                    labels.push(label);
+                }
+            }
+            assert!(labels.contains(&tr("Enable Local API")));
+            assert!(labels.contains(&tr("Copy API token")));
+            assert!(labels.contains(&tr("Regenerate API token")));
+            assert!(app.api_config() == &config);
+        }
+        Language::English.activate();
+    }
 
     #[cfg(windows)]
     #[test]
@@ -2297,6 +2859,48 @@ mod tests {
     }
 
     #[test]
+    fn gamer_room_tabs_keep_quick_and_named_scene_drafts_separate() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        Language::English.activate();
+        configure_fonts(&ctx);
+        app.desk.prefs.name = "Named draft".into();
+        app.desk.prefs.light.level = 71;
+        app.desk.prefs.quick_light.level = 22;
+        let before = app.desk.prefs.data.clone();
+        for width in [680., 1500.] {
+            for tab in [
+                RoomTab::Quick,
+                RoomTab::Scenes,
+                RoomTab::Ambient,
+                RoomTab::Wifi,
+            ] {
+                app.desk.prefs.room_tab = tab;
+                let frame = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.))),
+                        ..Default::default()
+                    },
+                    |ui| app.gamer_room(ui),
+                );
+                let shown = |label: &str| {
+                    frame.shapes.iter().any(|s| {
+                        matches!(&s.shape,
+                    Shape::Text(t) if t.galley.text() == label)
+                    })
+                };
+                assert_eq!(shown(tr("Save scene")), tab == RoomTab::Scenes);
+                assert_eq!(app.desk.prefs.name, "Named draft");
+                assert_eq!(app.desk.prefs.light.level, 71);
+                assert_eq!(app.desk.prefs.quick_light.level, 22);
+                assert!(app.desk.prefs.data == before);
+                assert!(app.pending.is_none() && app.scan.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn shortcuts_and_scene_targets_follow_the_available_editors() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
@@ -2337,6 +2941,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        app.desk.prefs.room_tab = RoomTab::Scenes;
         let scenes = room(&mut app);
         assert!(scenes.iter().any(|s| s == "LIGHTING SCENES"));
         assert!(!scenes.iter().any(|s| s == "SYNC LIGHTING"));
@@ -2350,7 +2955,9 @@ mod tests {
         );
         app.set_lighting_management(false);
         let paused = room(&mut app);
-        assert!(paused.iter().any(|s| s == "WI-FI LIGHTS"));
+        app.desk.prefs.room_tab = RoomTab::Wifi;
+        let wifi = room(&mut app);
+        assert!(wifi.iter().any(|s| s == "WI-FI LIGHTS"));
         assert!(paused.iter().any(|s| s == "LIGHTING SCENES"));
         assert!(!paused.iter().any(|s| s == "SYNC LIGHTING"));
     }

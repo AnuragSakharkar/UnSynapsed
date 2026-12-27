@@ -250,7 +250,7 @@ fn a_studio_button_press_does_not_cross_a_profile_or_controller_change() {
     let ctx = Context::default();
     let dir = tempfile::tempdir().unwrap();
     let mut app = editor(&ctx, &dir);
-    let label = trf!("Play on {0}", output_name(KEYBOARD));
+    let label = tr("Play");
     let render = |app: &mut App, events| {
         crate::ui::offscreen_frame(
             &ctx,
@@ -262,7 +262,7 @@ fn a_studio_button_press_does_not_cross_a_profile_or_controller_change() {
         )
     };
     for n in 0..3 {
-        let pos = point(&render(&mut app, vec![]), &label).unwrap();
+        let pos = point(&render(&mut app, vec![]), label).unwrap();
         render(&mut app, vec![Event::PointerMoved(pos), pointer(pos, true)]);
         match n {
             0 => online(&mut app, 1, 2),
@@ -285,7 +285,7 @@ fn a_studio_button_press_does_not_cross_a_profile_or_controller_change() {
         render(&mut app, vec![pointer(pos, false)]);
         assert!(app.pending.is_none(), "stale press {n}");
     }
-    let pos = point(&render(&mut app, vec![]), &label).unwrap();
+    let pos = point(&render(&mut app, vec![]), label).unwrap();
     render(&mut app, vec![Event::PointerMoved(pos), pointer(pos, true)]);
     render(&mut app, vec![pointer(pos, false)]);
     assert!(matches!(app.studio.pending, Some(Pending::Start(..))));

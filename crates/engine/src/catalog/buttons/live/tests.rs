@@ -9,6 +9,7 @@ struct State {
     switches: [(u8, u8); 2],
     writes: Vec<u8>,
     slot: u8,
+    slot_timeouts: u8,
     identity: u8,
     plate: u8,
     lose_ack: bool,
@@ -99,7 +100,12 @@ impl Transport for Mouse {
         };
         let r = &mut self.1;
         *r = [0; 90];
-        r[0] = 2;
+        r[0] = if b[6..8] == [5, 0x84] && state.slot_timeouts > 0 {
+            state.slot_timeouts -= 1;
+            4
+        } else {
+            2
+        };
         r[1] = b[1];
         r[5] = data.len() as u8;
         r[6..8].copy_from_slice(&b[6..8]);
@@ -117,6 +123,7 @@ fn mouse() -> (Link, Rc<RefCell<State>>) {
         switches: [(81, 0), (82, 0)],
         writes: vec![],
         slot: 1,
+        slot_timeouts: 0,
         identity: 2,
         plate: 4,
         lose_ack: false,
@@ -204,13 +211,7 @@ fn reconnect_replays_only_confirmed_buttons_on_the_expected_layer_and_plate() ->
     assert_eq!(plan.key_count(), 1);
     assert!(plan.dpi.is_none());
     let dpi = buttons::mouse_dpi(p).unwrap();
-    let session = |link| {
-        Session(
-            Some((link, vec![(dpi, Value::Dpi(800, 800))])),
-            None,
-            Some(1),
-        )
-    };
+    let session = |link| Session::from_controls(link, vec![(dpi, Value::Dpi(800, 800))], Some(1));
     let another = || Link {
         pid: p.pid,
         io: Box::new(Mouse(device.clone(), [0; 90])),
@@ -290,6 +291,36 @@ fn manual_tilts_address_the_live_switch_and_layer_not_the_output_id() -> Result<
     Ok(())
 }
 #[test]
+fn a_timed_out_profile_read_never_guesses_which_bank_is_active() -> Result<()> {
+    for pid in [0x00cc, 0x00cd, 0x00d6, 0x00d7, 0xb00a, 0xb00b] {
+        let p = &PRODUCTS[&pid];
+        let mut set = Profiles::default();
+        let mut layers = Layers::default();
+        layers[0].insert(
+            "RepeatScrollLeft".into(),
+            Assignment {
+                binding: Binding::from_report(&FOUR).unwrap(),
+                name: None,
+            },
+        );
+        set.entries.insert("Work".into(), layers);
+        for (slot, timeouts, ok) in [(1, 1, true), (2, 1, false), (1, 10, false)] {
+            let plan = Plan::manual(p, &set, "Work", None, Some(1), &[], false)?.unwrap();
+            let (mut link, state) = mouse();
+            link.pid = pid;
+            state.borrow_mut().switches = [(52, 0), (53, 0)];
+            state.borrow_mut().slot = slot;
+            state.borrow_mut().slot_timeouts = timeouts;
+            let result = Request { plan, focus: None }.apply_on(link, &mut BTreeMap::new());
+            assert_eq!(result.is_ok(), ok, "{pid:04X}: {:?}", result.err());
+            let state = state.borrow();
+            assert_eq!(state.slot_timeouts, timeouts.saturating_sub(4));
+            assert_eq!(state.writes, if ok { vec![52] } else { vec![] });
+        }
+    }
+    Ok(())
+}
+#[test]
 fn live_bank_changes_even_disabled_keys_without_a_stored_write() -> Result<()> {
     let (link, device) = mouse();
     assert!(request()?.apply_on(link, &mut BTreeMap::new())?.is_none());
@@ -347,11 +378,7 @@ fn manual_edits(active_name: &str, unrelated_name: &str) -> Result<()> {
         pid: 0xa7,
         io: Box::new(Mouse(device.clone(), [0; 90])),
     };
-    let mut editor = Session(
-        Some((edit_link, vec![(dpi, Value::Dpi(800, 800))])),
-        None,
-        Some(1),
-    );
+    let mut editor = Session::from_controls(edit_link, vec![(dpi, Value::Dpi(800, 800))], Some(1));
     for id in [81, 82] {
         let target = Target {
             pid: 0xa7,
@@ -374,7 +401,7 @@ fn manual_edits(active_name: &str, unrelated_name: &str) -> Result<()> {
         active
             .get_mut(&0xa7)
             .unwrap()
-            .edit(&mut editor, target, edit)?;
+            .edit(&mut editor, target, edit, None)?;
     }
     let set = Profiles::default();
     let plan = Plan::manual(
@@ -594,6 +621,7 @@ fn v2_editor_rechecks_the_actual_receiver_after_a_layer_proof() -> Result<()> {
         Some((link, vec![(dpi, Value::Dpi(800, 800))])),
         None,
         Some(1),
+        None,
     );
     let target = Target {
         pid: 0xa8,

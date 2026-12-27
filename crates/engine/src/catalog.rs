@@ -63,6 +63,7 @@ pub mod seiren;
 pub mod sensitivity;
 pub mod serial;
 pub mod sidetone;
+pub mod smart_dimming;
 pub mod sound;
 pub mod speakers;
 pub mod stream;
@@ -164,6 +165,7 @@ pub enum Control {
     Fan(u8),
     Vent(u8),
     Scroll(scroll::Field),
+    SmartDimming,
     FreeSpin,
     Acceleration,
     SmartReel,
@@ -298,6 +300,8 @@ pub enum Value {
     Tracking(calibration::Distances),
     Mat(calibration::surfaces::Setting),
     SurfaceTracking(Option<u8>),
+    /// Legacy experimental native dimming preference (enabled, percent).
+    SmartDimming(bool, u8),
     WheelModes(scroll::Cycle),
     WheelLevel(u8),
     SwitchOptimization(bool),
@@ -306,6 +310,8 @@ pub enum Value {
     Brightness(u8),
     Effect(u8, [u8; 3]),
     Preset(presets::Preset),
+    /// Legacy local fullscreen policy; never sent to the device.
+    FullscreenOnly,
     EarbudLevels([Option<u8>; 2]),
 }
 impl Value {
@@ -330,6 +336,9 @@ impl Value {
 
     pub fn display(self) -> String {
         match self {
+            Self::SmartDimming(on, level) => {
+                format!("{} · {}%", if on { "On" } else { "Off" }, level)
+            }
             Self::Seiren(field, index) => field
                 .options()
                 .get(usize::from(index))
@@ -482,6 +491,7 @@ impl Value {
                 _ => "Unsupported".into(),
             },
             Self::Brightness(level) => format!("{:.1}% brightness", f32::from(level) / 2.55),
+            Self::FullscreenOnly => "Fullscreen only".into(),
         }
     }
 }
@@ -1096,6 +1106,14 @@ fn table() -> Result<BTreeMap<u16, Product>> {
                         zone,
                     }));
                 }
+                "smart-dim"
+                    if family == "Mouse"
+                        && matches!(variant, "Main" | "Receiver")
+                        && interface.is_some()
+                        && primary == "1F" =>
+                {
+                    controls.push(Control::SmartDimming);
+                }
                 _ => bail!("Unknown option {opt} on {pid:04X}"),
             }
         }
@@ -1301,6 +1319,8 @@ pub static PRODUCTS: LazyLock<BTreeMap<u16, Product>> =
 
 /// This device lets us send only the current DPI. The editable list and
 /// stage shortcuts live in the selected local profile.
+/// Only devices with a known single-stage command belong here. Panel
+/// slider ranges do not establish a safe live selector.
 pub fn local_stages(pid: u16) -> bool {
     matches!(
         pid,
@@ -1433,7 +1453,7 @@ impl Control {
             | Self::Polling(_)
             | Self::ProfilePolling(_)
             | Self::FastPolling { .. } => "Performance",
-            Self::Timer(timers::Field::GlobalDim, _) => "Lighting",
+            Self::SmartDimming | Self::Timer(timers::Field::GlobalDim, _) => "Lighting",
             Self::Battery(_)
             | Self::Timer(..)
             | Self::Sleep(_)
@@ -1662,6 +1682,7 @@ impl Control {
             Self::GameMode { live: true } => "Gaming mode LED",
             Self::GameMode { live: false } => "Gaming mode",
             Self::Scroll(s) => s.label(),
+            Self::SmartDimming => "Smart Dimming",
             Self::FreeSpin => "Free-spin scrolling",
             Self::Acceleration => "Scroll acceleration",
             Self::SmartReel => "Smart-Reel",
@@ -1812,6 +1833,7 @@ impl Control {
             Self::Tracking => Value::Tracking(calibration::read(l)?),
             Self::Surface => Value::Mat(calibration::surfaces::read(l)?),
             Self::SurfaceTracking => Value::SurfaceTracking(calibration::mat::read(l)?),
+            Self::SmartDimming => smart_dimming::read(l)?,
             Self::Stages { .. }
             | Self::Brightness { extended: true, .. }
             | Self::FreeSpin
@@ -2036,6 +2058,15 @@ impl Control {
         })
     }
     fn change(self, l: &mut Link, old: Value, new: Value) -> Result<()> {
+        self.change_from(l, old, new, None)
+    }
+    fn change_from(
+        self,
+        l: &mut Link,
+        old: Value,
+        new: Value,
+        review: Option<smart_dimming::Review>,
+    ) -> Result<()> {
         // One field per confirmation. Never retry an ambiguous write.
         ensure!(
             old != new
@@ -2044,6 +2075,15 @@ impl Control {
                     .is_some_and(|(_, saved)| matches!(new, Value::Polling(hz) if hz != saved)),
             "No change"
         );
+        if self == Self::SmartDimming {
+            // The editor supplies the original GET. A direct one-shot
+            // operation captures and verifies its own current bank.
+            let review = match review {
+                Some(review) => review,
+                None => smart_dimming::Review::read(l)?.0,
+            };
+            return review.change(l, old, new);
+        }
         let slot = self.edit_slot(l)?;
         if self == Self::Ports {
             return strips::Ports::change(l, old, new);
@@ -2312,7 +2352,9 @@ impl Control {
             | Self::ProfilePolling(_)
             | Self::FastPolling { .. }
             | Self::Threshold(_)
-            | Self::Sleep(_) => settled_value(old, || self.read(l)),
+            | Self::Sleep(_)
+            | Self::Brightness { extended: true, .. }
+            | Self::Zone { .. } => settled_value(old, || self.read(l)),
             _ => self.read(l),
         };
         if self == Self::Listening(listening::Field::BluetoothSwitch) && actual.is_err() {
@@ -2364,6 +2406,9 @@ pub struct Session(
     Option<(Link, Vec<(Control, Value)>)>,
     Option<SpecialSession>,
     Option<u8>,
+    // A native dimming edit targets stored memory. Its authority is the
+    // identity observed at GET time, not just the visible bank number.
+    Option<smart_dimming::Review>,
 );
 
 enum SpecialSession {
@@ -2426,6 +2471,9 @@ fn regions(l: &mut Link, tx: u8) -> Result<Vec<Control>> {
         );
     }
     let data = l.request(tx, 15, 0x80, 80, &[])?;
+    if keyboard.is_some() && data.is_empty() {
+        return Err(crate::link::RegionsUnavailable.into());
+    }
     let data = region_records(&data)?;
     // These direct keyboard definitions describe only a single RGB
     // backlight. Never activate the all-regions selector on another setup.
@@ -2530,10 +2578,26 @@ fn read_controls(p: &Product, link: &mut Link) -> Readings {
     read_controls_with(p, link, Control::read)
 }
 
-fn verified_controls(p: &Product, link: &mut Link) -> Result<(Option<u8>, Readings)> {
+fn verified_controls(
+    p: &Product,
+    link: &mut Link,
+) -> Result<(Option<u8>, Readings, Option<smart_dimming::Review>)> {
     let receiver = link.io.paired_receiver();
     let slot = onboard::baseline(link)?;
-    let mut values = read_controls(p, link);
+    let mut dimming = None;
+    let mut values = read_controls_with(p, link, |control, link| {
+        if control == Control::SmartDimming {
+            let (review, value) = smart_dimming::Review::read(link)?;
+            ensure!(
+                review.slot() == slot.unwrap_or(1),
+                "Profile switched during read. Refresh the device."
+            );
+            dimming = Some(review);
+            Ok(value)
+        } else {
+            control.read(link)
+        }
+    });
     for (control, reading) in &mut values {
         if matches!(reading, Ok(Value::Polling(_))) {
             // A missing stored response does not invalidate a valid live GET.
@@ -2548,7 +2612,7 @@ fn verified_controls(p: &Product, link: &mut Link) -> Result<(Option<u8>, Readin
         link.io.paired_receiver() == receiver,
         "Receiver pairing changed during read. Refresh the device."
     );
-    Ok((slot, values))
+    Ok((slot, values, dimming))
 }
 
 /// CLI diagnostics select one receiver explicitly. Do not discover every
@@ -2584,7 +2648,7 @@ pub(crate) fn paired_readings(
 fn read_controls_with(
     p: &Product,
     link: &mut Link,
-    read: impl Fn(Control, &mut Link) -> Result<Value>,
+    mut read: impl FnMut(Control, &mut Link) -> Result<Value>,
 ) -> Readings {
     if gamepad::layout(p.pid).is_some() {
         return gamepad::read_controls(p, link);
@@ -2664,6 +2728,10 @@ fn read_controls_with(
     readings
 }
 impl Session {
+    fn from_controls(link: Link, allowed: Vec<(Control, Value)>, slot: Option<u8>) -> Self {
+        Self(Some((link, allowed)), None, slot, None)
+    }
+
     pub fn forget_removed(&mut self, usb: &[u16]) {
         if let Some(other) = &self.1 {
             let id = match other {
@@ -2686,6 +2754,8 @@ impl Session {
         }
         if self.0.as_ref().is_some_and(|(l, _)| !usb.contains(&l.pid)) {
             self.0 = None;
+            self.2 = None;
+            self.3 = None;
         }
     }
     /// Status reads must not replace the handle or values used to validate
@@ -2836,8 +2906,9 @@ impl Session {
             return Ok(rows);
         }
         let mut link = crate::pairing::radio::controls(pid, routes)?;
-        let (slot, values) = verified_controls(p, &mut link)?;
+        let (slot, values, dimming) = verified_controls(p, &mut link)?;
         self.2 = slot;
+        self.3 = dimming;
         let allowed = values
             .iter()
             .filter_map(|(c, v)| v.as_ref().ok().map(|&v| (*c, v)))
@@ -2878,7 +2949,8 @@ impl Session {
             };
         }
         let (mut l, allowed) = self.0.take().context("Read controls first")?;
-        onboard::guard(&mut l, self.2.take())?;
+        let slot = self.2.take();
+        onboard::guard(&mut l, slot)?;
         ensure!(
             l.pid == c.pid && allowed.contains(&(c.control, c.previous)),
             "Control not available"
@@ -2895,7 +2967,16 @@ impl Session {
                 return elite_lighting::apply(&mut l, &allowed, c);
             }
         }
-        c.control.change(&mut l, c.previous, c.next)
+        let review = self.3.take();
+        if c.control == Control::SmartDimming {
+            ensure!(
+                review
+                    .as_ref()
+                    .is_some_and(|r| r.slot() == slot.unwrap_or(1)),
+                "Read controls first"
+            );
+        }
+        c.control.change_from(&mut l, c.previous, c.next, review)
     }
 }
 
@@ -2904,7 +2985,9 @@ mod tests {
     use super::*;
     #[derive(Default)]
     struct Simulated {
+        profile_id: Option<[u8; 16]>,
         processor: Option<Link>,
+        receiver: Option<(u16, bool)>,
         last: Vec<u8>,
         values: BTreeMap<(u8, u8, u8, u8), Vec<u8>>,
         writes: std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>,
@@ -2915,12 +2998,17 @@ mod tests {
         let (store, zone) = match (class, op) {
             (22, 9) if b[5] >= 3 => (b[9], b[10]),
             (13, 1 | 2 | 13) | (3, 0 | 2 | 3 | 33) | (15, 2 | 4) | (24, 3 | 16) => (b[8], b[9]),
-            (0, 0x0e | 0x40) | (24, 28) | (2, 0x22 | 0x23 | 0x30) | (21, 11) => (b[8], 0),
+            (0, 0x0e | 0x40) | (24, 28) | (2, 0x22 | 0x23 | 0x30) | (21, 11) | (7, 0x13) => {
+                (b[8], 0)
+            }
             _ => (0, 0),
         };
         (class, op, store, zone)
     }
     impl crate::link::Transport for Simulated {
+        fn paired_receiver(&self) -> Option<(u16, bool)> {
+            self.receiver
+        }
         fn send(&mut self, b: &[u8; 90]) -> Result<()> {
             self.last = b.to_vec();
             let (class, op) = (b[6], b[7]);
@@ -2945,6 +3033,8 @@ mod tests {
                     | (23, 3 | 4 | 6 | 13 | 18 | 22)
                     | (24, 0 | 1 | 3 | 4 | 5 | 11 | 14 | 15 | 16 | 18 | 28 | 30 | 34 | 100)
                     | (7, 1 | 3 | 8 | 11 | 15 | 16 | 18 | 0x14 | 0x15) => (),
+                    (7, 0x13)
+                        if b[5] == 3 && (1..=5).contains(&b[8]) && b[9] <= 1 && b[10] <= 2 => {}
                     (24, 19) if b[5] == 1 && matches!(b[8], 7..=9 | 255) => (),
                     _ => bail!("Unexpected write"),
                 }
@@ -3066,6 +3156,18 @@ mod tests {
                             (0, 5, 0) => vec![1],
                             (0, 0x0e, 0) => vec![b[8], 1],
                             (5, 4, 0) => vec![1],
+                            (5, 8, 0) if b[8] > 1 => {
+                                let mut header = b[8..8 + b[5] as usize].to_vec();
+                                if b[9..11] == [0, 0] {
+                                    if let Some(id) = self.profile_id {
+                                        header[5..21].copy_from_slice(&id);
+                                    } else {
+                                        header[5] = 1;
+                                    }
+                                    header[21..25].copy_from_slice(b"Work");
+                                }
+                                header
+                            }
                             (0, 0x40, 0) => vec![b[8], 8],
                             (2, 0x14 | 0x16 | 0x17, 0) => vec![1, 0],
                             (2, 0x22 | 0x23, 0) => vec![b[8], 2],
@@ -3097,6 +3199,9 @@ mod tests {
                             (7, 11, 0) => vec![0, 1, 1, 44, 20],
                             (7, 4, 0) => vec![0, 1],
                             (7, 0x10, 0) => vec![1],
+                            (7, 0x13, 0) if b[5] == 3 && (1..=5).contains(&b[8]) => {
+                                vec![b[8], 1, 1]
+                            }
                             (7, 0x14, 0) => vec![0],
                             (15, 4, 22 | 23) if b[8] == 1 => vec![1, b[9], 0],
                             (7, 0x15, 0) => vec![1, 2, 3],
@@ -3129,6 +3234,96 @@ mod tests {
             Ok(b)
         }
     }
+    #[test]
+    fn keyboard_brightness_targets_the_reviewed_backlight_instead_of_live_zero() -> Result<()> {
+        // 0228 can ACK 0F/04 on selector zero and continue to report 100%.
+        // The physical backlight and the live effect have separate routes.
+        for (pid, tx, chroma) in [
+            (0x0228, 0x1f, 0x1f),
+            (0x024e, 0x3f, 0x1f),
+            (0x0271, 0x9f, 0x9f),
+        ] {
+            let fixed = Control::Brightness {
+                tx,
+                extended: true,
+                zone: 5,
+            };
+            let live = Control::Zone {
+                tx: chroma,
+                zone: 5,
+            };
+            let active = |slot| {
+                onboard::spec(pid)
+                    .is_some_and(|s| s.slots > 1)
+                    .then_some(slot)
+            };
+            let allowed = [
+                (fixed, Value::Brightness(127)),
+                (live, Value::Brightness(255)),
+            ];
+            let build = |v| quick_lighting::Plan::build(pid, &allowed, Some(v), None);
+            for (slot, level) in [(1, 56), (2, 0), (1, 255)] {
+                let mut sim = Simulated::default();
+                sim.values.insert((5, 4, 0, 0), vec![slot]);
+                sim.values.insert((15, 0, 0, 0), vec![5, 0, 3, 6, 22]);
+                sim.values.insert((15, 4, 0, 5), vec![0, 5, 255]);
+                let writes = sim.writes.clone();
+                let plan = build(level)?;
+                assert!(plan.confirmation().contains("keyboard’s active profile"));
+                assert!(
+                    !plan
+                        .confirmation()
+                        .contains("Onboard profile settings stay unchanged")
+                );
+                let link = Link {
+                    pid,
+                    io: Box::new(sim),
+                };
+                let mut session = Session::from_controls(link, allowed.to_vec(), active(slot));
+                session.apply_quick_lighting(plan)?;
+                assert_eq!(
+                    *writes.borrow(),
+                    [vec![tx, 15, 4, active(slot).unwrap_or(1), 5, level]]
+                );
+            }
+            assert!(quick_lighting::Plan::build(pid, &allowed[1..], Some(56), None).is_err());
+            assert!(
+                quick_lighting::Plan::build(
+                    pid,
+                    &[allowed[0], allowed[0], allowed[1]],
+                    Some(56),
+                    None
+                )
+                .is_err()
+            );
+            for changed in ["slot", "zones", "level"] {
+                let mut sim = Simulated::default();
+                sim.values
+                    .insert((5, 4, 0, 0), vec![if changed == "slot" { 2 } else { 1 }]);
+                let mut zones = vec![5, 0, 3, 6, 22];
+                if changed == "zones" {
+                    zones.extend([4, 0, 3, 1, 1]);
+                }
+                if changed == "level" {
+                    sim.values.insert((15, 4, 1, 5), vec![1, 5, 67]);
+                }
+                sim.values.insert((15, 0, 0, 0), zones);
+                let writes = sim.writes.clone();
+                let link = Link {
+                    pid,
+                    io: Box::new(sim),
+                };
+                let mut session = Session::from_controls(link, allowed.to_vec(), active(1));
+                assert!(
+                    session.apply_quick_lighting(build(56)?).is_err(),
+                    "{pid:04X}: {changed}"
+                );
+                assert!(writes.borrow().is_empty());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn system_battery_follow_projects_only_the_reviewed_control_and_restores_volatile_idle()
     -> Result<()> {
@@ -3792,15 +3987,12 @@ mod tests {
             }
             let unsupported = stored[0] != 1 || stored[2] == 8;
             sim.values.insert((15, 2, 1, 4), stored);
-            let mut session = Session(
-                Some((
-                    Link {
-                        pid,
-                        io: Box::new(Mouse(sim, fail)),
-                    },
-                    allowed,
-                )),
-                None,
+            let mut session = Session::from_controls(
+                Link {
+                    pid,
+                    io: Box::new(Mouse(sim, fail)),
+                },
+                allowed,
                 Some(1),
             );
             let request = StaticColor {
@@ -3901,7 +4093,7 @@ mod tests {
                     .write_at(&mut link, 0, first.previous, Value::Effect(2, [0; 3]))
                     .is_err()
             );
-            let mut session = Session(Some((link, allowed)), None, None);
+            let mut session = Session::from_controls(link, allowed, None);
             session.apply_quick_lighting(plan).unwrap();
             let mut expected = vec![vec![0x3f, 15, 2, 0, 4, 2, 1, 0, 1, 250, 211, 228]];
             if pid != 0x98 {
@@ -3939,7 +4131,7 @@ mod tests {
                     }
                 }
                 let plan = Plan::fixed(pid, &allowed, "Static").unwrap();
-                let mut session = Session(Some((link, allowed)), None, None);
+                let mut session = Session::from_controls(link, allowed, None);
                 assert!(session.apply_quick_lighting(plan).is_err());
             } else {
                 assert!(Plan::fixed(pid, &allowed, "Static").is_err());
@@ -3980,7 +4172,7 @@ mod tests {
                 Some(Value::Effect(1, [1, 2, 3])),
             )
             .unwrap();
-            let mut session = Session(Some((link, allowed)), None, Some(1));
+            let mut session = Session::from_controls(link, allowed, Some(1));
             assert_eq!(session.apply_quick_lighting(plan).is_err(), stale);
             let rows = writes.borrow();
             assert_eq!(rows.len(), if stale { 0 } else { 4 });
@@ -4073,6 +4265,10 @@ mod tests {
         } else {
             Simulated::default()
         };
+        // The original V3 Pro wireless dimming route requires a paired dock.
+        if pid == 0xab {
+            sim.receiver = Some((0xa4, false));
+        }
         if quick_lighting::monochrome(pid) {
             // The generic logo fixture is a custom RGB frame, which
             // fixed-color editions cannot display or replace safely.
@@ -4488,7 +4684,7 @@ mod tests {
             None,
             Some(Value::Effect(1, [0, 192, 192])),
         )?;
-        let mut session = Session(Some((link, allowed)), None, Some(1));
+        let mut session = Session::from_controls(link, allowed, Some(1));
         session.apply_quick_lighting(plan)?;
         assert_eq!(
             *writes.borrow(),
@@ -4532,7 +4728,7 @@ mod tests {
             .collect();
         let plan =
             quick_lighting::Plan::build(0xf52, &allowed, None, Some(Value::Effect(1, [1, 2, 3])))?;
-        let mut session = Session(Some((link, allowed)), None, None);
+        let mut session = Session::from_controls(link, allowed, None);
         session.apply_quick_lighting(plan)?;
         assert_eq!(
             *writes.borrow(),
@@ -4679,7 +4875,7 @@ mod tests {
             assert_eq!(control, Control::Battery(tx));
             assert!(control.read_only());
             let link = meter(pid, tx, None, None, vec![0, 1], vec![0, 127]);
-            let mut session = Session(Some((link, vec![])), None, None);
+            let mut session = Session::from_controls(link, vec![], None);
             assert_eq!(
                 session.battery(pid, &Default::default()).unwrap(),
                 (49, true)
@@ -4837,7 +5033,7 @@ mod tests {
             .filter_map(|(c, r)| r.ok().map(|v| (c, v)))
             .collect();
         let slot = onboard::baseline(&mut link).unwrap();
-        let mut session = Session(Some((link, readings)), None, slot);
+        let mut session = Session::from_controls(link, readings, slot);
         let rule = polling::Rule {
             pid,
             desktop: 1000,
@@ -4867,7 +5063,7 @@ mod tests {
                 .filter_map(|(c, value)| value.ok().map(|v| (c, v)))
                 .collect();
             let slot = onboard::baseline(&mut link).unwrap();
-            let mut session = Session(Some((link, readings)), None, slot);
+            let mut session = Session::from_controls(link, readings, slot);
             let rule = polling::Rule {
                 pid,
                 desktop: 1000,
@@ -4891,11 +5087,7 @@ mod tests {
             .unwrap();
         let slot = onboard::baseline(&mut link).unwrap();
         assert_eq!(slot, Some(1));
-        let mut session = Session(
-            Some((link, vec![(control, Value::Polling(1000))])),
-            None,
-            slot,
-        );
+        let mut session = Session::from_controls(link, vec![(control, Value::Polling(1000))], slot);
         let mut policy = polling::Switcher::start(
             &mut session,
             polling::Rule {
@@ -4924,7 +5116,7 @@ mod tests {
             pid: 0xa7,
             io: Box::new(sim),
         };
-        let mut session = Session(Some((link, actual)), None, Some(1));
+        let mut session = Session::from_controls(link, actual, Some(1));
         assert!(session.apply_quick_lighting(plan).is_err());
         assert!(writes.borrow().is_empty());
     }
@@ -4951,15 +5143,12 @@ mod tests {
             .unwrap();
         let fake = Simulated::default();
         let log = fake.writes.clone();
-        let mut session = Session(
-            Some((
-                Link {
-                    pid: p.pid,
-                    io: Box::new(fake),
-                },
-                vec![(c, Value::Polling(1000))],
-            )),
-            None,
+        let mut session = Session::from_controls(
+            Link {
+                pid: p.pid,
+                io: Box::new(fake),
+            },
+            vec![(c, Value::Polling(1000))],
             onboard::spec(p.pid).filter(|s| s.slots > 1).map(|_| 1),
         );
         let rule = polling::Rule {
@@ -5857,6 +6046,222 @@ mod tests {
     }
 
     #[test]
+    fn smart_dimming_uses_the_actual_slot_and_production_decoder() -> Result<()> {
+        for (pid, receiver, slot) in [
+            (0xaa, None, 1),
+            (0xab, Some((0xa4, false)), 1),
+            (0xcd, None, 3),
+        ] {
+            for (raw, level) in [(0, 50), (1, 25), (2, 0)] {
+                let mut sim = Simulated {
+                    receiver,
+                    ..Default::default()
+                };
+                sim.values.insert((5, 4, 0, 0), vec![slot]);
+                sim.values.insert((7, 0x13, slot, 0), vec![slot, 0, 1]);
+                let writes = sim.writes.clone();
+                let mut link = Link {
+                    pid,
+                    io: Box::new(sim),
+                };
+                let c = Control::SmartDimming;
+                let before = c.read(&mut link)?;
+                assert_eq!(before, Value::SmartDimming(false, 25));
+                let next = Value::SmartDimming(true, level);
+                c.change(&mut link, before, next)?;
+                assert_eq!(c.read(&mut link)?, next);
+                assert_eq!(*writes.borrow(), [vec![0x1f, 7, 0x13, slot, 1, raw]]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn smart_dimming_cannot_follow_a_slot_switch_after_the_session_check() {
+        struct Switched(Simulated);
+        impl crate::link::Transport for Switched {
+            fn send(&mut self, data: &[u8; 90]) -> Result<()> {
+                self.0.send(data)
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                let reply = self.0.recv()?;
+                if self.0.last[6..8] == [5, 0x84] {
+                    self.0.values.insert((5, 4, 0, 0), vec![2]);
+                }
+                Ok(reply)
+            }
+        }
+
+        let mut sim = Simulated::default();
+        let writes = sim.writes.clone();
+        sim.values.insert((5, 4, 0, 0), vec![1]);
+        for slot in [1, 2] {
+            sim.values.insert((7, 0x13, slot, 0), vec![slot, 0, 1]);
+        }
+        let pid = 0xcd;
+        let control = Control::SmartDimming;
+        let previous = Value::SmartDimming(false, 25);
+        let link = Link {
+            pid,
+            io: Box::new(Switched(sim)),
+        };
+        let mut session = Session::from_controls(link, vec![(control, previous)], Some(1));
+        session.3 = Some(smart_dimming::Review::read(&mut fake(pid)).unwrap().0);
+        let result = session.apply(Change {
+            pid,
+            control,
+            previous,
+            next: Value::SmartDimming(true, 50),
+        });
+        assert!(writes.borrow().is_empty(), "must keep slot 1 pinned");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn dimming_requires_an_identity_for_a_replaceable_bank() -> Result<()> {
+        let pid = 0x00cd;
+        for profile_id in [[0; 16], [u8::MAX; 16]] {
+            let mut sim = Simulated {
+                profile_id: Some(profile_id),
+                ..Default::default()
+            };
+            sim.values.insert((5, 4, 0, 0), vec![2]);
+            sim.values.insert((7, 0x13, 2, 0), vec![2, 0, 1]);
+            let writes = sim.writes.clone();
+            let mut link = Link {
+                pid,
+                io: Box::new(sim),
+            };
+            let slot = onboard::polling_key(&mut link, 2)?;
+            assert_eq!(slot.label, "Work");
+            assert_eq!(slot.identity, Some(profile_id));
+            let (_, rows, review) = verified_controls(&PRODUCTS[&pid], &mut link)?;
+            assert!(review.is_none());
+            assert!(
+                rows.iter()
+                    .any(|(c, r)| *c == Control::SmartDimming && r.is_err())
+            );
+            let error = Control::SmartDimming
+                .change(
+                    &mut link,
+                    Value::SmartDimming(false, 25),
+                    Value::SmartDimming(true, 50),
+                )
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("identify the active onboard profile"),
+                "{error:#}"
+            );
+            assert!(writes.borrow().is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dimming_never_follows_a_replaced_profile_even_when_the_bank_and_name_match() -> Result<()> {
+        struct Replaced {
+            sim: Simulated,
+            stale: std::rc::Rc<std::cell::Cell<bool>>,
+            after_send: bool,
+        }
+        impl crate::link::Transport for Replaced {
+            fn send(&mut self, data: &[u8; 90]) -> Result<()> {
+                self.sim.send(data)?;
+                if self.after_send && data[6..8] == [7, 0x13] {
+                    self.stale.set(true);
+                }
+                Ok(())
+            }
+            fn recv(&mut self) -> Result<[u8; 90]> {
+                let mut reply = self.sim.recv()?;
+                if reply[6..11] == [5, 0x88, 2, 0, 0] && self.stale.replace(false) {
+                    // Report a replacement UUID only once. Generic retry
+                    // logic must not mistake the next response for success.
+                    reply[13] ^= 1;
+                    reply[88] = reply[2..88].iter().fold(0, |a, x| a ^ x);
+                }
+                Ok(reply)
+            }
+        }
+        let pid = 0xcd;
+        for after_send in [false, true] {
+            let mut sim = Simulated::default();
+            sim.values.insert((5, 4, 0, 0), vec![2]);
+            sim.values.insert((7, 0x13, 2, 0), vec![2, 0, 1]);
+            let writes = sim.writes.clone();
+            let stale = std::rc::Rc::new(std::cell::Cell::new(false));
+            let io = Box::new(Replaced {
+                sim,
+                stale: stale.clone(),
+                after_send,
+            });
+            let mut link = Link { pid, io };
+            let (slot, rows, review) = verified_controls(&PRODUCTS[&pid], &mut link)?;
+            let control = Control::SmartDimming;
+            let previous = Value::SmartDimming(false, 25);
+            assert!(
+                rows.iter()
+                    .any(|(c, v)| c == &control && v.as_ref() == Ok(&previous))
+            );
+            assert!(review.is_some());
+            let mut session = Session::from_controls(link, vec![(control, previous)], slot);
+            session.3 = review;
+            stale.set(!after_send);
+            let err = session
+                .apply(Change {
+                    pid,
+                    control,
+                    previous,
+                    next: Value::SmartDimming(true, 50),
+                })
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("active profile changed"),
+                "{err:#}"
+            );
+            assert!(!stale.get());
+            assert_eq!(writes.borrow().len(), usize::from(after_send));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn smart_dimming_rejects_invalid_replies_stale_targets_and_unverified_writes() {
+        for (pid, bytes, expected) in [
+            (0xaa, vec![2, 0, 1], 0),
+            (0xaa, vec![1, 2, 1], 0),
+            (0xaa, vec![1, 0, 3], 0),
+            (0xaa, vec![1, 0], 0),
+            (0xaa, vec![1, 0, 0], 0),
+            (0xab, vec![1, 0, 1], 0),
+            (0xaa, vec![1, 0, 1], 1),
+        ] {
+            let mut sim = Simulated {
+                ignore_write: true,
+                ..Default::default()
+            };
+            sim.values.insert((7, 0x13, 1, 0), bytes);
+            let writes = sim.writes.clone();
+            let mut link = Link {
+                pid,
+                io: Box::new(sim),
+            };
+            assert!(
+                Control::SmartDimming
+                    .change(
+                        &mut link,
+                        Value::SmartDimming(false, 25),
+                        Value::SmartDimming(true, 50)
+                    )
+                    .is_err()
+            );
+            assert_eq!(writes.borrow().len(), expected);
+        }
+    }
+
+    #[test]
     fn invalid_dimming_replies_block_changes_and_write_ack_is_insufficient() {
         let field = Control::Timer(timers::Field::Dim, 0x1f);
         for (values, count) in [
@@ -5920,6 +6325,7 @@ mod tests {
                     | Value::MonitorLevel(_)
                     | Value::AudioMode(_)
                     | Value::GameOnly
+                    | Value::FullscreenOnly
                     | Value::Processor(_)
                     | Value::SpeakerEq(_)
                     | Value::NommoEq(_)
@@ -6010,6 +6416,7 @@ mod tests {
                         active: 1,
                         enabled: 7,
                     }),
+                    Value::SmartDimming(on, level) => Value::SmartDimming(!on, level),
                     Value::WheelLevel(_) => Value::WheelLevel(4),
                     Value::SwitchOptimization(on) => Value::SwitchOptimization(!on),
                     Value::Dpi(..) => {
@@ -6213,7 +6620,7 @@ mod tests {
             previous,
             next: Value::Dpi(1200, 1200),
         };
-        let mut session = Session(Some((fake(0xa7), vec![])), None, Some(1));
+        let mut session = Session::from_controls(fake(0xa7), vec![], Some(1));
         assert!(session.apply(change).is_err());
         change.pid = 0xa8;
         session.0 = Some((fake(0xa7), vec![(control, previous)]));
@@ -6343,5 +6750,26 @@ mod tests {
         }));
         assert!(Session::default().read(0xffff).is_err());
         assert!(Session::default().read(0xe9).is_err());
+    }
+}
+
+#[cfg(test)]
+mod legacy_smart_dimming_value_tests {
+    use super::Value;
+
+    #[test]
+    fn legacy_fullscreen_only_value_round_trips() {
+        let raw = r#""FullscreenOnly""#;
+        let value: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(value, Value::FullscreenOnly);
+        assert_eq!(serde_json::to_string(&value).unwrap(), raw);
+    }
+
+    #[test]
+    fn legacy_smart_dimming_value_round_trips() {
+        let raw = r#"{"SmartDimming":[true,25]}"#;
+        let value: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(value, Value::SmartDimming(true, 25));
+        assert_eq!(serde_json::to_string(&value).unwrap(), raw);
     }
 }
