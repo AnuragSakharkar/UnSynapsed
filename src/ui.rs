@@ -981,6 +981,7 @@ impl App {
             } else {
                 &event.reply
             };
+            let previous_save = self.saves.revision();
             let mut report = completed.then(|| self.report_reply(&event)).flatten();
             if stale {
                 report = None;
@@ -1860,7 +1861,13 @@ impl App {
                     self.notice = status
                 }
             }
-            if let Some(result) = report {
+            if let Some(mut result) = report {
+                // Only a receipt produced by this reply belongs on its preview.
+                // A quiet restore may leave the previous receipt untouched.
+                let revision = self.saves.revision();
+                if revision != previous_save {
+                    result.save_revision = Some(revision);
+                }
                 self.record_report(result);
             }
             if tray_request {

@@ -273,7 +273,8 @@ impl App {
         let summary = device.and_then(|d| {
             // An unrelated read can fail long after the previous save
             // succeeded. Only pair feedback with a matching operation.
-            self.current_report(d).filter(|r| r.has_save_feedback())?;
+            self.current_report(d)
+                .filter(|r| r.has_save_feedback(self.saves.revision()))?;
             match d {
                 Device::Mouse(id) => self.last_save_summary(id, Some(Target::Mouse)),
                 Device::Catalog(DOCK) => self

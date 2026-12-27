@@ -139,7 +139,7 @@
           "type": "bug-fix"
         },
         {
-          "text": "The app leaves out serial numbers, paths, usernames, profile names, macro contents, bindings, raw errors, device replies, credentials and screen contents. The save details above the preview stay private.",
+          "text": "The app leaves out serial numbers, paths, usernames, profile names, macro contents, bindings, raw errors, device replies, credentials and screen contents. Save details above the preview belong to the reported operation and stay private.",
           "type": "information"
         },
         {

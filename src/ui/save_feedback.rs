@@ -14,6 +14,8 @@ pub(super) struct State {
     // Once lost, the evidence for this request cannot become valid again.
     expired: bool,
     last: Option<Receipt>,
+    // Different edits on the same control can have identical values and timestamps.
+    revision: u64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -202,6 +204,10 @@ struct Receipt {
 }
 
 impl State {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn is_dedicated_edit(&self) -> bool {
         self.pending
             .as_ref()
@@ -226,6 +232,7 @@ impl State {
     }
 
     fn record(&mut self, scope: Scope, outcome: Outcome, on_disk: bool) {
+        self.revision = self.revision.wrapping_add(1);
         self.last = Some(Receipt {
             scope,
             outcome,

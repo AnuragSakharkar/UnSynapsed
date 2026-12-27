@@ -3,11 +3,11 @@
 use super::*;
 use crate::catalog::{ble::pod::Destination, emote, levels, onboard::pod, sensitivity};
 use crate::product::boss;
+use crate::worker::script::Script;
 
 const PRIVATE: &str = "private path · device status 5";
 
-#[test]
-fn a_failed_reread_does_not_display_an_earlier_save_confirmation() {
+fn after_brightness_save(check: impl FnOnce(&mut App, &Script, u16, String)) {
     let dir = tempfile::tempdir().unwrap();
     unsynapsed_engine::simulation::with_library_root(dir.path(), || {
         let pid = 0x0228;
@@ -36,6 +36,28 @@ fn a_failed_reread_does_not_display_an_earlier_save_confirmation() {
         assert!(saved.text.contains("Write = matched readback"));
         assert!(saved.summary.unwrap().contains("22%"));
 
+        check(&mut app, &script, pid, saved.text);
+        assert!(script.next_request().is_none());
+    });
+}
+
+#[test]
+fn a_local_edit_does_not_replace_save_details_in_a_device_report() {
+    after_brightness_save(|app, _, pid, text| {
+        // A local playback change gets its own notice, never a hardware result.
+        // The last device report can still be copied without the newer notice.
+        app.saved_locally(pid, true);
+        assert!(app.last_save_summary(pid, None).is_some());
+        app.preview_device_report(Some(Device::Catalog(pid)));
+        let reopened = app.report.preview.take().unwrap();
+        assert_eq!(reopened.text, text);
+        assert!(reopened.summary.is_none());
+    });
+}
+
+#[test]
+fn a_failed_reread_does_not_display_an_earlier_save_confirmation() {
+    after_brightness_save(|app, script, pid, _| {
         app.send(Job::Inspect(pid));
         let Some((id, Job::Inspect(_), _)) = script.next_request() else {
             panic!("expected control inspection")
@@ -51,7 +73,6 @@ fn a_failed_reread_does_not_display_an_earlier_save_confirmation() {
         );
         assert!(!failed.text.contains(PRIVATE));
         assert!(failed.summary.is_none(), "{:?}", failed.summary);
-        assert!(script.next_request().is_none());
     });
 }
 

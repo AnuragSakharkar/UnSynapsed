@@ -56,6 +56,8 @@ pub(in crate::ui) struct Completed {
     status: Option<u8>,
     read: Option<(usize, usize)>,
     verification: Option<&'static str>,
+    // Local UI only. This identifier is never written into the shared text.
+    pub(in crate::ui) save_revision: Option<u64>,
     failed_control: Option<Control>,
     unavailable: Option<usize>,
     // Opening or switching can establish a new active slot. Only retain that
@@ -518,6 +520,7 @@ impl Completed {
             status: event.status.and_then(|status| status.code_for(pid)),
             read: None,
             verification: None,
+            save_revision: None,
             failed_control: None,
             unavailable: None,
             selected: None,
@@ -754,8 +757,9 @@ impl Completed {
         }
     }
 
-    pub(super) fn has_save_feedback(&self) -> bool {
-        self.verification.is_some() || matches!(self.result, Outcome::Switched)
+    pub(super) fn has_save_feedback(&self, revision: u64) -> bool {
+        self.save_revision == Some(revision)
+            && (self.verification.is_some() || matches!(self.result, Outcome::Switched))
     }
 
     fn snapshot(&mut self, snap: &Snapshot) {
