@@ -141,6 +141,25 @@ pub(crate) fn unique_usb(pid: u16) -> Result<Unit> {
     Ok(unit)
 }
 
+// A two-device operation starts inside one selected editor. Validate
+// the exact, unambiguous physical pair independently of that editor's
+// filter, without ever granting unrestricted transport access.
+pub(super) fn attached_pair(first: Unit, second: Unit) -> Result<bool> {
+    let all = physical()?;
+    Ok(single_pair(&all, first, second))
+}
+fn single_pair(all: &[Unit], first: Unit, second: Unit) -> bool {
+    first.pid != second.pid
+        && [first, second].into_iter().all(|expected| {
+            !expected.bluetooth
+                && all
+                    .iter()
+                    .filter(|u| !u.bluetooth && u.pid == expected.pid)
+                    .copied()
+                    .eq([expected])
+        })
+}
+
 // Keep the survivor in its own workspace when a twin is unplugged. Remember
 // the split across restarts as soon as a unit has its own saved data.
 fn partition(
@@ -465,6 +484,19 @@ pub fn apple(pid: u16, identity: impl FnOnce() -> Option<Unit>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usb_pair_rejects_a_second_unit_or_a_replug_at_the_same_location() {
+        let a = Unit::new(0x2b7, b"laptop", 1);
+        let b = Unit::new(0xf43, b"fan", 1);
+        let next = Unit::new(b.pid, b"fan", 2);
+        let other = Unit::new(b.pid, b"other", 1);
+        assert!(single_pair(&[b, a], a, b));
+        assert!(!single_pair(&[a], a, b));
+        assert!(!single_pair(&[a, next], a, b));
+        assert!(!single_pair(&[a, b, other], a, b));
+        assert!(!single_pair(&[a, b], a, a));
+        assert!(!single_pair(&[a, b], a, Unit::paired(b.pid, b"fan")));
+    }
     #[test]
     fn legacy_usb_interfaces_can_identify_a_product_without_enabling_control() {
         let ids = [0x0b00, 0x0f00, 0x0f01, 0x1010, 0x1011];

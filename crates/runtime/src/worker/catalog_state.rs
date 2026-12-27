@@ -1115,6 +1115,15 @@ impl Devices {
                 "Stop the current fan rule before changing the performance mode."
             );
         }
+        if let Job::Change(c) = job
+            && c.pid == crate::catalog::vent::PAD
+            && matches!(c.next, Value::Vent(_))
+        {
+            anyhow::ensure!(
+                !self.cooling.values().any(|rule| rule.hyperboost()),
+                "Stop HyperBoost before changing cooling pad settings."
+            );
+        }
         // A local or onboard profile handover retires a native table
         // override before the old bank is left. A physical switch has
         // already left it: never try to restore into the incoming bank.
@@ -1453,6 +1462,13 @@ impl Devices {
                 !self.cooling.contains_key(&pid),
                 "Stop following power changes before selecting new settings"
             );
+            if matches!(plan, system::cooling::session::Policy::HyperBoost { .. }) {
+                anyhow::ensure!(
+                    !self.fans.contains_key(&crate::catalog::vent::PAD)
+                        && !self.cooling.values().any(Rule::hyperboost),
+                    "Stop the current fan rule before changing the performance mode."
+                );
+            }
             let rule = Rule::start(self.get(pid), pid, r.profile, plan, previous)?;
             self.cooling.insert(pid, rule);
         } else if let Some(rule) = self.cooling.remove(&pid) {
@@ -1490,6 +1506,12 @@ impl Devices {
     pub fn fan_edit(&mut self, r: crate::catalog::vent::session::Request) -> Result<()> {
         use crate::catalog::vent::session::Rule;
         let pid = r.pid;
+        if pid == crate::catalog::vent::PAD && r.start.is_some() {
+            anyhow::ensure!(
+                !self.cooling.values().any(|rule| rule.hyperboost()),
+                "Stop HyperBoost before changing cooling pad settings."
+            );
+        }
         if r.start.is_some() {
             anyhow::ensure!(
                 !self.fans.contains_key(&pid),

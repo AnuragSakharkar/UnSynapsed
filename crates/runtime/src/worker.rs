@@ -2132,6 +2132,24 @@ impl Session {
     }
 
     fn current_request(&self, request: &Request) -> bool {
+        // The user reviewed a pair. A refreshed editor cannot authorize
+        // a new Blade or pad that arrived while the prompt was open.
+        if let Job::Cooling(r) = &request.job
+            && let Some((
+                crate::catalog::system::cooling::session::Policy::HyperBoost { blade, pad },
+                _,
+            )) = &r.plan
+        {
+            return request.arrival == Some(*blade)
+                && blade.pid == r.pid
+                && pad.pid == crate::catalog::vent::PAD
+                && [blade, pad].into_iter().all(|u| {
+                    !u.bluetooth
+                        && self.usb.contains(&u.pid)
+                        && !self.radios.contains_key(&u.pid)
+                        && self.arrival(u.pid) == Some(*u)
+                });
+        }
         if let Job::Change(c) = &request.job
             && c.control == crate::catalog::Control::SmartDimming
         {

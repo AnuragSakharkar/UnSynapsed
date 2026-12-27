@@ -2448,6 +2448,99 @@ mod tests {
     }
 
     #[test]
+    fn hyperboost_reviews_the_verified_pad_and_setting_only_after_an_explicit_click() {
+        use crate::catalog::{
+            Control, Value,
+            system::{
+                banks::{Source, Supply},
+                cooling::{Setting, session::Policy},
+            },
+            units::Unit,
+            vent::PAD,
+        };
+        use std::time::Instant;
+        const PID: u16 = 0x02b7;
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let p = &PRODUCTS[&PID];
+        app.hardware.selected = Some(PID);
+        app.hardware.connected = vec![PID, PAD];
+        app.hardware
+            .arrivals
+            .insert(PID, Unit::new(PID, b"blade", 1));
+        app.hardware.inventory_current = true;
+        let pad = Unit::new(PAD, b"pad", 2);
+        let cards = groups(&app, p, "Performance");
+        let group = cards
+            .iter()
+            .find(|g| g.name == "Performance Modes")
+            .unwrap();
+        let reading = |max_fan: Option<bool>| -> Setting {
+            serde_json::from_value(serde_json::json!({
+                "pid": PID, "battery": false, "adapter": [17,17], "code": 0, "max_fan": max_fan,
+                "fans": [{"id":1,"target":0},{"id":2,"target":0},{"id":0,"target":0},{"id":0,"target":0}],
+                "limits": {"min":33,"default":43,"max":54}, "levels": null
+            })).unwrap()
+        };
+        let mut form = Form::default();
+        let mut draw = |app: &mut App, events| {
+            crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.data_mut(|d| {
+                        d.insert_temp(
+                            Id::new("current system supply"),
+                            (
+                                Instant::now(),
+                                Supply {
+                                    source: Some(Source::Plugged),
+                                    percent: None,
+                                },
+                            ),
+                        )
+                    });
+                    ui.set_width(360.);
+                    app.cooling_card(ui, p, group, &mut form);
+                },
+            )
+        };
+        let start = tr("Start HyperBoost…");
+        let ready = reading(Some(false));
+        app.hardware.readings = vec![(
+            Control::PerformanceMode,
+            Ok(Value::PerformanceMode(ready)),
+            None,
+        )];
+        assert!(shows(
+            &draw(&mut app, vec![]),
+            "Connect one Razer Laptop Cooling Pad"
+        ));
+        click_label(&mut |events| draw(&mut app, events), start);
+        assert!(app.confirmation.is_none());
+        app.hardware.arrivals.insert(PAD, pad);
+        app.hardware.readings[0].1 = Ok(Value::PerformanceMode(reading(None)));
+        let blocked = draw(&mut app, vec![]);
+        assert!(shows(&blocked, "Could not read Max fan status"));
+        assert!(!shows(&blocked, "Stop other fan rules first"));
+        click_label(&mut |events| draw(&mut app, events), start);
+        assert!(app.confirmation.is_none());
+        app.hardware.readings[0].1 = Ok(Value::PerformanceMode(ready));
+        click_label(&mut |events| draw(&mut app, events), start);
+        let Some(Job::Cooling(request)) = app.confirmation else {
+            panic!("missing review")
+        };
+        assert_eq!(request.pid, PID);
+        assert!(
+            matches!(request.plan, Some((Policy::HyperBoost { blade, pad: unit },before))
+                if blade == Unit::new(PID, b"blade", 1) && unit == pad && before == ready)
+        );
+        assert!(app.pending.is_none());
+    }
+    #[test]
     fn saved_studio_playback_is_available_once_on_the_keyboard_and_port_controller() {
         use crate::catalog::{scenes::Panel, units::Unit};
         for pid in [0x28d, crate::catalog::strips::USB] {

@@ -12,6 +12,71 @@ use std::{cell::RefCell, rc::Rc};
 
 type Writes = Rc<RefCell<Vec<[u8; 2]>>>;
 
+#[test]
+fn hyperboost_confirmation_pins_the_reviewed_blade_and_pad_through_dispatch() {
+    use crate::catalog::{
+        system::cooling::{
+            Setting,
+            session::{Policy, Request as Edit},
+        },
+        units::{Unit, selected},
+        vent::PAD,
+    };
+    const PID: u16 = 0x02b7;
+    let blade = Unit::new(PID, b"laptop", 1);
+    let pad = Unit::new(PAD, b"pad", 2);
+    let setting: Setting = serde_json::from_value(serde_json::json!({
+        "pid": PID, "battery": false, "adapter": [17,17], "code":0, "max_fan":false,
+        "fans":[{"id":1,"target":0},{"id":2,"target":0},{"id":0,"target":0},{"id":0,"target":0}],
+        "limits":null, "levels":null
+    }))
+    .unwrap();
+    let reviewed = |state: &Session| {
+        let job = Job::Cooling(Box::new(Edit {
+            pid: PID,
+            profile: "Work".into(),
+            plan: Some((Policy::HyperBoost { blade, pad }, setting)),
+        }));
+        let arrival = job.arrival_pid().and_then(|p| state.arrival(p));
+        Request {
+            id: RequestId(1),
+            job,
+            arrival,
+        }
+    };
+    let mut state = Session {
+        usb: vec![PID, PAD],
+        arrivals: BTreeMap::from([(PID, blade), (PAD, pad)]),
+        ..Default::default()
+    };
+    let ok = state
+        .preflight(reviewed(&state), (false, 0), &|_, _| unreachable!())
+        .unwrap();
+    on_unit(ok.arrival, || assert_eq!(selected(), Some(blade)));
+    for (original, replacement) in [
+        (blade, Unit::new(PID, b"laptop", 3)),
+        (pad, Unit::new(PAD, b"pad", 4)),
+    ] {
+        let pending = reviewed(&state);
+        state.arrivals.insert(original.pid, replacement);
+        // Both an already queued request and one freshly submitted from
+        // the stale confirmation must stop before any device command.
+        for req in [pending, reviewed(&state)] {
+            assert!(
+                state
+                    .preflight(req, (false, 0), &|_, r| assert!(matches!(
+                        r,
+                        Reply::Controls(PID, Err(_))
+                    )))
+                    .is_none()
+            );
+        }
+        state.arrivals.insert(original.pid, original);
+    }
+    state.arrivals.remove(&PAD);
+    assert!(!state.current_request(&reviewed(&state)));
+}
+
 struct RecordWrites(Box<dyn Transport>, Writes);
 impl Transport for RecordWrites {
     fn send(&mut self, d: &[u8; 90]) -> Result<()> {
