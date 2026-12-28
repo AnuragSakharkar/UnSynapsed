@@ -1,4 +1,6 @@
 //! USB feature reports. All transfers for a session run on one worker thread.
+#[cfg(any(test, windows, target_os = "macos"))]
+pub(crate) mod collections;
 pub mod commands;
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) mod macos;
@@ -75,8 +77,8 @@ fn control_collection(
     index: i32,
     usage: (u16, u16),
 ) -> bool {
-    // Windows lists individual HID collections. A pointer or keyboard
-    // collection cannot carry this route's 90-byte feature reports.
+    // Windows lists individual HID collections. Some mouse receivers
+    // include their unnumbered control report in a pointer collection.
     // Windows gives a USB LampArray its own HID path, sometimes with
     // the same interface number as the vendor control collection. It is
     // evidence for Dynamic Lighting, never a Razer feature transport.
@@ -139,8 +141,22 @@ pub fn open_interface(
     let d = first.with_context(|| {
         format!("No matching USB control interface {interface} on 1532:{pid:04X}. Check --inventory after reconnecting the device.")
     })?;
+    #[cfg(windows)]
+    if let Some(other) = found.next() {
+        // A receiver can expose two mouse collections. Don't use the
+        // first one arbitrarily or move to another interface to probe it.
+        ensure!(
+            fallback.is_none()
+                && interface == 0
+                && crate::catalog::dynamic_lighting::mouse_receiver(pid)
+                && found.next().is_none(),
+            "Multiple matching interfaces. Connect only one receiver of this type"
+        );
+        return collections::receiver(&api, pid, [d, other]);
+    }
+    #[cfg(target_os = "linux")]
     ensure!(
-        found.all(|other| cfg!(target_os = "linux") && d.path() == other.path()),
+        found.all(|other| d.path() == other.path()),
         "Multiple matching interfaces. Connect only one receiver of this type"
     );
     Ok(Box::new(crate::catalog::units::open_hid(d, &api).context(

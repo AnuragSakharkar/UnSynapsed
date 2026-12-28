@@ -61,7 +61,9 @@ pub(super) fn address(pid: u16) -> Option<Endpoint> {
 }
 
 pub(crate) fn mouse_receiver(pid: u16) -> bool {
-    address(pid) == Some(Endpoint::Report(0x1f)) && PRODUCTS[&pid].mouse_receiver()
+    address(pid) == Some(Endpoint::Report(0x1f))
+        && PRODUCTS[&pid].mouse_receiver()
+        && PRODUCTS[&pid].interface == Some(0)
 }
 pub(crate) fn receiver_query(l: &Link) -> bool {
     l.io.paired_receiver().is_none() && mouse_receiver(l.pid)
@@ -502,7 +504,12 @@ mod tests {
 
     #[test]
     fn two_lamp_interfaces_on_one_mouse_receiver_require_an_independent_owner_check() {
-        for pid in [0x00ab, 0x00cd, 0x00d7, 0x00b0, 0x007d] {
+        for pid in PRODUCTS
+            .values()
+            .filter(|p| p.mouse_receiver() && address(p.pid) == Some(Endpoint::Report(0x1f)))
+            .map(|p| p.pid)
+        {
+            assert!(mouse_receiver(pid), "{pid:04x}");
             let unit = Unit::new(pid, b"receiver", 1);
             let first = Lamp {
                 pid,
