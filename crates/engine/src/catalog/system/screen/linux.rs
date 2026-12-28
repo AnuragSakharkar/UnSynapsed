@@ -6,6 +6,7 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 mod mutter;
+mod outputs;
 mod profiles;
 fn wayland() -> bool {
     crate::foreground::LINUX_SESSION.wayland
@@ -153,13 +154,13 @@ fn screen(pid: u16) -> Result<Display> {
 impl Host for Desktop {
     fn panel(&self) -> Result<Panel> {
         if wayland() {
-            return mutter::read(self.0);
+            return outputs::read(self.0);
         }
         Ok(screen(self.0)?.panel)
     }
     fn set_rate(&self, current: &Panel, target: u32) -> Result<()> {
         if wayland() {
-            return mutter::change(self.0, current, target);
+            return outputs::change(self.0, current, target);
         }
         let d = screen(self.0)?;
         ensure!(
@@ -190,7 +191,7 @@ impl Host for Desktop {
     }
     fn set_profile(&self, current: &Panel, name: &str) -> Result<()> {
         if wayland() {
-            return mutter::select(self.0, current, name);
+            return outputs::select(self.0, current, name);
         }
         let d = screen(self.0)?;
         ensure!(current == &d.panel, "The display changed");

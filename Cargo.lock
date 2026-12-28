@@ -4524,6 +4524,7 @@ dependencies = [
  "ureq",
  "vigem-client",
  "wayland-client",
+ "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "windows",
  "windows-core",

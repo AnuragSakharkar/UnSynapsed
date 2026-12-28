@@ -4,10 +4,11 @@
 //! active, unlocked login. No title or app-ID matching.
 use super::{Games, Path, PathBuf, Wake};
 use crate::foreground::wayland::{Use, Window};
+use crate::wayland::{Peer, connect, display};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
-    os::unix::fs::{FileTypeExt, MetadataExt},
+    os::unix::fs::MetadataExt,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -249,18 +250,6 @@ impl Publisher {
     }
 }
 
-fn display() -> Option<PathBuf> {
-    let root = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-    let target = root.join(std::env::var_os("WAYLAND_DISPLAY")?);
-    (root.is_absolute()
-        && root.parent().is_some()
-        && target.starts_with(&root)
-        && !target
-            .components()
-            .any(|c| c == std::path::Component::ParentDir))
-    .then_some(target)
-}
-
 enum Backend {
     Socket(Endpoint),
     Shell(shell::Desktop, PathBuf),
@@ -410,31 +399,6 @@ impl Endpoint {
             }
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Peer {
-    uid: u32,
-    pid: i32,
-}
-impl Peer {
-    async fn connect(self, path: &Path) -> Result<UnixStream> {
-        let (stream, actual) = connect(path).await?;
-        ensure!(actual == self);
-        Ok(stream)
-    }
-}
-
-async fn connect(path: &Path) -> Result<(UnixStream, Peer)> {
-    // SAFETY: geteuid has no arguments or memory preconditions.
-    let uid = unsafe { libc::geteuid() };
-    let meta = fs::symlink_metadata(path)?;
-    ensure!(meta.file_type().is_socket() && meta.uid() == uid);
-    let stream = UnixStream::connect(path).await?;
-    let cred = stream.peer_cred()?;
-    let pid = cred.pid().context("No compositor PID")?;
-    ensure!(cred.uid() == uid && pid > 0);
-    Ok((stream, Peer { uid, pid }))
 }
 
 fn process(pid: i32, uid: u32) -> Option<PathBuf> {

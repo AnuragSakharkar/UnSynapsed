@@ -1,7 +1,14 @@
 //! A dedicated Wayland queue with interruptible reads. A compositor that
 //! stops replying must never strand the tray worker or an input session.
-use anyhow::{Context as _, Result};
-use std::{io, os::fd::AsFd as _};
+use anyhow::{Context as _, Result, ensure};
+use std::{
+    fs, io,
+    os::{
+        fd::AsFd as _,
+        unix::fs::{FileTypeExt, MetadataExt},
+    },
+    path::{Path, PathBuf},
+};
 use tokio::{io::Interest, net::UnixStream};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, protocol::wl_registry};
 
@@ -59,4 +66,41 @@ impl<D: Dispatch<wl_registry::WlRegistry, ()> + 'static> Queue<D> {
             return Ok(());
         }
     }
+}
+
+pub(crate) fn display() -> Option<PathBuf> {
+    let root = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let target = root.join(std::env::var_os("WAYLAND_DISPLAY")?);
+    (root.is_absolute()
+        && root.parent().is_some()
+        && target.starts_with(&root)
+        && !target
+            .components()
+            .any(|c| c == std::path::Component::ParentDir))
+    .then_some(target)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Peer {
+    pub uid: u32,
+    pub pid: i32,
+}
+impl Peer {
+    pub(crate) async fn connect(self, path: &Path) -> Result<UnixStream> {
+        let (stream, actual) = connect(path).await?;
+        ensure!(actual == self);
+        Ok(stream)
+    }
+}
+
+pub(crate) async fn connect(path: &Path) -> Result<(UnixStream, Peer)> {
+    // SAFETY: geteuid has no arguments or memory preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(meta.file_type().is_socket() && meta.uid() == uid);
+    let stream = UnixStream::connect(path).await?;
+    let cred = stream.peer_cred()?;
+    let pid = cred.pid().context("No compositor PID")?;
+    ensure!(cred.uid() == uid && pid > 0);
+    Ok((stream, Peer { uid, pid }))
 }
