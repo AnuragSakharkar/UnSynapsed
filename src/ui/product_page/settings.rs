@@ -2234,7 +2234,7 @@ mod tests {
                     .iter()
                     .filter(|g| g.name == "On-the-fly Sensitivity")
                     .count(),
-                cfg!(any(windows, target_os = "macos")) as usize,
+                1,
             );
             assert!(
                 !groups(&app, p, "Customize")

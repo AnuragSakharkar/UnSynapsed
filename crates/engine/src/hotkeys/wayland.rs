@@ -489,7 +489,8 @@ impl State {
     }
 }
 
-/// A held device action uses only the portal activation and release.
+/// A device action follows only this approved activation until release.
+#[derive(Clone)]
 pub struct Hold {
     state: std::sync::Weak<State>,
     chord: Chord,

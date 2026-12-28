@@ -498,10 +498,8 @@ impl App {
         &mut self,
         p: &crate::catalog::Product,
     ) -> Option<Binding> {
-        if !cfg!(any(windows, target_os = "macos"))
-            || !Sensor::new(p.pid).is_some_and(|sensor| {
-                sensor.model == p.model && sensor.accepts(Adjustment::OnTheFly)
-            })
+        if !Sensor::new(p.pid)
+            .is_some_and(|sensor| sensor.model == p.model && sensor.accepts(Adjustment::OnTheFly))
         {
             return None;
         }
@@ -563,7 +561,6 @@ impl App {
                 );
                 // Changing a shortcut preference must not change the mouse.
                 if self.update_library(next) && !requested {
-                    #[cfg(any(windows, target_os = "macos"))]
                     self.stop_fly();
                 }
             }
@@ -643,7 +640,7 @@ impl App {
                     }
                 });
                 ui.push_id(("wheel-read", link.chord.usage), |ui| self.wheel_read_option(ui, &link));
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 ui.push_id(link.chord.usage, |ui| self.wheel_access_option(ui, &link));
                 if !buttons.is_empty() {
                     assigned = true;
@@ -1878,7 +1875,6 @@ mod tests {
         assert!(app.pending.is_none());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn software_fly_uses_plain_function_key_and_does_not_save_on_render() {
         let ctx = Context::default();

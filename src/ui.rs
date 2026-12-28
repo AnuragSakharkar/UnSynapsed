@@ -436,7 +436,6 @@ impl App {
     fn send(&mut self, job: Job) {
         // A new UI operation invalidates a held wheel gesture. Its own
         // request temporarily takes the gesture out of Shortcuts.
-        #[cfg(any(windows, target_os = "macos"))]
         self.stop_fly();
         // Auto-detect on an already open route is a read. Reopening it
         // tears down local settings and would also synthesize an arrival.
@@ -1232,7 +1231,6 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        #[cfg(any(windows, target_os = "macos"))]
                         self.stop_fly();
                         self.msg = e;
                     }

@@ -17,7 +17,6 @@ pub(super) mod dials;
 mod launch;
 mod play;
 use crate::bindings::playback::Playback;
-#[cfg(any(windows, target_os = "macos"))]
 mod on_the_fly;
 mod presets;
 pub(super) mod sensitivity;
@@ -223,7 +222,7 @@ pub(super) struct State {
     media_row: media_row::State,
     sensitivity: BTreeMap<Chord, sensitivity::Registration>,
     wheel_readings: sensitivity::WheelReadings,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     wheel_access: sensitivity::WheelAccess,
     editing: Option<Draft>,
     inline: assignments::Inline,
@@ -239,7 +238,6 @@ pub(super) struct State {
     // Mouse Button 6 has its own down/up lifetime. Macro cancellation,
     // sequencing and queue advancement must never release this button.
     button6: Option<playback::Session>,
-    #[cfg(any(windows, target_os = "macos"))]
     fly: Option<on_the_fly::Gesture>,
     device_step: Option<(RequestId, playback::controls::Request)>,
     devices: controls::Devices,
@@ -305,17 +303,14 @@ impl State {
         self.revoke_launches();
         self.cancel_playback();
         self.cancel_button6();
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.fly = None;
-        }
+        self.fly = None;
         self.waiting.clear();
         self.levels.clear();
         self.stand.suspend();
         self.speaker_watch = Default::default();
         self.sensitivity.clear();
         self.wheel_readings.cancel_pending();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.wheel_access.clear();
         if let Some(pending) = &mut self.scroll {
             pending.revoke();
@@ -494,7 +489,6 @@ impl App {
         }
         self.shortcuts.route(action)
     }
-    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn stop_fly(&mut self) {
         if let Some(gesture) = self.shortcuts.fly.take()
             && self.hardware.selected == Some(gesture.pid())
@@ -503,28 +497,13 @@ impl App {
         }
     }
     pub(super) fn holding_wheel(&self) -> bool {
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.shortcuts.fly.is_some()
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            false
-        }
+        self.shortcuts.fly.is_some()
     }
     pub(super) fn fly_controls_pid(&self, pid: u16) -> bool {
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.shortcuts
-                .fly
-                .as_ref()
-                .is_some_and(|g| g.pid() == pid && g.same_target(self))
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            let _ = pid;
-            false
-        }
+        self.shortcuts
+            .fly
+            .as_ref()
+            .is_some_and(|g| g.pid() == pid && g.same_target(self))
     }
     fn button6_available(&self, model: u16) -> bool {
         playback::Session::supports_button6() && self.shortcut_model_online(model)
@@ -761,9 +740,7 @@ impl App {
                 Clutch([800; 2]),
                 OnTheFly,
             ] {
-                if s.accepts(action)
-                    && (cfg!(any(windows, target_os = "macos")) || action != OnTheFly)
-                {
+                if s.accepts(action) {
                     items.push((
                         Sensitivity {
                             model: s.model,
@@ -1016,10 +993,7 @@ impl App {
     }
     pub(super) fn poll_shortcuts(&mut self, ctx: &Context) {
         if self.closing || self.stopped {
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                self.shortcuts.fly = None;
-            }
+            self.shortcuts.fly = None;
             return;
         }
         if self.exit_after_io {
@@ -1050,10 +1024,7 @@ impl App {
             return;
         }
         if let Some(take) = &mut self.editor.game_take {
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                self.shortcuts.fly = None;
-            }
+            self.shortcuts.fly = None;
             self.shortcuts.revoke_launches();
             self.shortcuts.waiting.clear();
             #[cfg(target_os = "linux")]
@@ -1086,7 +1057,7 @@ impl App {
             return;
         }
         self.refresh_wheel_readings();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.refresh_wheel_access();
         #[cfg(any(windows, target_os = "linux"))]
         self.refresh_media_row();
@@ -1161,7 +1132,6 @@ impl App {
             return;
         }
         if blocked {
-            #[cfg(any(windows, target_os = "macos"))]
             self.stop_fly();
             self.shortcuts.discard_pending();
             return;
@@ -1333,7 +1303,6 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(15));
         }
         self.flush_brightness();
-        #[cfg(any(windows, target_os = "macos"))]
         self.poll_fly(ctx);
     }
     pub(super) fn global_shortcuts(&mut self, ui: &mut Ui) {
@@ -1495,7 +1464,7 @@ impl App {
                             remove = Some(i);
                         }
                     });
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
                     self.wheel_access_option(ui, l);
                     if let Some(report) = &self.shortcuts.last_macro
                         && let Some(message) = report.message(l)
@@ -1826,11 +1795,7 @@ impl Destination {
             | Self::Backlight { .. }
             | Self::GlobalBrightness(_) => Some(Kind::Lighting),
             Self::WheelButton(_)
-            | Self::Sensitivity {
-                action: Adjustment::OnTheFly,
-                ..
-            } => None,
-            Self::Sensitivity { .. }
+            | Self::Sensitivity { .. }
             | Self::Mixer(_)
             | Self::Mic(_)
             | Self::Speakers(_)

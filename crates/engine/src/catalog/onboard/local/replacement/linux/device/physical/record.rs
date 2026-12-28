@@ -135,8 +135,12 @@ impl Input {
         let state = self
             .channel
             .sample(|k| bits[usize::from(k) / 8] & (1 << (k % 8)) != 0);
+        self.turns(turns)?;
+        Ok(state)
+    }
+    fn turns(&self, turns: &mut impl FnMut(bool, i64, i64)) -> Result<()> {
         if self.channel.wheel != 0 {
-            read_events(fd, |e| {
+            read_events(self.file.as_raw_fd(), |e| {
                 ensure!(
                     (e.type_, e.code) != (0, 3),
                     "Too many wheel turns to record reliably. Try a slower take."
@@ -155,7 +159,40 @@ impl Input {
                 Ok(())
             })?;
         }
-        Ok(state)
+        Ok(())
+    }
+}
+fn pointer(unit: units::Unit) -> Result<(File, Caps)> {
+    let files = selection::matching(unit, |key, rel| {
+        advertised(key, BUTTONS[0]) && advertised(rel, 0) && advertised(rel, 1)
+    })?;
+    unique(files.into_iter().filter(|(_, c, _)| {
+        c.key.contains(&BUTTONS[0]) && c.rel.contains(&0) && c.rel.contains(&1)
+    }))
+}
+
+/// Read only vertical detents on a separate descriptor while adjusting DPI.
+/// No EVIOCGKEY, movement, horizontal events, exclusive grab or replay.
+pub(crate) struct VerticalWheel(Input);
+impl VerticalWheel {
+    pub(crate) fn open(unit: units::Unit) -> Result<Self> {
+        ensure!(Sources::eligible(unit, true), NO_MATCH);
+        let (file, caps) = pointer(unit)?;
+        let wheel = wheel_mask(&caps.rel) & (1 << WHEEL | 1 << WHEEL_HI);
+        ensure!(wheel != 0, NO_MATCH);
+        Ok(Self(Channel::open(
+            file,
+            Channel {
+                wheel,
+                ..Default::default()
+            },
+        )?))
+    }
+    pub(crate) fn read(&self) -> Result<i64> {
+        let mut delta = 0;
+        self.0
+            .turns(&mut |_, value, divisor| delta += value * (120 / divisor))?;
+        Ok(delta)
     }
 }
 
@@ -217,12 +254,7 @@ impl Sampler {
             Vec::new()
         };
         let mouse = if let Some(unit) = selection.mouse {
-            let files = selection::matching(unit, |key, rel| {
-                advertised(key, BUTTONS[0]) && advertised(rel, 0) && advertised(rel, 1)
-            })?;
-            let (file, caps) = unique(files.into_iter().filter(|(_, c, _)| {
-                c.key.contains(&BUTTONS[0]) && c.rel.contains(&0) && c.rel.contains(&1)
-            }))?;
+            let (file, caps) = pointer(unit)?;
             let mask = if wheel { wheel_mask(&caps.rel) } else { 0 };
             ensure!(!wheel || mask != 0, NO_MATCH);
             Some(Channel::open(

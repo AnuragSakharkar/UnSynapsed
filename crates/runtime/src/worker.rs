@@ -4708,7 +4708,7 @@ mod delivery_tests {
                 make(Action::OnTheFly, Trigger::Manual([800; 2], [900; 2])),
                 make(
                     Action::OnTheFly,
-                    Trigger::Wheel(106, Arc::downgrade(&wheel), 1, 100),
+                    Trigger::Wheel(106.into(), Arc::downgrade(&wheel), 1, 100),
                 ),
                 Job::Button(
                     target,
@@ -4795,7 +4795,7 @@ mod delivery_tests {
             dpi(Action::Increase, Trigger::Key(105)),
             dpi(
                 Action::OnTheFly,
-                Trigger::Wheel(104, Default::default(), 1, 100),
+                Trigger::Wheel(104.into(), Default::default(), 1, 100),
             ),
             dpi(Action::OnTheFly, Trigger::Manual([800; 2], [1000; 2])),
         ] {

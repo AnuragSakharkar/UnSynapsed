@@ -4,7 +4,7 @@ use crate::catalog::sensitivity::{shared_wheel_source, wheel_choices};
 use std::sync::Arc;
 use std::time::Instant;
 mod wheel;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) use wheel::WheelAccess;
 pub(in crate::ui) use wheel::WheelButton;
 pub(super) use wheel::WheelReadings;
@@ -119,8 +119,7 @@ impl App {
             return;
         };
         if action == Adjustment::OnTheFly {
-            #[cfg(any(windows, target_os = "macos"))]
-            self.start_fly(link.clone(), scope);
+            self.start_fly(link.clone(), scope, at);
             return;
         }
         let registration = &self.shortcuts.sensitivity[&key];
@@ -392,6 +391,8 @@ pub(super) const HOLD_KEY: &str = if cfg!(target_os = "macos") {
 };
 pub(in crate::ui) const WHEEL_SCOPE: &str = if cfg!(target_os = "macos") {
     "While held, any mouse wheel can adjust this mouse’s DPI. Continuous and horizontal scrolling pass through."
+} else if cfg!(target_os = "linux") {
+    "Only this mouse’s vertical wheel adjusts DPI. Apps still scroll. UnSynapsed needs read access to this mouse’s input events."
 } else {
     "Hold the shortcut and turn this mouse’s wheel. With multiple mice, apps also scroll."
 };
