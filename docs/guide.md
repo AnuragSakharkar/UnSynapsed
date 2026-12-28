@@ -101,7 +101,7 @@ If the keyboard wheel scrolls, close Synapse and open **Customize → Volume whe
 
 ### Add WiFi Device
 
-Use **Dashboard > Add WiFi Device** or **Wi-Fi lights**. Open the dialog explicitly and select **Search** to browse the local lighting service for five seconds. **Add by IP** accepts a numeric, directly connected private or link-local IPv4 address. A search result alone never saves a device. Select **Verify and add** to check the product number and hardware address. **Identify**, **Read settings** and **Apply** reconnect and check the identity again. After a DHCP address change, add the light again to update its address. **Forget locally** removes the saved record without resetting the light.
+Use **Dashboard > Add WiFi Device** or the **Wi-Fi lights** block under **Devices & Modules**. Open the dialog explicitly and select **Search** to browse the local lighting service for five seconds. **Add by IP** accepts a numeric, directly connected private or link-local IPv4 address. A search result alone never saves a device. Select **Verify and add** to check the product number and hardware address. **Identify**, **Read settings** and **Apply** reconnect and check the identity again. After a DHCP address change, add the light again to update its address. **Forget locally** removes the saved record without resetting the light.
 
 - For a new **Key Light Chroma**, join the light's setup Wi-Fi from your operating system. Select **Set up Key Light → Identify Key Light** and check that your light flashes. Its setup protocol sends the home Wi-Fi name and password in clear text on that network. Only continue on the isolated network you trust. After setup, rejoin the home network and select **Search**. UnSynapsed never stores the password in its configuration or runs a shell command with it.
 - For **Aether Lamp Pro, Lamp, Light Bulb, Light Strip, Monitor Light Bar and Standing Light Bars**, complete initial Matter commissioning separately. Use **Find lights** once the light has joined your network. UnSynapsed does not implement Matter commissioning or cloud accounts.
@@ -111,7 +111,7 @@ These paths are experimental. The Windows hardware check read the actual V3 pair
 
 ### Philips Hue
 
-Choose **Wi-Fi lights > Philips Hue** or **Add WiFi Device > Philips Hue**. Enter a Hue Bridge v2 address on the same local subnet. Press the physical link button and choose **Pair**. Turn lights on or off, then adjust brightness, white temperature or color where available. Changes are sent when you release the control. The focused **Lights** tab checks for changes from other apps about every five seconds while you’re idle.
+Choose **Devices & Modules > Wi-Fi lights > Philips Hue** or **Add WiFi Device > Philips Hue**. Enter a Hue Bridge v2 address on the same local subnet. Press the physical link button and choose **Pair**. Turn lights on or off, then adjust brightness, white temperature or color where available. Changes are sent when you release the control. The focused **Lights** tab checks for changes from other apps about every five seconds while you’re idle.
 
 For a room effect, create an Entertainment area in the Philips Hue app first. Open **Entertainment areas**, select the area and an effect or compatible saved Studio scene, then choose **Start streaming**. If the bridge needs a new streaming key, disconnect and pair again using its link button. The effect keeps running when you close the panel. Choose **Stop** or exit UnSynapsed to end it.
 
@@ -426,7 +426,7 @@ The library, button labels, desktop settings and Wi-Fi light list use separate w
 
 **Keep the original workspace.** This beta exports files and previews a restore in a temporary library. It cannot replace or merge your library.
 
-1. Open **Settings > Profiles > Portable backup** and choose **Review export**. The review captures this workspace’s saved profiles, macros, quick lighting scenes and Studio timelines. If you make more edits, start a new review to include them.
+1. Open **Settings > Profiles > Portable backup** and choose **Review export**. The review captures this workspace’s saved profiles, macros, quick lighting scenes and Studio Chroma profiles. If you make more edits, start a new review to include them.
 2. Check **Skipped**. The app counts skipped assignments and settings separately from entire profiles and macros.
 3. Choose an existing private local folder and select **Export**. UnSynapsed verifies the file before saving it as `UnSynapsed Backup.unsynapsed-backup`. It adds a number if that name is taken. The file is unencrypted and can contain names and recorded keystrokes.
 4. Choose **Preview restore**, select a local `.unsynapsed-backup` file up to 16 MiB and click **Preview**. This checks the file and compares names with the current workspace. Previewing leaves your files, settings and devices unchanged.
@@ -443,11 +443,11 @@ If you remove the profile open in the dedicated mouse or dock editor, that edito
 
 ## Lighting at startup
 
-1. Save a timeline in **Gamer Room > Studio**. If you switch away from an unnamed timeline, you can name it in the save prompt.
-2. Choose the device and profile you want to use. Open its **Lighting** page and select **Advanced Effects** where available. Pick a compatible timeline and choose **Play** to try it. Playback runs in UnSynapsed and leaves the device’s stored effect intact.
-3. Check **Play on … when UnSynapsed opens** for each device you want to start automatically. You can also change this setting in **Startup lighting** with the saved timeline selected. For playback after signing in, enable **Settings > General > Start UnSynapsed when I sign in**.
+1. Save a Chroma profile in **Chroma Studio**. If you switch away from an unnamed Chroma profile, you can name it in the save prompt.
+2. Choose the device and profile you want to use. Open its **Lighting** page and select **Advanced Effects** where available. Pick a compatible Chroma profile and choose **Play** to try it. Playback runs in UnSynapsed and leaves the device’s stored effect intact.
+3. Check **Play on … when UnSynapsed opens** for each device you want to start automatically. You can also change this setting in **Settings > Lighting > Startup lighting** with the saved Chroma profile selected. For playback after signing in, enable **Settings > General > Start UnSynapsed when I sign in**.
 
-UnSynapsed checks the device, connection, profile and active slot before starting. It skips playback if the device is busy with a game, a lighting rule or another effect. **Stop** ends playback for this session. Clear the checkbox to cancel future starts. You can clear it in **Startup lighting** even with the device unplugged.
+UnSynapsed checks the device, connection, profile and active slot before starting. It skips playback if the device is busy with a game, a lighting rule or another effect. **Stop** ends playback for this session. Clear the checkbox to cancel future starts. You can clear it in **Settings > Lighting > Startup lighting** even with the device unplugged.
 
 Start **Audio Meter** and **Reactive** manually. Startup playback never opens an audio or key listener or shares your screen.
 
@@ -505,7 +505,7 @@ To inspect a profile without activating it, choose **Preview without switching**
 
 To import just one catalog model, use **… > Import Razer profiles** on its device page. The Naga V2 Pro importer handles connection-specific DPI and polling, sleep, battery thresholds, supported lighting, both tracking modes, wheel stages, custom haptic curves and scroll options. Choose **Scrolling** and read the wheel before applying a draft. Browser detection uses a local Windows rule and a list of applications. The lighting editor can apply static, single-color breathing and spectrum effects to the live logo and backlight after confirmation. Other settings can remain local. Inspect the device page and the import report before replacing your controller.
 
-The **V3 Pro** importer keeps separate wired and wireless polling rates, smart polling, Smart-Reel, lighting options, tracking distances, supported body and plate assignments, keyboard modifiers and named macro references. Dock lighting is separate. Editing V3 lighting activates the relevant host rules. A full V3 profile can include saved calibration. Review the confirmation or apply tracking separately in Calibration. Linked games and Studio timelines are separate from mouse profiles. [Import Studio lighting](#import-studio-lighting) from a lighting export. Identical names alone do not establish a macro match.
+The **V3 Pro** importer keeps separate wired and wireless polling rates, smart polling, Smart-Reel, lighting options, tracking distances, supported body and plate assignments, keyboard modifiers and named macro references. Dock lighting is separate. Editing V3 lighting activates the relevant host rules. A full V3 profile can include saved calibration. Review the confirmation or apply tracking separately in Calibration. Linked games and Studio Chroma profiles are separate from mouse profiles. [Import Studio lighting](#import-studio-lighting) from a lighting export. Identical names alone do not establish a macro match.
 
 In the V3 editor, local macro bindings follow the saved name. When you save a button, UnSynapsed checks the event sequence against the mouse. It reuses exact matches and asks before uploading a missing macro into a free slot. Cancelling leaves the local assignment in place. A conflicting same-name sequence stops the operation. Earlier writes can remain if an upload or another step fails. Keep a backup of the whole local library before removing Synapse.
 
@@ -659,7 +659,7 @@ On mice with custom surface calibration, choose your own mat under **Calibration
 
 Automatic edits require a known lighting zone. To replace an unknown effect, use **… > Device options > Replace mouse lighting** or apply the dock lighting profile and confirm the replacement. Failed reads, malformed data and mismatched zones block that write. Full-profile writes and temporary live effects require a recognized effect. Static settings for Off, Spectrum and Wave accept complete unused color entries. Temporary effects require a restorable live scene. Animation leaves 75–100 ms after a frame for other work and skips missed frames. It checks the active profile and reads the zone before each change. Other device commands invalidate cached identity checks.
 
-- In **Lighting scenes**, select a saved scene or edit a preset. **Sync lighting** lets you stage it for a compatible mouse, dock or both. Review each device separately on its **Lighting** page.
+- On **Dashboard > Apply Effects**, choose a saved scene or a quick effect and apply it to all compatible devices. The per-device rows show each device’s brightness and active effect; select a device name to open its **Lighting** page. Saved lighting scenes stay in your local preferences and remain selectable there.
 - **Lighting** can turn off V3 or dock lighting when the display goes off or the session is idle. Smart Dimming uses the mouse setting if it can be read and verified. The local fallback responds to movement on any pointing device and restores brightness after three seconds of inactivity. Host effects require the app to remain open. Battery Level, Fire and Tidal approximate the effect using one live color per zone. Audio response uses the Windows output level meter. After a disconnect or error, recheck the device.
 
 For Mouse Dock Chroma and Mouse Dock Pro, start **Battery Level** once on the Lighting page. After a successful start, UnSynapsed resumes the live color on the same connection and profile when a compatible mouse reports its charge. Mouse Dock Chroma needs one unambiguous mouse. Mouse Dock Pro uses the mouse paired to that dock. **Stop live effect** cancels automatic playback. The dock can show its own effect until the app starts.
@@ -669,21 +669,21 @@ For Mouse Dock Chroma and Mouse Dock Pro, start **Battery Level** once on the Li
 - The V3 Pro uses a segmented 100 to 50,000 DPI scale with single-DPI adjustment. The V2 Pro uses a linear 100 to 30,000 scale in steps of 50. In the V2 editor, **DPI** and **DPI stages** are separate device settings. After reading controls, finish a DPI stage edit to send the stage table.
 - **Performance → Sensitivity Matcher** accepts a known DPI or compares two drags over the same measured distance. Pointer acceleration and movement speed affect this estimate. Choosing a match updates the active DPI stage.
 
-### Gamer Room
+### Chroma Studio
 
-Choose **Gamer Room** for **Studio**, **Quick Effects** or **Ambient**. Quick Effects keeps its own temporary draft. You can stop live sessions from any of these three tabs.
+Choose **Chroma Studio** from the main navigation bar for the Studio editor. Saved effects are **Chroma profiles**, listed in the Studio profile drop-down. Ambient is a layer in a Chroma profile: open it from the **Ambient Awareness** tile or from a device’s **Lighting > Ambient** button; the Ambient controls open above the Studio canvas.
 
-You can also open **Lighting scenes**, **Sync lighting**, **Startup lighting** and **Wi-Fi lights** from the main navigation bar. If a tab doesn’t fit, open the **•••** menu at the end of the row.
+**Quick Effects** are chosen on a device’s **Lighting** page. To apply one quick effect to every compatible device, choose it on **Dashboard > Apply Effects**. **Startup lighting** lives in **Settings > Lighting** and the Wi-Fi lights block is under **Devices & Modules**. If a navigation tab doesn’t fit, open the **•••** menu at the end of the row.
 
 ### Import Studio lighting
 
-1. In **Gamer Room > Studio**, open **•••** next to the timeline name, choose **Import**, then select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. To review several packs together, drop them on the app or the import window. Each file has its own heading. A batch starts with nothing selected and shares the 16 MiB file and XML limits, with up to 32 files and 256 timelines in all. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
-2. Choose **Review**. Expand the layer count to see groups, effects, devices, opacity and LED counts or zone IDs. Check the warnings for skipped lights and effects. If a scene exceeds 32 layers, Studio separates it by device and splits larger groups into numbered timelines. Each timeline plays separately.
-3. Synapse 3 timelines start unchecked. Pick the ones you want or choose **Select all**, then **Import selected**. Studio skips identical copies and gives different timelines with the same name unique names. Import saves your choices locally without starting playback or changing the hardware.
+1. In **Chroma Studio**, open **•••** next to the Chroma profile name, choose **Import**, then select the original `.ChromaEffects` file. Leave Synapse 3 packs zipped. To review several packs together, drop them on the app or the import window. Each file has its own heading. A batch starts with nothing selected and shares the 16 MiB file and XML limits, with up to 32 files and 256 Chroma profiles in all. Studio reads advanced lighting profiles from XML files at the top level of each pack. It also accepts Synapse 4 JSON exports and local `.unsynapsed-lighting` backups.
+2. Choose **Review**. Expand the layer count to see groups, effects, devices, opacity and LED counts or zone IDs. Check the warnings for skipped lights and effects. If a scene exceeds 32 layers, Studio separates it by device and splits larger groups into numbered Chroma profiles. Each Chroma profile plays separately.
+3. Synapse 3 Chroma profiles start unchecked. Pick the ones you want or choose **Select all**, then **Import selected**. Studio skips identical copies and gives different Chroma profiles with the same name unique names. Import saves your choices locally without starting playback or changing the hardware.
 
-The BlackWidow Chroma V2, DeathAdder Elite and Firefly Hard Edition have **offline preview only** for these timelines. You can edit compatible Synapse 3 layouts and save them locally. This is separate from the lighting controls on their device pages.
+The BlackWidow Chroma V2, DeathAdder Elite and Firefly Hard Edition have **offline preview only** for these Chroma profiles. You can edit compatible Synapse 3 layouts and save them locally. This is separate from the lighting controls on their device pages.
 
-Timelines with only offline previews stay in Studio. If an edit would remove the last playable layer from a linked timeline, use **Save as copy** to keep the original links.
+Chroma profiles with only offline previews stay in Studio. If an edit would remove the last playable layer from a linked Chroma profile, use **Save as copy** to keep the original links.
 
 Before switching back to 0.4.0, export a lighting backup in the current version. Version 0.4.0 preserves scenes with offline LED selections in desktop settings, but can only show the supported layers of linked scenes. Its exports omit the hidden content. When you reopen this version, unchanged scenes return in full. If you edited the supported layers or reused a name in 0.4.0, your changes stay in place and the complete original returns as a numbered copy without links.
 
@@ -691,14 +691,14 @@ Use **Play preview** to check timing, direction and transparent colors before pl
 
 Some animations triggered by a key press in Synapse run on the timeline clock instead. Studio loops after at most 300 seconds. Wheel keeps the direction of the first region across the layer. Use **Set center** on a device’s LED canvas to adjust the center. Synapse 3 Tidal layers and selections without a matching device layout are skipped and shown in the review. Studio never extends a missing selection to all lights.
 
-Keep the file under 16 MiB. For Synapse 3, each XML profile can be up to 4 MiB, with up to 16 MiB of XML in total. Export smaller packs if you have more than 256 files or resulting timelines.
+Keep the file under 16 MiB. For Synapse 3, each XML profile can be up to 4 MiB, with up to 16 MiB of XML in total. Export smaller packs if you have more than 256 files or resulting Chroma profiles.
 
 ### Edit a Studio effect
 
-In **Gamer Room > Studio**, select a timeline or start a new one. Use **•••** beside the timeline selector to rename, copy, remove, import or export. Each layer has its own **•••** menu.
+In **Chroma Studio**, select a Chroma profile or start a new one. Use **•••** beside the Chroma profile selector to rename, copy, remove, import or export. Each layer has its own **•••** menu.
 
 - Choose an effect on the left to add a layer. **More effects** includes Gradient, Tidal and Battery Level. **Ambient Awareness** opens the Ambient editor.
-- **Effect layers** and **Properties** show or hide the side panels. Drag a divider to resize a panel. Drag the divider above the timeline to adjust preview height. Double-click a divider to reset it. These changes leave the timeline intact.
+- **Effect layers** and **Properties** show or hide the side panels. Drag a divider to resize a panel. Drag the divider above the time ruler to adjust preview height. Double-click a divider to reset it. These changes leave the Chroma profile intact.
 - Use **Selector** (S), **Pen** (P), **Paint Bucket** (B), **Move** (M) or **Clear Selection** (C). Hover over **?** for shortcuts. Press Esc to leave Move mode.
 - Use **Clear Selection** on the toolbar to remove the effect from individual lights. Right-click the canvas and choose **Clear Selection** to clear the layer’s selection on that device. Choose **All** to select the full layout again. At least one enabled layer needs a selection to play the scene.
 - Right-click the canvas to copy or paste an effect, move a device, restore the effect’s defaults or refresh lighting controls.
@@ -706,11 +706,11 @@ In **Gamer Room > Studio**, select a timeline or start a new one. Use **••�
 - **+** saves the active color as a swatch. Click a swatch to use it or right-click to remove it. You can save up to eight swatches in your preferences.
 - To pick a color from your screen, expand **Ambient preview** in **Properties** and choose **Preview**. Once the image appears, turn on **Eyedropper** and click a pixel. The picker changes the active color. The preview closes when you leave the panel, scroll the image out of view or choose **Stop preview**.
 
-**Save** or Ctrl+S (Command+S on macOS) saves the timeline locally. **Play preview** animates the canvas. Scroll to **Devices** to play live on one device or in sync. **Save and play on all** saves your edits and starts the timeline on all compatible devices shown. Live playback leaves the stored lighting intact. Ambient always needs a separate start.
+**Save** or Ctrl+S (Command+S on macOS) saves the Chroma profile locally. **Play preview** animates the canvas. Scroll to **Devices** to play live on one device or in sync. **Save and play on all** saves your edits and starts the Chroma profile on all compatible devices shown. Live playback leaves the stored lighting intact. Ambient always needs a separate start.
 
-### Ambient in Gamer Room
+### Ambient
 
-Ambient uses the visible colors on a display to light one or more devices while UnSynapsed runs. Open **Gamer Room > Ambient**. On supported devices, **Lighting > Ambient** also opens that tab. If no devices appear, check **Manage device lighting** in Settings and refresh the connected devices’ lighting controls. UnSynapsed checks the current connection and whether it can restore the previous effect.
+Ambient uses the visible colors on a display to light one or more devices while UnSynapsed runs. Open the **Ambient Awareness** tile in **Chroma Studio**. On supported devices, **Lighting > Ambient** also opens the Ambient controls above the Studio canvas. If no devices appear, check **Manage device lighting** in Settings and refresh the connected devices’ lighting controls. UnSynapsed checks the current connection and whether it can restore the previous effect.
 
 1. **Arrange the devices.** In Studio, use **Move** to put each device where it sits on your desk. Drag its lower-right corner to resize its share of the display. **Reset size** restores the default proportions. Moving a device also changes the path of waves and ripples.
 2. **Select the devices in Ambient.** With **Map colors to LEDs**, the outer edges of the selected devices span the screen region. A keyboard on the left samples the left side, down to individual keys where supported. A mouse labeled **Zones** on the right uses one average of the right side. **One color** gives all selected devices the same average.
@@ -720,13 +720,13 @@ Ambient uses the visible colors on a display to light one or more devices while 
 
 **Blend** smooths color changes. At 0% colors change immediately. At 100% the smoothing time is 2,000 ms. Under **Advanced**, set the exact smoothing time, brightness, saturation and gamma. **Average tile colors in linear light** gives bright pixels more weight. **Use black for dark areas** applies the black threshold before blending. An underlying effect can still show through.
 
-To combine Ambient with an existing timeline, load it and open **Advanced** and enable **Blend Ambient over this timeline**. Choose a blend mode and opacity. Turn off **Audio Meter** and **Reactive** layers first. Changes to the region, arrangement and color settings take effect on the next start.
+To combine Ambient with an existing Chroma profile, load it and open **Advanced** and enable **Blend Ambient over this Chroma profile**. Choose a blend mode and opacity. Turn off **Audio Meter** and **Reactive** layers first. Changes to the region, arrangement and color settings take effect on the next start.
 
 **Stop** beside a running session ends it. Closing the window to the tray keeps Ambient running. Use **Stop Ambient** on a supported device page to stop that output. If a game takes over lighting, the idle dimmer turns it off, global brightness reaches zero or the display becomes unavailable, check the device and start Ambient again. After a sharing interruption the lights may keep their last colors.
 
 #### Saving and moving a scene
 
-Choose **Advanced > Include Ambient settings when saving the timeline** to keep the region, mapping, refresh limit, color adjustments and blend settings. The timeline remembers positions and custom sizes. It cannot select devices, choose a display, grant access or start Ambient automatically. Linked games, shortcuts and macros can still play the ordinary timeline.
+Choose **Advanced > Include Ambient settings when saving the Chroma profile** to keep the region, mapping, refresh limit, color adjustments and blend settings. The Chroma profile remembers positions and custom sizes. It cannot select devices, choose a display, grant access or start Ambient automatically. Linked games, shortcuts and macros can still play the ordinary Chroma profile.
 
 Lighting backups containing custom sizes or Ambient settings use format 2. Older builds can open ordinary format 1 backups. Export a copy before editing a scene in an older build. Renaming or editing it there can detach the extra settings. If you use numbered device libraries, each workspace keeps its own Studio scenes and game links. Import the lighting backup and reconnect any game links in the new workspace.
 
@@ -792,7 +792,7 @@ The switch appears only on supported Windows builds when the connection exposes 
 
 [Wallpaper Engine’s iCUE & Chroma SDK plugin](https://help.wallpaperengine.io/en/functionality/rgb.html) uses the vendor software. For its synchronized Corsair and Razer effects, keep iCUE and the required Razer Chroma Connect setup. Turn off **Settings > Lighting > Device lighting > Manage device lighting** to avoid competing for control. **Allow Chroma game lighting** covers local REST clients and cannot replace that plugin’s SDKs.
 
-On supported devices, [Ambient in Gamer Room](#ambient-in-gamer-room) can follow visible areas of the selected Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
+On supported devices, [Ambient](#ambient) can follow visible areas of the selected Windows display. This includes any windows covering the wallpaper. Ambient does not receive Wallpaper Engine’s LED effects or synchronize Corsair devices.
 
 ### Desktop preferences
 
