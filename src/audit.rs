@@ -197,6 +197,9 @@ fn connection(p: &Product) -> Value {
     } else {
         None
     });
+    if wayland_game_input(p) {
+        result["wayland_usb_game_input"] = true.into();
+    }
     if p.controls.contains(&catalog::Control::SmartDimming)
         && let Some(route) = catalog::smart_dimming::experimental_route(p.pid)
     {
@@ -243,6 +246,16 @@ fn connection(p: &Product) -> Value {
     result
 }
 
+// Advertise the compiled Linux route, never a live permission. A Bluetooth
+// connection or a shared catalog ID cannot identify the selected USB input.
+fn wayland_game_input(p: &Product) -> bool {
+    cfg!(target_os = "linux")
+        && !p.bluetooth
+        && p.variant != "Shared"
+        && (crate::game_keys::software_snap_tap(p)
+            || crate::game_keys::assignments::linkable(p, p.family == "Mouse"))
+}
+
 fn desktop_inputs(p: &Product) -> impl Iterator<Item = &str> {
     p.layout()
         .buttons
@@ -276,6 +289,7 @@ fn additional(p: &Product) -> Value {
         "writable": p.can_write(),
         "has_controls": p.has_controls(),
         "desktop_inputs": local,
+        "wayland_usb_game_input": wayland_game_input(p),
         "input_test": p.controller_test_only(),
         "system_audio": catalog::levels::standalone(p.pid),
     })
@@ -473,6 +487,31 @@ mod tests {
         assert_eq!(routes["02D6"], "software");
         assert_eq!(routes["02E3"], "firmware");
         assert_eq!(routes["0113"], "software");
+    }
+
+    #[test]
+    fn wayland_input_cannot_spread_to_other_connections_or_platforms() {
+        let audit = report();
+        let current = audit["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["connections"].as_array().unwrap());
+        let mut ids = std::collections::BTreeSet::new();
+        for route in current.chain(audit["additional_connections"].as_array().unwrap()) {
+            if route["wayland_usb_game_input"] == true {
+                let pid = route["pid"].as_str().unwrap();
+                assert_eq!(route["connection"], format!("USB 1532:{pid}"));
+                assert_ne!(route["transport"], "Shared");
+                ids.insert(pid);
+            }
+        }
+        if cfg!(target_os = "linux") {
+            assert!(ids.contains("010D") && ids.contains("0113"));
+            assert!(!ids.contains("02D6"));
+        } else {
+            assert!(ids.is_empty());
+        }
     }
 
     #[test]
