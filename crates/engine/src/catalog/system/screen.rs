@@ -6,6 +6,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::wayland_canvas;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

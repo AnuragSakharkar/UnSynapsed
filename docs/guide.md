@@ -569,6 +569,8 @@ When the preview finds **Macros with matching actions** under different names, i
 
 Older XML files may use keyboard scan codes and different mouse button numbers. Keep the original version tag. Check the key names, scroll directions and movement mode in the timeline before assigning an imported macro. Mixed movement modes cannot share a single XML macro. Use JSON to preserve the complete timeline.
 
+On Wayland, importing or exporting screen and window movement in XML uses the current display’s pixel dimensions. If there’s more than one output and the source lacks screen dimensions, use JSON to keep normalized coordinates. Converting a file does not request the pointer position or a focused window.
+
 Use **… → Export → Export saved library JSON** to back up saved macros, sections and folders. **Export current JSON** includes unsaved edits and saved macros the selection calls. UnSynapsed reopens the JSON to verify it before finishing. You can also export compatible events as XML. Some Synapse versions skip multimedia rows in XML. Files go to the local `exports` directory.
 
 ### Editing and recording macros

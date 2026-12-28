@@ -5,6 +5,8 @@ use x11rb::{
     protocol::randr::{self, ConnectionExt, ModeFlag, ModeInfo, SetConfig},
     rust_connection::RustConnection,
 };
+mod canvas;
+pub use canvas::wayland_canvas;
 mod mutter;
 mod outputs;
 mod profiles;
