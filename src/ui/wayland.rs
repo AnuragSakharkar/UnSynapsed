@@ -1,11 +1,13 @@
 //! Share USB source identity and labels between the recorder and the
 //! optional device-specific shortcut session. Never persist an arrival.
 use super::*;
+mod setup;
 use crate::catalog::{
     PRODUCTS,
     onboard::local::physical::{keyboard, record::Sources},
     units::{Scope, Unit},
 };
+pub(super) use setup::Setup;
 
 pub(super) fn input_choice(
     ui: &mut Ui,

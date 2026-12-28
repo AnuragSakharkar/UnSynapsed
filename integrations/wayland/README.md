@@ -4,14 +4,16 @@ These optional helpers let **Linked Games** follow the focused window and let fu
 
 ## Get the files
 
-Run this command as your normal desktop user from the folder containing UnSynapsed. For an AppImage, substitute its filename.
+In **Settings > Devices > Wayland > GNOME and Plasma focus helpers**, choose a parent folder and select **Export**. Open the new `focus-helpers` folder.
+
+From a terminal, you can also run this command as your normal desktop user from the folder containing UnSynapsed. For an AppImage, substitute its filename.
 
 ```sh
 ./UnSynapsed --export-wayland-focus ./focus-helpers
 cd ./focus-helpers
 ```
 
-Choose a new directory. The command copies the bundled files locally. It leaves your desktop configuration alone. A source checkout has the same two folders under `integrations/wayland/`.
+Use a new destination for each export. Both methods copy the bundled files locally and leave your desktop configuration alone. A source checkout has the same two folders under `integrations/wayland/`.
 
 ## GNOME Shell 45 and newer
 

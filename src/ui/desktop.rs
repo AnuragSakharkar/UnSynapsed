@@ -16,6 +16,8 @@ pub(super) struct Desktop {
     pub(super) tabs: tabs::Visibility,
     #[cfg(target_os = "linux")]
     pub(super) raptor_jump: Option<bool>,
+    #[cfg(target_os = "linux")]
+    wayland_setup: wayland::Setup,
     back: Vec<Location>,
     forward: Vec<Location>,
     pub(super) positions: std::collections::BTreeMap<u16, product_page::Position>,
@@ -1372,7 +1374,20 @@ impl App {
             self.device_report_button(ui, None);
         });
         #[cfg(target_os = "linux")]
-        self.linux_permissions(ui);
+        {
+            self.linux_permissions(ui);
+            if crate::foreground::LINUX_SESSION.wayland {
+                expandable_card(ui, "Wayland", "wayland-setup", |ui| {
+                    let mut choices = self.usb_inputs(false);
+                    for item in self.usb_inputs(true) {
+                        if !choices.iter().any(|(u, _)| *u == item.0) {
+                            choices.push(item);
+                        }
+                    }
+                    self.desk.wayland_setup.show(ui, &choices);
+                });
+            }
+        }
         #[cfg(target_os = "macos")]
         mac_permissions::show(ui);
     }

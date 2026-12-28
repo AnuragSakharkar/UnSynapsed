@@ -4,7 +4,7 @@
 use super::*;
 use std::{io::Write, os::fd::OwnedFd};
 
-const CLIP: &str = "org.freedesktop.portal.Clipboard";
+pub(super) const CLIP: &str = "org.freedesktop.portal.Clipboard";
 pub(super) const FORMATS: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 pub(super) const DENIED: &str = "Approve clipboard access for text shortcuts.";
 

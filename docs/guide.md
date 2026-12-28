@@ -499,6 +499,11 @@ For a **Naga V3 Pro** over Bluetooth, save the onboard profiles over USB or the 
 
 ### Wayland input setup
 
+In **Settings > Devices > Wayland**, optionally select your USB device or receiver, then choose **Check Wayland**. This checks the focused application, desktop portal versions, write permission for `/dev/uinput` and how many of the selected device’s input interfaces are readable. It never opens an input node, records keys or starts a sharing session. A portal version indicates an available interface. Approval and the capabilities of that session still matter.
+
+- **GlobalShortcuts** registers desktop shortcuts. **RemoteDesktop** sends input with your approval. **Clipboard** and **ScreenCast** provide text and display features. A missing portal does not prevent ordinary onboard configuration.
+- On GNOME and Plasma, expand **GNOME and Plasma focus helpers**. Select an existing parent folder and choose **Export**. Open `focus-helpers/README.md` for [installation steps](../integrations/wayland/README.md). Enable the optional position data before exporting only if you want movement recording or relative playback. Return here to check focus after enabling the helper.
+
 1. Set up focus detection as described in [Linked Games](#linked-games). Use the exact executable and keep your desktop login active and unlocked. On GNOME and KDE, enable [UnSynapsed Focus](../integrations/wayland/README.md). A desktop that reports only fullscreen state cannot authorize a game input link.
 2. The selected Razer USB device or receiver needs read access to its event nodes under `/dev/input/` and output needs write access to `/dev/uinput`. These are separate from hidraw permissions. Use your distribution’s trusted, device-specific permissions. Broad input access can expose typing and uinput can send input to other programs. Avoid running the app as root or granting every user access.
 3. Review the link on Wayland, even if you previously approved it on X11. Open the game, release the selected controls and leave UnSynapsed running. The app checks the USB connection and takes exclusive access to matching interfaces while focused. It forwards unrelated input on those interfaces through virtual devices. UnSynapsed stops if the input is ambiguous, another app owns it or a controller shares the interface.

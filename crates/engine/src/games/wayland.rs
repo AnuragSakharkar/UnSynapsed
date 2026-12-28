@@ -83,6 +83,17 @@ pub fn available() -> bool {
     !crate::foreground::LINUX_SESSION.inherited_socket && Backend::detect(false).is_some()
 }
 
+/// One read of the regular output-only observer. Never request a window
+/// token, pointer sample or a login permission to run a settings check.
+pub(crate) fn sees_application() -> bool {
+    available()
+        && DESKTOP
+            .lock()
+            .ok()
+            .and_then(|mut s| s.sample(false, None))
+            .is_some_and(|w| w.program.is_some())
+}
+
 pub fn links(wake: &Wake, games: &Games, running: &[String]) -> (Vec<String>, Option<PathBuf>) {
     let need_input = games
         .values()
