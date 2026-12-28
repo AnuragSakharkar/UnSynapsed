@@ -39,7 +39,7 @@ class SnapTapTests(unittest.TestCase):
             build.game_input(path, platform, current, True)
             self.assertEqual(path.get("gameInput"), "usb-or-x11" if platform == "linux" else None)
         path = {"pid": "0228"}
-        build.game_input(path, "linux", current, False)
+        build.game_input(path, "linux", None, False)
         self.assertNotIn("gameInput", path)
         for unsupported in (dict(connection="Bluetooth 0228"), dict(transport="Shared"), dict(connection="USB 1532:0001")):
             with self.assertRaises(ValueError):
@@ -49,6 +49,19 @@ class SnapTapTests(unittest.TestCase):
         self.assertEqual(path["gameInput"], "x11")
         build.game_input(path, "linux", current, False)
         self.assertEqual(path["gameInput"], "usb-or-x11")
+
+    def test_onboard_editor_also_supports_linked_assignments_without_a_pair_table(self):
+        for pid, transport in (("0099", "Main"), ("00AB", "Receiver")):
+            with self.subTest(pid=pid):
+                path = {"pid": pid, "access": "controls"}
+                record = dict(connection=f"USB 1532:{pid}", transport=transport)
+                build.game_input(path, "linux", record, False)
+                self.assertNotIn("gameInput", path)
+                build.game_input(path, "linux", record | {"wayland_usb_game_input": True}, False)
+                self.assertEqual(path["gameInput"], "usb-or-x11")
+                self.assertNotIn("desktop", path)
+                with self.assertRaises(ValueError):
+                    build.game_input(path, "linux", record | {"wayland_usb_game_input": True, "transport": "Shared"}, False)
 
     def legacy(self, **extra):
         records = [

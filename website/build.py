@@ -97,12 +97,16 @@ def snap_tap(names, access, backend=UNREPORTED):
 def game_input(path, platform, record, software_pair):
     # Keep the name common to all platforms. The Linux release inventory
     # (including older X11-only releases) determines the extra setup note.
-    if platform == "linux" and (software_pair or path.get("desktop")):
+    if platform != "linux":
+        return
+    # Modern profiles can link assignments on devices that have their own
+    # onboard editor. They need neither a desktop-only layout nor Snap Tap.
+    if record and record.get("wayland_usb_game_input") is True:
+        if record["connection"] != "USB 1532:" + path["pid"] or record["transport"] == "Shared":
+            raise ValueError(f"Invalid Wayland input connection for {path['pid']}")
+        path["gameInput"] = "usb-or-x11"
+    elif software_pair or path.get("desktop"):
         path["gameInput"] = "x11"
-        if record and record.get("wayland_usb_game_input") is True:
-            if record["connection"] != "USB 1532:" + path["pid"] or record["transport"] == "Shared":
-                raise ValueError(f"Invalid Wayland input connection for {path['pid']}")
-            path["gameInput"] = "usb-or-x11"
 
 
 def dimming_label(connection):
