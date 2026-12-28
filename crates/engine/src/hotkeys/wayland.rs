@@ -11,8 +11,10 @@ mod native;
 mod pointer;
 mod sensor;
 mod status;
+use crate::wayland::identity;
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_lite::{StreamExt, future};
+pub use identity::APP_ID;
 use keymap::Keymap;
 pub use sensor::Sensor;
 pub use status::{DesktopCheck, InputEvent, InputKind, NodeAccess};
@@ -521,6 +523,16 @@ pub(super) struct Listener {
     state: Arc<State>,
     _cancel: tokio::sync::oneshot::Sender<()>,
 }
+fn portal_error(prefix: &str, error: anyhow::Error) -> String {
+    if error
+        .downcast_ref::<zbus::Error>()
+        .is_some_and(identity::missing)
+    {
+        identity::SETUP.into()
+    } else {
+        format!("{prefix} {error:#}")
+    }
+}
 fn spawn<F: Future<Output = Result<()>>>(
     state: Arc<State>,
     stop: tokio::sync::oneshot::Receiver<()>,
@@ -547,7 +559,7 @@ fn spawn<F: Future<Output = Result<()>>>(
             state.closed.store(true, Ordering::SeqCst);
             if let Err(e) = result {
                 *state.status.lock().unwrap() =
-                    Some(Err(format!("Wayland shortcut access failed. {e:#}")));
+                    Some(Err(portal_error("Wayland shortcut access failed.", e)));
                 wake.now();
             }
         });
@@ -905,6 +917,7 @@ impl Portal {
             .add_arg(SERVICE)?
             .build();
         let owners = MessageStream::for_match_rule(changes, &bus, Some(8)).await?;
+        identity::register(&bus).await;
         let version = bus
             .call_method(
                 Some(SERVICE),
@@ -1256,7 +1269,7 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
         playback(&mut portal, state, needs)
             .await
             .map(Some)
-            .map_err(|e| format!("Wayland macro access failed. {e:#}"))
+            .map_err(|e| portal_error("Wayland macro access failed.", e))
     } else {
         Ok(None)
     };

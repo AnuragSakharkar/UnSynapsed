@@ -505,6 +505,8 @@ In **Settings > Devices > Wayland**, optionally select your USB device or receiv
 - **Unavailable** means UnSynapsed couldn’t verify the node. For a disconnected device, reconnect it and run the check again. If `/dev/uinput` is missing, check that your distribution provides the uinput module.
 - Event numbers can change after reconnecting. Run the check again before relying on a device path. Never grant access to every input device.
 
+If the desktop asks for an app ID, run **Check Wayland**, choose **Add portal entry** and retry the shortcut or capture. This creates a hidden file for your current executable at `$XDG_DATA_HOME/applications/io.github.remesis.UnSynapsed.desktop` (usually under `~/.local/share/applications`). It doesn’t start the app at sign-in or grant permissions. Choose **Remove portal entry** before moving or deleting this copy. UnSynapsed leaves different entries untouched.
+
 A portal version indicates an available interface. Approval and the capabilities of that session still matter.
 
 - **GlobalShortcuts** registers desktop shortcuts. **RemoteDesktop** sends input with your approval. **Clipboard** and **ScreenCast** provide text and display features. A missing portal does not prevent ordinary onboard configuration.

@@ -519,6 +519,23 @@ fn launch_entry(exe: &Path, request: Option<bool>) -> Result<bool> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(in crate::ui) fn desktop_exec(exe: &str, argument: Option<&'static str>) -> String {
+    // Exec is a desktop-entry argument, with desktop string escaping applied last.
+    let mut exec = String::new();
+    for c in exe.chars() {
+        if matches!(c, '\\' | '"' | '$' | '`') {
+            exec.push('\\');
+        }
+        if c == '%' {
+            exec.push('%');
+        }
+        exec.push(c);
+    }
+    let exec = exec.replace('\\', "\\\\");
+    let extra = argument.map(|flag| format!(" {flag}")).unwrap_or_default();
+    format!("\"{exec}\"{extra}")
+}
 #[cfg(not(windows))]
 fn launch_entry(exe: &Path, request: Option<bool>) -> Result<bool> {
     let base =
@@ -554,23 +571,9 @@ fn launch_entry(exe: &Path, request: Option<bool>) -> Result<bool> {
     };
     #[cfg(target_os = "linux")]
     let (path, body) = {
-        // Exec is a desktop-entry argument, with desktop string escaping applied last.
-        let mut exec = String::new();
-        for c in exe.chars() {
-            if matches!(c, '\\' | '"' | '$' | '`') {
-                exec.push('\\');
-            }
-            if c == '%' {
-                exec.push('%');
-            }
-            exec.push(c);
-        }
-        let exec = exec.replace('\\', "\\\\");
-        let extra = crate::update::launch_argument()
-            .map(|flag| format!(" {flag}"))
-            .unwrap_or_default();
+        let exec = desktop_exec(exe, crate::update::launch_argument());
         let body = format!(
-            "[Desktop Entry]\nType=Application\nName={label}\nExec=\"{exec}\"{extra}\nTerminal=false\n"
+            "[Desktop Entry]\nType=Application\nName={label}\nExec={exec}\nTerminal=false\n"
         );
         (
             base.config_dir().join(format!("autostart/{label}.desktop")),
@@ -581,14 +584,26 @@ fn launch_entry(exe: &Path, request: Option<bool>) -> Result<bool> {
 }
 #[cfg(any(not(windows), test))]
 fn sign_in_file(path: &Path, body: &str, request: Option<bool>) -> Result<bool> {
+    personal_entry(path, body, request)?
+        .ok_or_else(|| anyhow::anyhow!("A different sign-in entry exists at {}", path.display()))
+}
+/// Compare exact contents. Never follow a link, replace an existing entry,
+/// or remove a file written for another executable.
+#[cfg(any(not(windows), test))]
+pub(in crate::ui) fn personal_entry(
+    path: &Path,
+    body: &str,
+    request: Option<bool>,
+) -> Result<Option<bool>> {
     use std::io::Write;
     let active = match fs::symlink_metadata(path) {
         Ok(meta) => {
-            ensure!(
-                meta.is_file() && fs::read(path)? == body.as_bytes(),
-                "A different sign-in entry exists at {}",
-                path.display()
-            );
+            if !meta.is_file()
+                || meta.len() != body.len() as u64
+                || fs::read(path)? != body.as_bytes()
+            {
+                return Ok(None);
+            }
             true
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -606,9 +621,9 @@ fn sign_in_file(path: &Path, body: &str, request: Option<bool>) -> Result<bool> 
         } else {
             fs::remove_file(path)?;
         }
-        return sign_in_file(path, body, None);
+        return personal_entry(path, body, None);
     }
-    Ok(active)
+    Ok(Some(active))
 }
 
 enum TargetPage {

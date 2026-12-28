@@ -127,7 +127,7 @@ def assemble(binary, runtime, root, sysroot):
     copy(ROOT / "assets/sidewinder.png", root / icon)
     (root / "unsynapsed.png").symlink_to(icon)
     (root / ".DirIcon").symlink_to(icon)
-    entry = root / "unsynapsed.desktop"
+    entry = root / "io.github.remesis.UnSynapsed.desktop"
     entry.write_text(f"""[Desktop Entry]
 Type=Application
 Name=UnSynapsed

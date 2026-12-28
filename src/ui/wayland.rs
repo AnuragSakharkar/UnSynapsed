@@ -1,6 +1,7 @@
 //! Share USB source identity and labels between the recorder and the
 //! optional device-specific shortcut session. Never persist an arrival.
 use super::*;
+mod entry;
 mod setup;
 use crate::catalog::{
     PRODUCTS,

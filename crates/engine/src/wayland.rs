@@ -1,5 +1,6 @@
 //! A dedicated Wayland queue with interruptible reads. A compositor that
 //! stops replying must never strand the tray worker or an input session.
+pub(crate) mod identity;
 use anyhow::{Context as _, Result, ensure};
 use std::{
     fs, io,

@@ -1611,6 +1611,7 @@ mod tests {
             language.activate();
             for cause in [
                 "This desktop needs the ScreenCast portal",
+                "This desktop needs an app ID. Go to Settings > Devices > Wayland, add the portal entry and retry.",
                 "Wayland Ambient needs an unlocked, active desktop session with logind.",
                 "Wayland Ambient requires PipeWire 0.3.50 or later.",
                 "Desktop permission denied or cancelled.",

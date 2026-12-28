@@ -1,5 +1,6 @@
 //! On demand only. Checking the desktop and exporting helpers never starts
 //! an input session or installs anything.
+use super::entry::Entry;
 use super::*;
 use crate::hotkeys::wayland::{DesktopCheck, InputEvent, InputKind, NodeAccess};
 use std::{path::PathBuf, sync::mpsc};
@@ -8,6 +9,7 @@ use std::{path::PathBuf, sync::mpsc};
 pub(in crate::ui) struct Setup {
     unit: Option<Unit>,
     checked: Option<DesktopCheck>,
+    entry: Entry,
     browser: file_browser::Browser,
     path: String,
     pointer: bool,
@@ -17,7 +19,7 @@ pub(in crate::ui) struct Setup {
 }
 
 enum Outcome {
-    Checked(Option<Unit>, DesktopCheck),
+    Checked(Option<Unit>, DesktopCheck, Entry),
     Saved(Result<PathBuf, ()>),
 }
 
@@ -53,7 +55,8 @@ impl Setup {
         }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
-                Ok(Outcome::Checked(unit, check)) => {
+                Ok(Outcome::Checked(unit, check, entry)) => {
+                    self.entry = entry;
                     self.checked = (unit == self.unit).then_some(check)
                 }
                 Ok(Outcome::Saved(result)) => self.saved = Some(result),
@@ -65,6 +68,15 @@ impl Setup {
             }
             self.pending = None;
         }
+    }
+
+    fn check(&mut self, ui: &Ui, registration: Option<bool>) {
+        let unit = self.unit;
+        self.checked = None;
+        self.start(ui, move || {
+            let entry = Entry::update(registration);
+            Outcome::Checked(unit, DesktopCheck::read(unit), entry)
+        });
     }
 
     pub(in crate::ui) fn show(&mut self, ui: &mut Ui, choices: &[(Unit, String)]) {
@@ -86,13 +98,19 @@ impl Setup {
                 }
             }
             if command(ui, tr("Check Wayland")).clicked() {
-                let unit = self.unit;
-                self.checked = None;
-                self.start(ui, move || Outcome::Checked(unit, DesktopCheck::read(unit)));
+                self.check(ui, None);
             }
         });
         if let Some(result) = &self.checked {
             report(ui, result, self.unit.is_some());
+            let action = ui
+                .add_enabled_ui(self.pending.is_none(), |ui| {
+                    portal_entry(ui, result.registered, self.entry)
+                })
+                .inner;
+            if action.is_some() {
+                self.check(ui, action);
+            }
         }
         if self.pending.is_some() {
             ui.spinner();
@@ -241,6 +259,48 @@ fn report(ui: &mut Ui, check: &DesktopCheck, selected: bool) {
     }
 }
 
+fn portal_entry(ui: &mut Ui, registered: bool, entry: Entry) -> Option<bool> {
+    ui.separator();
+    ui.label(format!(
+        "{} · {}",
+        tr("Portal app ID"),
+        if registered {
+            crate::hotkeys::wayland::APP_ID
+        } else {
+            tr("Unknown")
+        }
+    ));
+    match entry {
+        Entry::Missing if !registered => {
+            caption(
+                ui,
+                tr(
+                    "If the desktop asks for an app ID, add a hidden .desktop file for this copy. This never starts UnSynapsed at sign-in or grants permissions.",
+                ),
+            );
+            return command(ui, tr("Add portal entry"))
+                .clicked()
+                .then_some(true);
+        }
+        Entry::Present => {
+            return command(ui, tr("Remove portal entry"))
+                .clicked()
+                .then_some(false);
+        }
+        Entry::Different => {
+            caption(
+                ui,
+                tr("Another desktop entry exists for UnSynapsed. It was left unchanged."),
+            );
+        }
+        Entry::Failed => {
+            caption(ui, tr("Could not manage the portal entry for this copy."));
+        }
+        Entry::Missing => {}
+    }
+    None
+}
+
 fn permission(access: NodeAccess) -> &'static str {
     match access {
         NodeAccess::Granted => tr("Access allowed"),
@@ -365,13 +425,23 @@ mod tests {
             assert!(labels.iter().any(|s| s == tr("Check Wayland")));
             let line = trf!("Readable input interfaces · {0} of {1}", 1, 3);
             assert!(labels.contains(&line));
+            assert!(labels.iter().any(|s| s == tr("Add portal entry")));
+            setup.entry = Entry::Present;
+            setup.checked.as_mut().unwrap().registered = true;
+            let registered = screen(&mut setup, original);
+            assert!(!registered.iter().any(|s| s == tr("Add portal entry")));
+            assert!(registered.iter().any(|s| s == tr("Remove portal entry")));
             assert!(labels.iter().any(|s| s == "/dev/input/event300"));
             assert!(labels.iter().any(|s| s == tr("Access denied")));
             assert!(setup.pending.is_none() && !setup.pointer && setup.saved.is_none());
             let (tx, rx) = mpsc::channel();
             setup.pending = Some(rx);
-            tx.send(Outcome::Checked(Some(original), check.clone()))
-                .unwrap();
+            tx.send(Outcome::Checked(
+                Some(original),
+                check.clone(),
+                Entry::Missing,
+            ))
+            .unwrap();
             assert!(!screen(&mut setup, replacement).contains(&line));
             assert!(setup.checked.is_none() && setup.unit.is_none());
             check.focus = !check.focus;

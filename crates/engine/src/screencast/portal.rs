@@ -258,6 +258,7 @@ impl Portal {
             .add_arg(SERVICE)?
             .build();
         let owners = MessageStream::for_match_rule(changes, &bus, Some(8)).await?;
+        crate::wayland::identity::register(&bus).await;
         let version_reply = bus
             .call_method(
                 Some(SERVICE),
@@ -319,7 +320,13 @@ impl Portal {
                 args,
             )
             .await
-            .map_err(|_| PORTAL)?;
+            .map_err(|e| {
+                if crate::wayland::identity::missing(&e) {
+                    crate::wayland::identity::SETUP
+                } else {
+                    PORTAL
+                }
+            })?;
         let path = reply.body().deserialize::<Path>().map_err(|_| PORTAL)?;
         self.handles.request = Some(path);
         tokio::time::timeout(

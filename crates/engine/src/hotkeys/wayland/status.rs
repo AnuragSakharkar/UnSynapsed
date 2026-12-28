@@ -37,6 +37,7 @@ pub struct InputEvent {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct DesktopCheck {
+    pub registered: bool,
     pub focus: bool,
     pub shortcuts: Option<u32>,
     pub remote: Option<u32>,
@@ -78,6 +79,7 @@ impl DesktopCheck {
         let Ok(bus) = Connection::session().await else {
             return;
         };
+        self.registered = crate::wayland::identity::register(&bus).await;
         (self.shortcuts, self.remote, self.screen, self.clipboard) = tokio::join!(
             version(&bus, GLOBAL),
             version(&bus, REMOTE),
