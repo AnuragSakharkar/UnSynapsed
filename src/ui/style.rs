@@ -726,7 +726,7 @@ pub(super) fn selectable_segments(
     segment_click(ui, r, id, names, value, enabled);
 }
 
-fn segment_click(
+pub(super) fn segment_click(
     ui: &mut Ui,
     r: Rect,
     id: &str,

@@ -959,7 +959,8 @@ impl App {
         }
     }
     pub(super) fn hardware_page(&mut self, ui: &mut Ui) {
-        let height = (ui.ctx().content_rect().height() - 342.).max(240.);
+        // Keep Wi-Fi setup visible below the independently scrolling catalog.
+        let height = (ui.ctx().content_rect().height() - 478.).max(240.);
         ui.add_space(20.);
         ui.horizontal_top(|ui| {
             ui.add_space(22.);
@@ -1108,7 +1109,7 @@ impl App {
             return;
         }
         if crate::catalog::room_lights::supported(pid) {
-            caption(ui, tr("Devices & Modules   ·   Local Wi-Fi"));
+            caption(ui, tr("Wi-Fi lights"));
             if primary(ui, tr("Add WiFi Device"), true) {
                 self.wifi.open = true;
             }

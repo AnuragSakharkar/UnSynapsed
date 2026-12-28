@@ -583,7 +583,7 @@ impl Editor {
         }
         if response
             .on_hover_text(if kind.is_none() {
-                tr("Blend Ambient over this Chroma profile").to_owned()
+                tr("Blend Ambient over this timeline").to_owned()
             } else {
                 trf!("Add {0}", label)
             })

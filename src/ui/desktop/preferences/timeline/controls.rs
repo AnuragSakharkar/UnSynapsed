@@ -33,7 +33,7 @@ impl Preferences {
             e.loaded
                 .as_deref()
                 .is_none_or(|old| self.timelines.contains_key(old)),
-            "The original Chroma profile has changed."
+            "The original timeline has changed."
         );
         let name = e.name.trim();
         if let Some(old) = e.loaded.as_deref()
@@ -41,7 +41,7 @@ impl Preferences {
         {
             ensure!(
                 self.timelines.remove(old).is_some(),
-                "The original Chroma profile has changed."
+                "The original timeline has changed."
             );
             self.hue.retarget(old, Some(name));
             for scene in self.startup_lighting.values_mut().filter(|s| s.name == old) {
@@ -96,7 +96,7 @@ impl Editor {
     }
     fn validate(&self, p: &Preferences) -> Result<()> {
         let name = self.name.trim();
-        ensure!(!name.is_empty(), "Enter a Chroma profile name.");
+        ensure!(!name.is_empty(), "Enter a timeline name.");
         ensure!(
             name.len() <= 256 && !name.chars().any(char::is_control),
             "Use a shorter name without control characters."
@@ -121,14 +121,14 @@ impl Editor {
         let mut save = false;
         let mut copy = false;
         overline(ui, tr("STUDIO"));
-        let width = (text_width(ui, tr("New Chroma profile"), 14.) + 44.).max(175.);
+        let width = (text_width(ui, tr("New timeline"), 14.) + 44.).max(175.);
         ComboBox::from_id_salt("scene-list")
             .width(width)
             .truncate()
-            .selected_text(self.loaded.as_deref().unwrap_or(tr("New Chroma profile")))
+            .selected_text(self.loaded.as_deref().unwrap_or(tr("New timeline")))
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(self.loaded.is_none(), tr("New Chroma profile"))
+                    .selectable_label(self.loaded.is_none(), tr("New timeline"))
                     .clicked()
                 {
                     action = Some(Intent::New(None));
@@ -144,7 +144,7 @@ impl Editor {
                 }
             });
         ui.menu_button("•••", |ui| {
-            if ui.button(tr("New Chroma profile")).clicked() {
+            if ui.button(tr("New timeline")).clicked() {
                 action = Some(Intent::New(None));
                 ui.close();
             }
@@ -167,8 +167,8 @@ impl Editor {
             ui.separator();
             self.transfer_buttons(ui, p);
         });
-        let width = (text_width(ui, tr("Chroma profile"), 14.) + 16.).max(175.);
-        let field = title_field(ui, &mut self.name, "Chroma profile", width);
+        let width = (text_width(ui, tr("Timeline name"), 14.) + 16.).max(175.);
+        let field = title_field(ui, &mut self.name, "Timeline name", width);
         if std::mem::take(&mut self.focus_name) {
             field.request_focus();
         }
@@ -198,6 +198,7 @@ impl App {
             return;
         }
         self.go(Screen::GamerRoom);
+        self.desk.prefs.room_tab = super::super::RoomTab::Studio;
         let dirty = self.studio_dirty();
         let editor = &mut self.desk.prefs.studio;
         if editor.loaded.is_none() && !dirty {
@@ -267,7 +268,6 @@ impl App {
     }
     fn studio_switch(&mut self, action: Intent) {
         let p = &mut self.desk.prefs;
-        p.studio.ambient_open = false;
         match action {
             Intent::Load(name) => {
                 if let Some(draft) = p.data.timelines.get(&name) {
@@ -314,19 +314,19 @@ impl App {
             let m = Modal::new(Id::new("studio-change")).show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 48.).clamp(180., 420.));
                 if let Intent::Delete(name) = &action {
-                    heading(ui, tr("Remove Chroma profile"));
-                    ui.label(trf!("Remove “{0}” and its game and shortcut links? Unsaved edits to this Chroma profile will be discarded.", name));
+                    heading(ui, tr("Remove timeline"));
+                    ui.label(trf!("Remove “{0}” and its game and shortcut links? Unsaved edits to this timeline will be discarded.", name));
                     ui.horizontal(|ui| {
                         proceed = primary(ui, tr("Remove"), true);
                         cancel = command(ui, tr("Cancel")).clicked();
                     });
                 } else {
                     heading(ui, tr("Save lighting changes?"));
-                    ui.label(tr("The current Studio Chroma profile has unsaved changes."));
+                    ui.label(tr("The current Studio timeline has unsaved changes."));
                     // Let the user name a new draft or correct a conflicting
                     // rename without abandoning the requested switch or exit.
                     let width = ui.available_width().min(260.);
-                    let field = title_field(ui, &mut state.name, "Chroma profile", width);
+                    let field = title_field(ui, &mut state.name, "Timeline name", width);
                     let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if state.loaded.is_none() && !entered && ui.memory(|m| m.focused().is_none()) {
                         field.request_focus();
@@ -406,24 +406,6 @@ impl App {
                 self.scene_stop_controls(ui);
                 self.studio.panel_status(ui);
             });
-        if self.desk.prefs.studio.ambient_open {
-            let positions = self
-                .desk
-                .prefs
-                .studio
-                .canvas
-                .origins(&self.desk.prefs.studio.draft, &zones);
-            let add_layer = std::mem::take(&mut self.desk.prefs.studio.rack.open_ambient);
-            ScrollArea::vertical()
-                .id_salt("studio-ambient")
-                .max_height(360.)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if self.studio_ambient(ui, &positions, add_layer, true) {
-                        self.desk.prefs.studio.ambient_open = false;
-                    }
-                });
-        }
         ScrollArea::both()
             .id_salt("studio-workspace")
             .auto_shrink([false, false])
@@ -474,7 +456,7 @@ impl App {
                     self.store_preferences(next);
                 }
                 if open_ambient {
-                    self.open_ambient_editor();
+                    self.open_ambient_tab();
                     ui.ctx().request_repaint();
                 }
                 let saved = if copy {
@@ -495,7 +477,7 @@ impl App {
                 let state = &self.desk.prefs.studio;
                 if state.draft.validate().is_ok() {
                     let name = if state.name.is_empty() {
-                        tr("Chroma profile").to_owned()
+                        tr("Timeline").to_owned()
                     } else {
                         state.name.clone()
                     };
@@ -512,6 +494,14 @@ impl App {
                 }
                 crate::ui::focus::reveal(ui);
             });
+    }
+
+    pub(in super::super) fn room_ambient(&mut self, ui: &mut Ui) {
+        let zones = self.studio_zones();
+        let state = &self.desk.prefs.studio;
+        let positions = state.canvas.origins(&state.draft, &zones);
+        let layer = std::mem::take(&mut self.desk.prefs.studio.rack.open_ambient);
+        self.studio_ambient(ui, &positions, layer);
     }
 }
 

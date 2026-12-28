@@ -61,7 +61,7 @@ impl Preferences {
         // pointing to a free name in 0.4.0, where it could be reused.
         ensure!(
             !needs_preview(t) || !offline_only(t) || !self.scene_linked(name),
-            "Use Save as copy to keep the linked Chroma profile and save this offline preview."
+            "Use Save as copy to keep the linked timeline and save this offline preview."
         );
         Ok(())
     }

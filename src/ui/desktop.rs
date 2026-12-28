@@ -24,6 +24,8 @@ pub(super) struct Desktop {
     forward: Vec<Location>,
     pub(super) positions: std::collections::BTreeMap<u16, product_page::Position>,
     collapsed: [bool; 2],
+    // A saved shortcut may point to a card inside a longer, scrollable page.
+    reveal_card: Option<Screen>,
     pub message: Option<String>,
     pub(super) guide: Option<guides::Guide>,
     pub hide_notices: bool,
@@ -247,10 +249,17 @@ impl App {
             self.change_device(units::Destination::Primary(None));
             return;
         }
+        let parent = match page {
+            Screen::WifiLights => Screen::Devices,
+            Screen::StartupLighting => Screen::LightingSettings,
+            _ => page,
+        };
+        if self.page != parent && self.defer_assignment(assignment::Leave::Page(page)) {
+            return;
+        }
+        self.desk.reveal_card = (parent != page).then_some(page);
+        let page = parent;
         if self.page != page {
-            if self.defer_assignment(assignment::Leave::Page(page)) {
-                return;
-            }
             self.remember_location();
             self.product.close_assignment();
             self.reset_assignment_link();
@@ -262,6 +271,13 @@ impl App {
             self.desk.more = false;
         }
     }
+    pub(super) fn reveal_card(&mut self, ui: &Ui, card: Screen) {
+        if self.desk.reveal_card == Some(card) {
+            ui.scroll_to_cursor(Some(Align::Min));
+            self.desk.reveal_card = None;
+        }
+    }
+
     // eframe's optional URL opener is disabled in this build. Use the
     // same checked OS launcher as App Shortcuts and surface any failure.
     pub(super) fn open_website(&mut self, url: String) {
@@ -375,6 +391,7 @@ impl App {
             self.reset_assignment_link();
             self.product.stop_previews();
             self.product.oled.leave();
+            self.desk.reveal_card = None;
             self.page = location.page;
             if let Some(pos) = location.device {
                 #[cfg(target_os = "linux")]
@@ -674,7 +691,7 @@ impl App {
             }
             Workspace::Dashboard => tabs.extend([
                 (Screen::Dashboard, "DASHBOARD", 90.),
-                (Screen::GamerRoom, "CHROMA STUDIO", 114.),
+                (Screen::GamerRoom, "CHROMA STUDIO", 122.),
                 (Screen::Devices, "DEVICES & MODULES", 136.),
                 (Screen::Shortcuts, "APP SHORTCUTS", 120.),
             ]),
@@ -724,7 +741,12 @@ impl App {
             Workspace::Settings => 8.,
             _ => 357.,
         };
-        if let Some(page) = page_tabs(ui, o, w, min_x, &mut tabs, self.page) {
+        let active = if self.page.in_studio() {
+            Screen::GamerRoom
+        } else {
+            self.page
+        };
+        if let Some(page) = page_tabs(ui, o, w, min_x, &mut tabs, active) {
             self.go(page);
         }
         if matches!(group, Workspace::Mouse | Workspace::Dock) {
@@ -856,7 +878,6 @@ impl App {
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
-        self.dashboard_apply_effects(ui);
         let w = ui.available_width();
         let tile = (w - 120.) / 4.;
         let o = ui.cursor().min;
@@ -1031,7 +1052,7 @@ impl App {
                 } else if let Tile::Module(i) = item {
                     let center = r.center_top() + vec2(0., 76.);
                     let (icon, page) = [
-                        ("wifi", Screen::GamerRoom),
+                        ("wifi", Screen::Devices),
                         ("profiles", Screen::Profiles),
                         ("games", Screen::Games),
                         ("macro", Screen::Macro),
@@ -1284,7 +1305,6 @@ impl App {
                     }
                 })
             }
-            Screen::GamerRoom => self.gamer_room(ui),
             Screen::Shortcuts => self.shortcuts(ui),
             _ => {
                 self.general_connection_settings(ui);
@@ -1926,8 +1946,8 @@ mod tests {
             for (draw, source) in [
                 (App::gamer_room as fn(&mut App, &mut Ui), "EFFECT LAYERS"),
                 (App::wifi_lights, "Wi-Fi lights"),
-                (App::lighting_preferences, "Startup lighting"),
-                (App::overview, "Apply Effects"),
+                (App::lighting_scenes, "Lighting scenes"),
+                (App::startup_lighting_page, "Startup lighting"),
             ] {
                 let out = offscreen_frame(&ctx, RawInput::default(), |ui| draw(&mut app, ui));
                 let visible: Vec<_> = out
@@ -2233,7 +2253,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_navigation_has_chroma_studio_and_no_lighting_extra_tabs() {
+    fn dashboard_navigation_groups_lighting_under_chroma_studio() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
         let frame = |app: &mut App, events| {
@@ -2250,40 +2270,45 @@ mod tests {
                 },
             )
         };
-        let labels: Vec<String> = frame(&mut app, vec![])
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                Shape::Text(t) => Some(t.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect();
-        for gone in [
+        let home = frame(&mut app, vec![]);
+        for label in [
+            "GAMER ROOM",
             "WI-FI LIGHTS",
             "LIGHTING SCENES",
             "SYNC LIGHTING",
             "STARTUP LIGHTING",
         ] {
-            assert!(!labels.iter().any(|l| l == gone), "{gone}");
+            assert!(
+                !home.shapes.iter().any(|s| matches!(&s.shape,
+                Shape::Text(t) if t.galley.text() == label)),
+                "unexpected tab {label}"
+            );
         }
-        let pos = frame(&mut app, vec![])
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                Shape::Text(t) if t.galley.text() == "CHROMA STUDIO" => {
-                    Some(t.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .expect("missing Chroma Studio tab");
-        let button = |pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        frame(&mut app, vec![Event::PointerMoved(pos), button(true)]);
-        frame(&mut app, vec![button(false)]);
-        assert_eq!(app.page, Screen::GamerRoom);
+        for (label, page) in [
+            ("CHROMA STUDIO", Screen::GamerRoom),
+            ("DEVICES & MODULES", Screen::Devices),
+            ("APP SHORTCUTS", Screen::Shortcuts),
+            ("DASHBOARD", Screen::Dashboard),
+        ] {
+            let pos = frame(&mut app, vec![])
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing tab {label}"));
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut app, vec![Event::PointerMoved(pos), button(true)]);
+            frame(&mut app, vec![button(false)]);
+            assert_eq!(app.page, page, "{label}");
+        }
     }
 }

@@ -32,6 +32,10 @@ const DESTINATIONS: &[(Screen, &str)] = &[
     (Screen::LightingSettings, "Device lighting"),
     (Screen::Integrations, "Local API"),
     (Screen::AboutSettings, "About"),
+    (Screen::WifiLights, "Wi-Fi lights"),
+    (Screen::LightingScenes, "Lighting scenes"),
+    (Screen::SyncLighting, "Sync lighting"),
+    (Screen::StartupLighting, "Startup lighting"),
 ];
 
 fn shortcut_screen(id: usize) -> Option<Screen> {
@@ -391,9 +395,18 @@ enum ApiSuspension {
     Unsaved(crate::local_api::Config),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RoomTab {
+    #[default]
+    Studio,
+    Quick,
+    Ambient,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     backup: backup::Panel,
+    room_tab: RoomTab,
     quick_light: Light,
     quick_name: String,
     data: Preferences,
@@ -402,6 +415,9 @@ pub(super) struct State {
     #[cfg(test)]
     test_file: Option<std::path::PathBuf>,
     launch: Option<Result<bool, String>>,
+    light: Light,
+    name: String,
+    delete: bool,
     startup_name: Option<String>,
     studio: timeline::Editor,
     skipped: std::collections::BTreeSet<&'static str>,
@@ -1563,7 +1579,6 @@ impl App {
     fn lighting_left_settings(&mut self, ui: &mut Ui) {
         self.lighting_management_settings(ui);
         self.lighting_device_settings(ui);
-        self.startup_lighting_settings(ui);
     }
 
     pub(in crate::ui) fn profile_preferences(&mut self, ui: &mut Ui) {
@@ -1829,13 +1844,12 @@ impl App {
     }
 
     fn lighting_integration_settings(&mut self, ui: &mut Ui) {
+        self.chroma_lighting_settings(ui);
+        self.startup_lighting_page(ui);
         #[cfg(windows)]
         if crate::catalog::dynamic_lighting::supported() {
-            self.chroma_lighting_settings(ui);
             compact_card(ui, |ui| self.lighting_owner_settings(ui));
-            return;
         }
-        self.chroma_lighting_settings(ui);
     }
 
     #[cfg(windows)]
@@ -2061,29 +2075,86 @@ impl App {
         });
     }
 
-    pub(in crate::ui) fn open_ambient_editor(&mut self) {
-        self.desk.prefs.studio.ambient_open = true;
+    pub(in crate::ui) fn open_ambient_tab(&mut self) {
+        self.desk.prefs.room_tab = RoomTab::Ambient;
     }
 
     pub(in crate::ui) fn open_wifi_tab(&mut self) {
-        self.go(Screen::Devices);
+        self.go(Screen::WifiLights);
+    }
+
+    fn room_tab(&self) -> RoomTab {
+        match self.page {
+            Screen::LightingScenes | Screen::SyncLighting => RoomTab::Quick,
+            _ => self.desk.prefs.room_tab,
+        }
+    }
+
+    pub(in crate::ui) fn room_scroll_key(&self) -> u8 {
+        self.room_tab() as u8
     }
 
     pub(in crate::ui) fn gamer_room(&mut self, ui: &mut Ui) {
         let width = (ui.available_width().min(1880.) - 32.).max(1.);
+        let width = if self.room_tab() == RoomTab::Studio {
+            width
+        } else {
+            width.min(1160.)
+        };
         ui.vertical_centered(|ui| {
             ui.allocate_ui_with_layout(
                 vec2(width, ui.available_height()),
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_width(width);
-                    self.studio_editor(ui);
+                    self.room_content(ui);
                 },
             );
         });
     }
 
+    fn room_content(&mut self, ui: &mut Ui) {
+        ui.vertical_centered(|ui| {
+            let tabs = [RoomTab::Studio, RoomTab::Quick, RoomTab::Ambient];
+            let labels = [tr("Studio"), tr("Quick Effects"), tr("Ambient")];
+            let mut selected = self.room_tab() as usize;
+            let (bounds, _) =
+                ui.allocate_exact_size(vec2(ui.available_width().min(960.), 38.), Sense::hover());
+            // Clicking the selected Quick Effects pill also leaves a nested scene editor.
+            if let Some(index) =
+                segment_click(ui, bounds, "room-tabs", &labels, &mut selected, |_| true)
+            {
+                self.desk.prefs.room_tab = tabs[index];
+                self.go(Screen::GamerRoom);
+            }
+        });
+        if self.room_tab() == RoomTab::Studio {
+            self.studio_editor(ui);
+        } else {
+            ScrollArea::vertical()
+                .id_salt(("room-content", self.page, self.room_scroll_key()))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    match self.page {
+                        Screen::LightingScenes => self.lighting_scenes(ui),
+                        Screen::SyncLighting => self.sync_lighting(ui),
+                        _ => {
+                            self.scene_stop_controls(ui);
+                            self.studio.panel_status(ui);
+                            if self.room_tab() == RoomTab::Ambient {
+                                self.room_ambient(ui);
+                            } else {
+                                self.room_quick_effect(ui);
+                            }
+                        }
+                    }
+                    crate::ui::focus::reveal(ui);
+                });
+        }
+    }
+
     pub(in crate::ui) fn wifi_lights(&mut self, ui: &mut Ui) {
+        self.reveal_card(ui, Screen::WifiLights);
         compact_card(ui, |ui| {
             heading(ui, tr("Wi-Fi lights"));
             ui.horizontal_wrapped(|ui| {
@@ -2116,14 +2187,36 @@ impl App {
         });
     }
 
-    pub(super) fn dashboard_apply_effects(&mut self, ui: &mut Ui) {
-        let state = &mut self.desk.prefs;
-        compact_card(ui, |ui| {
-            heading(ui, tr("Apply Effects"));
-            caption(
+    // Live playback has its own draft. Staging uses the scene editor's
+    // draft, so expose that action from Lighting scenes, not from live playback.
+    fn quick_heading(&mut self, ui: &mut Ui, view: Screen) {
+        ui.horizontal_wrapped(|ui| {
+            heading(
                 ui,
-                tr("Chroma Studio manages saved Chroma profiles and advanced effects."),
+                match view {
+                    Screen::LightingScenes => tr("Lighting scenes"),
+                    Screen::SyncLighting => tr("Sync lighting"),
+                    _ => tr("Apply Effects"),
+                },
             );
+            if view != Screen::GamerRoom && command(ui, tr("Quick Effects")).clicked() {
+                self.desk.prefs.room_tab = RoomTab::Quick;
+                self.go(Screen::GamerRoom);
+            }
+            if view == Screen::LightingScenes {
+                if command(ui, tr("Sync lighting")).clicked() {
+                    self.go(Screen::SyncLighting);
+                }
+            } else if command(ui, tr("Lighting scenes")).clicked() {
+                self.go(Screen::LightingScenes);
+            }
+        });
+    }
+
+    fn room_quick_effect(&mut self, ui: &mut Ui) {
+        compact_card(ui, |ui| {
+            self.quick_heading(ui, Screen::GamerRoom);
+            let state = &mut self.desk.prefs;
             ui.horizontal_wrapped(|ui| {
                 for (name, source) in &state.data.scenes {
                     if ui
@@ -2146,95 +2239,248 @@ impl App {
         self.scene_play_controls(
             ui,
             if name.is_empty() {
-                tr("Apply Effects")
+                tr("Quick Effects")
             } else {
                 &name
             },
             &crate::studio::Program::Preset(chosen),
             None,
         );
-        self.dashboard_lighting_rows(ui);
     }
 
-    fn dashboard_lighting_rows(&mut self, ui: &mut Ui) {
-        if self.hardware.lighting_disabled {
-            return;
-        }
-        let rows: Vec<_> = self
-            .scene_outputs()
-            .into_iter()
-            .filter_map(|target| {
-                let (pid, _) = self.scene_route(target)?;
-                Some((target, pid, self.active_effect(target)))
-            })
-            .collect();
-        if rows.is_empty() {
-            return;
-        }
-        let mut open = None;
+    pub(super) fn lighting_scenes(&mut self, ui: &mut Ui) {
+        self.scene_stop_controls(ui);
+        self.studio.panel_status(ui);
+        self.room_scene_editor(ui);
+    }
+
+    fn room_scene_editor(&mut self, ui: &mut Ui) {
+        let mut update = None;
+        let mut remove = None;
         compact_card(ui, |ui| {
-            for (target, _, active) in &rows {
-                ui.horizontal_wrapped(|ui| {
-                    if command(ui, crate::ui::studio::output_name(*target)).clicked() {
-                        open = Some(*target);
+            self.quick_heading(ui, Screen::LightingScenes);
+            let state = &mut self.desk.prefs;
+            caption(
+                ui,
+                tr("Design a lighting effect and save it locally to reuse across profiles."),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (name, source) in &state.data.scenes {
+                    if ui.selectable_label(*name == state.name, name).clicked() {
+                        state.name.clone_from(name);
+                        state.light = *source;
+                        state.delete = false;
                     }
-                    match active {
-                        Some((effect, Some(level))) => {
-                            caption(ui, trf!("{0} · {1}%", effect, level));
+                }
+            });
+            let l = &mut state.light;
+            room_effect_controls(ui, l);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut state.name)
+                            .char_limit(48)
+                            .hint_text(tr("Scene name"))
+                            .desired_width(210.),
+                    )
+                    .changed()
+                {
+                    state.delete = false;
+                }
+                let key = state.name.trim();
+                let existing = state.data.scenes.get(key);
+                if primary(
+                    ui,
+                    if existing.is_some() {
+                        tr("Update scene")
+                    } else {
+                        tr("Save scene")
+                    },
+                    !key.is_empty()
+                        && key.len() <= 256
+                        && !key.chars().any(char::is_control)
+                        && existing != Some(l)
+                        && (existing.is_some() || !state.data.scene_name_taken(key)),
+                ) {
+                    update = Some((key.to_owned(), *l));
+                } else if existing.is_some() {
+                    if state.delete {
+                        if command(ui, tr("Remove scene and its links")).clicked() {
+                            remove = Some(key.to_owned());
                         }
-                        Some((effect, None)) => {
-                            caption(ui, effect.clone());
+                        if command(ui, tr("Cancel")).clicked() {
+                            state.delete = false;
                         }
-                        None => {
-                            caption(ui, tr("No effect loaded"));
+                    } else if command(ui, tr("Delete")).clicked() {
+                        state.delete = true;
+                    }
+                }
+            });
+        });
+        // An external settings change or storage error must not make the
+        // editor appear to have removed/saved a scene that is still on disk.
+        if update.is_some() || remove.is_some() {
+            let mut next = self.desk.prefs.data.clone();
+            if let Some(key) = remove.as_deref() {
+                next.global.retain(|link| !link.uses_scene(key));
+                next.scenes.remove(key);
+                for game in next.games.values_mut() {
+                    game.scenes.retain(|_, s| s.as_str() != key);
+                }
+            } else if let Some((key, light)) = update {
+                next.scenes.insert(key, light);
+            }
+            if self.store_preferences(next) {
+                if let Some(name) = remove {
+                    self.retarget_stand_scene(&name, None);
+                    self.desk.prefs.name.clear();
+                }
+                let state = &mut self.desk.prefs;
+                state.delete = false;
+                // Preserve the independent Quick Effects draft. Only clear
+                // its saved-scene selection when that source no longer matches.
+                if !state.quick_name.is_empty()
+                    && state.data.scenes.get(&state.quick_name) != Some(&state.quick_light)
+                {
+                    state.quick_name.clear();
+                }
+            }
+        }
+        if self.hardware.lighting_disabled {
+            caption(
+                ui,
+                tr(
+                    "Scenes are saved locally. Enable Manage device lighting in Settings to play them on devices.",
+                ),
+            );
+            return;
+        }
+        let chosen = self.desk.prefs.light;
+        let name = self.desk.prefs.name.clone();
+        self.scene_play_controls(
+            ui,
+            if name.is_empty() {
+                tr("Quick effect")
+            } else {
+                &name
+            },
+            &crate::studio::Program::Preset(chosen),
+            None,
+        );
+    }
+
+    pub(super) fn sync_lighting(&mut self, ui: &mut Ui) {
+        let show_mouse = self.has_profile_target(Target::Mouse);
+        let show_dock = self.has_profile_target(Target::Dock);
+        compact_card(ui, |ui| {
+            self.quick_heading(ui, Screen::SyncLighting);
+            if self.hardware.lighting_disabled {
+                caption(
+                    ui,
+                    tr(
+                        "Scenes are saved locally. Enable Manage device lighting in Settings to play them on devices.",
+                    ),
+                );
+                return;
+            }
+            if !show_mouse && !show_dock {
+                caption(ui, tr("No compatible lighting zones"));
+                return;
+            }
+            caption(
+                ui,
+                tr(
+                    "Staging a scene replaces lighting edits in the selected editor. Review and apply each device separately from its Lighting tab.",
+                ),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let editor = &self.desk.prefs;
+                if !editor.name.trim().is_empty() {
+                    ui.label(&editor.name);
+                }
+                let light = editor.light;
+                caption(
+                    ui,
+                    format!("{} · {}%", tr(FX[light.effect as usize]), light.level),
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (label, mouse, dock) in [
+                    (tr("Stage mouse"), true, false),
+                    (tr("Stage dock"), false, true),
+                    (tr("Stage both"), true, true),
+                ] {
+                    let fx = self.desk.prefs.light.effect;
+                    if (mouse && (!show_mouse || !Light::available(fx, false)))
+                        || (dock && (!show_dock || !Light::available(fx, true)))
+                    {
+                        continue;
+                    }
+                    if command(ui, label).clicked() {
+                        let light = self.desk.prefs.light;
+                        if mouse {
+                            for &(id, _) in route(self.pid).model.zones {
+                                self.p.lights.insert(id, light);
+                            }
                         }
+                        if dock {
+                            self.desk.dock.lights.insert(DOCK_ZONE, light);
+                        }
+                        self.msg = "Lighting staged. Open Lighting to apply it.".into();
+                    }
+                }
+            });
+            let zones = if show_mouse {
+                route(self.pid).model.zones
+            } else {
+                &[]
+            };
+            for (id, name) in zones
+                .iter()
+                .copied()
+                .chain(show_dock.then_some((DOCK_ZONE, tr("Dock"))))
+            {
+                let p = if id == DOCK_ZONE {
+                    &self.desk.dock
+                } else {
+                    &self.p
+                };
+                let current = p.lights.get(&id).copied();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr(name));
+                    if let Some(l) = current {
+                        let text = format!("{} · {}%", tr(FX[l.effect as usize]), l.level);
+                        if matches!(l.effect, 1 | 2 | 5 | 6 | 9 | 10) {
+                            ui.colored_label(Color32::from_rgb(l.rgb[0], l.rgb[1], l.rgb[2]), "■");
+                        }
+                        caption(ui, text);
+                        if small(ui, tr("Use as scene")).clicked() {
+                            self.desk.prefs.light = l;
+                            self.desk.prefs.name.clear();
+                            self.desk.prefs.delete = false;
+                            self.go(Screen::LightingScenes);
+                        }
+                    } else {
+                        caption(ui, tr("No effect loaded"));
                     }
                 });
             }
-        });
-        if let Some(target) = open {
-            self.open_lighting_target(target);
-        }
-    }
-
-    fn open_lighting_target(&mut self, target: crate::studio::Output) {
-        let Some((pid, _)) = self.scene_route(target) else {
-            return;
-        };
-        let Some(p) = crate::catalog::PRODUCTS.get(&pid) else {
-            return;
-        };
-        let tabs = p.tabs();
-        let section = tabs
-            .iter()
-            .position(|&name| name == "Lighting")
-            .or_else(|| {
-                p.controls
-                    .iter()
-                    .find(|c| c.device_lighting())
-                    .and_then(|c| tabs.iter().position(|&name| name == c.tab_for(pid)))
-            });
-        let dedicated = p.dedicated();
-        self.open_product(pid);
-        if dedicated {
-            // Do not redirect the currently open dedicated editor to an
-            // unrelated mouse or receiver after clicking a row.
-            if route(self.pid).pid == pid {
-                if self.page == Screen::Customize {
+            ui.horizontal_wrapped(|ui| {
+                if show_mouse && command(ui, tr("Mouse lighting")).clicked() {
                     self.go(Screen::Lighting);
-                } else if self.page == Screen::Pairing && pid == DOCK {
+                }
+                if show_dock && command(ui, tr("Dock lighting")).clicked() {
                     self.go(Screen::DockLighting);
                 }
-            }
-        } else if self.page == Screen::Product
-            && self.product.opened(pid)
-            && let Some(section) = section
-        {
-            self.open_section(section);
-        }
+            });
+        });
     }
 
-    fn startup_lighting_settings(&mut self, ui: &mut Ui) {
+    pub(super) fn startup_lighting_page(&mut self, ui: &mut Ui) {
+        self.reveal_card(ui, Screen::StartupLighting);
+        // Settings already has per-connection stop controls in its Devices card.
+        self.studio.panel_status(ui);
         if self
             .desk
             .prefs
@@ -2266,20 +2512,20 @@ impl App {
             if next.is_some() {
                 self.desk.prefs.startup_name = next;
             }
+            let Some(name) = self.desk.prefs.startup_name.clone() else {
+                return;
+            };
+            let Some(timeline) = self.timelines().get(&name).cloned() else {
+                return;
+            };
+            let program = crate::ui::studio::saved_playback(&timeline);
+            self.startup_lighting_controls(ui, Some(&name), &program);
         });
-        let Some(name) = self.desk.prefs.startup_name.clone() else {
-            return;
-        };
-        let Some(timeline) = self.timelines().get(&name).cloned() else {
-            return;
-        };
-        let program = crate::ui::studio::saved_playback(&timeline);
-        self.startup_lighting_controls(ui, Some(&name), &program);
     }
 }
 
-// A local quick-effect draft. Only explicit playback or applying it changes
-// anything outside this UI field.
+// A single local editor for both preset drafts. Only explicit playback or
+// saving a named scene changes anything outside these UI fields.
 fn room_effect_controls(ui: &mut Ui, l: &mut Light) {
     ui.horizontal_wrapped(|ui| {
         for (i, name) in FX.iter().enumerate() {
@@ -3091,6 +3337,126 @@ mod tests {
     }
 
     #[test]
+    fn pre_studio_shortcuts_preserve_the_whole_preferences_file() {
+        let mut old = Preferences::default();
+        old.pages[..4].copy_from_slice(&[32, 33, 34, 35]);
+        old.scenes.insert("Evening".into(), Light::default());
+        old.hide_notices = true;
+        old.manage_lighting = false;
+        let encoded = serde_json::to_vec(&old).unwrap();
+        let restored = Preferences::decode(Some(&encoded)).unwrap();
+        assert!(restored == old);
+        assert_eq!(shortcut_screen(restored.pages[0]), Some(Screen::WifiLights));
+        assert_eq!(
+            shortcut_screen(restored.pages[1]),
+            Some(Screen::LightingScenes)
+        );
+        assert_eq!(
+            shortcut_screen(restored.pages[2]),
+            Some(Screen::SyncLighting)
+        );
+        assert_eq!(
+            shortcut_screen(restored.pages[3]),
+            Some(Screen::StartupLighting)
+        );
+    }
+
+    #[test]
+    fn old_lighting_shortcuts_open_the_new_cards_and_reveal_only_once() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        for (id, card, parent, render, label) in [
+            (
+                32,
+                Screen::WifiLights,
+                Screen::Devices,
+                App::hardware_page as fn(&mut App, &mut Ui),
+                "WI-FI LIGHTS",
+            ),
+            (
+                35,
+                Screen::StartupLighting,
+                Screen::LightingSettings,
+                App::lighting_preferences,
+                "STARTUP LIGHTING",
+            ),
+        ] {
+            app.go(app.shortcut_page(id).unwrap());
+            assert_eq!(app.page, parent);
+            assert_eq!(app.desk.reveal_card, Some(card));
+            let frame = crate::ui::offscreen_frame(
+                &ctx,
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 850.))),
+                    ..Default::default()
+                },
+                |ui| render(&mut app, ui),
+            );
+            assert_eq!(text_rects(&frame, label).len(), 1);
+            assert_eq!(app.desk.reveal_card, None);
+            app.go(card);
+            assert_eq!(app.desk.reveal_card, Some(card));
+            app.go(Screen::Dashboard);
+            assert_eq!(app.desk.reveal_card, None);
+        }
+        assert!(app.pending.is_none() && app.scan.is_none());
+    }
+
+    #[test]
+    fn quick_effects_keeps_scene_staging_separate_from_live_playback() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        app.desk.prefs.quick_light.level = 18;
+        app.desk.prefs.light.level = 82;
+        app.desk.prefs.name = "Different scene".into();
+        let prefs = app.desk.prefs.data.clone();
+        let frame = |app: &mut App, events| studio_room_frame(app, &ctx, vec2(1040., 740.), events);
+        let click = |app: &mut App, label| {
+            let frame_before = frame(app, vec![]);
+            let pos = text_rects(&frame_before, label)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .center();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(app, vec![Event::PointerMoved(pos), button(true)]);
+            frame(app, vec![button(false)]);
+        };
+        app.go(Screen::GamerRoom);
+        click(&mut app, "Quick Effects");
+        let applied = frame(&mut app, vec![]);
+        assert_eq!(text_rects(&applied, "APPLY EFFECTS").len(), 1);
+        assert!(text_rects(&applied, "Sync lighting").is_empty());
+        click(&mut app, "Lighting scenes");
+        assert_eq!(app.page, app.shortcut_page(33).unwrap());
+        click(&mut app, "Sync lighting");
+        assert_eq!(app.page, app.shortcut_page(34).unwrap());
+        assert_eq!(app.room_tab(), RoomTab::Quick);
+        click(&mut app, "Quick Effects");
+        assert_eq!(app.page, Screen::GamerRoom);
+        assert_eq!(app.room_tab(), RoomTab::Quick);
+        click(&mut app, "Device lighting");
+        assert_eq!(app.page, Screen::LightingSettings);
+        app.go(Screen::SyncLighting);
+        click(&mut app, "Ambient");
+        assert_eq!(app.page, Screen::GamerRoom);
+        assert_eq!(app.room_tab(), RoomTab::Ambient);
+        app.go(Screen::LightingScenes);
+        click(&mut app, "Studio");
+        assert_eq!(app.room_tab(), RoomTab::Studio);
+        assert_eq!(app.desk.prefs.name, "Different scene");
+        assert_eq!(app.desk.prefs.light.level, 82);
+        assert_eq!(app.desk.prefs.quick_light.level, 18);
+        assert!(app.desk.prefs.data == prefs);
+        assert!(app.pending.is_none() && app.scan.is_none());
+    }
+
+    #[test]
     fn every_catalog_shortcut_round_trips_across_transports() {
         let mut browser = hardware::Browser::default();
         for p in PRODUCTS
@@ -3110,34 +3476,43 @@ mod tests {
     }
 
     #[test]
-    fn chroma_studio_is_one_page_without_room_tabs() {
+    fn gamer_room_tabs_keep_quick_and_named_scene_drafts_separate() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
         Language::English.activate();
         configure_fonts(&ctx);
+        app.desk.prefs.name = "Named draft".into();
+        app.desk.prefs.light.level = 71;
         app.desk.prefs.quick_light.level = 22;
         let before = app.desk.prefs.data.clone();
         for width in [680., 1500.] {
-            let frame = crate::ui::offscreen_frame(
-                &ctx,
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.))),
-                    ..Default::default()
-                },
-                |ui| app.gamer_room(ui),
-            );
-            let shown = |label: &str| {
-                frame
-                    .shapes
-                    .iter()
-                    .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label))
-            };
-            assert!(shown("EFFECT LAYERS"));
-            assert!(!shown(tr("Quick Effects")));
-            assert!(!shown(tr("Studio")));
-            assert_eq!(app.desk.prefs.quick_light.level, 22);
-            assert!(app.desk.prefs.data == before);
-            assert!(app.pending.is_none() && app.scan.is_none());
+            for tab in [RoomTab::Quick, RoomTab::Ambient] {
+                app.desk.prefs.room_tab = tab;
+                let frame = crate::ui::offscreen_frame(
+                    &ctx,
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 900.))),
+                        ..Default::default()
+                    },
+                    |ui| app.gamer_room(ui),
+                );
+                let shown = |label: &str| {
+                    frame.shapes.iter().any(|s| {
+                        matches!(&s.shape,
+                    Shape::Text(t) if t.galley.text() == label)
+                    })
+                };
+                // Scene edits are only visible after opening the named scene editor.
+                assert_eq!(shown("APPLY EFFECTS"), tab == RoomTab::Quick);
+                assert_eq!(shown(tr("Lighting scenes")), tab == RoomTab::Quick);
+                assert!(!shown(tr("Sync lighting")));
+                assert!(!shown(tr("Save scene")));
+                assert_eq!(app.desk.prefs.name, "Named draft");
+                assert_eq!(app.desk.prefs.light.level, 71);
+                assert_eq!(app.desk.prefs.quick_light.level, 22);
+                assert!(app.desk.prefs.data == before);
+                assert!(app.pending.is_none() && app.scan.is_none());
+            }
         }
     }
 
@@ -3192,20 +3567,44 @@ mod tests {
                 .iter()
                 .any(|s| s == "WI-FI LIGHTS")
         );
-        let startup = page(&mut app, App::lighting_preferences);
-        assert!(startup.iter().any(|s| s == "STARTUP LIGHTING"));
+        let scenes = page(&mut app, App::lighting_scenes);
+        assert!(scenes.iter().any(|s| s == "LIGHTING SCENES"));
+        assert!(!scenes.iter().any(|s| s == "SYNC LIGHTING"));
+        assert!(
+            page(&mut app, App::startup_lighting_page)
+                .iter()
+                .any(|s| s == "STARTUP LIGHTING")
+        );
+        app.hardware.discovered(Ok(vec![DOCK]));
+        let dock = page(&mut app, App::sync_lighting);
+        assert!(dock.iter().any(|s| s == "Dock lighting"));
+        assert!(
+            !dock
+                .iter()
+                .any(|s| s == "Mouse lighting" || s == "Stage both")
+        );
         app.set_lighting_management(false);
         assert!(
             page(&mut app, App::wifi_lights)
                 .iter()
                 .any(|s| s == "WI-FI LIGHTS")
         );
-        let paused = page(&mut app, App::lighting_preferences);
-        assert!(paused.iter().any(|s| s.contains("Manage device lighting")));
+        assert!(
+            page(&mut app, App::lighting_scenes)
+                .iter()
+                .any(|s| s == "LIGHTING SCENES")
+        );
+        let paused = page(&mut app, App::sync_lighting);
+        assert!(
+            paused
+                .iter()
+                .any(|s| s.contains("Enable Manage device lighting"))
+        );
+        assert!(!paused.iter().any(|s| s == "Stage dock"));
     }
 
     #[test]
-    fn startup_lighting_page_owns_the_startup_grant_controls() {
+    fn lighting_settings_own_the_startup_grant_controls() {
         use crate::catalog::{scenes::Panel, units::Unit};
         let ctx = Context::default();
         let dir = tempfile::tempdir().unwrap();
@@ -3462,7 +3861,7 @@ mod tests {
         assert!(text_rects(&full, "LIGHTING SCENES").is_empty());
         assert!(text_rects(&full, "WI-FI LIGHTS").is_empty());
         // Three column headings, left to right: layer list, timeline, properties.
-        let timeline = one("CHROMA PROFILE");
+        let timeline = one("TIMELINE");
         let right = one(&crate::i18n::uppercase(tr(
             crate::studio::Kind::Gradient.label()
         )));
@@ -3472,7 +3871,7 @@ mod tests {
         );
         // Row A carries the selector, name field, undo/redo, preview and device
         // selector, all above the columns; row B carries the tools and zoom.
-        let chrome = one("New Chroma profile");
+        let chrome = one("New timeline");
         let device = one("Device");
         assert!(text_rects(&frame, "Undo").len() == 1);
         assert!(text_rects(&frame, "Redo").len() == 1);

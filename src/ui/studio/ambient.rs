@@ -411,10 +411,7 @@ impl Controls {
         if let Some(rate) = ambient_rate(ui, "Refresh Rate", Some(self.rate)) {
             self.rate = rate;
         }
-        ui.checkbox(
-            &mut self.overlay,
-            tr("Blend Ambient over this Chroma profile"),
-        );
+        ui.checkbox(&mut self.overlay, tr("Blend Ambient over this timeline"));
         if self.overlay {
             ui.horizontal_wrapped(|ui| {
                 ComboBox::from_id_salt("ambient-blend")
@@ -431,13 +428,13 @@ impl Controls {
             caption(
                 ui,
                 tr(
-                    "The live layer is temporary. Saving the Chroma profile won’t save or start screen capture.",
+                    "The live layer is temporary. Saving the timeline won’t save or start screen capture.",
                 ),
             );
         }
         ui.checkbox(
             &mut self.keep,
-            tr("Include Ambient settings when saving the Chroma profile"),
+            tr("Include Ambient settings when saving the timeline"),
         );
     }
 
@@ -710,25 +707,17 @@ impl App {
         ui: &mut Ui,
         positions: &BTreeMap<Output, [i16; 2]>,
         add_layer: bool,
-        close: bool,
-    ) -> bool {
+    ) {
         let stored = self.ambient_draft().ambient;
         self.studio.ambient.restore(stored);
         if add_layer {
             self.studio.ambient.overlay = true;
             self.edit_ambient_preset(self.studio.ambient.preset(), false);
         }
-        let mut closed = false;
         compact_card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                heading(ui, tr("Ambient"));
-                if close && command(ui, tr("Close")).clicked() {
-                    closed = true;
-                }
-            });
+            heading(ui, tr("Ambient"));
             self.ambient_controls(ui, positions);
         });
-        closed
     }
 
     fn ambient_controls(&mut self, ui: &mut Ui, positions: &BTreeMap<Output, [i16; 2]>) {
@@ -1420,9 +1409,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| {
-                    app.studio_ambient(ui, &BTreeMap::new(), add_layer, false);
-                },
+                |ui| app.studio_ambient(ui, &BTreeMap::new(), add_layer),
             )
         };
         draw(false, vec![]);
@@ -1577,8 +1564,8 @@ mod tests {
                     tr("Saturation"),
                     tr("Gamma"),
                     tr("Smoothing"),
-                    tr("Blend Ambient over this Chroma profile"),
-                    tr("Include Ambient settings when saving the Chroma profile"),
+                    tr("Blend Ambient over this timeline"),
+                    tr("Include Ambient settings when saving the timeline"),
                 ] {
                     assert!(
                         !out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
@@ -1602,8 +1589,8 @@ mod tests {
                     tr("Saturation"),
                     tr("Gamma"),
                     tr("Smoothing"),
-                    tr("Blend Ambient over this Chroma profile"),
-                    tr("Include Ambient settings when saving the Chroma profile"),
+                    tr("Blend Ambient over this timeline"),
+                    tr("Include Ambient settings when saving the timeline"),
                 ] {
                     assert!(fits(&out, label), "{lang:?} {wayland}: {label}");
                 }
