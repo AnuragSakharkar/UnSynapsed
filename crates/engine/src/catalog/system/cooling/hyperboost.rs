@@ -27,6 +27,11 @@ pub fn supported(pid: u16) -> bool {
             .iter()
             .any(|m| m.pad && m.code == MODE && m.adapter)
 }
+/// Only these hosts can identify the discrete laptop GPU. Keep the
+/// protocol table testable elsewhere without offering an unusable start.
+pub fn host_supported(pid: u16) -> bool {
+    cfg!(any(windows, target_os = "linux")) && supported(pid)
+}
 /// Explain the first controller-side reason a session cannot start.
 /// The worker also checks both live USB devices, firmware, GPU and SKU.
 pub fn blocker(pid: u16, previous: Setting) -> Option<&'static str> {

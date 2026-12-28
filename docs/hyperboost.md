@@ -1,6 +1,6 @@
 # Blade 16 HyperBoost
 
-HyperBoost runs for one session with one powered Razer Laptop Cooling Pad. It changes both devices. It cannot start from a saved profile, at sign-in or when a game gains focus.
+On Windows and Linux, HyperBoost runs for one session with one powered Razer Laptop Cooling Pad. It changes both devices. It cannot start from a saved profile, at sign-in or when a game gains focus.
 
 ## Start and stop
 

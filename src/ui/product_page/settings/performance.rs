@@ -331,7 +331,7 @@ impl App {
             }
             return;
         }
-        if full && !battery && hyperboost::supported(pid) && controller.is_none() {
+        if full && !battery && hyperboost::host_supported(pid) && controller.is_none() {
             use crate::catalog::vent::PAD;
             let blade = self
                 .hardware
