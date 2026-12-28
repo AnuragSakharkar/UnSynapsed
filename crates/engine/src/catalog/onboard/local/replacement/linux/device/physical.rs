@@ -308,6 +308,11 @@ impl Inputs {
         })
     }
 
+    /// Dynamic strokes on a separate HID interface must not start until
+    /// the original key events are actually being filtered.
+    pub fn armed(&self) -> bool {
+        self.armed
+    }
     pub fn matches(&self, unit: units::Unit) -> bool {
         self.arrivals == [unit]
     }

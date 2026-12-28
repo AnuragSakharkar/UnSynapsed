@@ -3,6 +3,20 @@
 use super::*;
 use crate::catalog::onboard::local::physical::{Inputs, Route, SLEEP, Switch};
 use blocking::{Held, Keys};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// The analog sensor is a different interface from evdev. Hold no
+/// ownership of the filter here. A stopped filter also stops the sensor.
+#[derive(Clone)]
+pub(in crate::game_input) struct Filter(Weak<AtomicBool>);
+impl Filter {
+    pub(in crate::game_input) fn ready(&self) -> bool {
+        self.0.upgrade().is_some_and(|f| f.load(Ordering::Acquire))
+    }
+}
 
 #[derive(Default)]
 pub(in crate::game_input) struct Mask {
@@ -72,6 +86,7 @@ fn owners(c: &Config) -> Result<BTreeMap<u8, u16>> {
 pub(super) struct Mappings {
     target: Target,
     inputs: Inputs,
+    filtering: Arc<AtomicBool>,
     state: State,
     mask: Mask,
 }
@@ -102,15 +117,20 @@ impl Mappings {
         Ok(Self {
             target: target.clone(),
             inputs,
+            filtering: Arc::default(),
             state,
             mask: Mask::new(c.block.keys()),
         })
+    }
+    pub(super) fn filter(&self) -> Filter {
+        Filter(Arc::downgrade(&self.filtering))
     }
     pub(super) fn native_macros(&self) -> bool {
         self.inputs.native_macros()
     }
     pub(super) fn run(mut self, rx: mpsc::Receiver<()>) -> Result<()> {
         let result = self.listen(rx);
+        self.filtering.store(false, Ordering::Release);
         let releases = self.state.routing.finish();
         self.inputs.finish().and(releases).and(result)
     }
@@ -135,6 +155,9 @@ impl Mappings {
                     Route::Pass
                 }
             })?;
+            if self.inputs.armed() && !self.filtering.load(Ordering::Relaxed) {
+                self.filtering.store(true, Ordering::Release);
+            }
         }
         Ok(())
     }
@@ -143,6 +166,20 @@ impl Mappings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn analog_playback_requires_a_live_and_armed_switch_filter() {
+        let owner = Arc::<AtomicBool>::default();
+        let filter = Filter(Arc::downgrade(&owner));
+        assert!(!filter.ready());
+        owner.store(true, Ordering::Release);
+        assert!(filter.ready());
+        owner.store(false, Ordering::Release);
+        assert!(!filter.ready());
+        owner.store(true, Ordering::Release);
+        drop(owner);
+        assert!(!filter.ready());
+    }
+
     #[test]
     fn snap_tap_does_not_replay_the_other_device_or_an_unrelated_release() -> Result<()> {
         let mut c = Config {

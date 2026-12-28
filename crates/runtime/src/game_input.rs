@@ -718,6 +718,10 @@ impl Session {
         let native = false;
         let legacy = keys.legacy_macros().filter(|_| !native).map(|(pid, _)| pid);
         // A failing listener or legacy-mode start also needs a checked release.
+        #[cfg(target_os = "linux")]
+        if let Some(stream) = &self.stream {
+            stream.bind(guard.as_ref());
+        }
         self.active = Some((target.clone(), guard));
         self.filter_claim = claim;
         if let Some(s) = &mut self.stream {

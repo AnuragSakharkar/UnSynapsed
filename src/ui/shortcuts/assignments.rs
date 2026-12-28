@@ -1388,9 +1388,15 @@ impl App {
                 #[cfg(target_os = "linux")]
                 caption(
                     ui,
-                    tr(
-                        "X11 reports this as button 10. Games that read only hardware events may ignore it.",
-                    ),
+                    if crate::hotkeys::wayland::session() {
+                        tr(
+                            "Wayland sends the Forward button. Games that read only hardware events may ignore it.",
+                        )
+                    } else {
+                        tr(
+                            "X11 reports this as button 10. Games that read only hardware events may ignore it.",
+                        )
+                    },
                 );
             } else {
                 let verify_mouse = self.page == Screen::Product
@@ -1418,7 +1424,7 @@ impl App {
                 caption(
                     ui,
                     tr(
-                        "All modifiers work with this trigger on any keyboard. Keep UnSynapsed running on macOS or X11.",
+                        "All modifiers work with this trigger on any keyboard. Keep UnSynapsed running.",
                     ),
                 );
             }

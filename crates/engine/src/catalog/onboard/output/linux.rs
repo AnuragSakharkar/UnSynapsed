@@ -40,6 +40,10 @@ impl Virtual {
         name: &[u8],
         configure: impl FnOnce(RawFd) -> Result<()>,
     ) -> Result<Self> {
+        ensure!(
+            !crate::TEST_SUPPORT,
+            "Local input is unavailable in test builds"
+        );
         let file = File::options()
             .write(true)
             .open("/dev/uinput")

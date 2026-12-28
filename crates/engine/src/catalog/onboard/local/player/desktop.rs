@@ -135,9 +135,15 @@ pub fn key_voices(
     _window: u64,
     _muted: &[u8],
 ) -> Result<impl FnMut(usize, &[u8]) -> Result<()> + use<>> {
+    #[cfg(not(target_os = "linux"))]
     let desktop = desktop_output(&Program::Disabled)?;
     #[cfg(target_os = "linux")]
-    let desktop = desktop.game(_window, _muted)?;
+    let desktop = guard::output(
+        assignments::Mapped::game(_window, _muted, &[Program::Disabled])?,
+        move || {
+            !foreground::LINUX_SESSION.wayland || foreground::shortcut_window() == Some(_window)
+        },
+    );
     let mut bank = Player::new(desktop, count);
     Ok(move |index: usize, keys: &[u8]| {
         ensure!(index < count, "Unknown dynamic action");
