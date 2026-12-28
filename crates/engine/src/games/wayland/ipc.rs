@@ -86,31 +86,6 @@ impl Node {
 }
 
 #[derive(Deserialize)]
-struct HyprWindow {
-    address: Option<String>,
-    fullscreen: Option<HyprMode>,
-    mapped: Option<bool>,
-    hidden: Option<bool>,
-    pid: Option<i32>,
-}
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum HyprMode {
-    Legacy(bool),
-    Mode(u8),
-}
-impl HyprMode {
-    fn full(self) -> Option<bool> {
-        match self {
-            Self::Legacy(full) => Some(full),
-            // The internal state is a bit mask. Maximized is 1. A client
-            // may deliberately see a different state in fullscreenClient.
-            Self::Mode(n @ 0..=3) => Some(n & 2 != 0),
-            _ => None,
-        }
-    }
-}
-#[derive(Deserialize)]
 struct NiriWindow {
     id: Option<u64>,
     is_fullscreen: Option<bool>,
@@ -159,7 +134,7 @@ impl Desktop {
         Ok(BufReader::new(stream))
     }
 
-    pub(super) async fn focused(self, mut socket: UnixStream) -> Result<Option<View>> {
+    pub(super) async fn focused(self, mut socket: UnixStream, pointer: bool) -> Result<Snapshot> {
         let view = match self {
             Self::Sway => {
                 sway_request(&mut socket, 4, &[]).await?;
@@ -168,37 +143,11 @@ impl Desktop {
                 let tree: Node = serde_json::from_slice(&bytes)?;
                 let mut found = None;
                 if tree.focus(&mut found, false).is_err() {
-                    return Ok(None);
+                    return Ok((None, None));
                 }
                 found
             }
-            Self::Hyprland => {
-                // Socket 1 processes requests synchronously. Send immediately
-                // and release it before doing any process lookup.
-                socket.write_all(b"j/activewindow").await?;
-                let mut bytes = Vec::new();
-                socket.take(MAX_LINE).read_to_end(&mut bytes).await?;
-                ensure!(bytes.len() < MAX_LINE as usize);
-                let window: HyprWindow = serde_json::from_slice(&bytes)?;
-                window
-                    .pid
-                    .filter(|_| window.mapped == Some(true) && window.hidden == Some(false))
-                    .map(|pid| View {
-                        pid,
-                        id: window
-                            .address
-                            .as_deref()
-                            .and_then(|s| s.strip_prefix("0x"))
-                            .filter(|s| {
-                                !s.is_empty()
-                                    && s.len() <= 16
-                                    && s.bytes().all(|b| b.is_ascii_hexdigit())
-                            })
-                            .and_then(|s| u64::from_str_radix(s, 16).ok())
-                            .filter(|&id| id != 0),
-                        fullscreen: window.fullscreen.and_then(HyprMode::full),
-                    })
-            }
+            Self::Hyprland => return hypr::query(socket, pointer).await,
             Self::Niri => {
                 socket.write_all(b"\"FocusedWindow\"\n").await?;
                 let bytes = line(&mut BufReader::new(socket)).await?;
@@ -215,7 +164,7 @@ impl Desktop {
                 })
             }
         };
-        Ok(view.filter(|v| v.pid > 0))
+        Ok((view.filter(|v| v.pid > 0), None))
     }
 
     pub(super) async fn wait_for_focus(

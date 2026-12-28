@@ -36,10 +36,14 @@ The helpers run inside the shell. They send the focused process ID, a temporary 
 
 ## Optional pointer support
 
-Skip this step for normal app switching, shortcuts and fixed positions on a selected monitor. To capture movement in a linked game or use positions relative to the cursor or window, export the helpers **with** pointer support before installing one.
+Skip this step for normal app switching, shortcuts and fixed positions on a selected monitor.
+
+- **Hyprland** supplies the active window, output and cursor position directly during movement recording and relative playback. No helper is needed. Keep the pointer on the display with the focused window.
+- **Sway and niri** can identify the focused application. They do not provide all the coordinates UnSynapsed needs for movement recording and relative playback. Choose a fixed position or turn movement off.
+- **GNOME and Plasma** need the optional pointer data for movement recording and relative playback. Export the helpers **with** pointer support before installing one.
 
 ```sh
 ./UnSynapsed --export-wayland-focus ./focus-helpers --pointer
 ```
 
-Use a new directory and install or update just the helper for your desktop. The default export leaves pointer support off. While a recording or playback action requests positions in a verified window, the helper can include the cursor position, monitor bounds and window frame in its local reports about every 16 ms. Requests expire after 350 ms without demand or when focus changes. Playback uses the latest sample. Recording keeps the movement you chose to include in the take. The helper writes no log and cannot grant input control, clipboard or screen sharing permissions.
+Use a new directory and install or update just the helper for your desktop. To update an existing install, disable it first. On GNOME, pack the new folder, use `gnome-extensions install --force` with the new zip and sign out and back in. On KDE, use `--upgrade` in place of `--install`. Enable the updated helper. Its description should mention the pointer position. The default export leaves pointer support off. While a recording or playback action requests positions in a verified window, the helper can include the cursor position, monitor bounds and window frame in its local reports about every 16 ms. Requests expire after 350 ms without demand or when focus changes. Playback uses the latest sample. Recording keeps the movement you chose to include in the take. The helper writes no log and cannot grant input control, clipboard or screen sharing permissions.

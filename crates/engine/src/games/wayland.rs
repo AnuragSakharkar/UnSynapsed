@@ -18,6 +18,7 @@ use std::{
 use tokio::{net::UnixStream, sync::watch, time::timeout};
 mod foreign;
 mod geometry;
+mod hypr;
 mod ipc;
 mod mouse;
 pub use mouse::mouse_status;
@@ -37,6 +38,7 @@ struct View {
     id: Option<u64>,
     fullscreen: Option<bool>,
 }
+type Snapshot = (Option<View>, Option<[i32; 10]>);
 #[derive(Default)]
 struct Sample {
     at: Option<Instant>,
@@ -383,17 +385,22 @@ impl Endpoint {
         })
         .await??;
         loop {
-            let view = timeout(REQUEST_TIMEOUT, async {
+            let (view, position) = timeout(REQUEST_TIMEOUT, async {
                 let stream = peer.connect(&self.command).await?;
-                self.desktop.focused(stream).await
+                self.desktop
+                    .focused(stream, source.pointer_token().is_some())
+                    .await
             })
             .await??;
-            source.publish(view, peer.uid);
-            if self
-                .desktop
-                .wait_for_focus(&mut events, source.refresh())
-                .await?
-            {
+            source.report(view, peer.uid, position);
+            // Avoid continuous synchronous IPC. Only the active recorder
+            // or a relative movement step can request short-lived samples.
+            let refresh = if self.desktop == Desktop::Hyprland && source.pointer_token().is_some() {
+                geometry::INTERVAL
+            } else {
+                source.refresh()
+            };
+            if self.desktop.wait_for_focus(&mut events, refresh).await? {
                 // A focus change can be followed immediately by a return
                 // to the same window. Cancel the old gesture either way.
                 source.revoke();

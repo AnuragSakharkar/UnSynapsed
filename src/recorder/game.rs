@@ -224,7 +224,7 @@ impl Take {
                 }
                 #[cfg(target_os = "linux")]
                 Err(_) if self.wayland.is_some() => anyhow::bail!(
-                    "Enable the Wayland pointer helper or turn off movement recording."
+                    "No pointer position. Check Wayland pointer support or turn off movement recording."
                 ),
                 Err(e) => return Err(e),
             }

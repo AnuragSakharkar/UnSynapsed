@@ -28,7 +28,7 @@ struct Report {
     geometry: Option<[i32; 10]>,
 }
 
-fn decode(body: &str) -> Result<(Option<View>, Option<[i32; 10]>)> {
+fn decode(body: &str) -> Result<super::Snapshot> {
     ensure!(body.len() <= 256);
     let Some(Report {
         pid,
@@ -207,6 +207,18 @@ pub fn export(directory: &Path, pointer: bool) -> Result<()> {
                     .replace("const allowPointer = false;", "const allowPointer = true;")
                     .as_bytes(),
             )?;
+        } else if pointer && name.ends_with("metadata.json") {
+            // Extension managers display this before installation.
+            let mut metadata: serde_json::Value = serde_json::from_str(contents)?;
+            let field = if name.starts_with("gnome/") {
+                "/description"
+            } else {
+                "/KPlugin/Description"
+            };
+            *metadata.pointer_mut(field).context("Missing helper description")? =
+                "Share the focused process ID, focus counter and fullscreen state with UnSynapsed. On request, also share the pointer position and window and monitor bounds.".into();
+            serde_json::to_writer_pretty(&mut file, &metadata)?;
+            writeln!(file)?;
         } else {
             file.write_all(contents.as_bytes())?;
         }
@@ -234,6 +246,16 @@ mod tests {
         }
         let opt_in = tmp.path().join("with-pointer");
         export(&opt_in, true)?;
+        for (flavor, field) in [("gnome", "/description"), ("kwin", "/KPlugin/Description")] {
+            for (root, enabled) in [(&dest, false), (&opt_in, true)] {
+                let metadata: serde_json::Value = serde_json::from_slice(&std::fs::read(
+                    root.join(flavor).join("metadata.json"),
+                )?)?;
+                let desc = metadata.pointer(field).unwrap().as_str().unwrap();
+                assert_eq!(desc.contains("pointer position"), enabled);
+                assert_eq!(desc.contains("Share only"), !enabled);
+            }
+        }
         for script in ["gnome/extension.js", "kwin/contents/code/main.js"] {
             assert!(
                 std::fs::read_to_string(dest.join(script))?.contains("const allowPointer = false;")

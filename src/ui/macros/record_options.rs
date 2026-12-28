@@ -284,7 +284,9 @@ impl App {
                 if ed.record.tracking != Movement::Off {
                     caption(
                         ui,
-                        tr("Enable the Wayland pointer helper or turn off movement recording."),
+                        tr(
+                            "Record movement on Hyprland or enable pointer support in UnSynapsed Focus on GNOME or Plasma. Keep the pointer on the game’s display.",
+                        ),
                     );
                 }
             }

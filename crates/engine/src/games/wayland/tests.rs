@@ -238,7 +238,7 @@ async fn malformed_missing_and_ambiguous_focus_never_match() -> Result<()> {
         let (client, mut server) = UnixStream::pair()?;
         server.write_all(&bytes).await?;
         server.shutdown().await?;
-        assert!(desktop.focused(client).await.ok().flatten().is_none());
+        assert!(desktop.focused(client, false).await.ok().and_then(|a|a.0).is_none());
     }
     assert!(process(0, 0).is_none());
     assert!(process(-1, 0).is_none());
@@ -349,7 +349,7 @@ async fn window_identity_and_real_fullscreen_are_independent() -> Result<()> {
         let (client, mut server) = UnixStream::pair()?;
         server.write_all(&bytes).await?;
         server.shutdown().await?;
-        assert_eq!(desktop.focused(client).await?,Some(View {pid:42,id,fullscreen:full}));
+        assert_eq!(desktop.focused(client, false).await?.0,Some(View {pid:42,id,fullscreen:full}));
     }
     Ok(())
 }
