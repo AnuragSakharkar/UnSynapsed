@@ -391,6 +391,13 @@ fn windows_unit(pid: u16, container: [u8; 16]) -> Option<Unit> {
 }
 
 #[cfg(windows)]
+pub(super) fn usb_hid_unit(d: &hidapi::DeviceInfo) -> Option<Unit> {
+    windows_unit(
+        d.product_id(),
+        super::devnode::interface_container(d.path().to_str().ok()?).ok()?,
+    )
+}
+#[cfg(windows)]
 pub(crate) fn matches_input(pid: u16, path: &str, token: [u8; 24]) -> bool {
     token == [0; 24]
         || super::devnode::interface_container(path)
@@ -450,10 +457,7 @@ pub fn hid(d: &hidapi::DeviceInfo) -> bool {
     accepts(pid, || {
         #[cfg(windows)]
         {
-            windows_unit(
-                pid,
-                super::devnode::interface_container(d.path().to_str().ok()?).ok()?,
-            )
+            usb_hid_unit(d)
         }
         #[cfg(target_os = "linux")]
         {
