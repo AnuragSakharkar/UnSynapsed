@@ -411,7 +411,11 @@ impl Endpoint {
             } else {
                 source.refresh()
             };
-            if self.desktop.wait_for_focus(&mut events, refresh).await? {
+            if self
+                .desktop
+                .wait_for_focus(&mut events, refresh, view)
+                .await?
+            {
                 // A focus change can be followed immediately by a return
                 // to the same window. Cancel the old gesture either way.
                 source.revoke();

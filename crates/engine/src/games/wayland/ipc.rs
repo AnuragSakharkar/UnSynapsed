@@ -171,6 +171,7 @@ impl Desktop {
         self,
         events: &mut Events,
         refresh: Duration,
+        active: Option<View>,
     ) -> Result<bool> {
         let until = Instant::now() + refresh;
         while Instant::now() < until {
@@ -184,7 +185,7 @@ impl Desktop {
                 break;
             };
             ensure!(!available?.is_empty());
-            if timeout(REQUEST_TIMEOUT, self.next_event(events)).await?? {
+            if timeout(REQUEST_TIMEOUT, self.next_event(events, active)).await?? {
                 return Ok(true);
             }
         }
@@ -197,12 +198,12 @@ impl Desktop {
             if events.buffer().is_empty() {
                 break;
             }
-            timeout(REQUEST_TIMEOUT, self.next_event(events)).await??;
+            timeout(REQUEST_TIMEOUT, self.next_event(events, None)).await??;
         }
         Ok(())
     }
 
-    async fn next_event(self, events: &mut Events) -> Result<bool> {
+    async fn next_event(self, events: &mut Events, active: Option<View>) -> Result<bool> {
         match self {
             Self::Sway => {
                 #[derive(Deserialize)]
@@ -234,20 +235,78 @@ impl Desktop {
                     )
                 ))
             }
-            Self::Niri => {
-                #[derive(Deserialize)]
-                struct Event {
-                    #[serde(
-                        rename = "WindowFocusChanged",
-                        alias = "WindowClosed",
-                        alias = "WindowsChanged",
-                        alias = "WindowOpenedOrChanged"
-                    )]
-                    focus: Option<IgnoredAny>,
-                }
-                let event: Event = serde_json::from_slice(&line(events).await?)?;
-                Ok(event.focus.is_some())
-            }
+            Self::Niri => niri_focus_changed(&line(events).await?, active),
+        }
+    }
+}
+
+// A title change is reported as WindowOpenedOrChanged as well. In a
+// game with a live FPS counter it can fire every frame. A focus change
+// may be represented by the same event instead of WindowFocusChanged.
+fn niri_focus_changed(bytes: &[u8], active: Option<View>) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Update {
+        window: NiriWindow,
+    }
+    #[derive(Deserialize)]
+    struct Closed {
+        id: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Event {
+        window_opened_or_changed: Option<Update>,
+        window_closed: Option<Closed>,
+        #[serde(alias = "WindowsChanged", alias = "OverviewOpenedOrClosed")]
+        window_focus_changed: Option<IgnoredAny>,
+    }
+    let event: Event = serde_json::from_slice(bytes)?;
+    if event.window_focus_changed.is_some() {
+        return Ok(true);
+    }
+    let id = active.and_then(|v| v.id);
+    if let Some(closed) = event.window_closed
+        && id.is_none_or(|x| x == closed.id)
+    {
+        return Ok(true);
+    }
+    let Some(Update { window: w }) = event.window_opened_or_changed else {
+        return Ok(false);
+    };
+    let same = id.is_some() && id == w.id;
+    if !w.is_focused {
+        return Ok(same || active.is_some() && id.is_none());
+    }
+    Ok(!same || active.is_none_or(|v| Some(v.pid) != w.pid || w.is_fullscreen != v.fullscreen))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn niri_title_updates_leave_the_gesture_alone_but_focus_changes_revoke_it() {
+        let view = Some(View {
+            pid: 42,
+            id: Some(9),
+            fullscreen: None,
+        });
+        let changed = |s: &str| niri_focus_changed(s.as_bytes(), view).unwrap();
+        assert!(!changed(
+            r#"{"WindowOpenedOrChanged":{"window":{"id":9,"pid":42,"is_focused":true,"title":"144 fps"}}}"#
+        ));
+        assert!(!changed(
+            r#"{"WindowOpenedOrChanged":{"window":{"id":3,"pid":5,"is_focused":false}}}"#
+        ));
+        assert!(!changed(r#"{"WindowClosed":{"id":3}}"#));
+        for event in [
+            r#"{"WindowOpenedOrChanged":{"window":{"id":9,"pid":42,"is_focused":false}}}"#,
+            r#"{"WindowOpenedOrChanged":{"window":{"id":3,"pid":42,"is_focused":true}}}"#,
+            r#"{"WindowOpenedOrChanged":{"window":{"id":9,"pid":8,"is_focused":true}}}"#,
+            r#"{"WindowClosed":{"id":9}}"#,
+            r#"{"WindowFocusChanged":{"id":null}}"#,
+            r#"{"WindowsChanged":{"windows":[]}}"#,
+            r#"{"OverviewOpenedOrClosed":{"is_open":true}}"#,
+        ] {
+            assert!(changed(event), "{event}");
         }
     }
 }
