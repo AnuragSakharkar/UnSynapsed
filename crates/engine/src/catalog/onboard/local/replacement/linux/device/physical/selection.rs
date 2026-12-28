@@ -78,7 +78,7 @@ fn choose(
             Some([a, b]) if (a, b) == (first.0, second.0) => return Ok(first),
             Some([a, b]) if (a, b) == (second.0, first.0) => return Ok(second),
             _ => anyhow::bail!(
-                "More than one keyboard interface matches. Identify the keyboard in Settings > General > Linux device permissions."
+                "More than one keyboard interface matches. Identify the keyboard in Settings > Devices > Linux device permissions."
             ),
         }
     }
@@ -131,7 +131,7 @@ pub(super) fn matching(
     for (name, path) in units::sysfs::events(unit)? {
         let capabilities = path
             .parent()
-            .context("Missing Linux input node")?
+            .context("No Linux input node")?
             .join("capabilities");
         let keys = fs::read_to_string(capabilities.join("key"))?;
         let rel = fs::read_to_string(capabilities.join("rel"))?;
