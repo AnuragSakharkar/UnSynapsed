@@ -259,8 +259,98 @@ fn local_inputs_outlive_the_underlying_bank_but_do_not_replace_the_runtime_guard
 }
 
 #[test]
+fn activate_only_supported_clutches_without_changing_the_sensor_or_stored_slot() -> Result<()> {
+    for pid in [0x99, 0xaa, 0xab, 0xcc, 0xcd] {
+        let p = &PRODUCTS[&pid];
+        let mut set = Profiles::default();
+        let mut layers = Layers::default();
+        for (key, binding) in [
+            (
+                "DKM_SB_02",
+                Binding {
+                    value: 400,
+                    ..Binding::new(ActionKind::DpiClutch)
+                },
+            ),
+            ("Button4", Binding::from_report(&FOUR).unwrap()),
+        ] {
+            layers[0].insert(
+                key.into(),
+                Assignment {
+                    binding,
+                    name: None,
+                },
+            );
+        }
+        set.entries.insert("Imported".into(), layers);
+        let activate = |set: &Profiles| Plan::manual(p, set, "Imported", None, Some(1), &[], false);
+        let plan = activate(&set)?.unwrap();
+        assert_eq!(plan.key_count(), 2);
+        assert_eq!(plan.dpi, None);
+        let (mut link, mouse) = mouse();
+        link.pid = pid;
+        mouse.borrow_mut().switches = [(15, 0), (4, 0)];
+        Request { plan, focus: None }.apply_on(link, &mut BTreeMap::new())?;
+        assert_eq!(mouse.borrow().values, [[6, 5, 5, 1, 144, 1, 144], FOUR]);
+        // A portable profile from a higher-DPI device cannot exceed this sensor.
+        set.entries.get_mut("Imported").unwrap()[0]
+            .get_mut("DKM_SB_02")
+            .unwrap()
+            .binding
+            .value = 50000;
+        assert_eq!(activate(&set)?.unwrap().key_count(), 1);
+        assert!(Plan::for_profile(p, &set.entries["Imported"], None)?.is_none());
+    }
+    Ok(())
+}
+#[test]
+fn wired_basilisk_requires_fresh_evidence_in_the_live_bank() -> Result<()> {
+    let p = &PRODUCTS[&0x99];
+    let mut set = Profiles::default();
+    let mut layers = Layers::default();
+    layers[1].insert(
+        "Button4".into(),
+        Assignment {
+            binding: Binding::from_report(&FOUR).unwrap(),
+            name: None,
+        },
+    );
+    set.entries.insert("Imported".into(), layers);
+    let plan = Plan::manual(p, &set, "Imported", None, Some(1), &[], false)?.unwrap();
+    for (witness, change_slot, accepted) in [
+        (TWO, false, true),
+        ([0; 7], false, false),
+        (TWO, true, false),
+    ] {
+        let (mut link, mouse) = mouse();
+        link.pid = p.pid;
+        {
+            let mut state = mouse.borrow_mut();
+            state.switches = [(4, 1), (5, 0)];
+            state.values = [[0; 7], witness];
+            state.fixed_siblings = Some([[0; 7]; 2]);
+            if change_slot {
+                state.during_witness = Some(|s| s.slot = 2);
+            }
+        }
+        let mut applied = BTreeMap::new();
+        let result = Request {
+            plan: plan.clone(),
+            focus: None,
+        }
+        .apply_on(link, &mut applied);
+        assert_eq!(result.is_ok(), accepted);
+        assert_eq!(applied.contains_key(&p.pid), accepted);
+        let state = mouse.borrow();
+        assert_eq!(state.writes.len(), usize::from(accepted));
+        assert_eq!(state.values[0], if accepted { FOUR } else { [0; 7] });
+        assert_eq!(state.values[1], witness);
+    }
+    Ok(())
+}
+#[test]
 fn manual_tilts_address_the_live_switch_and_layer_not_the_output_id() -> Result<()> {
-    for pid in [0x8f, 0x90] {
+    for pid in [0x8f, 0x90, 0x99] {
         let p = &PRODUCTS[&pid];
         let mut set = Profiles::default();
         let mut layers = Layers::default();

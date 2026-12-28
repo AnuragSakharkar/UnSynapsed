@@ -241,17 +241,24 @@ impl Plan {
                         | ActionKind::TurboKey
                         | ActionKind::TurboMouse
                 );
+                // The clutch is a button action. Do not change the profile's
+                // base DPI or turn it into a software sensitivity shortcut.
                 let profile_only = manual
-                    && matches!(
-                        binding.kind,
+                    && match binding.kind {
+                        ActionKind::DpiClutch => {
+                            defaults::menu(p.model, &b.id).is_some_and(|m| m.offers(binding.kind))
+                                && onboard::spec(p.pid)
+                                    .is_some_and(|s| super::stored::supported(p, *s, assignment))
+                        }
                         ActionKind::Dpi
-                            | ActionKind::DpiStage
-                            | ActionKind::Profile
-                            | ActionKind::ProfileSlot
-                            | ActionKind::HyperShift
-                            | ActionKind::WheelMode
-                            | ActionKind::ScrollStage
-                    );
+                        | ActionKind::DpiStage
+                        | ActionKind::Profile
+                        | ActionKind::ProfileSlot
+                        | ActionKind::HyperShift
+                        | ActionKind::WheelMode
+                        | ActionKind::ScrollStage => true,
+                        _ => false,
+                    };
                 if !(shared || profile_only || sequence.is_some())
                     || !defaults::allows_extra(p, &b.id, shift, binding)
                 {
