@@ -529,10 +529,11 @@ mod tests {
         let grant = parse_start_response(4, response(Some(1), "first")?, Some(fresh))?;
         assert_eq!(grant.opened().await, StreamTarget::NodeId(8));
         let choice = Choice::fixture(path)?;
+        assert_eq!(choice.restore(), Some("first"));
         assert!(!select_sources_options(3, "test", Some(&choice)).contains_key("restore_token"));
         assert_eq!(
-            select_sources_options(6, "test", Some(&choice))["restore_token"],
-            Value::from("first")
+            select_sources_options(6, "test", Some(&choice)).get("restore_token"),
+            Some(&Value::from("first"))
         );
         let grant = parse_start_response(6, response(Some(1), "second")?, Some(choice))?;
         assert_eq!(grant.opened().await, StreamTarget::Serial(4321));
