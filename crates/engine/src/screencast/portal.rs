@@ -21,6 +21,12 @@ const DBUS: &str = "org.freedesktop.DBus";
 #[cfg(test)]
 const DENIED: &str = "Desktop permission denied or cancelled.";
 const DISCONNECTED: &str = "Desktop portal disconnected";
+// The portal returns request handles quickly. OpenPipeWireRemote has no
+// request handle: after approval it waits for a restricted connection and
+// its permissions. Cold starts on Plasma can take more than three seconds.
+// Session closure, locking and cancellation still preempt this wait.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+const REMOTE_TIMEOUT: Duration = Duration::from_secs(15);
 
 type Options<'a> = HashMap<&'a str, Value<'a>>;
 type Fields = HashMap<String, OwnedValue>;
@@ -237,6 +243,13 @@ pub(super) struct Portal {
     handles: Handles,
 }
 
+fn remote_error(error: zbus::Error) -> &'static str {
+    use crate::wayland::portal::{FAILED, TIMED_OUT};
+    match error {
+        zbus::Error::InputOutput(e) if e.kind() == std::io::ErrorKind::TimedOut => TIMED_OUT,
+        _ => FAILED,
+    }
+}
 impl Portal {
     pub(super) async fn open() -> Result<Self> {
         ensure!(!crate::TEST_SUPPORT, "A local session bus is required.");
@@ -244,7 +257,7 @@ impl Portal {
             .context("A local session bus is required.")?;
         ensure!(local_bus(&address), "A local session bus is required.");
         let bus = zbus::connection::Builder::address(address.as_str())?
-            .method_timeout(Duration::from_secs(3))
+            .method_timeout(REMOTE_TIMEOUT)
             .build()
             .await?;
         let changes = MatchRule::builder()
@@ -308,23 +321,25 @@ impl Portal {
         timeout: Duration,
     ) -> Outcome<Fields> {
         self.reserve("request", token)?;
-        let reply = self
-            .bus
-            .call_method(
+        let reply = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.bus.call_method(
                 Some(self.owner.as_str()),
                 ROOT,
                 Some(SCREENCAST),
                 method,
                 args,
-            )
-            .await
-            .map_err(|e| {
-                if crate::wayland::portal::missing(&e) {
-                    crate::wayland::portal::SETUP
-                } else {
-                    PORTAL
-                }
-            })?;
+            ),
+        )
+        .await
+        .map_err(|_| crate::wayland::portal::TIMED_OUT)?
+        .map_err(|e| {
+            if crate::wayland::portal::missing(&e) {
+                crate::wayland::portal::SETUP
+            } else {
+                PORTAL
+            }
+        })?;
         let path = reply.body().deserialize::<Path>().map_err(|_| PORTAL)?;
         self.handles.request = Some(path);
         tokio::time::timeout(
@@ -402,7 +417,7 @@ impl Portal {
             _ = self.handles.response(&self.owner, &mut self.owners, &mut self.stream) => return Err(CLOSED),
             reply = self.bus.call_method(
                 Some(self.owner.as_str()), ROOT, Some(SCREENCAST), "OpenPipeWireRemote", &args,
-            ) => reply.map_err(|_| REGION)?,
+            ) => reply.map_err(remote_error)?,
         };
         let pw_fd: ZbusOwnedFd = reply.body().deserialize().map_err(|_| REGION)?;
         let target = if grant.replacement.is_some() {
@@ -448,6 +463,17 @@ impl Portal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_remote_is_a_portal_timeout_not_a_bad_region() {
+        use std::io::ErrorKind;
+        for (kind, reason) in [
+            (ErrorKind::TimedOut, crate::wayland::portal::TIMED_OUT),
+            (ErrorKind::BrokenPipe, crate::wayland::portal::FAILED),
+        ] {
+            assert_eq!(remote_error(std::io::Error::from(kind).into()), reason);
+        }
+    }
 
     #[test]
     fn select_one_monitor_with_hidden_cursor_and_no_persistence() {

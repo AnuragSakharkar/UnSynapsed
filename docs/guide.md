@@ -794,6 +794,8 @@ By default, the app stops sharing when the desktop reports idle and asks for a m
 
 **Remember this display on Wayland** is optional. On a compatible portal (ScreenCast version 4 or later), the desktop may provide a single-use permission for the next explicit start. UnSynapsed replaces it when the portal issues a new one. If it expires, the picker can reappear. Uncheck the option to forget the choice locally. Use **Stop** to end current sharing. Your desktop’s own screen-sharing permissions are managed separately.
 
+After you approve a monitor, UnSynapsed waits up to 15 seconds for the portal to open its PipeWire connection. You can cancel while it waits. If the portal times out, stop the preview or effect and check that screen sharing works in another app on the same desktop. Once sharing works, start Ambient again. UnSynapsed does not retry a refused request or switch to another capture method.
+
 Wayland capture needs a local session with logind, a desktop portal supporting ScreenCast and PipeWire 0.3.50 or later with CPU-readable video buffers. Restart UnSynapsed after installing PipeWire. When a compositor stops producing frames between updates, the app can request a final frame. If the compositor ignores that request, the colors may lag until the next desktop change. X11 uses its own local capture path.
 
 ### Windows and macOS sleep lighting
