@@ -1249,7 +1249,9 @@ mod tests {
             let link = session.0.unwrap().0;
             let result = live::Request { plan, focus: None }.apply_on(link, &mut BTreeMap::new());
             if key == 5 {
-                assert!(result.err().unwrap().to_string().contains("onboard copy"));
+                let error = result.err().unwrap();
+                assert!(error.to_string().contains("onboard copy"));
+                assert_eq!(error.downcast_ref::<live::Step>(), Some(&live::Step::Macro));
                 assert_eq!(writes.get(), 0);
             } else {
                 result?;

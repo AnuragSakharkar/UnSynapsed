@@ -275,7 +275,7 @@ pub enum Reply {
     ),
     GamePresets(Vec<crate::catalog::game_audio::Report>),
     Sensitivity(Result<sensitivity::Change, String>),
-    LiveButtons(Result<side_buttons::Plan, String>),
+    LiveButtons(Result<side_buttons::Plan, LiveButtonFailure>),
     LiveButtonUpload(Box<side_buttons::Activation>),
     ActivationUpload(Box<profiles::Local>),
     Activated(Box<profiles::Local>, Box<Snapshot>, KeyRead),
@@ -557,6 +557,19 @@ impl Job {
         }
     }
 }
+pub struct LiveButtonFailure {
+    pub message: String,
+    pub step: Option<side_buttons::Step>,
+}
+impl From<String> for LiveButtonFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            step: None,
+        }
+    }
+}
+
 fn device_error(error: anyhow::Error, status: &mut Option<DeviceStatus>) -> String {
     *status = error.downcast_ref().copied();
     format!("{error:#}")
@@ -1277,7 +1290,7 @@ impl Worker {
                             keys.release_focus()
                         };
                         if let Err(e) = result {
-                            send(Reply::LiveButtons(Err(format!("{e:#}"))));
+                            send(Reply::LiveButtons(Err(format!("{e:#}").into())));
                         }
                     }
                 }
@@ -1491,9 +1504,10 @@ impl Worker {
                         arrival,
                     }) => {
                         let pid = job.profile_pid().expect("mouse input request");
+                        let mut status = None;
                         let result = (|| -> Result<_> {
                             if let Some(previous) = side_keys.take() {
-                                previous.restore()?;
+                                previous.restore().context(side_buttons::Step::Restore)?;
                             }
                             anyhow::ensure!(
                                 state.usb.contains(&pid) || state.radios.contains_key(&pid),
@@ -1522,9 +1536,14 @@ impl Worker {
                             })
                         })()
                         .unwrap_or_else(|e| {
-                            Reply::LiveButtons(Err(format!("Live mouse profile failed. {e:#}")))
+                            let step = e.downcast_ref::<side_buttons::Step>().copied();
+                            let reason = device_error(e, &mut status);
+                            Reply::LiveButtons(Err(LiveButtonFailure {
+                                message: format!("Live mouse profile failed. {reason}"),
+                                step,
+                            }))
                         });
-                        finish(id, result);
+                        deliver(Some(id), result, status, None);
                     }
                     Ok(Request {
                         id,
@@ -1955,7 +1974,7 @@ fn aborted(job: Job, reason: String) -> Reply {
         Job::Discover => Reply::Products(Err(reason), true),
         Job::Firmware(target) => Reply::Firmware(target, Err(reason)),
         Job::Sensitivity(_) => Reply::Sensitivity(Err(reason)),
-        Job::LiveButtons(_) | Job::ActivateButtons(_) => Reply::LiveButtons(Err(reason)),
+        Job::LiveButtons(_) | Job::ActivateButtons(_) => Reply::LiveButtons(Err(reason.into())),
         Job::CalibrateKeys(r) => Reply::CalibrateKeys(r.pid, Err(reason)),
         Job::Actuation(r) => Reply::Actuation(r.pid, Err(reason)),
         Job::GlobalBrightness(_) => Reply::GlobalBrightness(crate::brightness::Report {

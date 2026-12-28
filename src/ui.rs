@@ -1166,9 +1166,9 @@ impl App {
                     Ok(_) => {}
                     Err(e) => {
                         if completed {
-                            self.hardware.message.clone_from(&e);
+                            self.hardware.message.clone_from(&e.message);
                         }
-                        self.info(e);
+                        self.info(e.message);
                     }
                 },
                 Reply::LiveButtonUpload(request) => {

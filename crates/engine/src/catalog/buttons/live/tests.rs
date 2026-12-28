@@ -1,5 +1,6 @@
 use super::*;
 use crate::{link::Transport, product::Assignment};
+use anyhow::bail;
 use std::{cell::RefCell, rc::Rc};
 
 const TWO: [u8; 7] = [2, 1, 0, 31, 0, 0, 0];
@@ -18,6 +19,7 @@ struct State {
     fixed_siblings: Option<[[u8; 7]; 2]>,
     during_witness: Option<fn(&mut State)>,
     reject_before_send: bool,
+    change_slot_on_refusal: bool,
     receiver: Option<(u16, bool)>,
 }
 struct Mouse(Rc<RefCell<State>>, [u8; 90]);
@@ -100,7 +102,10 @@ impl Transport for Mouse {
         };
         let r = &mut self.1;
         *r = [0; 90];
-        r[0] = if b[6..8] == [5, 0x84] && state.slot_timeouts > 0 {
+        r[0] = if b[6..8] == [2, 0x0c] && state.change_slot_on_refusal {
+            state.slot = 2;
+            5
+        } else if b[6..8] == [5, 0x84] && state.slot_timeouts > 0 {
             state.slot_timeouts -= 1;
             4
         } else {
@@ -132,6 +137,7 @@ fn mouse() -> (Link, Rc<RefCell<State>>) {
         fixed_siblings: None,
         during_witness: None,
         reject_before_send: false,
+        change_slot_on_refusal: false,
         receiver: None,
     }));
     (
@@ -799,6 +805,21 @@ fn refused_dispatch_does_not_restore_a_button_the_mouse_never_received() -> Resu
     Ok(())
 }
 
+#[test]
+fn rejected_set_keeps_its_status_when_a_slot_change_also_blocks_recovery() -> Result<()> {
+    let (link, device) = mouse();
+    let pid = link.pid;
+    device.borrow_mut().change_slot_on_refusal = true;
+    let mut profiles = BTreeMap::new();
+    let error = request()?.apply_on(link, &mut profiles).err().unwrap();
+    assert!(format!("{error:#}").contains("Could not verify restoration"));
+    assert_eq!(error.downcast_ref::<Step>(), Some(&Step::Write));
+    let status = error.downcast_ref::<crate::link::DeviceStatus>().unwrap();
+    assert_eq!(status.code_for(pid), Some(5));
+    assert_eq!(device.borrow().writes.len(), 1);
+    assert!(profiles.is_empty());
+    Ok(())
+}
 #[test]
 fn lost_ack_restores_the_observed_changes_in_reverse_order() -> Result<()> {
     let (link, device) = mouse();

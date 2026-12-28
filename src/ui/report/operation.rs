@@ -54,6 +54,7 @@ pub(in crate::ui) struct Completed {
     pub(super) request: Request,
     result: Outcome,
     status: Option<u8>,
+    activation: Option<crate::catalog::buttons::live::Step>,
     read: Option<(usize, usize)>,
     verification: Option<&'static str>,
     // Local UI only. This identifier is never written into the shared text.
@@ -519,6 +520,7 @@ impl Completed {
             result: Outcome::Completed,
             status: event.status.and_then(|status| status.code_for(pid)),
             read: None,
+            activation: None,
             verification: None,
             save_revision: None,
             failed_control: None,
@@ -650,7 +652,10 @@ impl Completed {
             Reply::Button(target, result, ..) if target.pid == pid => completed.check(result),
             Reply::ButtonStored(target, result) if target.pid == pid => completed.check(result),
             Reply::LiveButtons(result) if !result.as_ref().is_ok_and(|plan| plan.pid != pid) => {
-                completed.check(result)
+                if let Err(failure) = result {
+                    completed.result = Outcome::Failed;
+                    completed.activation = failure.step;
+                }
             }
             Reply::Polling(id, _, message) if *id == pid => {
                 if !message.is_empty() {
@@ -789,6 +794,9 @@ impl Completed {
         lines.push(format!("Result = {}", self.result.label()));
         if let Some(verification) = self.verification {
             lines.push(format!("Write = {verification}"));
+        }
+        if let Some(step) = self.activation {
+            lines.push(format!("Activation step = {step}"));
         }
         lines.push(format!("Device status = {}", number(self.status)));
         if let Some((read, total)) = self.read {
