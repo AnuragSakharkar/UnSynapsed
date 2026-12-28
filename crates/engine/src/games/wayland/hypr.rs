@@ -73,6 +73,35 @@ struct Point {
     y: i32,
 }
 
+fn address(s: &str) -> Option<u64> {
+    if s.len() > 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(s, 16).ok().filter(|n| *n != 0)
+}
+
+// Socket 2 reports bare hexadecimal addresses, unlike j/activewindow.
+// Don't let text following an event name (e.g. a title) become an event.
+pub(super) fn focus_changed(bytes: &[u8], active: Option<View>) -> bool {
+    let kind = bytes.split(|&b| b == b'>').next().unwrap_or_default();
+    match kind {
+        b"closewindow" | b"minimize" | b"minimized" => {
+            let event_id = bytes[kind.len()..]
+                .strip_prefix(b">>")
+                .and_then(|arg| arg.split(|&b| b == b',').next())
+                .and_then(|arg| std::str::from_utf8(arg).ok())
+                .and_then(|s| address(s.strip_prefix("0x").unwrap_or(s)));
+            event_id
+                .zip(active.and_then(|v| v.id))
+                .is_none_or(|(a, b)| a == b)
+        }
+        b"activewindow" | b"activewindowv2" | b"focusedmon" | b"focusedmonv2" | b"workspace"
+        | b"workspacev2" | b"fullscreen" | b"activespecial" | b"activespecialv2"
+        | b"lockgroups" => true,
+        _ => false,
+    }
+}
+
 fn decode(reply: &[u8], pointer: bool) -> Result<Snapshot> {
     let mut d = serde_json::Deserializer::from_slice(reply);
     let window = Window::deserialize(&mut d)?;
@@ -85,11 +114,7 @@ fn decode(reply: &[u8], pointer: bool) -> Result<Snapshot> {
                 .address
                 .as_deref()
                 .and_then(|s| s.strip_prefix("0x"))
-                .filter(|s| {
-                    !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-                .and_then(|s| u64::from_str_radix(s, 16).ok())
-                .filter(|&id| id != 0),
+                .and_then(address),
             fullscreen: window.fullscreen.and_then(Mode::full),
         });
     if !pointer {
@@ -133,6 +158,32 @@ mod tests {
     use super::*;
     const WINDOW: &str = r#"{"mapped":true,"hidden":false,"pid":42,"address":"0xc","monitor":1,"at":[-1000,180],"size":[520,790],"title":"\n\n\n{}"}"#;
     const MONITOR: &str = r#"{"id":1,"focused":true,"x":-1080,"y":0,"width":3840,"height":2160,"scale":2.0,"transform":1,"dpmsStatus":true,"mirrorOf":"none"}"#;
+    #[test]
+    fn unrelated_close_and_minimize_do_not_cancel_input() {
+        let view = Some(View {
+            pid: 4,
+            id: Some(15),
+            fullscreen: Some(false),
+        });
+        let changed = |s: &str| focus_changed(s.as_bytes(), view);
+        assert!(!changed("closewindow>>10"));
+        assert!(!changed("minimized>>0x10,1"));
+        assert!(!changed("windowtitlev2>>f,closewindow>>f"));
+        for s in [
+            "activewindowv2>>f",
+            "fullscreen>>0",
+            "closewindow>>0",
+            "closewindow>>",
+            "closewindow>>f",
+            "minimized>>0xf,1",
+            "closewindow>>garbage",
+            "focusedmonv2>>monitor,1",
+        ] {
+            assert!(changed(s), "{s}");
+        }
+        assert!(focus_changed(b"closewindow>>10", None));
+    }
+
     #[test]
     fn position_requires_one_matching_display_and_complete_reply() {
         let batch =

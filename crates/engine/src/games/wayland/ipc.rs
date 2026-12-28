@@ -206,37 +206,47 @@ impl Desktop {
     async fn next_event(self, events: &mut Events, active: Option<View>) -> Result<bool> {
         match self {
             Self::Sway => {
-                #[derive(Deserialize)]
-                struct Event<'a> {
-                    change: &'a str,
-                }
                 let (kind, bytes) = sway_frame(events).await?;
-                ensure!(matches!(kind, 0x8000_0000 | 0x8000_0003));
-                let event: Event<'_> = serde_json::from_slice(&bytes)?;
-                Ok(matches!(
-                    event.change,
-                    "focus" | "close" | "empty" | "fullscreen_mode" | "move"
-                ))
+                sway_focus_changed(kind, &bytes, active)
             }
-            Self::Hyprland => {
-                let bytes = line(events).await?;
-                Ok(matches!(
-                    bytes.split(|&b| b == b'>').next(),
-                    Some(
-                        b"activewindow"
-                            | b"activewindowv2"
-                            | b"closewindow"
-                            | b"focusedmon"
-                            | b"workspacev2"
-                            | b"fullscreen"
-                            | b"minimize"
-                            | b"activespecial"
-                            | b"lockgroups"
-                    )
-                ))
-            }
+            Self::Hyprland => Ok(hypr::focus_changed(&line(events).await?, active)),
             Self::Niri => niri_focus_changed(&line(events).await?, active),
         }
+    }
+}
+
+// A non-focused window can disappear or move between workspaces without
+// disturbing the game. Never infer that from a group (it can contain the
+// active leaf), a workspace move, or a missing window identity.
+fn sway_focus_changed(kind: u32, bytes: &[u8], active: Option<View>) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Event<'a> {
+        change: &'a str,
+        container: Option<Node>,
+    }
+    ensure!(matches!(kind, 0x8000_0000 | 0x8000_0003));
+    let event: Event<'_> = serde_json::from_slice(bytes)?;
+    if kind == 0x8000_0000 {
+        // sway-ipc(7) "empty" destroys an already invisible workspace.
+        return Ok(matches!(event.change, "focus" | "move" | "reload"));
+    }
+    match event.change {
+        "focus" => Ok(true),
+        "close" | "fullscreen_mode" | "move" => {
+            let other = event.container.is_some_and(|w| {
+                !w.focused
+                    && matches!(w.kind.as_deref(), Some("con" | "floating_con"))
+                    && w.pid.is_some_and(|pid| pid > 0)
+                    && w.nodes.is_empty()
+                    && w.floating_nodes.is_empty()
+                    && w.id
+                        .filter(|id| *id > 0)
+                        .zip(active.and_then(|v| v.id))
+                        .is_some_and(|(a, b)| a != b)
+            });
+            Ok(!other)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -282,6 +292,35 @@ fn niri_focus_changed(bytes: &[u8], active: Option<View>) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sway_only_skips_confirmed_background_leaves_and_hidden_workspace_cleanup() {
+        let view = Some(View {
+            pid: 42,
+            id: Some(6),
+            fullscreen: Some(false),
+        });
+        let changed = |s: &str| sway_focus_changed(0x8000_0003, s.as_bytes(), view).unwrap();
+        let background =
+            r#"{"change":"move","container":{"type":"con","id":7,"pid":42,"focused":false}}"#;
+        assert!(!changed(background));
+        assert!(!changed(&background.replace("move", "close")));
+        assert!(!changed(&background.replace("move", "fullscreen_mode")));
+        for other in [
+            background.replace("move", "focus"),
+            background.replace("false", "true"),
+            background.replace(":7", ":6"),
+            background.replace(":7", ":0"),
+            background.replace(":42", ":null"),
+            background.replace(":7", ":7,\"nodes\":[{\"id\":6,\"focused\":true}]"),
+            r#"{"change":"close"}"#.into(),
+        ] {
+            assert!(changed(&other), "{other}");
+        }
+        assert!(sway_focus_changed(0x8000_0003, background.as_bytes(), None).unwrap());
+        assert!(!sway_focus_changed(0x8000_0000, br#"{"change":"empty"}"#, view).unwrap());
+        assert!(sway_focus_changed(0x8000_0000, br#"{"change":"focus"}"#, view).unwrap());
+        assert!(sway_focus_changed(0x8000_0006, br#"{"change":"exit"}"#, view).is_err());
+    }
     #[test]
     fn niri_title_updates_leave_the_gesture_alone_but_focus_changes_revoke_it() {
         let view = Some(View {
