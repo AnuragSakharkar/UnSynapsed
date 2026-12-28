@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
+pub mod record;
 mod selection;
 use selection::Source;
 #[cfg(test)]

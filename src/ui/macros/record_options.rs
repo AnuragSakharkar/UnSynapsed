@@ -1,7 +1,60 @@
 //! Recording, timing and movement settings.
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::catalog::{PRODUCTS, onboard::local::physical::record::Sources, units::Unit};
 
+#[cfg(target_os = "linux")]
+fn input_choice(ui: &mut Ui, label: &str, selected: &mut Option<Unit>, choices: &[(Unit, String)]) {
+    let shown = selected.map_or(tr("None"), |unit| {
+        choices
+            .iter()
+            .find(|(u, _)| *u == unit)
+            .map_or(tr("Device unavailable"), |(_, name)| name.as_str())
+    });
+    ui.label(label);
+    ComboBox::from_id_salt(("take-source", label))
+        .width(218.)
+        .truncate()
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(selected, None, tr("None"));
+            for (unit, name) in choices {
+                ui.selectable_value(selected, Some(*unit), name);
+            }
+        });
+}
 impl App {
+    #[cfg(target_os = "linux")]
+    pub(super) fn record_sources(&self, mouse: bool) -> Vec<(Unit, String)> {
+        if !self.hardware.inventory_current {
+            return Vec::new();
+        }
+        // Radio children sharing a dock are not separate USB event devices.
+        // Disambiguate twins in the same order as their device tabs.
+        let units = self
+            .hardware
+            .arrivals
+            .values()
+            .chain(&self.hardware.units)
+            .copied()
+            .filter(|u| Sources::eligible(*u, mouse))
+            .collect::<Vec<_>>();
+        units
+            .iter()
+            .enumerate()
+            .map(|(i, &unit)| {
+                let name = PRODUCTS[&unit.pid].name;
+                let same = |u: &&Unit| u.pid == unit.pid;
+                let suffix = if units.iter().filter(same).count() > 1 {
+                    format!(" ({})", units[..=i].iter().filter(same).count())
+                } else {
+                    String::new()
+                };
+                (unit, format!("{name}{suffix}  ·  {:04X}", unit.pid))
+            })
+            .collect()
+    }
+
     pub(super) fn record_options(&mut self, ui: &mut Ui) {
         // The outer scroll area handles small displays. Keep the 20-point
         // gutters and 40-point option rows independent of the visible height.
@@ -25,6 +78,11 @@ impl App {
                     118. + keyboards.len() as f32 * 46.
                 }
         } - compact;
+        #[cfg(target_os = "linux")]
+        let sources = (self.editor.game_name.is_some() && crate::foreground::LINUX_SESSION.wayland)
+            .then(|| (self.record_sources(false), self.record_sources(true)));
+        #[cfg(target_os = "linux")]
+        let h = h + if sources.is_some() { 230. } else { 0. };
         let (body, _) = ui.allocate_exact_size(vec2(260., h), Sense::hover());
         let o = body.min;
         let ed = &mut self.editor;
@@ -258,6 +316,26 @@ impl App {
             ui.separator();
             overline(ui, tr("GAME CONTROLS"));
             caption(ui, tr("Mouse buttons and up to 16 chosen keys."));
+            #[cfg(target_os = "linux")]
+            if let Some((boards, mice)) = &sources {
+                caption(
+                    ui,
+                    tr("Choose USB inputs for this game. Only the selected controls are sampled."),
+                );
+                input_choice(
+                    ui,
+                    tr("Keyboard or keypad"),
+                    &mut ed.game_sources.keys,
+                    boards,
+                );
+                input_choice(ui, tr("Mouse"), &mut ed.game_sources.mouse, mice);
+                if ed.record.tracking != Movement::Off {
+                    caption(
+                        ui,
+                        tr("Enable the Wayland pointer helper or turn off movement recording."),
+                    );
+                }
+            }
             ui.checkbox(&mut ed.game_scroll,tr("Record wheel in game")).on_hover_text(tr("Include vertical and horizontal wheel steps while the selected game has focus. The game still receives them."));
             ComboBox::from_id_salt("game-controls")
                 .width(218.)
@@ -443,4 +521,30 @@ fn radio(ui: &mut Ui, o: Pos2, y: f32, label: &str, active: bool) -> bool {
     indicator(ui, o + vec2(30., y), active, response.hovered());
     label_at(ui, o, 50., y, label);
     response.clicked()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn game_recording_lists_usb_inputs_without_auto_selecting_twins_or_a_dock_child() {
+        let ctx = Context::default();
+        let mut app = App::workspace(&ctx);
+        let board = Unit::new(0x0228, b"a", 1);
+        let twin = Unit::new(0x0228, b"b", 2);
+        let mouse = Unit::new(0x00a7, b"c", 3);
+        app.hardware.units = vec![board, twin, Unit::paired(0x0228, b"d")];
+        app.hardware.arrivals.insert(mouse.pid, mouse);
+        app.hardware.inventory_current = true;
+        let choices = app.record_sources(false);
+        assert_eq!(choices.len(), 2);
+        assert_ne!(choices[0].1, choices[1].1);
+        assert!(app.editor.game_sources.keys.is_none());
+        assert_eq!(app.record_sources(true)[0].0, mouse);
+        app.hardware.arrivals.clear();
+        app.hardware.radios.insert(mouse.pid, 0x00b5);
+        assert!(app.record_sources(true).is_empty());
+        app.hardware.inventory_current = false;
+        assert!(app.record_sources(false).is_empty());
+    }
 }

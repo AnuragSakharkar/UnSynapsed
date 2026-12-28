@@ -84,11 +84,19 @@ fn allowed(caps: &Caps, types: &[u16]) -> bool {
             .all(|r| matches!(*r, 0 | 1 | HWHEEL | WHEEL | WHEEL_HI | HWHEEL_HI))
 }
 
-pub(super) fn nodes(unit: units::Unit, requested: &[u8]) -> Result<Group> {
+/// Verify both the USB parent and the opened file. The predicate is only
+/// a filter on advertised capabilities, never evidence of device identity.
+pub(super) fn matching(
+    unit: units::Unit,
+    wanted: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<(File, Caps, bool)>> {
+    ensure!(
+        !crate::TEST_SUPPORT,
+        "Linux input is unavailable during tests"
+    );
     let pid = unit.pid;
     let prefix = format!("0003:1532:{pid:04X}.");
-    let mut files = Vec::new();
-    let mut caps = Vec::new();
+    let mut candidates = Vec::new();
     for entry in fs::read_dir("/sys/class/input")? {
         let entry = entry?;
         if !numbered(&entry.file_name().to_string_lossy(), "event") {
@@ -116,17 +124,29 @@ pub(super) fn nodes(unit: units::Unit, requested: &[u8]) -> Result<Group> {
             .join("capabilities");
         let keys = fs::read_to_string(capabilities.join("key"))?;
         let rel = fs::read_to_string(capabilities.join("rel"))?;
-        if !requested
-            .iter()
-            .any(|&u| source(pid, u, |c| advertised(&keys, c), |c| advertised(&rel, c)).is_some())
-        {
+        if !wanted(&keys, &rel) {
             continue;
         }
         let (file, c) = open_input(pid, &entry.file_name(), &path)?;
+        ensure!(units::linux_usb(usb) == Some(unit), "Input device changed");
         let kernel = hid
             .join("driver")
             .canonicalize()
             .is_ok_and(|d| d.file_name().is_some_and(|n| n == "razer"));
+        candidates.push((file, c, kernel));
+    }
+    Ok(candidates)
+}
+
+pub(super) fn nodes(unit: units::Unit, requested: &[u8]) -> Result<Group> {
+    let pid = unit.pid;
+    let mut files = Vec::new();
+    let mut caps = Vec::new();
+    for (file, c, kernel) in matching(unit, |keys, rel| {
+        requested
+            .iter()
+            .any(|&u| source(pid, u, |c| advertised(keys, c), |c| advertised(rel, c)).is_some())
+    })? {
         files.push((file, kernel));
         caps.push(c);
     }

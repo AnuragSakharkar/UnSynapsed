@@ -1038,6 +1038,13 @@ impl App {
             }
             self.shortcuts.revoke_launches();
             self.shortcuts.waiting.clear();
+            #[cfg(target_os = "linux")]
+            if portal {
+                self.shortcuts.registry.prepare_portal(
+                    &self.wake,
+                    BTreeSet::from([(take.key, crate::hotkeys::wayland::Kind::Record)]),
+                );
+            }
             self.shortcuts
                 .registry
                 .set(&self.wake, BTreeSet::from([take.key]));
