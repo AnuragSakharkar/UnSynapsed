@@ -19,6 +19,8 @@ use tokio::{net::UnixStream, sync::watch, time::timeout};
 mod foreign;
 mod geometry;
 mod ipc;
+mod mouse;
+pub use mouse::mouse_status;
 mod shell;
 pub use shell::export;
 #[cfg(test)]

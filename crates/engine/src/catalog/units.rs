@@ -321,6 +321,8 @@ pub fn discover() -> Result<Discovery> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) mod sysfs;
+#[cfg(target_os = "linux")]
 pub(super) fn linux_usb(path: &std::path::Path) -> Option<Unit> {
     use std::{
         fs,
@@ -686,7 +688,18 @@ mod tests {
         let a = linux_usb(&port).unwrap();
         Scope::Device(a).run(|| {
             assert!(usb_parent(a.pid, &port));
+            let hid = port.join("1-3:1.1/0003:1532:00A4.0004");
+            let event = hid.join("input/input9/event12");
+            assert_eq!(sysfs::hid(a, &event), Some(hid.as_path()));
+            assert!(
+                sysfs::hid(
+                    a,
+                    &port.join("1-3:1.1/0003:1532:0099.0004/input/input9/event12")
+                )
+                .is_none()
+            );
             std::fs::write(port.join("devnum"), "18").unwrap();
+            assert!(sysfs::hid(a, &event).is_none());
             assert!(!usb_parent(a.pid, &port));
             assert_eq!(a.folder(), linux_usb(&port).unwrap().folder());
             std::fs::write(port.join("serial"), "other").unwrap();

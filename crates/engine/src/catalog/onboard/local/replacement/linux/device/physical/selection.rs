@@ -105,29 +105,8 @@ pub(super) fn matching(
         "Linux input is unavailable during tests"
     );
     let pid = unit.pid;
-    let prefix = format!("0003:1532:{pid:04X}.");
     let mut candidates = Vec::new();
-    for entry in fs::read_dir("/sys/class/input")? {
-        let entry = entry?;
-        if !numbered(&entry.file_name().to_string_lossy(), "event") {
-            continue;
-        }
-        let Ok(path) = entry.path().canonicalize() else {
-            continue;
-        };
-        let Some(hid) = path.ancestors().find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|s| s.starts_with(&prefix))
-        }) else {
-            continue;
-        };
-        let Some(usb) = hid.parent().and_then(Path::parent) else {
-            continue;
-        };
-        if units::linux_usb(usb) != Some(unit) {
-            continue;
-        }
+    for (name, path) in units::sysfs::events(unit)? {
         let capabilities = path
             .parent()
             .context("Missing Linux input node")?
@@ -137,8 +116,8 @@ pub(super) fn matching(
         if !wanted(&keys, &rel) {
             continue;
         }
-        let (file, c) = open_input(pid, &entry.file_name(), &path)?;
-        ensure!(units::linux_usb(usb) == Some(unit), "Input device changed");
+        let (file, c) = open_input(pid, name.as_ref(), &path)?;
+        let hid = units::sysfs::hid(unit, &path).context("Input device changed")?;
         let kernel = hid
             .join("driver")
             .canonicalize()

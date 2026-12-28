@@ -97,6 +97,21 @@ impl Desktop {
             })
     }
 
+    pub(super) async fn owner(
+        self,
+        dbus: &DBusProxy<'_>,
+        peer: Peer,
+    ) -> Result<zbus::names::OwnedUniqueName> {
+        let owner = dbus.get_name_owner(self.service().try_into()?).await?;
+        let uid = dbus
+            .get_connection_unix_user(owner.as_str().try_into()?)
+            .await?;
+        let pid = dbus
+            .get_connection_unix_process_id(owner.as_str().try_into()?)
+            .await?;
+        ensure!(uid == peer.uid && self.verified(peer, pid));
+        Ok(owner)
+    }
     pub(super) async fn listen(self, display: &Path, source: &Publisher) -> Result<()> {
         let (bus, peer, owner, mut messages, mut changes) = timeout(REQUEST_TIMEOUT, async {
             let (_, peer) = connect(display).await?;
@@ -111,14 +126,7 @@ impl Desktop {
                 .arg(0, service)?
                 .build();
             let changes = MessageStream::for_match_rule(changes, &bus, Some(4)).await?;
-            let owner = dbus.get_name_owner(service.try_into()?).await?;
-            let uid = dbus
-                .get_connection_unix_user(owner.as_str().try_into()?)
-                .await?;
-            let pid = dbus
-                .get_connection_unix_process_id(owner.as_str().try_into()?)
-                .await?;
-            ensure!(uid == peer.uid && self.verified(peer, pid));
+            let owner = self.owner(&dbus, peer).await?;
             let rule = MatchRule::builder()
                 .msg_type(Type::MethodCall)
                 .sender(owner.as_str())?

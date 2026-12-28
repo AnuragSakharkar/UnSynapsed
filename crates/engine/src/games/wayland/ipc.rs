@@ -1,4 +1,4 @@
-//! Read only the active window, PID, visibility and fullscreen flags.
+//! Read focus, fullscreen flags and per-pointer preferences.
 //! Never match, log or persist titles, app IDs or command lines.
 use super::*;
 use anyhow::bail;
@@ -28,6 +28,14 @@ async fn sway_frame(socket: &mut (impl AsyncRead + Unpin)) -> Result<(u32, Vec<u
     let mut body = vec![0; size];
     socket.read_exact(&mut body).await?;
     Ok((kind, body))
+}
+
+pub(super) async fn sway_inputs(mut socket: UnixStream) -> Result<Vec<u8>> {
+    // sway-ipc(7) GET_INPUTS. A dedicated connection receives only this reply.
+    sway_request(&mut socket, 100, &[]).await?;
+    let (kind, body) = sway_frame(&mut socket).await?;
+    ensure!(kind == 100);
+    Ok(body)
 }
 
 #[derive(Deserialize)]
