@@ -264,12 +264,7 @@ fn connection(p: &Product) -> Value {
 // Advertise the compiled Linux route, never a live permission. A Bluetooth
 // connection or a shared catalog ID cannot identify the selected USB input.
 fn add_wayland_game_input(p: &Product, result: &mut Value) {
-    if cfg!(target_os = "linux")
-        && !p.bluetooth
-        && p.variant != "Shared"
-        && (crate::game_keys::software_snap_tap(p)
-            || crate::game_keys::assignments::linkable(p, p.family == "Mouse"))
-    {
+    if crate::game_keys::wayland_usb_game_input(p) {
         result["wayland_usb_game_input"] = true.into();
     }
 }

@@ -46,7 +46,7 @@ The updater expects `UnSynapsed-release.json` (up to 16 KiB) and `UnSynapsed-rel
 | Linux | `UnSynapsed-Linux-x64` or `UnSynapsed-Linux-x64.AppImage` | `UnSynapsed-Linux-arm64` |
 | macOS | `UnSynapsed-macOS-x64` | `UnSynapsed-macOS-arm64` |
 
-These names specify the updater's accepted targets. The 0.5.0 release provides Windows x64, Linux x64 and both macOS architectures. Its Linux downloads predate the AppImage. Include the AppImage as its own signed asset for subsequent releases.
+These names specify the updater's accepted targets. The 0.6.0 release provides Windows x64, Linux x64 and both macOS architectures. Sign the Linux x64 AppImage as a separate asset alongside the portable executable and archive.
 
 ## Check the release
 

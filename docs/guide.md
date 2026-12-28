@@ -691,8 +691,6 @@ Both Nagas need readings for **Logo brightness**, **Wheel brightness** and **Bac
 
 On a wired DeathAdder Elite, look for **Wheel effect** and **Logo effect**. These controls appear only when both zones report supported effects and brightness. Changes apply live to one zone and are checked against both readings. They stay out of profile saves and automatic restore. If only brightness is available, close other RGB apps and read controls again. Firmware that cannot report both effects keeps the brightness controls.
 
-The Lighting settings tab includes a read-only preview of connected lighting models. Individual management controls are not wired yet; the global preference still applies.
-
 Use one RGB controller per device. To leave a device to OpenRGB, [turn off lighting management](#desktop-preferences) for its connection.
 
 If your mouse returns to Spectrum Cycling, refresh **Lighting**. Where available, **Restore saved static color** reapplies just the saved color. **Review static color for onboard slot** checks whether you can save it to the active slot. Confirm only after checking the slot and color. Refreshing alone never changes the lights.
@@ -970,7 +968,7 @@ UnSynapsed reads the system management controller without elevated access. It di
 
 ### Run the AppImage
 
-Linux x64 builds after 0.5.0 also include `UnSynapsed-Linux-x64.AppImage`. It bundles the XKB keyboard libraries and uses your system’s graphics drivers. Keep the image in a writable folder and run it directly. For a release, [verify the file](#verify-a-download) first. Test builds from GitHub Actions are unsigned.
+Starting with 0.6.0, Linux x64 releases also include `UnSynapsed-Linux-x64.AppImage`. It bundles the XKB keyboard libraries and uses your system’s graphics drivers. Keep the image in a writable folder and run it directly. For a release, [verify the file](#verify-a-download) first. Test builds from GitHub Actions are unsigned.
 
 ```sh
 chmod +x UnSynapsed-Linux-x64.AppImage
@@ -1065,7 +1063,7 @@ Choose the archive or AppImage for your operating system and processor from the 
 
 ```sh
 python -m pip install "cryptography>=41"
-python tools/verify-release.py --version 0.5.0 ../downloads/UnSynapsed-Windows-x64.zip
+python tools/verify-release.py --version 0.6.0 ../downloads/UnSynapsed-Windows-x64.zip
 ```
 
 The verifier checks both Ed25519 signatures and matches the file name, size and SHA-256 checksum to the signed release. It also accepts standalone executables with their signatures. Stop if any check fails. Extract a verified archive before running it. For an [AppImage](#run-the-appimage), keep the original name. For a standalone executable, rename it to `UnSynapsed.exe` on Windows or `UnSynapsed` on Linux and macOS. On Unix, use `chmod +x UnSynapsed` if needed.
