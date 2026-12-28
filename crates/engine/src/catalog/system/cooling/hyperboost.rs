@@ -152,8 +152,7 @@ impl Boost {
         let mut target = self.previous;
         target.select(MODE);
         ensure_power(blade, power, target)?;
-        // Start with a known target even if a temperature provider is cold.
-        self.pad.set(self.policy.rpm(Temperatures::default()))?;
+        self.follow(Temperatures::default())?;
         ensure!(
             self.previous == read_with(blade, power)?,
             "Cooling settings changed. Refresh the system."
@@ -188,6 +187,15 @@ impl Boost {
         Ok(current)
     }
 
+    fn follow(&mut self, temps: Temperatures) -> Result<()> {
+        // Missing or hot sensors select the highest documented step. Do
+        // not lower a pad already above it until both sensors cool down.
+        let mut rpm = self.policy.rpm(temps);
+        if rpm == policy::MAX_RPM {
+            rpm = rpm.max(self.pad.target());
+        }
+        self.pad.set(rpm)
+    }
     pub(super) fn target(&self) -> u16 {
         self.pad.target()
     }
@@ -209,7 +217,7 @@ impl Boost {
             .and_then(|r| r.read().ok())
             .unwrap_or_default();
         ensure_power(blade, power, status.setting)?;
-        self.pad.set(self.policy.rpm(temps))?;
+        self.follow(temps)?;
         status.temps = temps;
         status.pad_rpm = Some(self.target());
         Ok(())
@@ -276,9 +284,15 @@ impl Boost {
     pub(super) fn release(mut self, blade: &mut Link, power: Power) -> Result<()> {
         let mode = self.exit_mode(blade, power);
         let detached = self.pad.detach(blade);
-        // If the computer might still be in HyperBoost, do not lower
-        // pad cooling. Never issue a second ambiguous mode write.
-        if mode.is_err() && !read_with(blade, power).is_ok_and(|s| s.code != MODE) {
+        // Interrupted entry can leave the pad at a new target without
+        // sending a single Blade SET. Another controller could have changed
+        // one or both selectors in the meantime. Recheck the pair after
+        // detaching before we can reduce cooling, even on that path.
+        if (mode.is_err() || self.pad.needs_restore())
+            && !read_with(blade, power).is_ok_and(|s| {
+                s.code != MODE && s.fans.map(|f| f.id) == self.previous.fans.map(|f| f.id)
+            })
+        {
             // Do not take ownership back from an external fan control,
             // or repeat a SET of uncertain outcome.
             if self.pad.can_raise() {

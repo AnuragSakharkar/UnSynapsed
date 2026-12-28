@@ -116,7 +116,7 @@ impl Transport for Device {
             (false, 13, 2, 4) => {
                 assert_eq!((b[8], b[11]), (1, 0));
                 if b[10] == 7 {
-                    assert!(state.connected && state.on && state.speed == 48);
+                    assert!(state.connected && state.on && state.speed >= 48);
                 }
                 state.mode[usize::from(b[9] - 1)] = b[10];
             }
@@ -386,5 +386,41 @@ fn uncertain_exit_keeps_the_pad_at_a_safe_target_unless_control_changed() -> Res
         assert!(rule.release(&mut blade, || bail!("unavailable")).is_err());
         assert_eq!(state.borrow().speed, if external { 47 } else { 48 });
     }
+    Ok(())
+}
+
+#[test]
+fn interrupted_entry_never_reduces_cooling_for_an_unowned_mode() -> Result<()> {
+    for mode in [[MODE, MODE], [0, MODE], [MODE, 0]] {
+        let (mut blade, pad, state) = fixture(State::default());
+        let mut rule = prepared(&mut blade, pad)?;
+        // Initial pad target verified. Before our first Blade mode SET a
+        // second controller changed one or both laptop fan selectors.
+        rule.pad.set(policy::MAX_RPM)?;
+        state.borrow_mut().mode = mode;
+        assert!(rule.release(&mut blade, ac).is_err());
+        let state = state.borrow();
+        assert_eq!(state.mode, mode);
+        assert_eq!(state.speed, 48);
+        assert_eq!(state.writes.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_higher_existing_target_is_not_reduced_during_entry_or_exit() -> Result<()> {
+    let (mut blade, pad, state) = fixture(State {
+        speed: 54,
+        ..Default::default()
+    });
+    let mut rule = prepared(&mut blade, pad)?;
+    rule.begin(&mut blade, ac)?;
+    assert_eq!(rule.target(), 2700);
+    rule.follow(Temperatures::default())?;
+    assert_eq!(rule.target(), 2700);
+    rule.release(&mut blade, ac)?;
+    let state = state.borrow();
+    assert_eq!(state.speed, 54);
+    assert_eq!(state.writes.len(), 6);
     Ok(())
 }

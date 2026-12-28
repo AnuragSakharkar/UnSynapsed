@@ -108,8 +108,12 @@ impl Pad {
         self.pending.is_none() && self.target() < super::policy::MAX_RPM
     }
 
+    pub(super) fn needs_restore(&self) -> bool {
+        self.current != self.original || self.pending.is_some()
+    }
+
     pub(super) fn restore(&mut self) -> Result<()> {
-        if self.current != self.original || self.pending.is_some() {
+        if self.needs_restore() {
             let mut shown = self.observe()?;
             if self.pending.is_some() && shown == self.current {
                 settle(320);
