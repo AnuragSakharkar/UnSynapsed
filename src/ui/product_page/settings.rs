@@ -2564,10 +2564,21 @@ mod tests {
             Ok(Value::PerformanceMode(ready)),
             None,
         )];
-        assert!(shows(
-            &draw(&mut app, vec![]),
-            "Connect one Razer Laptop Cooling Pad"
-        ));
+        let prompt = "Connect one Razer Laptop Cooling Pad";
+        let unverified = draw(&mut app, vec![]);
+        assert!(shows(&unverified, tr(Source::Plugged.label())));
+        if !cfg!(any(windows, target_os = "linux")) {
+            // Hosts without a GPU probe should never offer a session,
+            // even when both USB devices have been identified.
+            assert!(!shows(&unverified, start) && !shows(&unverified, prompt));
+            app.hardware.arrivals.insert(PAD, pad);
+            let paired = draw(&mut app, vec![]);
+            assert!(shows(&paired, tr(Source::Plugged.label())));
+            assert!(!shows(&paired, start) && !shows(&paired, prompt));
+            assert!(app.confirmation.is_none() && app.pending.is_none());
+            return;
+        }
+        assert!(shows(&unverified, prompt));
         click_label(&mut |events| draw(&mut app, events), start);
         assert!(app.confirmation.is_none());
         app.hardware.arrivals.insert(PAD, pad);
