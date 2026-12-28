@@ -1,7 +1,7 @@
 //! On demand only. Checking the desktop and exporting helpers never starts
 //! an input session or installs anything.
 use super::*;
-use crate::hotkeys::wayland::DesktopCheck;
+use crate::hotkeys::wayland::{DesktopCheck, InputEvent, InputKind, NodeAccess};
 use std::{path::PathBuf, sync::mpsc};
 
 #[derive(Default)]
@@ -162,7 +162,6 @@ impl Setup {
 
 fn report(ui: &mut Ui, check: &DesktopCheck, selected: bool) {
     ui.add_space(4.);
-    let yes = |ok| if ok { tr("Yes") } else { tr("No") };
     ui.label(format!(
         "{} · {}",
         tr("Focused application"),
@@ -213,17 +212,25 @@ fn report(ui: &mut Ui, check: &DesktopCheck, selected: bool) {
     ui.label(format!(
         "{} · {}",
         tr("Write access to /dev/uinput"),
-        yes(check.uinput)
+        permission(check.uinput)
     ));
     if selected {
-        if let Some((readable, total)) = check.events {
+        if check.inputs.is_empty() {
+            ui.label(tr("Device unavailable"));
+        } else {
+            let readable = check
+                .inputs
+                .iter()
+                .filter(|e| e.read == NodeAccess::Granted)
+                .count();
             ui.label(trf!(
                 "Readable input interfaces · {0} of {1}",
                 readable,
-                total
+                check.inputs.len()
             ));
-        } else {
-            ui.label(tr("Device unavailable"));
+            for &event in &check.inputs {
+                input_row(ui, event);
+            }
         }
         caption(
             ui,
@@ -232,6 +239,36 @@ fn report(ui: &mut Ui, check: &DesktopCheck, selected: bool) {
             ),
         );
     }
+}
+
+fn permission(access: NodeAccess) -> &'static str {
+    match access {
+        NodeAccess::Granted => tr("Access allowed"),
+        NodeAccess::Denied => tr("Access denied"),
+        NodeAccess::Unavailable => tr("Unavailable"),
+    }
+}
+
+fn input_row(ui: &mut Ui, input: InputEvent) {
+    let kind = match input.kind {
+        InputKind::Keyboard => tr("Keyboard"),
+        InputKind::Mouse => tr("Mouse"),
+        InputKind::Both => tr("Keyboard + mouse"),
+        InputKind::Other => tr("Other"),
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.monospace(format!("/dev/input/event{}", input.number));
+        if let Some(n) = input.interface {
+            ui.label(trf!("USB interface {0}", n));
+        }
+        ui.label(kind);
+        let color = match input.read {
+            NodeAccess::Granted => GREEN,
+            NodeAccess::Denied => Color32::from_rgb(250, 182, 94),
+            NodeAccess::Unavailable => SOFT,
+        };
+        ui.add(Label::new(RichText::new(permission(input.read)).color(color)).extend());
+    });
 }
 
 #[cfg(test)]
@@ -265,7 +302,26 @@ mod tests {
         let mut check = DesktopCheck {
             remote: Some(2),
             screen: Some(4),
-            events: Some((1, 3)),
+            inputs: vec![
+                InputEvent {
+                    number: 5,
+                    interface: Some(0),
+                    kind: InputKind::Keyboard,
+                    read: NodeAccess::Granted,
+                },
+                InputEvent {
+                    number: 300,
+                    interface: Some(2),
+                    kind: InputKind::Other,
+                    read: NodeAccess::Denied,
+                },
+                InputEvent {
+                    number: 9,
+                    interface: None,
+                    kind: InputKind::Both,
+                    read: NodeAccess::Unavailable,
+                },
+            ],
             ..Default::default()
         };
         for &lang in Language::ALL {
@@ -309,6 +365,8 @@ mod tests {
             assert!(labels.iter().any(|s| s == tr("Check Wayland")));
             let line = trf!("Readable input interfaces · {0} of {1}", 1, 3);
             assert!(labels.contains(&line));
+            assert!(labels.iter().any(|s| s == "/dev/input/event300"));
+            assert!(labels.iter().any(|s| s == tr("Access denied")));
             assert!(setup.pending.is_none() && !setup.pointer && setup.saved.is_none());
             let (tx, rx) = mpsc::channel();
             setup.pending = Some(rx);

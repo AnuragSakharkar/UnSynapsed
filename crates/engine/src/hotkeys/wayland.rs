@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use futures_lite::{StreamExt, future};
 use keymap::Keymap;
 pub use sensor::Sensor;
-pub use status::DesktopCheck;
+pub use status::{DesktopCheck, InputEvent, InputKind, NodeAccess};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},

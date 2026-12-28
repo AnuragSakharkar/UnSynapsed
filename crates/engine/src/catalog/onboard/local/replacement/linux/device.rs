@@ -281,19 +281,11 @@ fn usb_number(path: &Path, name: &str) -> Option<u16> {
     u16::from_str_radix(fs::read_to_string(path.join(name)).ok()?.trim(), 16).ok()
 }
 
-// sysfs prints native words most significant first. A malformed word
-// cannot exclude a candidate. Leave its classification to EVIOCGBIT.
+// A malformed word cannot exclude a candidate. Leave its classification
+// to EVIOCGBIT.
 fn advertised(keys: &str, code: u16) -> bool {
-    let bit = usize::from(code);
-    let width = usize::BITS as usize;
-    keys.split_ascii_whitespace()
-        .rev()
-        .nth(bit / width)
-        .is_some_and(|s| {
-            usize::from_str_radix(s, 16).map_or(true, |v| v & (1 << (bit % width)) != 0)
-        })
+    units::sysfs::capability(keys, code).unwrap_or(true)
 }
-
 fn pad_candidate(pid: u16, source: usize, has: impl Fn(u16) -> bool) -> bool {
     // Menu Up on a Consumer Control node is also KEY_UP. Only a physical
     // key from the fixed grid can identify a possible switch collection.

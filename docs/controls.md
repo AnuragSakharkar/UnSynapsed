@@ -42,6 +42,7 @@ or key while scrolling.
   shortcut, select **Allow wheel input from this mouse for this session**.
   This requires an active, unlocked desktop with logind and
   [read access to that mouse](guide.md#linux-device-permissions). On Wayland,
+  [check the selected input interface](guide.md#wayland-input-setup), then
   approve the function key in the desktop portal or
   [select a USB source](guide.md#wayland-shortcut-source). The wheel still
   scrolls in apps. If the receiver combines wheel inputs, use the live

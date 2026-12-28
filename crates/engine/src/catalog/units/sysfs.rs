@@ -40,3 +40,16 @@ pub(crate) fn events(unit: Unit) -> anyhow::Result<BTreeMap<String, PathBuf>> {
     }
     Ok(found)
 }
+
+/// A sysfs capability bitmap prints native words most significant first.
+/// Distinguish an omitted leading zero from a malformed word.
+pub(crate) fn capability(keys: &str, code: u16) -> Option<bool> {
+    let bit = usize::from(code);
+    let width = usize::BITS as usize;
+    match keys.split_ascii_whitespace().rev().nth(bit / width) {
+        None => Some(false),
+        Some(word) => usize::from_str_radix(word, 16)
+            .ok()
+            .map(|v| v & (1 << (bit % width)) != 0),
+    }
+}

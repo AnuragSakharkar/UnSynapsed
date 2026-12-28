@@ -1,13 +1,39 @@
 //! Read-only desktop diagnostics on request. A portal version does not imply
 //! approval. File permissions do not prove that a particular switch exists.
 use super::{Connection, GLOBAL, OwnedValue, REMOTE, ROOT, SERVICE, Unit, clipboard};
+use crate::catalog::units::sysfs;
 use std::{
     ffi::CString,
     fs,
     os::unix::fs::{FileTypeExt, MetadataExt},
+    path::Path,
     time::Duration,
 };
 use tokio::time::timeout;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NodeAccess {
+    #[default]
+    Unavailable,
+    Denied,
+    Granted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    Keyboard,
+    Mouse,
+    Both,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputEvent {
+    pub number: u32,
+    pub interface: Option<u8>,
+    pub kind: InputKind,
+    pub read: NodeAccess,
+}
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct DesktopCheck {
@@ -16,8 +42,8 @@ pub struct DesktopCheck {
     pub remote: Option<u32>,
     pub screen: Option<u32>,
     pub clipboard: Option<u32>,
-    pub events: Option<(usize, usize)>,
-    pub uinput: bool,
+    pub inputs: Vec<InputEvent>,
+    pub uinput: NodeAccess,
 }
 
 impl DesktopCheck {
@@ -27,8 +53,12 @@ impl DesktopCheck {
             return Self::default();
         }
         let mut check = Self {
-            events: unit.and_then(events),
-            uinput: allowed("/dev/uinput", libc::W_OK, None),
+            inputs: unit.map(events).unwrap_or_default(),
+            uinput: permissions(
+                "/dev/uinput",
+                libc::W_OK,
+                Path::new("/sys/class/misc/uinput/dev"),
+            ),
             ..Self::default()
         };
         if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -87,41 +117,86 @@ async fn observe() -> bool {
     .is_ok()
 }
 
-fn events(unit: Unit) -> Option<(usize, usize)> {
-    let nodes = crate::catalog::units::sysfs::events(unit).ok()?;
-    if nodes.is_empty() {
-        return None;
-    }
-    let readable = nodes
-        .iter()
-        .filter(|(name, path)| {
-            let Ok(dev) = fs::read_to_string(path.join("dev")) else {
-                return false;
-            };
-            allowed(&format!("/dev/input/{name}"), libc::R_OK, Some(dev.trim()))
+fn events(unit: Unit) -> Vec<InputEvent> {
+    let Ok(nodes) = sysfs::events(unit) else {
+        return vec![];
+    };
+    let mut result: Vec<_> = nodes
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let number = name.strip_prefix("event")?.parse().ok()?;
+            let parent = sysfs::hid(unit, &path)?.parent()?;
+            let interface = fs::read_to_string(parent.join("bInterfaceNumber"))
+                .ok()
+                .and_then(|n| u8::from_str_radix(n.trim(), 16).ok());
+            let caps = path.parent()?.join("capabilities");
+            let kind = classify(
+                &fs::read_to_string(caps.join("key")).unwrap_or_default(),
+                &fs::read_to_string(caps.join("rel")).unwrap_or_default(),
+            );
+            let read = permissions(&format!("/dev/input/{name}"), libc::R_OK, &path.join("dev"));
+            Some(InputEvent {
+                number,
+                interface,
+                kind,
+                read,
+            })
         })
-        .count();
-    Some((readable, nodes.len()))
+        .collect();
+    result.sort_by_key(|event| event.number);
+    result
 }
 
-fn allowed(path: &str, mode: i32, device: Option<&str>) -> bool {
-    let Ok(m) = fs::symlink_metadata(path) else {
-        return false;
+// Hints for the permission list only. Never select a source for a shortcut,
+// recording, remap or grab on the basis of these coarse capabilities.
+fn classify(keys: &str, rel: &str) -> InputKind {
+    let typing = [30, 44]
+        .into_iter()
+        .all(|code| sysfs::capability(keys, code) == Some(true)); // A, Z
+    let pointer = sysfs::capability(keys, 0x110) == Some(true) // BTN_LEFT
+        && [0, 1].into_iter().all(|code| sysfs::capability(rel, code) == Some(true)); // REL_X/Y
+    match (typing, pointer) {
+        (true, true) => InputKind::Both,
+        (true, false) => InputKind::Keyboard,
+        (false, true) => InputKind::Mouse,
+        _ => InputKind::Other,
+    }
+}
+
+fn permissions(path: &str, mode: i32, identity: &Path) -> NodeAccess {
+    match fs::read_to_string(identity) {
+        Ok(dev) => access(path, mode, dev.trim()),
+        Err(_) => NodeAccess::Unavailable,
+    }
+}
+fn access(path: &str, mode: i32, device: &str) -> NodeAccess {
+    let unavailable = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            NodeAccess::Denied
+        } else {
+            NodeAccess::Unavailable
+        }
+    };
+    let m = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) => return unavailable(e),
     };
     if !m.file_type().is_char_device()
-        || device
-            .is_some_and(|d| d != format!("{}:{}", libc::major(m.rdev()), libc::minor(m.rdev())))
+        || device != format!("{}:{}", libc::major(m.rdev()), libc::minor(m.rdev()))
     {
-        return false;
+        return NodeAccess::Unavailable;
     }
     let Ok(name) = CString::new(path) else {
-        return false;
+        return NodeAccess::Unavailable;
     };
     // SAFETY: the NUL-terminated name is live. access checks permissions
     // without opening the node, reading events or creating a virtual device.
-    unsafe { libc::access(name.as_ptr(), mode) == 0 }
+    if unsafe { libc::access(name.as_ptr(), mode) } == 0 {
+        NodeAccess::Granted
+    } else {
+        unavailable(std::io::Error::last_os_error())
+    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,11 +206,43 @@ mod tests {
     }
     #[test]
     fn do_not_report_a_reused_or_symlinked_device_as_accessible() {
-        assert!(!allowed("/dev/null", libc::R_OK, Some("0:0")));
-        assert!(allowed("/dev/null", libc::W_OK, Some("1:3")));
+        assert_eq!(
+            access("/dev/null", libc::R_OK, "0:0"),
+            NodeAccess::Unavailable
+        );
+        assert_eq!(access("/dev/null", libc::W_OK, "1:3"), NodeAccess::Granted);
         let temp = tempfile::tempdir().unwrap();
         let link = temp.path().join("event0");
         std::os::unix::fs::symlink("/dev/null", &link).unwrap();
-        assert!(!allowed(link.to_str().unwrap(), libc::R_OK, Some("1:3")));
+        assert_eq!(
+            access(link.to_str().unwrap(), libc::R_OK, "1:3"),
+            NodeAccess::Unavailable
+        );
+    }
+
+    #[test]
+    fn a_volume_wheel_or_consumer_keys_alone_are_neither_mouse_nor_typing_keyboard() {
+        let bitmap = |codes: &[usize]| {
+            let width = usize::BITS as usize;
+            let mut words = vec![0usize; 0x110 / width + 1];
+            for &code in codes {
+                words[code / width] |= 1 << (code % width);
+            }
+            words
+                .iter()
+                .rev()
+                .map(|v| format!("{v:x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(classify(&bitmap(&[30, 44, 0x110]), "103"), InputKind::Both);
+        assert_eq!(classify(&bitmap(&[30, 44]), "100"), InputKind::Keyboard);
+        assert_eq!(classify(&bitmap(&[0x110]), "3"), InputKind::Mouse);
+        assert_eq!(
+            classify(&bitmap(&[115, 114, 0x110]), "100"),
+            InputKind::Other
+        );
+        assert_eq!(classify("?", "3"), InputKind::Other);
+        assert_eq!(classify("", ""), InputKind::Other);
     }
 }
