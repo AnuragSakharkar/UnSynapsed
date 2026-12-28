@@ -37,6 +37,17 @@ const _: () = assert!(
     "test-support disables hardware checks and must stay in dev-dependencies"
 );
 
+// Wayland groups the editor and recording indicator by desktop-file ID.
+// Keep the visible title and the app's storage directory independent of it.
+fn native_viewport() -> egui::ViewportBuilder {
+    let viewport = egui::ViewportBuilder::default();
+    #[cfg(target_os = "linux")]
+    if foreground::LINUX_SESSION.wayland {
+        return viewport.with_app_id(hotkeys::wayland::APP_ID);
+    }
+    viewport
+}
+
 fn main() -> eframe::Result {
     // ShellExecuteW can inherit the process environment without going
     // through child_command. Take the session override before launching
@@ -387,7 +398,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         #[cfg(windows)]
         renderer: desktop.renderer(opengl || rollback),
-        viewport: egui::ViewportBuilder::default()
+        viewport: native_viewport()
             .with_title(APP_NAME)
             .with_inner_size([1280., 910.])
             .with_min_inner_size([920., 630.])

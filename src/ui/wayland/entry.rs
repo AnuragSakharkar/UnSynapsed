@@ -78,6 +78,15 @@ mod tests {
         assert!(!root.join("applications").exists());
         assert_eq!(set(Some(true))?, Entry::Present);
         let file = root.join("applications/io.github.remesis.UnSynapsed.desktop");
+        let id = crate::native_viewport().app_id;
+        if crate::foreground::LINUX_SESSION.wayland {
+            assert_eq!(
+                id.as_deref(),
+                file.file_stem().and_then(|name| name.to_str())
+            );
+        } else {
+            assert!(id.is_none());
+        }
         let contents = fs::read_to_string(&file)?;
         assert!(contents.contains(
             "Exec=\"/home/local user/10%%/UnSynapsed.AppImage\" --appimage-extract-and-run\n"

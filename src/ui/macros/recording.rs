@@ -240,7 +240,7 @@ impl App {
         } else {
             ctx.show_viewport_immediate(
                 ViewportId::from_hash_of("game-take"),
-                ViewportBuilder::default()
+                crate::native_viewport()
                     .with_title(tr("UnSynapsed · Recording"))
                     .with_inner_size([318., 64.])
                     .with_position([16., 16.])

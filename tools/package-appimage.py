@@ -140,6 +140,7 @@ X-AppImage-Version={version}
     copy(entry, root / "usr/share/applications" / entry.name)
     doc = root / "usr/share/doc/UnSynapsed"
     for path in ["LICENSE", "README.md", "CONTRIBUTING.md", "docs/guide.md",
+                 "docs/hyperboost.md", "integrations/wayland/README.md",
                  "assets/devices/README.md", "assets/audio/README.md", "assets/unicode-license.txt",
                  "assets/languages/flags/LICENSE.md", "assets/languages/fonts/OFL.txt",
                  "release/public-key.hex", "tools/verify-release.py"]:
