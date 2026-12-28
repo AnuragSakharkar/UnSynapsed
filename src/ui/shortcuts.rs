@@ -24,6 +24,8 @@ pub(super) mod sensitivity;
 mod sound;
 pub(super) mod stand;
 mod text;
+#[cfg(target_os = "linux")]
+mod wayland;
 use crate::catalog::onboard::local::desktop as playback;
 use crate::catalog::sensitivity::{Action as Adjustment, Sensor};
 use crate::{
@@ -215,6 +217,8 @@ pub(super) fn macro_notice(ui: &mut Ui) {
 #[derive(Default)]
 pub(super) struct State {
     pub registry: Registry,
+    #[cfg(target_os = "linux")]
+    source_choice: Option<crate::catalog::units::Unit>,
     #[cfg(any(windows, target_os = "linux"))]
     media_row: media_row::State,
     sensitivity: BTreeMap<Chord, sensitivity::Registration>,
@@ -303,7 +307,11 @@ impl State {
         if let Some(pending) = &mut self.scroll {
             pending.revoke();
         }
+        #[cfg(target_os = "linux")]
+        let source = self.registry.wayland_source();
         self.registry = Registry::default();
+        #[cfg(target_os = "linux")]
+        self.registry.set_wayland_source(source);
     }
 
     // The foreground may already have suspended its listeners. A second
@@ -1408,7 +1416,7 @@ impl App {
             heading(ui, tr("Global shortcuts"));
             #[cfg(target_os = "linux")]
             if portal {
-                caption(ui, tr(crate::hotkeys::wayland::NOTICE));
+                self.wayland_sources(ui);
                 if self
                     .shortcuts
                     .registry
@@ -1691,6 +1699,15 @@ impl App {
                     // reviewed and reassigned to a local key.
                     ui.label(tr("This key has no macOS equivalent."));
                     false
+                };
+                #[cfg(target_os = "linux")]
+                let approved = if self.shortcuts.registry.wayland_source().is_some()
+                    && !crate::hotkeys::wayland::usb_trigger(d.key)
+                {
+                    caption(ui, tr(crate::hotkeys::wayland::FUNCTION_ONLY));
+                    false
+                } else {
+                    approved
                 };
                 #[cfg(target_os = "linux")]
                 let approved = approved

@@ -353,7 +353,7 @@ If a save fails, read the button again before retrying. A timeout can leave a fu
 
 F1–F3 control mute and volume. F4 sends Super+P for projection. F5–F7 control playback. F8 and F9 adjust the laptop display if the OS supports it. F10 and F11 adjust keyboard brightness when lighting management is enabled. Fn, F12 and modified combinations such as Alt+F4 keep their usual behavior. The software option cannot invert the physical Fn layer. Existing shortcuts take priority. Linked input sessions can temporarily take over. On Wayland, approve the shortcuts and playback in the desktop portals.
 
-**Mouse Button 6** · On macOS and Linux, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. On Wayland, the desktop must approve the free function key and all 15 modifier combinations. The input portal sends the Linux Forward button. Games that only accept physical mouse input may ignore the click.
+**Mouse Button 6** · On macOS and Linux, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. On Wayland, the desktop portal must approve the free function key and all 15 modifier combinations. The optional [USB shortcut source](#wayland-shortcut-source) leaves modifiers alone and listens for the physical function key on the selected device. Both send the Linux Forward button. Games that only accept physical mouse input may ignore the click.
 
 For a Windows or Linux shortcut with the Windows key, capture the other keys first and click **+ Super (Win)**. Capturing a new shortcut replaces the previous combination.
 
@@ -498,6 +498,17 @@ For a **Naga V3 Pro** over Bluetooth, save the onboard profiles over USB or the 
 3. Review the link on Wayland, even if you previously approved it on X11. Open the game, release the selected controls and leave UnSynapsed running. The app checks the USB connection and takes exclusive access to matching interfaces while focused. It forwards unrelated input on those interfaces through virtual devices. If two interfaces claim the same key, another app owns the input, or a controller shares the interface, the link may stop instead of taking it over.
 4. **Gaming Mode** can also block selected shortcuts on that keyboard for the current session. Start it separately on the device page. Stop it before assigning the same inputs to a linked game. A device with onboard support can use its own settings without this software routing.
 
+### Wayland shortcut source
+
+The default for **App Shortcuts** is the desktop’s Global Shortcuts portal. Approve the requested key and keep the suggested mapping. Profile, lighting, launch and recording shortcuts work with that permission alone. Playback also requests input control through Remote Desktop. Use **Retry Wayland access** if a request expired or the service restarted.
+
+If your compositor lacks those portals, open **App Shortcuts > Wayland without desktop portals**, select one connected Razer USB device and choose **Use this device for this session**. This is a separate opt-in. A denied portal request never switches the source. Choose **Use desktop portals** to switch back.
+
+- Choose an unused F13–F24 trigger without modifiers. UnSynapsed listens for the assigned keys on that device only. The key still reaches the desktop and other apps. For example, some layouts map F20 to microphone mute. The app skips recognized system actions. It cannot distinguish devices sharing a single dock input or guess between two matching keyboard interfaces.
+- This option needs a local unlocked session with logind and read access to the selected event node. To send input, set up [focus detection and uinput](#wayland-input-setup). Locking the desktop or disconnecting the selected device stops the listener. Review the device and retry after unlocking or reconnecting. Restarting the app restores the portal default.
+- Text playback replaces the clipboard and requires the compositor’s ext-data-control or wlr-data-control protocol. UnSynapsed only offers the requested text. It never reads an existing selection. Absolute positions need one connected display. Adding another display stops absolute pointer playback until you review the setup.
+- The USB source cannot receive shortcuts from a second keyboard or another app. Switch to portals to use those triggers or a Blade’s software multimedia row.
+
 ## Moving device profiles from Synapse 4
 
 Choose **Settings → Profiles → Import Razer profiles** to import supported models and the macros their assignments use. If Synapse is unavailable, use a [copied database](#copy-a-synapse-4-database-from-windows). To include standalone macros, use **Open setup** or **Macro → … → Import**.
@@ -572,7 +583,7 @@ If a macro contains only a press or a chord with no release, **Hold until releas
 - Choose a recording key that is free under **App Shortcuts**. If an older recording key conflicts, the enabled app shortcut keeps that key. You can still click **Record** and press Escape to stop, or choose another key.
 - In **This window**, Escape or a focus change stops recording. On compatible keyboards you can arm the on-the-fly key for one take. Use the same key to stop and choose the destination.
 - To record in a linked game, pick the game, up to 16 keys and a free function key. Click **Arm**, focus the game and press the function key to start or stop. Capture includes mouse buttons. Switching windows ends the take. Enable **Record wheel in game** to include discrete wheel turns. They still reach the game. On X11, wheel recording requires XInput 2.1.
-- **Wayland** · Use the exact game executable in Linked Games and [enable focus detection](#wayland-input-setup). Pick the USB keyboard or keypad for the selected keys and a USB mouse if you want its buttons or wheel. Approve the recording key in the Global Shortcuts prompt. The take needs read access to the selected input nodes. It does not block input or require a virtual device. To include cursor positions, enable the [pointer helper](../integrations/wayland/README.md#optional-pointer-support). Losing focus, locking the session or disconnecting a selected device ends the take.
+- **Wayland** · Use the exact game executable in Linked Games and [enable focus detection](#wayland-input-setup). Pick the USB keyboard or keypad for the selected keys and a USB mouse if you want its buttons or wheel. Approve the recording key in the Global Shortcuts prompt or [choose a USB source](#wayland-shortcut-source). The take needs read access to the selected input nodes. It does not block input or require a virtual device. To include cursor positions, enable the [pointer helper](../integrations/wayland/README.md#optional-pointer-support). Losing focus, locking the session or disconnecting a selected device ends the take.
 - Each Standard macro remembers its recording delay mode. Choose recorded, fixed, randomized or no delays. The duration and random range are shared. These choices affect future recordings. Random ranges vary on each local playback. The timer shows the full range, including loops. **Freeze** samples each selected range once for a fixed timeline you can upload.
 - For pointer movement, **Screen** uses absolute positions. **Scale window to screen** maps the editor to the full display. **Foreground** scales to the active window and **Start Point** measures from the initial pointer position. Those last two require local playback.
 
@@ -603,10 +614,10 @@ Keep UnSynapsed running, including in the tray. The device sends a function key 
 Linux works without OpenRazer. Check [device permissions](#linux-device-permissions) if the app cannot read the button.
 
 - **X11** uses a local key grab and XTest. Playback stops when the active window changes.
-- **Wayland** needs the desktop’s Global Shortcuts and Remote Desktop portals. Approve the suggested shortcut and input control. Ordinary key, button, wheel, media and delay steps require no screen sharing. Some layouts display F13 as Tools. If access was denied, use **Retry Wayland access**.
+- **Wayland** uses the desktop’s Global Shortcuts and Remote Desktop portals by default. A [USB shortcut source](#wayland-shortcut-source) is available on desktops without them. Approve the suggested shortcut and input control. Ordinary key, button, wheel, media and delay steps require no screen sharing. Some layouts display F13 as Tools. If access was denied, use **Retry Wayland access**.
 - For buttons that require a desktop shortcut, **Save Draft** is available while Wayland approval is pending. It keeps the macro name and playback method in the local profile. The button stays unchanged. Reopen it, select **Use macro**, approve the shortcut and save to activate it.
 - Wayland playback stops on a window change when [focus tracking](../integrations/wayland/README.md) is available. With portal access alone it can follow focus. Stay in the intended app. Text shortcuts and macro steps that need the clipboard require both verified focus and clipboard access. UnSynapsed offers the new text and sends Paste. It never reads the previous clipboard. Device switches also require verified focus.
-- For pointer positions on Wayland, choose one monitor when prompted. UnSynapsed uses its logical dimensions without reading video frames. Positions relative to the window or starting point also need the optional [pointer helper](../integrations/wayland/README.md#optional-pointer-support) and a matching monitor. If the desktop cannot grant a required permission, the macro stops before its first step.
+- For pointer positions through the Wayland portal, choose one monitor when prompted. UnSynapsed uses its logical dimensions without reading video frames. Positions relative to the window or starting point also need the optional [pointer helper](../integrations/wayland/README.md#optional-pointer-support) and a matching monitor. If the desktop cannot grant a required permission, the macro stops before its first step.
 
 ### Onboard macro slots
 
@@ -837,7 +848,7 @@ Keep UnSynapsed running. If you see **Save locally**, the physical button stays 
 
 Separate presses can start applications while an earlier target is still being verified. If too many requests arrive at once, UnSynapsed shows a warning and discards the excess. Press the shortcut again once the checks finish.
 
-Global launch shortcuts work on Windows, macOS and Linux. On Wayland, approve launch, profile, device and lighting shortcuts through the desktop’s Global Shortcuts portal. [Playback](#play-in-unsynapsed) also requires the Remote Desktop portal and a function key without modifiers.
+Global launch shortcuts work on Windows, macOS and Linux. On Wayland, use the desktop’s Global Shortcuts portal or [select one USB shortcut source](#wayland-shortcut-source). [Playback](#play-in-unsynapsed) also needs input permission and a function key without modifiers.
 
 ## Privacy and files
 

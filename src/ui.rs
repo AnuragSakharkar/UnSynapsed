@@ -59,6 +59,8 @@ mod switching;
 mod sync;
 mod units;
 mod updates;
+#[cfg(target_os = "linux")]
+mod wayland;
 mod welcome;
 mod window;
 mod wireless;

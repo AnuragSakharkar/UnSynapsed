@@ -17,17 +17,22 @@ pub enum Kind {
     Lighting,
 }
 
+pub(super) const KEYBOARD: u32 = 1;
+pub(super) const POINTER: u32 = 2;
+
 impl Kind {
+    // XDG RemoteDesktop DeviceType bits. The grant is intersected again
+    // with this exact action before a player can use it.
+    pub(super) fn input(self) -> u32 {
+        match self {
+            Self::Media | Self::Text => KEYBOARD,
+            Self::Mouse => POINTER,
+            Self::Macro | Self::Timeline { .. } | Self::Combined => KEYBOARD | POINTER,
+            _ => 0,
+        }
+    }
     pub(crate) fn remote(self) -> bool {
-        matches!(
-            self,
-            Self::Macro
-                | Self::Timeline { .. }
-                | Self::Media
-                | Self::Combined
-                | Self::Text
-                | Self::Mouse
-        )
+        self.input() != 0
     }
 
     pub(super) fn windowed(self) -> bool {

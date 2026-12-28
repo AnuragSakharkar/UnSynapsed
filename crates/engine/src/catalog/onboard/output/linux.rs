@@ -141,6 +141,12 @@ impl Output {
         self.keyboard.event(EV_KEY, key, i32::from(pressed))
     }
 
+    /// A reviewed shortcut output already uses an evdev code. Only keys
+    /// from the same compiled table were enabled when creating this node.
+    pub(crate) fn shortcut(&mut self, key: u16, pressed: bool) -> Result<()> {
+        self.keyboard.event(EV_KEY, key, i32::from(pressed))
+    }
+
     pub fn media(&mut self, usage: u16, pressed: bool) -> Result<()> {
         let key = media_code(usage).context("Unsupported media control")?;
         self.keyboard.event(EV_KEY, key, i32::from(pressed))

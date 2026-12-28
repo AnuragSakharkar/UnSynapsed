@@ -5,7 +5,6 @@
 use super::*;
 use crate::{catalog::PRODUCTS, controls::State, foreground::Target};
 
-const MASK: libc::Ioctl = libc::_IOW::<libc::input_mask>(E, 0x93);
 const BUTTONS: [u16; 5] = [0x110, 0x111, MIDDLE, 0x113, 0x114];
 const ESC: u16 = 1;
 const NO_MATCH: &str = "Linux did not expose all selected controls on this device.";
@@ -78,22 +77,12 @@ impl Channel {
 
     fn open(file: File, channel: Self) -> Result<Input> {
         let fd = file.as_raw_fd();
-        let set = |kind, bits: u32| {
-            let mask = libc::input_mask {
-                type_: kind,
-                codes_size: size_of_val(&bits) as u32,
-                codes_ptr: std::ptr::addr_of!(bits) as u64,
-            };
-            // SAFETY: EVIOCSMASK copies this live u32. Type 0 is the event
-            // class filter for this descriptor only, independent of EVIOCGKEY.
-            check(unsafe { libc::ioctl(fd, MASK, &mask) })
-        };
-        set(0, 0)?;
+        function::mask(fd, 0, &[0])?;
         if channel.wheel != 0 {
-            set(u32::from(REL), channel.wheel)?;
+            function::mask(fd, REL, &[channel.wheel])?;
             // Discard events queued before the mask took effect.
             read_events(fd, |_| Ok(()))?;
-            set(0, 1 << REL)?;
+            function::mask(fd, 0, &[1 << REL])?;
         }
         Ok(Input { file, channel })
     }

@@ -1,9 +1,13 @@
 //! Device shortcuts need only the GlobalShortcuts portal. A separately
 //! approved RemoteDesktop session is used for playback. Clipboard text
 //! and absolute pointer movement require their own capabilities.
+//! An opted-in USB session has its own triggers and delivery lifetime.
+//! A failed or revoked portal grant never switches to it.
 use super::*;
 mod clipboard;
+mod device;
 mod keymap;
+mod native;
 mod pointer;
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_lite::{StreamExt, future};
@@ -34,6 +38,8 @@ type Fields = std::collections::HashMap<String, OwnedValue>;
 type Path = OwnedObjectPath;
 
 mod routes;
+use crate::catalog::units::Unit;
+pub use device::{FUNCTION_ONLY, trigger as usb_trigger};
 pub use routes::Kind;
 type Routes = BTreeMap<Chord, Kind>;
 
@@ -44,6 +50,41 @@ pub fn session() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn request_only_the_inputs_needed_by_bound_actions() {
+        let media = Chord { usage: 58, mods: 0 };
+        let mouse = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let text = Chord {
+            usage: 105,
+            mods: 0,
+        };
+        let profile = Chord {
+            usage: 106,
+            mods: 0,
+        };
+        let keys = Routes::from([
+            (media, Kind::Media),
+            (mouse, Kind::Mouse),
+            (text, Kind::Text),
+            (profile, Kind::Profile),
+        ]);
+        assert_eq!(requested(&keys, &BTreeSet::from([profile])), 0);
+        assert_eq!(requested(&keys, &BTreeSet::from([profile, media, text])), 1);
+        assert_eq!(requested(&keys, &BTreeSet::from([profile, mouse])), 2);
+        assert_eq!(requested(&keys, &BTreeSet::from([text, mouse])), 3);
+        assert_eq!(
+            Kind::Timeline {
+                text: false,
+                pointer: true
+            }
+            .input(),
+            3
+        );
+    }
+
     #[test]
     fn activation_is_edge_triggered_and_release_is_independent() {
         let state = State::default();
@@ -167,6 +208,7 @@ mod tests {
             playback: Ok(None),
         }));
         let listener = Listener {
+            source: None,
             keys,
             state: state.clone(),
             _cancel: cancel,
@@ -279,6 +321,7 @@ mod tests {
         let (cancel, _stop) = tokio::sync::oneshot::channel();
         let registry = Registry {
             portal: Some(Listener {
+                source: None,
                 keys,
                 state: state.clone(),
                 _cancel: cancel,
@@ -422,15 +465,17 @@ struct Grant {
 }
 
 pub(super) struct Listener {
+    source: Option<Unit>,
     pub(super) keys: Routes,
     state: Arc<State>,
     _cancel: tokio::sync::oneshot::Sender<()>,
 }
 impl Listener {
-    pub(super) fn start(keys: Routes, events: Events) -> Self {
+    pub(super) fn start(keys: Routes, events: Events, source: Option<Unit>) -> Self {
         let (send, stop) = tokio::sync::oneshot::channel();
         let state = Arc::new(State::default());
         let listener = Self {
+            source,
             keys: keys.clone(),
             state: state.clone(),
             _cancel: send,
@@ -448,7 +493,14 @@ impl Listener {
                                 let _ = stop.await;
                                 Ok(())
                             },
-                            listen(&keys, &events, &state),
+                            async {
+                                match source {
+                                    Some(unit) => {
+                                        device::listen(unit, &keys, &events, &state).await
+                                    }
+                                    None => listen(&keys, &events, &state).await,
+                                }
+                            },
                         ))
                     });
                 state.closed.store(true, Ordering::SeqCst);
@@ -476,6 +528,9 @@ impl Listener {
         self.state.unavailable.get()
     }
     pub(super) fn error(&self, chord: Chord) -> Option<String> {
+        if self.source.is_some() && !device::trigger(chord) {
+            return Some(device::FUNCTION_ONLY.into());
+        }
         if self
             .unavailable()
             .is_some_and(|keys| keys.contains(&chord.usage))
@@ -498,6 +553,7 @@ impl Listener {
                     None
                 }
             }
+            Some(Ok(_)) if self.source.is_some() => Some(device::ENDED.into()),
             Some(Ok(_)) => Some(format!(
                 "Assign {} in the desktop shortcut prompt.",
                 chord.label()
@@ -519,6 +575,7 @@ impl Listener {
             return None;
         }
         let mut approved = access.clone();
+        approved.input &= kind.input();
         if !kind.text() {
             approved.clipboard = None;
         }
@@ -534,22 +591,49 @@ impl Drop for Listener {
     }
 }
 
-#[derive(Clone)]
-pub struct Access {
-    state: std::sync::Weak<State>,
+struct Wire {
     bus: Connection,
     owner: String,
     remote: Path,
+}
+#[derive(Clone)]
+enum Transport {
+    Desktop(Arc<Wire>),
+    Usb(device::Output),
+}
+#[derive(Clone)]
+pub struct Access {
+    state: std::sync::Weak<State>,
+    transport: Transport,
     activation: Option<(Chord, Instant)>,
     window: Option<u64>,
-    display: Option<pointer::Display>,
+    input: u32,
+    display: Option<pointer::Position>,
     clipboard: Option<clipboard::Offer>,
 }
 impl Access {
+    fn wire(&self) -> Result<&Wire> {
+        let Transport::Desktop(wire) = &self.transport else {
+            bail!(REQUIREMENTS)
+        };
+        Ok(wire)
+    }
     fn unavailable(&self, kind: Kind) -> Option<&'static str> {
-        if kind.text() && self.clipboard.is_none() {
+        if self.input & kind.input() != kind.input() {
+            Some(INPUT_REQUIRED)
+        } else if kind.text()
+            && !self
+                .clipboard
+                .as_ref()
+                .is_some_and(clipboard::Offer::available)
+        {
             Some(clipboard::DENIED)
-        } else if kind.pointer() && self.display.is_none() {
+        } else if kind.pointer()
+            && !self
+                .display
+                .as_ref()
+                .is_some_and(pointer::Position::available)
+        {
             Some("Choose one monitor for pointer playback.")
         } else {
             None
@@ -559,7 +643,8 @@ impl Access {
         self.state.upgrade().is_some_and(|s| {
             s.playable()
                 && (self.activation.is_none()
-                    || s.accepts_window(self.window, crate::foreground::shortcut_window()))
+                    || ((self.window.is_some() || matches!(self.transport, Transport::Desktop(_)))
+                        && s.accepts_window(self.window, crate::foreground::shortcut_window())))
         })
     }
     pub fn same(&self, other: &Self) -> bool {
@@ -589,57 +674,64 @@ impl Access {
         // A cancelled player must still attempt to release its own holds
         // against the original session. No new actions after revocation.
         ensure!(
-            !down || self.active(),
+            !down
+                || (self.active()
+                    && (!matches!(self.transport, Transport::Usb(_))
+                        || self.has_window() && self.activation.is_some())),
             "Desktop access ended. Enable the shortcut again to reconnect."
         );
         Ok(())
     }
     // Called on the playback worker, never on the UI or D-Bus thread.
-    fn notify(&self, method: &str, body: &(Path, Options<'_>, i32, u32)) -> Result<()> {
-        let bus = zbus::blocking::Connection::from(self.bus.clone());
-        bus.call_method(Some(self.owner.as_str()), ROOT, Some(REMOTE), method, body)?;
+    fn notify(&self, method: &str, code: i32, down: bool) -> Result<()> {
+        let wire = self.wire()?;
+        let bus = zbus::blocking::Connection::from(wire.bus.clone());
+        bus.call_method(
+            Some(wire.owner.as_str()),
+            ROOT,
+            Some(REMOTE),
+            method,
+            &(&wire.remote, Options::new(), code, u32::from(down)),
+        )?;
         Ok(())
     }
     pub fn key(&self, code: u16, down: bool) -> Result<()> {
+        ensure!(self.input & routes::KEYBOARD != 0, INPUT_REQUIRED);
         self.check(down)?;
-        self.notify(
-            "NotifyKeyboardKeycode",
-            &(
-                self.remote.clone(),
-                Options::new(),
-                i32::from(code),
-                u32::from(down),
-            ),
-        )
+        if let Transport::Usb(out) = &self.transport {
+            return out.send(|device| device.shortcut(code, down));
+        }
+        self.notify("NotifyKeyboardKeycode", i32::from(code), down)
     }
     pub fn mouse(&self, id: u8, down: bool) -> Result<()> {
+        ensure!(self.input & routes::POINTER != 0, INPUT_REQUIRED);
         self.check(down)?;
-        let code = match id {
-            1..=6 => 0x110 + i32::from(id - 1),
+        if !down && matches!(id, 9 | 10 | 104 | 105) {
+            return Ok(());
+        }
+        if let Transport::Usb(out) = &self.transport {
+            return out.send(|device| device.mouse(id, down));
+        }
+        match id {
+            1..=6 => self.notify("NotifyPointerButton", 0x110 + i32::from(id - 1), down),
             9 | 10 | 104 | 105 => {
-                if down {
-                    let axis = u32::from(id >= 104);
-                    let steps: i32 = if matches!(id, 9 | 104) { -1 } else { 1 };
-                    let bus = zbus::blocking::Connection::from(self.bus.clone());
-                    bus.call_method(
-                        Some(self.owner.as_str()),
-                        ROOT,
-                        Some(REMOTE),
-                        "NotifyPointerAxisDiscrete",
-                        &(&self.remote, Options::new(), axis, steps),
-                    )?;
-                }
-                return Ok(());
+                let axis = u32::from(id >= 104);
+                let steps: i32 = if matches!(id, 9 | 104) { -1 } else { 1 };
+                let wire = self.wire()?;
+                let bus = zbus::blocking::Connection::from(wire.bus.clone());
+                bus.call_method(
+                    Some(wire.owner.as_str()),
+                    ROOT,
+                    Some(REMOTE),
+                    "NotifyPointerAxisDiscrete",
+                    &(&wire.remote, Options::new(), axis, steps),
+                )?;
+                Ok(())
             }
             _ => bail!("Unsupported mouse button"),
-        };
-        self.notify(
-            "NotifyPointerButton",
-            &(self.remote.clone(), Options::new(), code, u32::from(down)),
-        )
+        }
     }
 }
-
 // The same connection carries the shortcut session and the optional
 // RemoteDesktop prompt. Check shortcut changes even while waiting for a
 // response to that second prompt.
@@ -917,6 +1009,15 @@ fn matching(map: &Keymap, keys: &Routes, entries: Vec<(String, Fields)>) -> BTre
     bound
 }
 
+const INPUT_REQUIRED: &str = "Approve keyboard and pointer input for macro playback.";
+
+fn requested(keys: &Routes, bound: &BTreeSet<Chord>) -> u32 {
+    bound
+        .iter()
+        .filter_map(|c| keys.get(c))
+        .fold(0, |a, kind| a | kind.input())
+}
+
 async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
     let remote = portal.create(REMOTE, "playback").await?;
     // Most bindings require only input control. Request extra capabilities
@@ -924,7 +1025,8 @@ async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
     let review = portal.review.as_ref().context(REQUIREMENTS)?;
     let wants_text = review.bound.iter().any(|c| review.keys[c].text());
     let wants_display = review.bound.iter().any(|c| review.keys[c].pointer());
-    let options = Options::from([("types", Value::from(3u32))]);
+    let requested = requested(&review.keys, &review.bound);
+    let options = Options::from([("types", Value::from(requested))]);
     portal
         .request(REMOTE, "SelectDevices", &(&remote, options))
         .await?;
@@ -939,20 +1041,22 @@ async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
         .get("devices")
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or_default();
-    ensure!(
-        devices & 3 == 3,
-        "Approve keyboard and pointer input for macro playback."
-    );
+    let input = devices & requested;
+    ensure!(input != 0, INPUT_REQUIRED);
     Ok(Access {
         state: Arc::downgrade(state),
-        bus: portal.bus.clone(),
-        owner: portal.owner.clone(),
-        remote,
+        transport: Transport::Desktop(Arc::new(Wire {
+            bus: portal.bus.clone(),
+            owner: portal.owner.clone(),
+            remote,
+        })),
         activation: None,
         window: None,
+        input,
         display: wants_display
             .then(|| pointer::Display::parse(&mut fields))
-            .flatten(),
+            .flatten()
+            .map(pointer::Position::Monitor),
         clipboard: (asked
             && fields
                 .get("clipboard_enabled")
@@ -992,7 +1096,7 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
     ensure!(keys.iter().all(|(&c, kind)| kind.accepts(c)), REQUIREMENTS);
     let expanded = routes::expanded(keys)?;
     let keys = &expanded;
-    let map = Keymap::current();
+    let map = Keymap::current().await;
     let labels = proposals(keys, &map, state);
     if labels.is_empty() {
         events.wake.now();
@@ -1052,7 +1156,8 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
         .as_ref()
         .ok()
         .and_then(|p| p.as_ref())
-        .map(|a| a.remote.clone());
+        .and_then(|a| a.wire().ok())
+        .map(|w| w.remote.clone());
     let mut enabled: BTreeMap<_, _> = review
         .bound
         .iter()

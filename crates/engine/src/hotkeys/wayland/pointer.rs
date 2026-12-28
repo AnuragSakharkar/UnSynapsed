@@ -11,6 +11,20 @@ pub(super) struct Display {
     origin: Option<[i32; 2]>,
 }
 
+#[derive(Clone)]
+pub(super) enum Position {
+    Monitor(Display),
+    /// Coordinates on the compositor's virtual absolute pointer.
+    Seat(native::Session),
+}
+impl Position {
+    pub(super) fn available(&self) -> bool {
+        match self {
+            Self::Monitor(_) => true,
+            Self::Seat(session) => session.pointer(),
+        }
+    }
+}
 impl Display {
     pub(super) async fn select(portal: &mut Portal, remote: &Path) -> Result<()> {
         let options = Options::from([
@@ -62,7 +76,14 @@ impl Access {
     pub(crate) fn check_pointer(&self, relative: bool) -> Result<()> {
         let d = self
             .display
+            .as_ref()
             .context("Choose one monitor for pointer playback.")?;
+        if let Position::Seat(session) = d {
+            ensure!(
+                session.pointer(),
+                "Choose one monitor for pointer playback."
+            );
+        }
         if relative {
             // The compositor must agree about the selected output and
             // focused surface before converting desktop-relative actions.
@@ -81,7 +102,13 @@ impl Access {
                 }
             };
             ensure!(
-                self.has_window() && d.size == geometry.screen && d.origin == Some(geometry.origin),
+                self.has_window()
+                    && match d {
+                        Position::Monitor(monitor) =>
+                            monitor.size == geometry.screen
+                                && monitor.origin == Some(geometry.origin),
+                        Position::Seat(session) => session.pointer(),
+                    },
                 "Choose the display with the active window."
             );
         }
@@ -90,16 +117,26 @@ impl Access {
     pub(crate) fn motion(&self, x: u16, y: u16) -> Result<()> {
         let d = self
             .display
+            .as_ref()
             .context("Choose one monitor for pointer playback.")?;
-        let [x, y] = d.coordinates(x, y);
         self.check(true)?;
-        let bus = zbus::blocking::Connection::from(self.bus.clone());
+        ensure!(self.input & routes::POINTER != 0, INPUT_REQUIRED);
+        let d = match (&self.transport, d) {
+            (Transport::Usb(output), Position::Seat(session)) if session.pointer() => {
+                return output.send(|device| device.cursor(x, y));
+            }
+            (Transport::Desktop(_), Position::Monitor(d)) => d,
+            _ => bail!(REQUIREMENTS),
+        };
+        let [x, y] = d.coordinates(x, y);
+        let wire = self.wire()?;
+        let bus = zbus::blocking::Connection::from(wire.bus.clone());
         bus.call_method(
-            Some(self.owner.as_str()),
+            Some(wire.owner.as_str()),
             ROOT,
             Some(REMOTE),
             "NotifyPointerMotionAbsolute",
-            &(&self.remote, Options::new(), d.node, x, y),
+            &(&wire.remote, Options::new(), d.node, x, y),
         )?;
         Ok(())
     }

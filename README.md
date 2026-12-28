@@ -34,7 +34,7 @@ Each archive and standalone binary has a detached Ed25519 signature. The app che
 
 For a single file on Linux x64, see [Run the AppImage](docs/guide.md#run-the-appimage). This option is available in builds after 0.5.0.
 
-On Linux, if a device appears but settings report `Permission denied`, follow [Linux device permissions](docs/guide.md#linux-device-permissions).
+On Linux, if a device appears but settings report `Permission denied`, follow [Linux device permissions](docs/guide.md#linux-device-permissions). On Wayland, see [Linked Games and game input](docs/guide.md#wayland-input-setup) and [shortcut permissions](docs/guide.md#wayland-shortcut-source).
 
 ### Build from source
 
