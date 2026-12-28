@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "อนุมัติการเล่นบน Wayland ใน “ทางลัดของแอป” ก่อน",
   "Approve clipboard access for text shortcuts.": "อนุญาตให้ปุ่มลัดข้อความเข้าถึงคลิปบอร์ด",
   "Approve keyboard and pointer input for macro playback.": "อนุญาตการป้อนข้อมูลจากแป้นพิมพ์และอุปกรณ์ชี้ตำแหน่งเพื่อเล่นมาโคร",
+  "Approve keyboard input for this shortcut.": "อนุญาตให้ป้อนข้อมูลด้วยแป้นพิมพ์สำหรับทางลัดนี้",
+  "Approve pointer input for this shortcut.": "อนุญาตให้ควบคุมตัวชี้สำหรับทางลัดนี้",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "อนุญาตปุ่มลัดบน Wayland การเล่นต้องได้รับสิทธิ์ควบคุมการป้อนข้อมูล และอาจเปลี่ยนไปตามหน้าต่างที่มีโฟกัส ข้อความต้องใช้คลิปบอร์ด เลือกจอภาพสำหรับตำแหน่งตัวชี้",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "อนุมัติปุ่มลัดที่ขอโดยไม่แก้ไข ในหน้าต่างยืนยันปุ่มลัดของเดสก์ท็อป",
   "Approve the shortcut in the Wayland prompt.": "อนุมัติทางลัดในหน้าต่างแจ้งของ Wayland",

@@ -513,7 +513,7 @@ If Linux reports two typing interfaces on one keyboard, go to **Settings > Devic
 
 ### Wayland shortcut source
 
-The default for **App Shortcuts** is the desktop’s Global Shortcuts portal. Approve the requested key and keep the suggested mapping. Profile, lighting, launch and recording shortcuts work with that permission alone. Playback also requests input control through Remote Desktop. Use **Retry Wayland access** if a request expired or the service restarted.
+The default for **App Shortcuts** is the desktop’s Global Shortcuts portal. Approve the requested key and keep the suggested mapping. Profile, lighting, launch and recording shortcuts work with that permission alone. UnSynapsed requests only the input types used by approved shortcuts through Remote Desktop. A keyboard-only macro needs keyboard access, scrolling needs pointer access and macros that only change profiles or audio need neither. Device actions inside macros require a verified active window. Use **Retry Wayland access** if a request expired or the service restarted.
 
 If your compositor lacks those portals, open **App Shortcuts > Wayland without desktop portals**, select one connected Razer USB device and choose **Use this device for this session**. This is a separate opt-in. A denied portal request never switches the source. Choose **Use desktop portals** to switch back.
 

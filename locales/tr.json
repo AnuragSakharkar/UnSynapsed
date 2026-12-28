@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Önce “Uygulama kısayolları” bölümünde Wayland oynatımına izin verin.",
   "Approve clipboard access for text shortcuts.": "Metin kısayolları için pano erişimini onaylayın.",
   "Approve keyboard and pointer input for macro playback.": "Makro oynatmak için klavye ve işaretçi girişine izin verin.",
+  "Approve keyboard input for this shortcut.": "Bu kısayol için klavye girişine izin verin.",
+  "Approve pointer input for this shortcut.": "Bu kısayol için işaretçi girişine izin verin.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Wayland kısayollarını onaylayın. Oynatma için giriş izni gerekir. Pencere değiştirdiğinizde giriş odağı takip edebilir. Metin için pano gerekir. İşaretçi konumları için bir monitör seçin.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "Masaüstünün kısayol iletişim kutusunda istenen kısayolları değiştirmeden onaylayın.",
   "Approve the shortcut in the Wayland prompt.": "Wayland isteminde kısayolu onaylayın.",

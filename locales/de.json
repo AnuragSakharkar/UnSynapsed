@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Erlauben Sie zuerst die Wayland-Wiedergabe unter „App-Kurzbefehle“.",
   "Approve clipboard access for text shortcuts.": "Erlaube den Zugriff auf die Zwischenablage für Textkürzel.",
   "Approve keyboard and pointer input for macro playback.": "Erlauben Sie Tastatur- und Zeigereingaben für die Makrowiedergabe.",
+  "Approve keyboard input for this shortcut.": "Erlaube Tastatureingaben für diesen Kurzbefehl.",
+  "Approve pointer input for this shortcut.": "Erlaube Zeigereingaben für diesen Kurzbefehl.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Bestätige die Tastenkürzel unter Wayland. Die Wiedergabe braucht Eingabezugriff und kann beim Fensterwechsel dem Fokus folgen. Text benötigt die Zwischenablage. Wähle für die Zeigerpositionen einen Monitor aus.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "Bestätigen Sie die angeforderten Tastenkürzel im Dialog der Desktop-Umgebung unverändert.",
   "Approve the shortcut in the Wayland prompt.": "Bestätigen Sie den Kurzbefehl in der Wayland-Abfrage.",

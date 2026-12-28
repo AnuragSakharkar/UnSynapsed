@@ -4,8 +4,14 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Kind {
+    // The reviewed, expanded program determines the input types.
+    // Macro and Timeline use both keyboard and pointer.
     Macro,
     Timeline { text: bool, pointer: bool },
+    KeyMacro { text: bool },
+    MouseMacro { absolute: bool },
+    Commands,
+    Scroll,
     Media,
     Combined,
     Text,
@@ -21,12 +27,40 @@ pub(super) const KEYBOARD: u32 = 1;
 pub(super) const POINTER: u32 = 2;
 
 impl Kind {
+    pub(crate) fn timeline(steps: &[crate::bindings::Step]) -> Self {
+        use crate::bindings::Step;
+        let mut keys = false;
+        let mut text = false;
+        let mut mouse = false;
+        let mut absolute = false;
+        // The player has already expanded loops, nested macros, paths,
+        // clicks and literal key sequences before calling this function.
+        for step in steps {
+            match step {
+                Step::Down(_) | Step::Up(_) | Step::Media(_) => keys = true,
+                Step::Text(_) => text = true,
+                Step::Buttons(_) | Step::Wheel(_) | Step::HorizontalWheel(_) => mouse = true,
+                Step::Offset(..) | Step::Foreground(..) | Step::Cursor(..) => absolute = true,
+                _ => {}
+            }
+        }
+        match (keys || text, mouse || absolute) {
+            (true, false) => Self::KeyMacro { text },
+            (false, true) => Self::MouseMacro { absolute },
+            (true, true) if text || absolute => Self::Timeline {
+                text,
+                pointer: absolute,
+            },
+            (true, true) => Self::Macro,
+            (false, false) => Self::Commands,
+        }
+    }
     // XDG RemoteDesktop DeviceType bits. The grant is intersected again
     // with this exact action before a player can use it.
     pub(super) fn input(self) -> u32 {
         match self {
-            Self::Media | Self::Text => KEYBOARD,
-            Self::Mouse => POINTER,
+            Self::Media | Self::Text | Self::KeyMacro { .. } => KEYBOARD,
+            Self::Mouse | Self::Scroll | Self::MouseMacro { .. } => POINTER,
             Self::Macro | Self::Timeline { .. } | Self::Combined => KEYBOARD | POINTER,
             _ => 0,
         }
@@ -35,20 +69,29 @@ impl Kind {
         self.input() != 0
     }
 
+    pub(crate) fn playback(self) -> bool {
+        self.remote() || self == Self::Commands
+    }
     pub(super) fn windowed(self) -> bool {
-        self.remote() && self != Self::Media || self == Self::Record
+        self.playback() && self != Self::Media || self == Self::Record
     }
 
     pub(super) fn text(self) -> bool {
-        matches!(self, Self::Text | Self::Timeline { text: true, .. })
+        matches!(
+            self,
+            Self::Text | Self::Timeline { text: true, .. } | Self::KeyMacro { text: true }
+        )
     }
     pub(super) fn pointer(self) -> bool {
-        matches!(self, Self::Timeline { pointer: true, .. })
+        matches!(
+            self,
+            Self::Timeline { pointer: true, .. } | Self::MouseMacro { absolute: true }
+        )
     }
 
     pub fn accepts(self, key: Chord) -> bool {
         key.valid()
-            && (!(self.remote() || self == Self::Record) || key.mods == 0)
+            && (!(self.playback() || self == Self::Record) || key.mods == 0)
             && (self != Self::Media || (58..=68).contains(&key.usage))
             && (self != Self::Mouse || (104..=115).contains(&key.usage))
     }
@@ -64,6 +107,12 @@ impl Kind {
     pub(super) fn id(self, key: Chord) -> String {
         let prefix = match self {
             Self::Macro => return key.label(),
+            Self::KeyMacro { text: false } => "key_macro",
+            Self::KeyMacro { text: true } => "key_macro_text",
+            Self::MouseMacro { absolute: false } => "mouse_macro",
+            Self::MouseMacro { absolute: true } => "mouse_macro_positions",
+            Self::Commands => "macro_actions",
+            Self::Scroll => "horizontal_scroll",
             Self::Timeline {
                 text: true,
                 pointer: true,
@@ -86,6 +135,12 @@ impl Kind {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Macro => "macro",
+            Self::KeyMacro { text: false } => "keyboard macro",
+            Self::KeyMacro { text: true } => "keyboard macro with clipboard",
+            Self::MouseMacro { absolute: false } => "mouse macro",
+            Self::MouseMacro { absolute: true } => "mouse macro with pointer positions",
+            Self::Commands => "device and audio actions",
+            Self::Scroll => "horizontal scroll",
             Self::Timeline {
                 text: true,
                 pointer: true,

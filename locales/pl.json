@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Najpierw zezwól na odtwarzanie w Waylandzie w sekcji „Skróty aplikacji”.",
   "Approve clipboard access for text shortcuts.": "Zezwól na dostęp do schowka dla skrótów tekstowych.",
   "Approve keyboard and pointer input for macro playback.": "Zezwól na używanie klawiatury i wskaźnika do odtwarzania makr.",
+  "Approve keyboard input for this shortcut.": "Zezwól na używanie klawiatury przez ten skrót.",
+  "Approve pointer input for this shortcut.": "Zezwól na sterowanie wskaźnikiem przez ten skrót.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Zatwierdź skróty w sesji Wayland. Odtwarzanie wymaga dostępu do urządzeń wejściowych i może podążać za aktywnym oknem. Tekst wymaga schowka. Wybierz monitor dla pozycji wskaźnika.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "W oknie skrótów środowiska graficznego zatwierdź żądane skróty bez zmian.",
   "Approve the shortcut in the Wayland prompt.": "Zatwierdź skrót w oknie Wayland.",

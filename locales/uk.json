@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Спочатку дозвольте відтворення у Wayland у розділі «Швидкі клавіші».",
   "Approve clipboard access for text shortcuts.": "Дозвольте доступ до буфера обміну для текстових скорочень.",
   "Approve keyboard and pointer input for macro playback.": "Дозвольте введення з клавіатури та вказівника для відтворення макросів.",
+  "Approve keyboard input for this shortcut.": "Дозвольте введення з клавіатури для цього сполучення клавіш.",
+  "Approve pointer input for this shortcut.": "Дозвольте керування вказівником для цього сполучення клавіш.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Дозвольте сполучення клавіш у Wayland. Для відтворення потрібен доступ до введення. У разі зміни активного вікна введення може перейти до нього. Для тексту потрібен буфер обміну. Виберіть монітор для позицій вказівника.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "У вікні скорочень стільничного середовища підтвердьте запитані скорочення без змін.",
   "Approve the shortcut in the Wayland prompt.": "Підтвердьте сполучення клавіш у вікні Wayland.",

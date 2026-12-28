@@ -91,6 +91,51 @@ mod tests {
     }
 
     #[test]
+    fn partial_input_approval_does_not_start_an_incompatible_timeline() {
+        use crate::bindings::Step;
+        use crate::catalog::levels::MicAction;
+        let key = Chord {
+            usage: 104,
+            mods: 0,
+        };
+        let audio = [Step::Audio(MicAction::Toggle)];
+        let keys = [Step::Down(4), Step::Up(4)];
+        let pointer = [Step::HorizontalWheel(true)];
+        let mixed = [Step::Down(4), Step::Wheel(true), Step::Up(4)];
+        let kinds = [
+            Kind::timeline(&audio),
+            Kind::timeline(&keys),
+            Kind::timeline(&pointer),
+            Kind::timeline(&mixed),
+            Kind::Scroll,
+        ];
+        assert_eq!(kinds.map(Kind::input), [0, 1, 2, 3, 2]);
+        assert_eq!(
+            kinds
+                .map(|k| k.id(key))
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .len(),
+            kinds.len()
+        );
+        let state = Arc::new(State::default());
+        let mut access = Access::commands(&state);
+        access.check_timeline(&audio).unwrap();
+        assert!(access.check_timeline(&keys).is_err());
+        access.input = routes::KEYBOARD;
+        assert_eq!(access.unavailable(Kind::Scroll), Some(POINTER_REQUIRED));
+        access.check_timeline(&keys).unwrap();
+        assert!(access.check_timeline(&mixed).is_err());
+        assert!(access.check_timeline(&[Step::Text("Ω".into())]).is_err());
+        access.input = routes::POINTER;
+        access.check_timeline(&pointer).unwrap();
+        assert!(access.check_timeline(&[Step::Cursor(1, 1)]).is_err());
+        access.input = routes::POINTER | routes::KEYBOARD;
+        access.check_timeline(&mixed).unwrap();
+        assert!(access.restrict(kinds[1]).check_timeline(&pointer).is_err());
+        assert!(access.restrict(kinds[2]).check_timeline(&keys).is_err());
+    }
+    #[test]
     fn activation_is_edge_triggered_and_release_is_independent() {
         let state = State::default();
         let update = |key, down| state.update(key, down, Instant::now());
@@ -432,11 +477,11 @@ impl State {
         // Stop existing workers and queued macro starts, preserve approved
         // device actions and their repeat suppression. Never prompt again.
         self.playback_ended.store(true, Ordering::SeqCst);
-        enabled.retain(|_, key| !keys.get(key).is_some_and(|kind| kind.remote()));
+        enabled.retain(|_, key| !keys.get(key).is_some_and(|kind| kind.playback()));
         self.held
             .lock()
             .unwrap()
-            .retain(|key, _| !keys.get(key).is_some_and(|kind| kind.remote()));
+            .retain(|key, _| !keys.get(key).is_some_and(|kind| kind.playback()));
         if let Some(Ok(grant)) = &mut *self.status.lock().unwrap() {
             grant.playback =
                 Err("Desktop access ended. Enable the shortcut again to reconnect.".into());
@@ -555,6 +600,15 @@ impl Listener {
             Some(Ok(a))
                 if a.bound.contains(&chord) && !self.state.closed.load(Ordering::SeqCst) =>
             {
+                if self.keys.get(&chord) == Some(&Kind::Commands) {
+                    if !self.state.playable() {
+                        return Some(
+                            "Desktop access ended. Enable the shortcut again to reconnect.".into(),
+                        );
+                    }
+                    return (!crate::games::wayland::available())
+                        .then(|| "This action needs a window-aware desktop.".into());
+                }
                 if self.keys.get(&chord).is_some_and(|kind| kind.remote()) {
                     match &a.playback {
                         Err(message) => Some(message.clone()),
@@ -579,8 +633,14 @@ impl Listener {
     pub(super) fn access(&self, chord: Chord) -> Option<Access> {
         let status = self.state.status.lock().ok()?;
         let grant = status.as_ref()?.as_ref().ok()?;
-        let access = grant.playback.as_ref().ok()?.as_ref()?;
         let kind = *self.keys.get(&chord)?;
+        if kind == Kind::Commands {
+            return (self.state.playable()
+                && grant.bound.contains(&chord)
+                && crate::games::wayland::available())
+            .then(|| Access::commands(&self.state));
+        }
+        let access = grant.playback.as_ref().ok()?.as_ref()?;
         if !kind.remote()
             || !access.active()
             || !grant.bound.contains(&chord)
@@ -604,6 +664,9 @@ struct Wire {
 }
 #[derive(Clone)]
 enum Transport {
+    // The approved timeline only controls devices or audio. Keep its
+    // activation and focus guard without acquiring input permissions.
+    Commands,
     Desktop(Arc<Wire>),
     Usb(device::Output),
 }
@@ -618,6 +681,23 @@ pub struct Access {
     clipboard: Option<clipboard::Offer>,
 }
 impl Access {
+    fn commands(state: &Arc<State>) -> Self {
+        Self {
+            state: Arc::downgrade(state),
+            transport: Transport::Commands,
+            activation: None,
+            window: None,
+            input: 0,
+            display: None,
+            clipboard: None,
+        }
+    }
+    pub(crate) fn check_timeline(&self, steps: &[crate::bindings::Step]) -> Result<()> {
+        if let Some(reason) = self.unavailable(Kind::timeline(steps)) {
+            bail!(reason);
+        }
+        Ok(())
+    }
     fn restrict(&self, kind: Kind) -> Self {
         let mut approved = self.clone();
         approved.input &= kind.input();
@@ -637,7 +717,7 @@ impl Access {
     }
     fn unavailable(&self, kind: Kind) -> Option<&'static str> {
         if self.input & kind.input() != kind.input() {
-            Some(INPUT_REQUIRED)
+            Some(input_required(kind.input() & !self.input))
         } else if kind.text()
             && !self
                 .clipboard
@@ -712,7 +792,7 @@ impl Access {
         Ok(())
     }
     pub fn key(&self, code: u16, down: bool) -> Result<()> {
-        ensure!(self.input & routes::KEYBOARD != 0, INPUT_REQUIRED);
+        ensure!(self.input & routes::KEYBOARD != 0, KEYBOARD_REQUIRED);
         self.check(down)?;
         if let Transport::Usb(out) = &self.transport {
             return out.send(|device| device.shortcut(code, down));
@@ -720,7 +800,7 @@ impl Access {
         self.notify("NotifyKeyboardKeycode", i32::from(code), down)
     }
     pub fn mouse(&self, id: u8, down: bool) -> Result<()> {
-        ensure!(self.input & routes::POINTER != 0, INPUT_REQUIRED);
+        ensure!(self.input & routes::POINTER != 0, POINTER_REQUIRED);
         self.check(down)?;
         if !down && matches!(id, 9 | 10 | 104 | 105) {
             return Ok(());
@@ -1025,7 +1105,15 @@ fn matching(map: &Keymap, keys: &Routes, entries: Vec<(String, Fields)>) -> BTre
     bound
 }
 
-const INPUT_REQUIRED: &str = "Approve keyboard and pointer input for macro playback.";
+const KEYBOARD_REQUIRED: &str = "Approve keyboard input for this shortcut.";
+const POINTER_REQUIRED: &str = "Approve pointer input for this shortcut.";
+fn input_required(missing: u32) -> &'static str {
+    match missing {
+        routes::KEYBOARD => KEYBOARD_REQUIRED,
+        routes::POINTER => POINTER_REQUIRED,
+        _ => "Approve keyboard and pointer input for macro playback.",
+    }
+}
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct Needs {
@@ -1073,7 +1161,7 @@ async fn playback(portal: &mut Portal, state: &Arc<State>, needs: Needs) -> Resu
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or_default();
     let input = devices & requested;
-    ensure!(input != 0, INPUT_REQUIRED);
+    ensure!(input != 0, input_required(requested));
     Ok(Access {
         state: Arc::downgrade(state),
         transport: Transport::Desktop(Arc::new(Wire {
@@ -1177,24 +1265,18 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
         .review
         .as_ref()
         .context("Desktop shortcuts changed during approval. Review the key combinations.")?;
-    let remote = playback
-        .as_ref()
-        .ok()
-        .and_then(|p| p.as_ref())
-        .and_then(|a| a.wire().ok())
-        .map(|w| w.remote.clone());
+    let access = playback.as_ref().ok().and_then(|p| p.as_ref());
+    let remote = access.and_then(|a| a.wire().ok()).map(|w| w.remote.clone());
     let mut enabled: BTreeMap<_, _> = review
         .bound
         .iter()
-        .filter(|&&c| !keys[&c].remote() || remote.is_some())
+        .filter(|&&c| {
+            !keys[&c].remote() || access.is_some_and(|a| a.unavailable(keys[&c]).is_none())
+        })
         .map(|&c| (keys[&c].id(c), keys[&c].primary(c)))
         .collect();
     let watch = enabled.values().any(|key| keys[key].windowed());
-    let transfers = playback
-        .as_ref()
-        .ok()
-        .and_then(|a| a.clone())
-        .filter(|a| a.clipboard.is_some());
+    let transfers = access.filter(|a| a.clipboard.is_some()).cloned();
     *state.status.lock().unwrap() = Some(Ok(Grant {
         bound: review.bound.clone(),
         playback,

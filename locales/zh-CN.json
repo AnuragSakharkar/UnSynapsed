@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "请先在“应用快捷键”中允许在 Wayland 下播放。",
   "Approve clipboard access for text shortcuts.": "请允许文本快捷键访问剪贴板。",
   "Approve keyboard and pointer input for macro playback.": "请允许键盘和指针输入以播放宏。",
+  "Approve keyboard input for this shortcut.": "请允许此快捷键使用键盘输入。",
+  "Approve pointer input for this shortcut.": "请允许此快捷键控制指针。",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "请在 Wayland 中授权快捷键。回放需要输入控制权限，切换窗口时输入目标也可能随之改变。文本需要使用剪贴板。请选择用于定位指针的显示器。",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "请在桌面环境的快捷键提示框中原样批准所请求的快捷键。",
   "Approve the shortcut in the Wayland prompt.": "请在 Wayland 提示中批准此快捷键。",

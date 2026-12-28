@@ -37,13 +37,14 @@ impl Sensor {
             );
             device::unlocked(async {
                 let needs = Needs::new(kinds.iter().copied());
-                let mut portal = if native {
+                let mut portal = if native || needs.input == 0 {
                     None
                 } else {
                     Some(Portal::open().await?)
                 };
                 let access = match &mut portal {
                     Some(p) => playback(p, &state, needs).await?,
+                    None if needs.input == 0 => Access::commands(&state),
                     None => device::prepare_output(needs, &state).await?,
                 };
                 for &kind in &kinds {
@@ -118,7 +119,13 @@ fn supported(kinds: &BTreeSet<Kind>) -> bool {
         && kinds.iter().all(|k| {
             matches!(
                 k,
-                Kind::Macro | Kind::Timeline { .. } | Kind::Text | Kind::Media
+                Kind::Macro
+                    | Kind::Timeline { .. }
+                    | Kind::KeyMacro { .. }
+                    | Kind::MouseMacro { .. }
+                    | Kind::Commands
+                    | Kind::Text
+                    | Kind::Media
             )
         })
 }

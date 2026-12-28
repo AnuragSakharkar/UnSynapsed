@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Primeiro autorize a reprodução no Wayland em “Atalhos do app”.",
   "Approve clipboard access for text shortcuts.": "Autorize o acesso à área de transferência para atalhos de texto.",
   "Approve keyboard and pointer input for macro playback.": "Autorize a entrada do teclado e do ponteiro para reproduzir macros.",
+  "Approve keyboard input for this shortcut.": "Permita a entrada pelo teclado para este atalho.",
+  "Approve pointer input for this shortcut.": "Permita a entrada pelo ponteiro para este atalho.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Autorize os atalhos no Wayland. A reprodução precisa de acesso à entrada e pode acompanhar o foco ao trocar de janela. O texto precisa da área de transferência. Escolha um monitor para as posições do ponteiro.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "Na janela de atalhos do ambiente de trabalho, aprove os atalhos solicitados sem modificá-los.",
   "Approve the shortcut in the Wayland prompt.": "Autorize o atalho na solicitação do Wayland.",

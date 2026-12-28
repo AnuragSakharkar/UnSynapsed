@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Autoriza primero la reproducción en Wayland en «Atajos de la app».",
   "Approve clipboard access for text shortcuts.": "Autoriza el acceso al portapapeles para los atajos de texto.",
   "Approve keyboard and pointer input for macro playback.": "Autoriza la entrada de teclado y puntero para reproducir macros.",
+  "Approve keyboard input for this shortcut.": "Permite la entrada de teclado para este acceso directo.",
+  "Approve pointer input for this shortcut.": "Permite la entrada del puntero para este acceso directo.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Autoriza los atajos en Wayland. La reproducción necesita acceso a la entrada y puede seguir el foco al cambiar de ventana. El texto requiere el portapapeles. Elige un monitor para las posiciones del puntero.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "En el cuadro de diálogo de atajos del escritorio, aprueba los atajos solicitados sin modificarlos.",
   "Approve the shortcut in the Wayland prompt.": "Aprueba el atajo en el diálogo de Wayland.",

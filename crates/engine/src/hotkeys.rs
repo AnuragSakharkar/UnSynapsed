@@ -289,12 +289,9 @@ impl Registry {
     #[cfg(target_os = "linux")]
     pub fn approved(&self, chord: Chord, kind: wayland::Kind) -> bool {
         self.portal.as_ref().is_some_and(|listener| {
-            listener.keys.get(&chord).is_some_and(|&granted| {
-                granted == kind
-                    || (kind == wayland::Kind::Macro
-                        && matches!(granted, wayland::Kind::Timeline { .. }))
-            }) && listener.error(chord).is_none()
-                && (!kind.remote() || listener.access(chord).is_some())
+            listener.keys.get(&chord) == Some(&kind)
+                && listener.error(chord).is_none()
+                && (!kind.playback() || listener.access(chord).is_some())
         })
     }
     pub fn set(&mut self, wake: &Wake, keys: BTreeSet<Chord>) {

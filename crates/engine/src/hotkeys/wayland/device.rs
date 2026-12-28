@@ -58,7 +58,8 @@ pub(super) async fn listen(
     ensure!(!bound.is_empty(), FUNCTION_ONLY);
     let needs = Needs::routes(keys, &bound);
     let needs_input = needs.input != 0;
-    if needs_input && crate::games::wayland::available() {
+    let watch = bound.iter().any(|key| keys[key].windowed());
+    if watch && crate::games::wayland::available() {
         crate::foreground::shortcut_window();
     }
     unlocked(async {
@@ -81,7 +82,7 @@ pub(super) async fn listen(
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         loop {
             tokio::select! {
-                _=tick.tick(), if needs_input=>{
+                _=tick.tick(), if watch=>{
                     // Warm up the trusted focus feed. The output path must
                     // still match the window captured on this exact press.
                     crate::foreground::shortcut_window();

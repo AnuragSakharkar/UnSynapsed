@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "先に「アプリのショートカット」で Wayland での再生を許可してください。",
   "Approve clipboard access for text shortcuts.": "テキストのショートカットにクリップボードへのアクセスを許可してください。",
   "Approve keyboard and pointer input for macro playback.": "マクロを再生するには、キーボードとポインターの入力を許可してください。",
+  "Approve keyboard input for this shortcut.": "このショートカットにキーボード入力を許可してください。",
+  "Approve pointer input for this shortcut.": "このショートカットにポインター入力を許可してください。",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Wayland でショートカットを許可してください。再生には入力の許可が必要です。ウィンドウを切り替えると入力先も変わる場合があります。テキストにはクリップボードを使用します。ポインターの位置を指定するモニターを選んでください。",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "デスクトップ環境のショートカット確認画面で、要求されたショートカットを変更せずに承認してください。",
   "Approve the shortcut in the Wayland prompt.": "Wayland の確認画面でショートカットを許可してください。",

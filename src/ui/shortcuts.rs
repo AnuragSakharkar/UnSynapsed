@@ -261,6 +261,19 @@ struct Revisions {
     access: BTreeMap<[u8; 32], crate::hotkeys::wayland::Kind>,
 }
 impl State {
+    #[cfg(target_os = "linux")]
+    fn route(&self, action: &Destination) -> Option<crate::hotkeys::wayland::Kind> {
+        // A macro proposal, saved shortcut and queued press must match
+        // the same reviewed revision and its exact device permissions.
+        if let Destination::Macro { name, revision, .. } = action {
+            let review = self.revisions.get()?;
+            if review.hashes.get(name) != Some(revision) {
+                return None;
+            }
+            return review.access.get(revision).copied();
+        }
+        action.portal_kind()
+    }
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn sensitivity_power_changed(&mut self) {
         // A resume or lost listener invalidates even a queued press or a
@@ -338,8 +351,10 @@ impl State {
         if crate::hotkeys::wayland::session()
             && !self.inline.waiting_for_button
             && let Some(l) = &self.inline.link
-            && let Some(kind) = l.action.portal_kind()
-            && !self.registry.approved(l.chord, kind)
+            && l.action.portal_kind().is_some()
+            && !self
+                .route(&l.action)
+                .is_some_and(|kind| self.registry.approved(l.chord, kind))
         {
             return true;
         }
@@ -474,15 +489,10 @@ impl App {
 
     #[cfg(target_os = "linux")]
     fn portal_route(&self, action: &Destination) -> Option<crate::hotkeys::wayland::Kind> {
-        // Ask for extra permissions only for a reviewed, unchanged timeline.
-        if let Destination::Macro { name, revision, .. } = action {
-            let review = self.reviewed_macros();
-            if review.hashes.get(name) != Some(revision) {
-                return None;
-            }
-            return review.access.get(revision).copied();
+        if matches!(action, Destination::Macro { .. }) {
+            self.reviewed_macros();
         }
-        action.portal_kind()
+        self.shortcuts.route(action)
     }
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn stop_fly(&mut self) {
@@ -1224,9 +1234,8 @@ impl App {
                 }
                 #[cfg(target_os = "linux")]
                 if portal
-                    && !link
-                        .action
-                        .portal_kind()
+                    && !self
+                        .portal_route(&link.action)
                         .is_some_and(|kind| self.shortcuts.registry.approved(key, kind))
                 {
                     continue;
@@ -1803,7 +1812,10 @@ impl Destination {
     fn portal_kind(&self) -> Option<crate::hotkeys::wayland::Kind> {
         use crate::hotkeys::wayland::Kind;
         match self {
-            Self::Macro { .. } | Self::HorizontalScroll { .. } => Some(Kind::Macro),
+            // Provisional only, for validating the proposed chord.
+            // State::route supplies the reviewed kind before registration.
+            Self::Macro { .. } => Some(Kind::Macro),
+            Self::HorizontalScroll { .. } => Some(Kind::Scroll),
             Self::Combined(_) => Some(Kind::Combined),
             Self::MouseButton6 { .. } => Some(Kind::Mouse),
             Self::Launch(_) => Some(Kind::Launch),
@@ -1872,10 +1884,8 @@ impl Waiting {
     fn current(&self, app: &App) -> bool {
         #[cfg(target_os = "linux")]
         if crate::hotkeys::wayland::session()
-            && !self
-                .link
-                .action
-                .portal_kind()
+            && !app
+                .portal_route(&self.link.action)
                 .is_some_and(|kind| app.shortcuts.registry.approved(self.link.chord, kind))
         {
             return false;

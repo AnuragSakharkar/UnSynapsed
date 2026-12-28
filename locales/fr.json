@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Autorisez d’abord la lecture sous Wayland dans « Raccourcis de l’appli ».",
   "Approve clipboard access for text shortcuts.": "Autorisez l’accès au presse-papiers pour les raccourcis de texte.",
   "Approve keyboard and pointer input for macro playback.": "Autorisez la saisie au clavier et au pointeur pour la lecture des macros.",
+  "Approve keyboard input for this shortcut.": "Autorisez la saisie au clavier pour ce raccourci.",
+  "Approve pointer input for this shortcut.": "Autorisez le contrôle du pointeur pour ce raccourci.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Autorisez les raccourcis sous Wayland. La lecture nécessite un accès aux entrées et peut suivre le changement de fenêtre active. Le texte nécessite le presse-papiers. Choisissez un écran pour les positions du pointeur.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "Dans la fenêtre des raccourcis du bureau, validez les raccourcis demandés sans les modifier.",
   "Approve the shortcut in the Wayland prompt.": "Autorisez le raccourci dans la fenêtre de Wayland.",

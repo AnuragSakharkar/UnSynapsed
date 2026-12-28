@@ -1683,8 +1683,10 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         if crate::hotkeys::wayland::session()
-            && let Some(kind) = link.action.portal_kind()
-            && !self.shortcuts.registry.approved(link.chord, kind)
+            && link.action.portal_kind().is_some()
+            && !self
+                .portal_route(&link.action)
+                .is_some_and(|kind| self.shortcuts.registry.approved(link.chord, kind))
         {
             self.info("Approve the suggested Wayland shortcut before saving.");
             return None;
@@ -2208,7 +2210,7 @@ mod tests {
             #[cfg(target_os = "linux")]
             assert_eq!(
                 link.action.portal_kind(),
-                Some(crate::hotkeys::wayland::Kind::Macro)
+                Some(crate::hotkeys::wayland::Kind::Scroll)
             );
             assert!(!app.shortcut_model_online(0x8f));
             app.hardware.connected.push(0x90);

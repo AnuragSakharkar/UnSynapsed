@@ -489,6 +489,8 @@
   "Approve Wayland playback in App Shortcuts first.": "Autorizza prima la riproduzione su Wayland in “Scorciatoie app”.",
   "Approve clipboard access for text shortcuts.": "Autorizza l’accesso agli appunti per le scorciatoie di testo.",
   "Approve keyboard and pointer input for macro playback.": "Autorizza l’input da tastiera e puntatore per la riproduzione delle macro.",
+  "Approve keyboard input for this shortcut.": "Autorizza l’uso della tastiera per questa scorciatoia.",
+  "Approve pointer input for this shortcut.": "Autorizza l’uso del puntatore per questa scorciatoia.",
   "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.": "Autorizza le scorciatoie su Wayland. La riproduzione richiede l’accesso all’input e può seguire il cambio di finestra attiva. Il testo richiede gli appunti. Scegli un monitor per le posizioni del puntatore.",
   "Approve the requested shortcuts unchanged in the desktop shortcut prompt.": "Nella finestra delle scorciatoie del desktop, approva le scorciatoie richieste senza modificarle.",
   "Approve the shortcut in the Wayland prompt.": "Approva la scorciatoia nella finestra di Wayland.",

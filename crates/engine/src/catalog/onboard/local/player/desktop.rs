@@ -187,15 +187,7 @@ pub fn review(name: &str, library: &[Sequence]) -> Result<Revision> {
             let Program::Macro(_, _, steps) = &p else {
                 bail!("Invalid macro")
             };
-            let text = steps.iter().any(|s| matches!(s, Step::Text(_)));
-            if text || p.absolute() {
-                crate::hotkeys::wayland::Kind::Timeline {
-                    text,
-                    pointer: p.absolute(),
-                }
-            } else {
-                crate::hotkeys::wayland::Kind::Macro
-            }
+            crate::hotkeys::wayland::Kind::timeline(steps)
         },
     })
 }
@@ -241,6 +233,7 @@ fn reviewed(
 
 #[cfg(target_os = "linux")]
 fn wayland_steps(steps: &[Step], access: &crate::hotkeys::wayland::Access) -> Result<()> {
+    access.check_timeline(steps)?;
     if steps.iter().any(|s| matches!(s, Step::Text(_))) {
         access.check_text()?;
     }
@@ -974,7 +967,22 @@ mod tests {
             };
             review("demo", &[seq]).unwrap().access
         };
-        assert_eq!(access(vec![Step::Text("abc".into())]), Kind::Macro);
+        assert_eq!(
+            access(vec![Step::Text("abc".into())]),
+            Kind::KeyMacro { text: false }
+        );
+        assert_eq!(
+            access(vec![Step::Text("你好".into())]),
+            Kind::KeyMacro { text: true }
+        );
+        assert_eq!(
+            access(vec![Step::Buttons(1), Step::Buttons(0)]),
+            Kind::MouseMacro { absolute: false }
+        );
+        assert_eq!(
+            access(vec![Step::Wheel(false), Step::Down(4), Step::Up(4)]),
+            Kind::Macro
+        );
         assert_eq!(
             access(vec![Step::Text("你好".into()), Step::Cursor(1, 2)]),
             Kind::Timeline {
@@ -984,10 +992,7 @@ mod tests {
         );
         assert_eq!(
             access(vec![Step::Cursor(1, 2)]),
-            Kind::Timeline {
-                text: false,
-                pointer: true
-            }
+            Kind::MouseMacro { absolute: true }
         );
         assert_ne!(text_revision("sample"), text_revision("sample "));
     }

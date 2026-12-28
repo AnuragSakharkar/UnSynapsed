@@ -120,7 +120,7 @@ impl Access {
             .as_ref()
             .context("Choose one monitor for pointer playback.")?;
         self.check(true)?;
-        ensure!(self.input & routes::POINTER != 0, INPUT_REQUIRED);
+        ensure!(self.input & routes::POINTER != 0, POINTER_REQUIRED);
         let d = match (&self.transport, d) {
             (Transport::Usb(output), Position::Seat(session)) if session.pointer() => {
                 return output.send(|device| device.cursor(x, y));
