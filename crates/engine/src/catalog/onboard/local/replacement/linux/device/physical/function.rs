@@ -10,7 +10,14 @@ use tokio::io::unix::AsyncFd;
 const MASK: libc::Ioctl = libc::_IOW::<libc::input_mask>(E, 0x93);
 const LOST: &str = "Input device changed";
 
-pub(super) fn mask(fd: RawFd, kind: u16, bits: &[u32]) -> Result<()> {
+// drivers/input/evdev.c bits_from_user() requires a multiple of
+// sizeof(long), including for a one-bit EV_SYN or EV_REL filter. A
+// single u32 returns EINVAL on x86_64. Keep native bit numbering too.
+type Word = libc::c_ulong;
+const BITS: usize = Word::BITS as usize;
+const WORDS: usize = libc::KEY_CNT.div_ceil(BITS);
+
+pub(super) fn mask(fd: RawFd, kind: u16, bits: &[Word]) -> Result<()> {
     let request = libc::input_mask {
         type_: u32::from(kind),
         codes_size: size_of_val(bits).try_into()?,
@@ -38,10 +45,11 @@ impl Filter {
         }
         Ok(Self { by_code })
     }
-    fn mask(&self) -> [u32; libc::KEY_CNT / 32] {
-        let mut mask = [0; libc::KEY_CNT / 32];
+    fn mask(&self) -> [Word; WORDS] {
+        let mut mask = [0; WORDS];
         for &k in self.by_code.keys() {
-            mask[usize::from(k) / 32] |= 1 << (k % 32);
+            let k = usize::from(k);
+            mask[k / BITS] |= 1 << (k % BITS);
         }
         mask
     }
@@ -164,6 +172,8 @@ mod tests {
         }
         let f = Filter::keys(&BTreeSet::from([104, 115]))?;
         let mask = f.mask();
+        assert_eq!(size_of_val(&mask), libc::KEY_CNT.div_ceil(8));
+        assert_eq!(size_of_val(&mask[0]), size_of::<libc::c_long>());
         // SAFETY: input_event is an integer-only C structure.
         let mut event: Event = unsafe { std::mem::zeroed() };
         event.type_ = KEY;
@@ -171,7 +181,7 @@ mod tests {
         for key in 0..libc::KEY_CNT {
             event.code = key as u16;
             let approved = matches!(key, 183 | 194);
-            assert_eq!(mask[key / 32] & (1 << (key % 32)) != 0, approved);
+            assert_eq!(mask[key / BITS] & (1 << (key % BITS)) != 0, approved);
             assert_eq!(f.decode(event)?.is_some(), approved);
         }
         event.code = 183;

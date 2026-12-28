@@ -9,6 +9,7 @@ pub(super) enum Source {
     Wheel { horizontal: bool, precise: bool },
 }
 const MACRO1: u16 = 0x290;
+const POWER: u16 = 116;
 fn keyboard_macro(pid: u16, u: u8) -> Option<u16> {
     if matches!(pid, 0x011a | 0x011b) && (104..=108).contains(&u) {
         Some(MACRO1 + u16::from(u - 104))
@@ -40,7 +41,7 @@ fn source(pid: u16, u: u8, key: impl Fn(u16) -> bool, rel: impl Fn(u16) -> bool)
         SLEEP => 142,
         _ => code(u)?,
     };
-    key(k).then_some(Source::Key(k))
+    (k != POWER && key(k)).then_some(Source::Key(k))
 }
 
 fn choose(candidates: &[Caps], pid: u16, u: u8) -> Result<(usize, Source)> {
@@ -68,16 +69,25 @@ pub(super) struct Group {
 }
 
 fn allowed(caps: &Caps, types: &[u16]) -> bool {
-    // Never mirror a touchpad, stick, tablet, gamepad, force feedback or
-    // power button. EV_LED and EV_REP are keyboard output/settings only.
+    // An ordinary keyboard with a broad HID array (07:00..FF) advertises
+    // KEY_POWER even without a physical power button. Require a full typing
+    // row set before allowing that bit. A separate power/consumer interface
+    // stays out, and POWER is never a mapping source. EV_LED and EV_REP
+    // are keyboard output/settings only.
+    let typing = || {
+        (4..=29)
+            .chain([40, 44, 0xe0, 0xe1])
+            .all(|u| code(u).is_some_and(|k| caps.key.contains(&k)))
+    };
     caps.abs.is_empty()
+        && (!caps.key.contains(&POWER) || (caps.rel.is_empty() && typing()))
         && types
             .iter()
             .all(|t| matches!(*t, 0 | KEY | REL | MSC | 17 | 20))
         && !caps
             .key
             .iter()
-            .any(|&k| matches!(k,116|0x120..=0x14f|0x220..=0x223))
+            .any(|&k| matches!(k, 0x120..=0x14f | 0x220..=0x223))
         && caps
             .rel
             .iter()
@@ -212,6 +222,30 @@ mod tests {
         assert_eq!(choose(&mac, 0x011b, 104).unwrap(), (1, Source::Key(MACRO1)));
         assert_eq!(choose(&mac, 0x0228, 104).unwrap().0, 0);
     }
+    #[test]
+    fn a_full_hid_keyboard_array_is_not_a_dedicated_power_switch() {
+        // EVIOCGBIT from Linux 6.8 hid-generic for an eight-byte keyboard
+        // report with modifiers and six usages in the 0x00..0xff range.
+        let mask = "1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe";
+        let mut c = keys(
+            &(0..=255)
+                .filter(|&k| advertised(mask, k))
+                .collect::<Vec<_>>(),
+        );
+        let types = [0, 1, 4, 17, 20];
+        assert!(c.key.contains(&POWER));
+        assert!(allowed(&c, &types));
+        assert!(
+            !(0..=255).any(|u| source(0x0228, u, |_| true, |_| false) == Some(Source::Key(POWER)))
+        );
+        assert!(!allowed(&keys(&[POWER, 142]), &[0, 1, 4]));
+        c.rel.push(0);
+        assert!(!allowed(&c, &types));
+        c.rel.clear();
+        c.key.retain(|&k| k != code(4).unwrap());
+        assert!(!allowed(&c, &types));
+    }
+
     #[test]
     fn wheel_buttons_and_typing_collections_stay_separate() {
         let mut pointer = keys(&[0x110, 0x111, 0x112, 0x113, 0x114]);

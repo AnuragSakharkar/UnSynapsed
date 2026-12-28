@@ -79,7 +79,7 @@ impl Channel {
         let fd = file.as_raw_fd();
         function::mask(fd, 0, &[0])?;
         if channel.wheel != 0 {
-            function::mask(fd, REL, &[channel.wheel])?;
+            function::mask(fd, REL, &[channel.wheel.into()])?;
             // Discard events queued before the mask took effect.
             read_events(fd, |_| Ok(()))?;
             function::mask(fd, 0, &[1 << REL])?;
