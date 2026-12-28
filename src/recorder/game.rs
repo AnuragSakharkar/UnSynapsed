@@ -314,6 +314,8 @@ mod tests {
                 Movement::StartPoint,
                 State::default(),
                 Some(Geometry {
+                    #[cfg(target_os = "linux")]
+                    origin: [0; 2],
                     screen: [1920, 1080],
                     window: [20, 20, 1120, 900],
                     cursor: [x, 65],

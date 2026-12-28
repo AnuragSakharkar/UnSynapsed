@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // KWin 5 calls windows "clients". Neither generation needs titles or app IDs.
 (function () {
+    const allowPointer = false;
+    let requested = false;
     const client = 'io.github.remesis.UnSynapsed.FocusClient';
     const timer = new QTimer();
     timer.singleShot = true;
@@ -33,6 +35,14 @@
         const active = pid > 0 && window === focused && !window.minimized &&
             !window.specialWindow && !workspace.showingDesktop;
         const body = active ? {pid: pid, id: epoch, fullscreen: !!window.fullScreen} : null;
+        if (allowPointer && requested && body) {
+            const m = window.output ? window.output.geometry : workspace.clientArea(KWin.FullScreenArea, window);
+            const r = window.frameGeometry;
+            const p = workspace.cursorPos;
+            if (m && r && p)
+                body.geometry = [m.x, m.y, m.width, m.height, r.x, r.y, r.width, r.height, p.x, p.y].map(Math.round);
+        }
+        requested = false;
         const destination = owner;
         owner = '';
         callDBus(destination, '/io/github/remesis/UnSynapsed/Focus',
@@ -40,12 +50,14 @@
             function (delay) {
                 if (request === serial) {
                     owner = destination;
-                    timer.start(Math.max(150, Math.min(3000, Number(delay) || 3000)));
+                    requested = allowPointer && Number(delay) === 16 && !!body;
+                    timer.start(requested ? 16 : Math.max(150, Math.min(3000, Number(delay) || 3000)));
                 }
             });
     }
 
     function focus() {
+        requested = false;
         ++epoch;
         if (focused && focused.fullScreenChanged)
             focused.fullScreenChanged.disconnect(report);

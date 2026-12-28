@@ -33,3 +33,13 @@ Run `kpackagetool6 --type KWin/Script --install ./kwin` from the folder containi
 In **Linked Games**, select the game executable, choose **While focused** and choose a profile. Switch between the game and another window. A game that hides its process identity may need **While running** for output changes. Focus-dependent input requires a verified executable and an active, unlocked login session. External shortcuts, input permissions and screen sharing have their own approvals.
 
 The helpers run inside the shell. They send the focused process ID, a temporary focus counter and fullscreen state over the local session bus only when a listener is present. They never send titles, document names, keystrokes or screen contents. UnSynapsed verifies the shell against the Wayland display and resolves the executable locally. Closing UnSynapsed stops the listener. On KDE the installed script periodically checks whether the listener is present.
+
+## Optional pointer support
+
+Skip this step for normal app switching, shortcuts and fixed positions on a selected monitor. To capture movement in a linked game or use positions relative to the cursor or window, export the helpers **with** pointer support before installing one.
+
+```sh
+./UnSynapsed --export-wayland-focus ./focus-helpers --pointer
+```
+
+Use a new directory and install or update just the helper for your desktop. The default export leaves pointer support off. While a recording or playback action requests positions in a verified window, the helper can include the cursor position, monitor bounds and window frame in its local reports about every 16 ms. Requests expire after 350 ms without demand or when focus changes. Playback uses the latest sample. Recording keeps the movement you chose to include in the take. The helper writes no log and cannot grant input control, clipboard or screen sharing permissions.

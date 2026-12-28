@@ -313,6 +313,7 @@ fn stale_disconnected_or_unconfirmed_windows_never_grant_input() {
         tx.send_replace(Sample {
             at: Some(Instant::now() - elapsed),
             view: None,
+            pointer: None,
             window: Window {
                 id: Some(5),
                 program: Some(Arc::new("/games/test".into())),

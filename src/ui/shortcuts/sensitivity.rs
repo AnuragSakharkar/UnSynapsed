@@ -123,10 +123,22 @@ impl App {
             self.start_fly(link.clone(), scope);
             return;
         }
+        let registration = &self.shortcuts.sensitivity[&key];
+        #[cfg(target_os = "linux")]
+        let trigger = if crate::hotkeys::wayland::session() {
+            let Some(hold) = self.shortcuts.registry.portal_hold(key, at) else {
+                return;
+            };
+            crate::catalog::sensitivity::Trigger::Portal(hold, Arc::downgrade(&registration.lease))
+        } else {
+            registration.trigger(key.usage)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let trigger = registration.trigger(key.usage);
         self.send(Job::Sensitivity(crate::catalog::sensitivity::Request {
             sensor: scope.sensor,
             action,
-            trigger: self.shortcuts.sensitivity[&key].trigger(key.usage),
+            trigger,
             expected: Some(scope.slot),
             expected_key: scope.key,
             power_generation: scope.generation,

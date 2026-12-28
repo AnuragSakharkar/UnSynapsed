@@ -94,10 +94,11 @@ fn main() -> eframe::Result {
             std::process::exit(1)
         });
         #[cfg(target_os = "linux")]
-        if let [flag, dir] = args.as_slice()
+        if let [flag, dir, options @ ..] = args.as_slice()
             && flag == "--export-wayland-focus"
+            && (options.is_empty() || options == ["--pointer"])
         {
-            if let Err(e) = games::wayland::export(std::path::Path::new(dir)) {
+            if let Err(e) = games::wayland::export(std::path::Path::new(dir), !options.is_empty()) {
                 eprintln!("Could not export the Wayland helpers: {e:#}");
                 std::process::exit(1);
             }
@@ -374,7 +375,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         eprintln!(
-            "{APP_NAME} [--inventory | --status | --probe | --export-wayland-focus NEW_DIR (Linux) | --check-device PID | --catalog [FILTER] | --check-catalog [FILE] | --audit-catalog | --read-controls PID [--via RECEIVER] | --test-polling PID (Windows) | --check-buttons PID [DB] | --import-buttons PID [DB] | --check-profiles [DB] | --import-profiles [DB] | --check-drafts FILE | --check-macros [PATH...] | --import-macros [PATH...]]"
+            "{APP_NAME} [--inventory | --status | --probe | --export-wayland-focus NEW_DIR [--pointer] (Linux) | --check-device PID | --catalog [FILTER] | --check-catalog [FILE] | --audit-catalog | --read-controls PID [--via RECEIVER] | --test-polling PID (Windows) | --check-buttons PID [DB] | --import-buttons PID [DB] | --check-profiles [DB] | --import-profiles [DB] | --check-drafts FILE | --check-macros [PATH...] | --import-macros [PATH...]]"
         );
         return Ok(());
     }

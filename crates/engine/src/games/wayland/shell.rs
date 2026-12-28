@@ -25,24 +25,29 @@ struct Report {
     pid: i32,
     id: u64,
     fullscreen: bool,
+    geometry: Option<[i32; 10]>,
 }
 
-fn decode(body: &str) -> Result<Option<View>> {
-    ensure!(body.len() <= 128);
+fn decode(body: &str) -> Result<(Option<View>, Option<[i32; 10]>)> {
+    ensure!(body.len() <= 256);
     let Some(Report {
         pid,
         id,
         fullscreen,
+        geometry,
     }) = serde_json::from_str::<Option<Report>>(body)?
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
     ensure!(pid > 0 && id != 0);
-    Ok(Some(View {
-        pid,
-        id: Some(id),
-        fullscreen: Some(fullscreen),
-    }))
+    Ok((
+        Some(View {
+            pid,
+            id: Some(id),
+            fullscreen: Some(fullscreen),
+        }),
+        geometry,
+    ))
 }
 
 impl Desktop {
@@ -140,11 +145,13 @@ impl Desktop {
                     .is_some_and(|s| s.as_str() == owner.as_str())
             );
             let report = msg.body();
-            let view = decode(report.deserialize::<&str>()?)?;
-            source.publish(view, peer.uid);
+            let (view, geometry) = decode(report.deserialize::<&str>()?)?;
+            source.report(view, peer.uid, geometry);
             // Stop using an old sample if a helper is disabled or the shell
             // stops answering. The normal observer freshness limits apply.
-            let delay = if source.input() {
+            let delay = if source.pointer_token().is_some() {
+                super::geometry::INTERVAL
+            } else if source.input() {
                 Duration::from_millis(180)
             } else {
                 source.refresh()
@@ -160,7 +167,7 @@ impl Desktop {
 
 /// Only export to a new, private directory. Installing and enabling a
 /// compositor extension remains a separate choice made by its user.
-pub fn export(directory: &Path) -> Result<()> {
+pub fn export(directory: &Path, pointer: bool) -> Result<()> {
     use std::{fs, io::Write, os::unix::fs::DirBuilderExt as _};
     macro_rules! bundled {
         ($path:literal) => {
@@ -185,7 +192,16 @@ pub fn export(directory: &Path) -> Result<()> {
         bundled!("README.md"),
         ("LICENSE", include_str!("../../../../../LICENSE")),
     ] {
-        fs::File::create_new(directory.join(name))?.write_all(contents.as_bytes())?;
+        let mut file = fs::File::create_new(directory.join(name))?;
+        if pointer && name.ends_with(".js") {
+            file.write_all(
+                contents
+                    .replace("const allowPointer = false;", "const allowPointer = true;")
+                    .as_bytes(),
+            )?;
+        } else {
+            file.write_all(contents.as_bytes())?;
+        }
     }
     Ok(())
 }
@@ -197,7 +213,7 @@ mod tests {
     fn export_is_offline_exclusive_and_agrees_with_the_listener() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dest = tmp.path().join("helpers");
-        export(&dest)?;
+        export(&dest, false)?;
         for (flavor, script) in [("gnome", "extension.js"), ("kwin", "contents/code/main.js")] {
             let dir = dest.join(flavor);
             let data = std::fs::read_to_string(dir.join(script))?;
@@ -208,9 +224,20 @@ mod tests {
                 serde_json::from_slice(&std::fs::read(dir.join("metadata.json"))?)?;
             assert!(metadata.is_object());
         }
+        let opt_in = tmp.path().join("with-pointer");
+        export(&opt_in, true)?;
+        for script in ["gnome/extension.js", "kwin/contents/code/main.js"] {
+            assert!(
+                std::fs::read_to_string(dest.join(script))?.contains("const allowPointer = false;")
+            );
+            assert!(
+                std::fs::read_to_string(opt_in.join(script))?
+                    .contains("const allowPointer = true;")
+            );
+        }
         let readme = dest.join("README.md");
         std::fs::write(&readme, "edited")?;
-        assert!(export(&dest).is_err());
+        assert!(export(&dest, false).is_err());
         assert_eq!(std::fs::read_to_string(&readme)?, "edited");
         Ok(())
     }
@@ -226,14 +253,19 @@ mod tests {
     fn report_is_minimal_and_never_supplies_an_executable() {
         let s = r#"{"pid":135,"id":4,"fullscreen":false}"#;
         assert_eq!(
-            decode(s).unwrap(),
+            decode(s).unwrap().0,
             Some(View {
                 pid: 135,
                 id: Some(4),
                 fullscreen: Some(false)
             })
         );
-        assert_eq!(decode("null").unwrap(), None);
+        assert_eq!(decode("null").unwrap(), (None, None));
+        let pointer = s.replace('}', r#","geometry":[0,0,640,480,0,0,640,480,234,123]}"#);
+        assert_eq!(
+            decode(&pointer).unwrap().1,
+            Some([0, 0, 640, 480, 0, 0, 640, 480, 234, 123])
+        );
         for bad in [
             s.replace("135", "0"),
             s.replace("135", "-1"),
@@ -241,7 +273,7 @@ mod tests {
             s.replace("false", "0"),
             s.replace('}', r#","title":"game"}"#),
             s.replace('}', r#","path":"/bin/true"}"#),
-            " ".repeat(130) + s,
+            " ".repeat(256) + s,
         ] {
             assert!(decode(&bad).is_err());
         }

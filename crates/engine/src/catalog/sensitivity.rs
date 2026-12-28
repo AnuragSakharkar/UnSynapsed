@@ -410,18 +410,26 @@ pub enum Trigger {
     /// A single-step action can finish after key-up, but never after the
     /// registration moved to another device, profile or stage table.
     Registered(u8, std::sync::Weak<()>),
+    #[cfg(target_os = "linux")]
+    Portal(crate::hotkeys::wayland::Hold, std::sync::Weak<()>),
     Manual([u16; 2], [u16; 2]),
     Wheel(u8, std::sync::Weak<std::sync::atomic::AtomicBool>, i32, i32),
     Focus(crate::foreground::Target, std::sync::Weak<()>),
 }
 impl Trigger {
     fn registered(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Self::Portal(hold, lease) = self {
+            return hold.valid() && lease.upgrade().is_some();
+        }
         !matches!(self, Self::Registered(_, lease) if lease.upgrade().is_none())
     }
     fn pressed(&self) -> Result<bool> {
         match self {
             Self::Manual(..) => Ok(true),
             Self::Key(key) => crate::controls::pressed(*key),
+            #[cfg(target_os = "linux")]
+            Self::Portal(hold, _) => Ok(self.registered() && hold.pressed()),
             Self::Registered(key, _) => {
                 Ok(self.registered() && crate::controls::pressed(*key)? && self.registered())
             }

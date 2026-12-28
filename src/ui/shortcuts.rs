@@ -247,8 +247,14 @@ pub(super) struct State {
     speaker_watch: sound::Watch,
     stand: stand::State,
     writer: playback::Writer,
-    revisions: std::cell::OnceCell<BTreeMap<String, [u8; 32]>>,
+    revisions: std::cell::OnceCell<Revisions>,
     sequences: BTreeMap<Chord, ([u8; 32], usize)>,
+}
+#[derive(Default)]
+struct Revisions {
+    hashes: BTreeMap<String, [u8; 32]>,
+    #[cfg(target_os = "linux")]
+    access: BTreeMap<[u8; 32], crate::hotkeys::wayland::Kind>,
 }
 impl State {
     #[cfg(any(windows, target_os = "macos"))]
@@ -440,19 +446,35 @@ impl App {
         self.editor.playback_summary = None;
         self.shortcuts.sequences.clear();
     }
-    fn revisions(&self) -> &BTreeMap<String, [u8; 32]> {
+    fn reviewed_macros(&self) -> &Revisions {
         self.shortcuts.revisions.get_or_init(|| {
-            self.library
-                .macros
-                .iter()
-                .filter_map(|m| {
-                    Some((
-                        m.name.clone(),
-                        playback::revision(&m.name, &self.library.macros).ok()?,
-                    ))
-                })
-                .collect()
+            let mut data = Revisions::default();
+            for m in &self.library.macros {
+                if let Ok(review) = playback::review(&m.name, &self.library.macros) {
+                    data.hashes.insert(m.name.clone(), review.hash);
+                    #[cfg(target_os = "linux")]
+                    data.access.insert(review.hash, review.access);
+                }
+            }
+            data
         })
+    }
+
+    fn revisions(&self) -> &BTreeMap<String, [u8; 32]> {
+        &self.reviewed_macros().hashes
+    }
+
+    #[cfg(target_os = "linux")]
+    fn portal_route(&self, action: &Destination) -> Option<crate::hotkeys::wayland::Kind> {
+        // Ask for extra permissions only for a reviewed, unchanged timeline.
+        if let Destination::Macro { name, revision, .. } = action {
+            let review = self.reviewed_macros();
+            if review.hashes.get(name) != Some(revision) {
+                return None;
+            }
+            return review.access.get(revision).copied();
+        }
+        action.portal_kind()
     }
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn stop_fly(&mut self) {
@@ -908,10 +930,18 @@ impl App {
                 return;
             }
             Text(block) => {
-                if self.shortcuts.playing.is_none()
-                    && block.allowed(key, self.global_links())
-                    && let Err(e) = block.paste(&mut self.shortcuts.clipboard, expected)
-                {
+                if self.shortcuts.playing.is_some() || !block.allowed(key, self.global_links()) {
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(t @ playback::Target::Portal(_)) = expected {
+                    match playback::Session::portal_text(key, t, &block.body, &self.wake) {
+                        Ok(s) => self.shortcuts.playing = Some(s),
+                        Err(e) => self.shortcuts.playback_failed(format!("{e:#}")),
+                    }
+                    return;
+                }
+                if let Err(e) = block.paste(&mut self.shortcuts.clipboard, expected) {
                     self.shortcuts.playback_failed(format!("{e:#}"));
                 }
                 return;
@@ -992,10 +1022,10 @@ impl App {
         let portal = crate::hotkeys::wayland::session();
         #[cfg(not(target_os = "linux"))]
         let portal = false;
-        // The portal cannot identify another app's window, but we can
-        // always stop playback before it types into our own editor.
+        // This guard also works on desktops without a native focus feed.
         let own_window = portal && ctx.input(|i| i.focused);
         if own_window {
+            self.shortcuts.cancel_button6();
             self.shortcuts.cancel_playback();
         }
         if self.halt_on_failure() {
@@ -1045,7 +1075,7 @@ impl App {
                 .global_links()
                 .iter()
                 .filter(|l| l.enabled && keys.contains(&l.chord))
-                .filter_map(|l| Some((l.chord, l.action.portal_kind()?)))
+                .filter_map(|l| Some((l.chord, self.portal_route(&l.action)?)))
                 .collect();
             routes.extend(self.shortcuts.media_row.routes());
             for l in self
@@ -1056,7 +1086,7 @@ impl App {
                 .filter(|_| !self.shortcuts.inline.waiting_for_button)
                 .chain(self.shortcuts.scroll.iter().map(|s| &s.link))
             {
-                let Some(kind) = l.action.portal_kind() else {
+                let Some(kind) = self.portal_route(&l.action) else {
                     continue;
                 };
                 keys.insert(l.chord);
@@ -1172,6 +1202,7 @@ impl App {
                             | Destination::HorizontalScroll { .. }
                             | Destination::Combined(_)
                             | Destination::Text(_)
+                            | Destination::MouseButton6 { .. }
                     )
                 {
                     continue;
@@ -1249,7 +1280,7 @@ impl App {
                         None
                     };
                     #[cfg(target_os = "linux")]
-                    let target = if portal && matches!(link.action, Destination::Macro { .. }) {
+                    let target = if portal && needs_window {
                         let Some(access) = self.shortcuts.registry.portal(key) else {
                             continue;
                         };
@@ -1448,7 +1479,7 @@ impl App {
                         caption(ui, format!("#{} · {message}", self.shortcuts.macro_attempt));
                     }
                     if l.mouse6() && !playback::Session::supports_button6() {
-                        caption(ui, tr("Mouse Button 6 needs macOS or a local X11 session."));
+                        caption(ui, tr("Mouse Button 6 needs a free extended function key on Linux or macOS."));
                     }
                     if let Some(key) = record.filter(|&key| l.enabled && l.conflicts(key, false)) {
                         ui.colored_label(Color32::LIGHT_RED, macros::record_conflict_warning(key));
@@ -1506,7 +1537,7 @@ impl App {
                                 .map_or_else(|| tr("Choose a device action").into(), &available),
                         )
                         .show_ui(ui, |ui| {
-                            if !portal && ui.button(tr("Text Function")).clicked() {
+                            if ui.button(tr("Text Function")).clicked() {
                                 d.action = Some(Destination::Text(Default::default()));
                                 d.picker = None;
                                 ui.close();
@@ -1519,7 +1550,7 @@ impl App {
                 if let Some(Destination::Profile { scene, .. }) = &mut d.action {
                     assignments::with_lighting(ui, scene, &actions);
                 }
-                if !portal && let Some(action) = launch::choose(ui, &mut d.picker) {
+                if let Some(action) = launch::choose(ui, &mut d.picker) {
                     d.action = Some(Destination::Launch(action));
                 }
                 if let Some(Destination::Launch(action)) = &d.action {
@@ -1749,9 +1780,26 @@ impl Destination {
         use crate::hotkeys::wayland::Kind;
         match self {
             Self::Macro { .. } | Self::HorizontalScroll { .. } => Some(Kind::Macro),
+            Self::Combined(_) => Some(Kind::Combined),
+            Self::MouseButton6 { .. } => Some(Kind::Mouse),
+            Self::Launch(_) => Some(Kind::Launch),
+            Self::Text(_) => Some(Kind::Text),
             Self::Profile { .. } | Self::Cycle { .. } => Some(Kind::Profile),
-            _ if self.lighting_only() => Some(Kind::Lighting),
-            _ => None,
+            Self::Room(_)
+            | Self::Lighting { .. }
+            | Self::Backlight { .. }
+            | Self::GlobalBrightness(_) => Some(Kind::Lighting),
+            Self::WheelButton(_)
+            | Self::Sensitivity {
+                action: Adjustment::OnTheFly,
+                ..
+            } => None,
+            Self::Sensitivity { .. }
+            | Self::Mixer(_)
+            | Self::Mic(_)
+            | Self::Speakers(_)
+            | Self::AudioEq(_)
+            | Self::Keymap { .. } => Some(Kind::Device),
         }
     }
 }
@@ -1967,7 +2015,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn wayland_device_shortcuts_exclude_launch_text_mouse_and_other_controls() {
+    fn wayland_device_shortcuts_keep_device_actions_separate_from_output_and_launch() {
         use crate::hotkeys::wayland::Kind;
         let cycle = Destination::Cycle {
             model: 0xcc,
@@ -1976,16 +2024,19 @@ mod tests {
         let brightness = Destination::GlobalBrightness(backlight::Action::Down);
         assert_eq!(cycle.portal_kind(), Some(Kind::Profile));
         assert_eq!(brightness.portal_kind(), Some(Kind::Lighting));
-        for action in [
-            Destination::Launch(Launch::Program {
-                file: "viewer".into(),
-                revision: [1; 32],
-            }),
-            Destination::Text(Default::default()),
-            Destination::MouseButton6 { model: 0xcc },
-            Destination::Mixer(1),
+        for (action, kind) in [
+            (
+                Destination::Launch(Launch::Program {
+                    file: "viewer".into(),
+                    revision: [1; 32],
+                }),
+                Kind::Launch,
+            ),
+            (Destination::Text(Default::default()), Kind::Text),
+            (Destination::MouseButton6 { model: 0xcc }, Kind::Mouse),
+            (Destination::Mixer(1), Kind::Device),
         ] {
-            assert_eq!(action.portal_kind(), None);
+            assert_eq!(action.portal_kind(), Some(kind));
         }
     }
     #[test]

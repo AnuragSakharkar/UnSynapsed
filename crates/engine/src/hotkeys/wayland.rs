@@ -1,7 +1,10 @@
 //! Device shortcuts need only the GlobalShortcuts portal. A separately
-//! approved RemoteDesktop session is restricted to macro playback.
+//! approved RemoteDesktop session is used for playback. Clipboard text
+//! and absolute pointer movement require their own capabilities.
 use super::*;
+mod clipboard;
 mod keymap;
+mod pointer;
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_lite::{StreamExt, future};
 use keymap::Keymap;
@@ -17,9 +20,10 @@ use zbus::{
 
 const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const DBUS: &str = "org.freedesktop.DBus";
-pub const NOTICE: &str = "On Wayland, approve the suggested profile, lighting or macro shortcuts. Only macros need keyboard and pointer control. Playback follows focus, even if you switch windows.";
+pub const NOTICE: &str = "Approve shortcuts on Wayland. Playback needs input access and may follow focus between windows. Text needs the clipboard. Choose a monitor for pointer positions.";
 pub const PENDING: &str = "Waiting for Wayland shortcut approval.";
-pub(crate) const REQUIREMENTS: &str = "Wayland supports profile, lighting and brightness shortcuts. Macros require an unmodified function key.";
+pub(crate) const REQUIREMENTS: &str =
+    "Choose a supported Wayland shortcut. Playback requires a function key without modifiers.";
 const ROOT: &str = "/org/freedesktop/portal/desktop";
 const GLOBAL: &str = "org.freedesktop.portal.GlobalShortcuts";
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
@@ -29,39 +33,8 @@ type Options<'a> = std::collections::HashMap<&'a str, Value<'a>>;
 type Fields = std::collections::HashMap<String, OwnedValue>;
 type Path = OwnedObjectPath;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum Kind {
-    Macro,
-    Media,
-    Profile,
-    Lighting,
-}
-impl Kind {
-    pub(super) fn remote(self) -> bool {
-        matches!(self, Self::Macro | Self::Media)
-    }
-    pub fn accepts(self, key: Chord) -> bool {
-        key.valid()
-            && (!self.remote() || key.mods == 0)
-            && (self != Self::Media || (58..=68).contains(&key.usage))
-    }
-    fn id(self, key: Chord) -> String {
-        match self {
-            Self::Macro => key.label(),
-            Self::Media => format!("media_{}", key.usage),
-            Self::Profile => format!("profile_{}_{}", key.mods, key.usage),
-            Self::Lighting => format!("lighting_{}_{}", key.mods, key.usage),
-        }
-    }
-    fn description(self) -> &'static str {
-        match self {
-            Self::Macro => "macro",
-            Self::Media => "multimedia key",
-            Self::Profile => "profile shortcut",
-            Self::Lighting => "lighting shortcut",
-        }
-    }
-}
+mod routes;
+pub use routes::Kind;
 type Routes = BTreeMap<Chord, Kind>;
 
 pub fn session() -> bool {
@@ -380,6 +353,7 @@ struct State {
     held: Mutex<BTreeMap<Chord, Instant>>,
     unavailable: OnceLock<BTreeSet<u8>>,
     closed: AtomicBool,
+    window_seen: AtomicBool,
     playback_ended: AtomicBool,
     status: Mutex<Option<Result<Grant, String>>>,
 }
@@ -419,6 +393,26 @@ impl State {
             grant.playback =
                 Err("Desktop access ended. Enable the shortcut again to reconnect.".into());
         }
+    }
+}
+
+/// A held device action uses only the portal activation and release.
+pub struct Hold {
+    state: std::sync::Weak<State>,
+    chord: Chord,
+    at: Instant,
+}
+impl Hold {
+    pub(crate) fn valid(&self) -> bool {
+        self.state
+            .upgrade()
+            .is_some_and(|s| !s.closed.load(Ordering::SeqCst))
+    }
+    pub(crate) fn pressed(&self) -> bool {
+        self.state.upgrade().is_some_and(|s| {
+            !s.closed.load(Ordering::SeqCst)
+                && s.held.lock().unwrap().get(&self.chord) == Some(&self.at)
+        })
     }
 }
 
@@ -469,6 +463,15 @@ impl Listener {
         }
         listener
     }
+    pub(super) fn hold(&self, chord: Chord, at: Instant) -> Option<Hold> {
+        (self.keys.get(&chord) == Some(&Kind::Device) && self.error(chord).is_none()).then(|| {
+            Hold {
+                state: Arc::downgrade(&self.state),
+                chord,
+                at,
+            }
+        })
+    }
     pub(super) fn unavailable(&self) -> Option<&BTreeSet<u8>> {
         self.state.unavailable.get()
     }
@@ -484,7 +487,13 @@ impl Listener {
                 if a.bound.contains(&chord) && !self.state.closed.load(Ordering::SeqCst) =>
             {
                 if self.keys.get(&chord).is_some_and(|kind| kind.remote()) {
-                    a.playback.as_ref().err().cloned()
+                    match &a.playback {
+                        Err(message) => Some(message.clone()),
+                        Ok(None) => Some(REQUIREMENTS.into()),
+                        Ok(Some(access)) => {
+                            access.unavailable(self.keys[&chord]).map(str::to_owned)
+                        }
+                    }
                 } else {
                     None
                 }
@@ -501,10 +510,22 @@ impl Listener {
         let status = self.state.status.lock().ok()?;
         let grant = status.as_ref()?.as_ref().ok()?;
         let access = grant.playback.as_ref().ok()?.as_ref()?;
-        (access.active()
-            && grant.bound.contains(&chord)
-            && self.keys.get(&chord).is_some_and(|kind| kind.remote()))
-        .then(|| access.clone())
+        let kind = *self.keys.get(&chord)?;
+        if !kind.remote()
+            || !access.active()
+            || !grant.bound.contains(&chord)
+            || access.unavailable(kind).is_some()
+        {
+            return None;
+        }
+        let mut approved = access.clone();
+        if !kind.text() {
+            approved.clipboard = None;
+        }
+        if !kind.pointer() {
+            approved.display = None;
+        }
+        Some(approved)
     }
 }
 impl Drop for Listener {
@@ -520,19 +541,44 @@ pub struct Access {
     owner: String,
     remote: Path,
     activation: Option<(Chord, Instant)>,
+    window: Option<u64>,
+    display: Option<pointer::Display>,
+    clipboard: Option<clipboard::Offer>,
 }
 impl Access {
+    fn unavailable(&self, kind: Kind) -> Option<&'static str> {
+        if kind.text() && self.clipboard.is_none() {
+            Some(clipboard::DENIED)
+        } else if kind.pointer() && self.display.is_none() {
+            Some("Choose one monitor for pointer playback.")
+        } else {
+            None
+        }
+    }
     pub fn active(&self) -> bool {
-        self.state.upgrade().is_some_and(|s| s.playable())
+        self.state.upgrade().is_some_and(|s| {
+            s.playable()
+                && (self.activation.is_none()
+                    || s.accepts_window(self.window, crate::foreground::shortcut_window()))
+        })
     }
     pub fn same(&self, other: &Self) -> bool {
         self.state.ptr_eq(&other.state)
+            && self.active()
+            && other.active()
+            && (self.activation.is_none()
+                || other.activation.is_none()
+                || self.window == other.window)
     }
     /// Keep the precise activation that reached the UI. A later press of
     /// the same chord cannot turn an earlier quick tap into a held macro.
     pub fn for_press(mut self, press: Press) -> Self {
         self.activation = Some((press.key, press.at));
+        self.window = press.window;
         self
+    }
+    pub fn has_window(&self) -> bool {
+        self.window.is_some() && self.active()
     }
     pub fn pressed(&self, chord: Chord) -> bool {
         self.state
@@ -569,7 +615,7 @@ impl Access {
     pub fn mouse(&self, id: u8, down: bool) -> Result<()> {
         self.check(down)?;
         let code = match id {
-            1..=5 => 0x110 + i32::from(id - 1),
+            1..=6 => 0x110 + i32::from(id - 1),
             9 | 10 | 104 | 105 => {
                 if down {
                     let axis = u32::from(id >= 104);
@@ -842,7 +888,8 @@ fn matches_trigger(expected: &str, approved: &str) -> bool {
             .is_some_and(|n| display == format!("Launch ({n})"))
 }
 fn matching(map: &Keymap, keys: &Routes, entries: Vec<(String, Fields)>) -> BTreeSet<Chord> {
-    keys.keys()
+    let mut bound: BTreeSet<_> = keys
+        .keys()
         .copied()
         .filter(|c| {
             // Both the ID and displayed combination must be unique. A
@@ -865,17 +912,27 @@ fn matching(map: &Keymap, keys: &Routes, entries: Vec<(String, Fields)>) -> BTre
             }
             accepted
         })
-        .collect()
+        .collect();
+    routes::require_all_modifiers(keys, &mut bound);
+    bound
 }
 
 async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
     let remote = portal.create(REMOTE, "playback").await?;
-    // Keyboard and pointer only. Never request a screen stream or persistent token.
+    // Most bindings require only input control. Request extra capabilities
+    // for the approved subset, never merely proposed or rejected actions.
+    let review = portal.review.as_ref().context(REQUIREMENTS)?;
+    let wants_text = review.bound.iter().any(|c| review.keys[c].text());
+    let wants_display = review.bound.iter().any(|c| review.keys[c].pointer());
     let options = Options::from([("types", Value::from(3u32))]);
     portal
         .request(REMOTE, "SelectDevices", &(&remote, options))
         .await?;
-    let fields = portal
+    let asked = wants_text && clipboard::Offer::request(portal, &remote).await;
+    if wants_display {
+        pointer::Display::select(portal, &remote).await?;
+    }
+    let mut fields = portal
         .request(REMOTE, "Start", &(&remote, "", Options::new()))
         .await?;
     let devices = fields
@@ -892,6 +949,16 @@ async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
         owner: portal.owner.clone(),
         remote,
         activation: None,
+        window: None,
+        display: wants_display
+            .then(|| pointer::Display::parse(&mut fields))
+            .flatten(),
+        clipboard: (asked
+            && fields
+                .get("clipboard_enabled")
+                .and_then(|f| bool::try_from(f).ok())
+                == Some(true))
+        .then(clipboard::Offer::default),
     })
 }
 
@@ -923,6 +990,8 @@ fn proposals(keys: &Routes, map: &Keymap, state: &State) -> Vec<(String, String,
 
 async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()> {
     ensure!(keys.iter().all(|(&c, kind)| kind.accepts(c)), REQUIREMENTS);
+    let expanded = routes::expanded(keys)?;
+    let keys = &expanded;
     let map = Keymap::current();
     let labels = proposals(keys, &map, state);
     if labels.is_empty() {
@@ -988,41 +1057,69 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
         .bound
         .iter()
         .filter(|&&c| !keys[&c].remote() || remote.is_some())
-        .map(|&c| (keys[&c].id(c), c))
+        .map(|&c| (keys[&c].id(c), keys[&c].primary(c)))
         .collect();
+    let watch = enabled.values().any(|key| keys[key].windowed());
+    let transfers = playback
+        .as_ref()
+        .ok()
+        .and_then(|a| a.clone())
+        .filter(|a| a.clipboard.is_some());
     *state.status.lock().unwrap() = Some(Ok(Grant {
         bound: review.bound.clone(),
         playback,
     }));
     events.wake.now();
-    loop {
-        let msg = portal.signal().await?;
-        let hdr = msg.header();
-        let member = hdr.member().map(|m| m.as_str());
-        if hdr.interface().is_some_and(|i| i == SESSION)
-            && hdr
-                .path()
-                .is_some_and(|p| remote.as_ref().is_some_and(|r| p == &**r))
-            && member == Some("Closed")
-        {
-            state.end_playback(keys, &mut enabled);
-            events.wake.now();
-            continue;
-        }
-        if hdr.interface().is_none_or(|i| i != GLOBAL) || hdr.path().is_none_or(|p| p != ROOT) {
-            continue;
-        }
-        if matches!(member, Some("Activated" | "Deactivated")) {
-            let (path, id, _, _): (Path, String, u64, Fields) = msg.body().deserialize()?;
-            // The portal timestamp has an unspecified clock origin. Use
-            // one local instant for the state transition and queued press.
-            let at = Instant::now();
-            if portal.review.as_ref().is_some_and(|r| path == r.session)
-                && let Some(&key) = enabled.get(&id)
-                && state.update(key, member == Some("Activated"), at)
+    let dispatch = async {
+        loop {
+            let msg = portal.signal().await?;
+            if let Some(transfer) = &transfers
+                && let Some(clipboard) = &transfer.clipboard
             {
-                events.notify_at(key, at);
+                clipboard.signal(&msg, transfer)?;
+            }
+            let hdr = msg.header();
+            let member = hdr.member().map(|m| m.as_str());
+            if hdr.interface().is_some_and(|i| i == SESSION)
+                && hdr
+                    .path()
+                    .is_some_and(|p| remote.as_ref().is_some_and(|r| p == &**r))
+                && member == Some("Closed")
+            {
+                state.end_playback(keys, &mut enabled);
+                events.wake.now();
+                continue;
+            }
+            if hdr.interface().is_none_or(|i| i != GLOBAL) || hdr.path().is_none_or(|p| p != ROOT) {
+                continue;
+            }
+            if matches!(member, Some("Activated" | "Deactivated")) {
+                let (path, id, _, _): (Path, String, u64, Fields) = msg.body().deserialize()?;
+                // The portal timestamp has an unspecified clock origin. Use
+                // one local instant for the state transition and queued press.
+                let at = Instant::now();
+                if portal.review.as_ref().is_some_and(|r| path == r.session)
+                    && let Some(&key) = enabled.get(&id)
+                    && state.update(key, member == Some("Activated"), at)
+                {
+                    events.notify_at(key, at);
+                }
             }
         }
+    };
+    if watch && crate::games::wayland::available() {
+        // Keep native focus warm between shortcut activations. A desktop
+        // without a helper can still grant the usual portal-only access.
+        future::race(dispatch, async {
+            loop {
+                if crate::foreground::shortcut_window().is_some() {
+                    state.window_seen.store(true, Ordering::Release);
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        })
+        .await
+    } else {
+        dispatch.await
     }
 }

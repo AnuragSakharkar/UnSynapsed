@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+const allowPointer = false;
 const client = 'io.github.remesis.UnSynapsed.FocusClient';
 
 export default class Focus extends Extension {
@@ -71,7 +72,7 @@ export default class Focus extends Extension {
         this._report();
     }
 
-    _report() {
+    _report(pointer = false) {
         if (!this._owner)
             return;
         if (this._timer)
@@ -86,6 +87,14 @@ export default class Focus extends Extension {
         const active = !hidden && pid > 0 && window === global.display.focus_window &&
             window.showing_on_its_workspace();
         const body = active ? {pid, id: this._epoch, fullscreen: window.is_fullscreen()} : null;
+        if (allowPointer && pointer && body) {
+            const m = Main.layoutManager.monitors[window.get_monitor()];
+            if (m) {
+                const r = window.get_frame_rect();
+                const [x, y] = global.get_pointer();
+                body.geometry = [m.x, m.y, m.width, m.height, r.x, r.y, r.width, r.height, x, y].map(Math.round);
+            }
+        }
         Gio.DBus.session.call(this._owner, '/io/github/remesis/UnSynapsed/Focus',
             'io.github.remesis.UnSynapsed.Focus1', 'Report',
             new GLib.Variant('(s)', [JSON.stringify(body)]), new GLib.VariantType('(u)'),
@@ -98,10 +107,11 @@ export default class Focus extends Extension {
                 }
                 if (request !== this._request)
                     return;
+                const sample = allowPointer && delay === 16 && !!body;
                 this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
-                    Math.max(150, Math.min(3000, delay)), () => {
+                    sample ? 16 : Math.max(150, Math.min(3000, delay)), () => {
                         this._timer = 0;
-                        this._report();
+                        this._report(sample);
                         return GLib.SOURCE_REMOVE;
                     });
             });

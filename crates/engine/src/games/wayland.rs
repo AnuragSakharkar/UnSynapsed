@@ -16,6 +16,7 @@ use std::{
 };
 use tokio::{net::UnixStream, sync::watch, time::timeout};
 mod foreign;
+mod geometry;
 mod ipc;
 mod shell;
 pub use shell::export;
@@ -38,11 +39,13 @@ struct Sample {
     at: Option<Instant>,
     view: Option<View>,
     window: Window,
+    pointer: Option<crate::pointer::Geometry>,
 }
 #[derive(Clone, Default)]
 struct Demand {
     last: Option<Instant>,
     input: Option<Instant>,
+    pointer: Option<(u64, Instant)>,
     wake: Wake,
 }
 impl Demand {
@@ -64,6 +67,7 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 /// Register the provider without starting any desktop activity.
 pub fn install() {
     if !crate::TEST_SUPPORT && !crate::foreground::LINUX_SESSION.inherited_socket {
+        crate::pointer::install_wayland(geometry::sample);
         crate::foreground::wayland::install(|purpose| {
             DESKTOP.lock().ok()?.sample(purpose == Use::Input, None)
         });
@@ -168,9 +172,17 @@ impl Publisher {
         if self.input() { INPUT_REFRESH } else { REFRESH }
     }
     fn revoke(&self) {
-        self.tx.send_modify(|s| s.window.id = None);
+        self.tx.send_modify(|s| {
+            s.window.id = None;
+            s.pointer = None;
+        });
     }
     fn publish(&self, view: Option<View>, uid: u32) {
+        self.report(view, uid, None);
+    }
+    fn report(&self, view: Option<View>, uid: u32, geometry: Option<[i32; 10]>) {
+        // Don't expose a new focus token with the previous window's coordinates.
+        let target = geometry.and_then(|g| Some((self.pointer_token()?, geometry::bounds(g)?)));
         let program = view.and_then(|v| process(v.pid, uid)).map(Arc::new);
         let eligible = self.input()
             && self.unlocked.load(Ordering::Acquire)
@@ -193,6 +205,9 @@ impl Publisher {
             *s = Sample {
                 at: Some(Instant::now()),
                 view,
+                pointer: target
+                    .filter(|(id, _)| window.id == Some(*id))
+                    .map(|(_, g)| g),
                 window,
             };
             changed

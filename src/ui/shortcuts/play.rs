@@ -347,6 +347,8 @@ impl App {
                             revision, method, ..
                         } => s.combined.is_none() && *revision == s.revision && *method == s.method,
                         Destination::Combined(c) => Some(c) == s.combined.as_ref(),
+                        #[cfg(target_os = "linux")]
+                        Destination::Text(b) => s.revision == playback::text_revision(&b.body),
                         _ => false,
                     }
             });

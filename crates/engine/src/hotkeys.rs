@@ -259,6 +259,10 @@ impl Registry {
         }
     }
     #[cfg(target_os = "linux")]
+    pub fn portal_hold(&self, chord: Chord, at: Instant) -> Option<wayland::Hold> {
+        self.portal.as_ref()?.hold(chord, at)
+    }
+    #[cfg(target_os = "linux")]
     pub fn portal(&self, chord: Chord) -> Option<wayland::Access> {
         self.portal.as_ref()?.access(chord)
     }
@@ -269,8 +273,11 @@ impl Registry {
     #[cfg(target_os = "linux")]
     pub fn approved(&self, chord: Chord, kind: wayland::Kind) -> bool {
         self.portal.as_ref().is_some_and(|listener| {
-            listener.keys.get(&chord) == Some(&kind)
-                && listener.error(chord).is_none()
+            listener.keys.get(&chord).is_some_and(|&granted| {
+                granted == kind
+                    || (kind == wayland::Kind::Macro
+                        && matches!(granted, wayland::Kind::Timeline { .. }))
+            }) && listener.error(chord).is_none()
                 && (!kind.remote() || listener.access(chord).is_some())
         })
     }

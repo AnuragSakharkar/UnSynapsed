@@ -315,7 +315,7 @@ Check the game's rules before assigning a macro, including one stored on a devic
 
 To diagnose a desktop shortcut, try a harmless key in a text editor and then check **App Shortcuts**. On Windows, try the assigned button on its own first. Holding Shift, Ctrl, Alt or Win changes the registered shortcut Windows looks for. Look for a new attempt number beside the shortcut. If the number stays the same, check that the shortcut is enabled and registered. The latest result goes away when you edit the library or exit. A completed playback means UnSynapsed finished its steps. It cannot confirm that the other app acted on them. The app keeps no playback log.
 
-During desktop macro playback, pressing another ordinary macro shortcut stops playback. It does not start a second macro. Choose **Queue** to play compatible shortcuts in order. Windows, macOS and X11 keep queued playback in the original window. On Wayland the desktop portal sends output to the focused window, so keep the intended app in focus until playback ends. Changing the active shortcut or losing its registration stops the macro and clears pending requests. If too many presses arrive at once, playback stops instead of repeating a burst later. Release the shortcut and press it again to start fresh.
+During desktop macro playback, pressing another ordinary macro shortcut stops playback. It does not start a second macro. Choose **Queue** to play compatible shortcuts in order. Windows, macOS, X11 and Wayland desktops with verified focus keep queued playback in the original window. On a Wayland desktop that only provides the shortcut and input portals, playback follows focus. Keep the intended app in front until playback ends. Changing the active shortcut or losing its registration stops the macro and clears pending requests. If too many presses arrive at once, playback stops instead of repeating a burst later. Release the shortcut and press it again to start fresh.
 
 If a game rejects the input, use the game's own binding options. Do not disable game protections or install unofficial drivers.
 
@@ -352,7 +352,7 @@ If a save fails, read the button again before retrying. A timeout can leave a fu
 
 F1–F3 control mute and volume. F4 sends Super+P for projection. F5–F7 control playback. F8 and F9 adjust the laptop display if the OS supports it. F10 and F11 adjust keyboard brightness when lighting management is enabled. Fn, F12 and modified combinations such as Alt+F4 keep their usual behavior. The software option cannot invert the physical Fn layer. Existing shortcuts take priority. Linked input sessions can temporarily take over. On Wayland, approve the shortcuts and playback in the desktop portals.
 
-**Mouse Button 6** · On macOS and X11, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. Games that only accept physical mouse input may ignore the click.
+**Mouse Button 6** · On macOS and Linux, choose **Mouse Function → Mouse Button 6 (local)** on a compatible button and review the proposed trigger. Keep UnSynapsed running. The trigger key and its modifier combinations are reserved across keyboards. macOS needs Accessibility and Input Monitoring. X11 reports button 10. On Wayland, the desktop must approve the free function key and all 15 modifier combinations. The input portal sends the Linux Forward button. Games that only accept physical mouse input may ignore the click.
 
 For a Windows or Linux shortcut with the Windows key, capture the other keys first and click **+ Super (Win)**. Capturing a new shortcut replaces the previous combination.
 
@@ -601,9 +601,10 @@ Keep UnSynapsed running, including in the tray. The device sends a function key 
 Linux works without OpenRazer. Check [device permissions](#linux-device-permissions) if the app cannot read the button.
 
 - **X11** uses a local key grab and XTest. Playback stops when the active window changes.
-- **Wayland** needs the desktop’s Global Shortcuts and Remote Desktop portals. Approve the suggested key and keyboard and pointer control. No screen sharing is requested. Some layouts display F13 as Tools. If access was denied, use **Retry Wayland access**.
+- **Wayland** needs the desktop’s Global Shortcuts and Remote Desktop portals. Approve the suggested shortcut and input control. Ordinary key, button, wheel, media and delay steps require no screen sharing. Some layouts display F13 as Tools. If access was denied, use **Retry Wayland access**.
 - For buttons that require a desktop shortcut, **Save Draft** is available while Wayland approval is pending. It keeps the macro name and playback method in the local profile. The button stays unchanged. Reopen it, select **Use macro**, approve the shortcut and save to activate it.
-- Wayland playback supports keys, mouse clicks, scrolling, media controls and delays. It follows keyboard focus across windows. Stay in the intended window until playback ends. Clipboard text, cursor positioning and device switches are unavailable through this path.
+- Wayland playback stops on a window change when [focus tracking](../integrations/wayland/README.md) is available. With portal access alone it can follow focus. Stay in the intended app. Text shortcuts and macro steps that need the clipboard require both verified focus and clipboard access. UnSynapsed offers the new text and sends Paste. It never reads the previous clipboard. Device switches also require verified focus.
+- For pointer positions on Wayland, choose one monitor when prompted. UnSynapsed uses its logical dimensions without reading video frames. Positions relative to the window or starting point also need the optional [pointer helper](../integrations/wayland/README.md#optional-pointer-support) and a matching monitor. If the desktop cannot grant a required permission, the macro stops before its first step.
 
 ### Onboard macro slots
 
@@ -675,7 +676,7 @@ Automatic edits require a known lighting zone. To replace an unknown effect, use
 - **Lighting** can turn off V3 or dock lighting when the display goes off or the session is idle. Smart Dimming uses the mouse setting if it can be read and verified. The local fallback responds to movement on any pointing device and restores brightness after three seconds of inactivity. Host effects require the app to remain open. Battery Level, Fire and Tidal approximate the effect using one live color per zone. Audio response uses the Windows output level meter. After a disconnect or error, recheck the device.
 
 For Mouse Dock Chroma and Mouse Dock Pro, start **Battery Level** once on the Lighting page. After a successful start, UnSynapsed resumes the live color on the same connection and profile when a compatible mouse reports its charge. Mouse Dock Chroma needs one unambiguous mouse. Mouse Dock Pro uses the mouse paired to that dock. **Stop live effect** cancels automatic playback. The dock can show its own effect until the app starts.
-- The lighting rules use Windows session status, macOS CoreGraphics or a local X11 desktop with the required extensions. Wayland lacks this monitoring path. The app does not store pointer activity.
+- The lighting rules use Windows session status, macOS CoreGraphics, local X11 extensions or [Wayland output and idle notifications](#display-and-idle-rules-on-wayland). The app does not store pointer activity.
 - **Calibration** on the V3 and wired or receiver V2 offers low, medium or high tracking, or asymmetric lift-off (2–26) and landing (1–25). Dragging one past the other moves both. On the V2, read controls and load the saved value to review a migrated profile. Switching to asymmetric tracking requires a readable prior sensor configuration. The calibration confirmation checks the original sensor value before writing and verifies the result. These commands are experimental and can persist. A full V3 profile applies calibration only when the profile includes it. The confirmation lists this change.
 - **Performance → Sensitivity** on the Naga V3 Pro and the wired or receiver Naga V2 Pro supports one to five stages. Turn on **Sensitivity Stages** and use **+ Add stage** to copy the active stage. Click a number to select it. Hover a row for **−** or **Enable X-Y**. Disabling X-Y copies X to Y. Turning off stages keeps the active DPI and remembers the other stages in the editor. Save the profile to keep them across restarts.
 - The V3 Pro uses a segmented 100 to 50,000 DPI scale with single-DPI adjustment. The V2 Pro uses a linear 100 to 30,000 scale in steps of 50. In the V2 editor, **DPI** and **DPI stages** are separate device settings. After reading controls, finish a DPI stage edit to send the stage table.
@@ -834,7 +835,7 @@ Keep UnSynapsed running. If you see **Save locally**, the physical button stays 
 
 Separate presses can start applications while an earlier target is still being verified. If too many requests arrive at once, UnSynapsed shows a warning and discards the excess. Press the shortcut again once the checks finish.
 
-Global launch shortcuts work on Windows, macOS and Linux with X11. On Wayland, approve profile, lighting and brightness combinations through the desktop’s Global Shortcuts portal. Macro playback also requires the Remote Desktop portal and a function key without modifiers.
+Global launch shortcuts work on Windows, macOS and Linux. On Wayland, approve launch, profile, device and lighting shortcuts through the desktop’s Global Shortcuts portal. [Playback](#play-in-unsynapsed) also requires the Remote Desktop portal and a function key without modifiers.
 
 ## Privacy and files
 
@@ -899,7 +900,7 @@ Use a normal `cargo build` or `cargo run` to launch the app. Building every targ
 
 - **Windows** uses the MSVC toolchain and HIDAPI. The portable executable runs without an installer.
 - **macOS** uses the native IOKit HID interface. Build with Xcode Command Line Tools on the Mac. Device permissions may be required. The optional fullscreen detector reads the frontmost app and window through macOS Accessibility. Grant UnSynapsed access under **System Settings → Privacy & Security → Accessibility** to use it. Without that permission the detector reports that it is unavailable.
-- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler and standard system development tools. The app runs on X11 and Wayland. Automatic fullscreen detection is limited to local X11 sessions.
+- **Linux** uses hidraw and a desktop with OpenGL. Install a C compiler and standard system development tools. The app runs on X11 and Wayland. On Wayland, automatic fullscreen detection depends on the compositor or an optional [desktop helper](../integrations/wayland/README.md).
 
 ### macOS device access
 
