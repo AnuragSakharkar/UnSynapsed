@@ -30,7 +30,7 @@ impl App {
         let sources = (self.editor.game_name.is_some() && crate::foreground::LINUX_SESSION.wayland)
             .then(|| (self.usb_inputs(false), self.usb_inputs(true)));
         #[cfg(target_os = "linux")]
-        let h = h + if sources.is_some() { 230. } else { 0. };
+        let h = h + if sources.is_some() { 304. } else { 0. };
         let (body, _) = ui.allocate_exact_size(vec2(260., h), Sense::hover());
         let o = body.min;
         let ed = &mut self.editor;
@@ -277,6 +277,10 @@ impl App {
                     boards,
                 );
                 input_choice(ui, tr("Mouse"), &mut ed.game_sources.mouse, mice);
+                crate::ui::wayland::receiver_notice(
+                    ui,
+                    [ed.game_sources.keys, ed.game_sources.mouse],
+                );
                 if ed.record.tracking != Movement::Off {
                     caption(
                         ui,

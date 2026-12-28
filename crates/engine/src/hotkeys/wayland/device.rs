@@ -72,7 +72,7 @@ pub(super) async fn listen(
         } else {
             Ok(None)
         };
-        let source = Keys::open(unit, &bound.iter().map(|key| key.usage).collect())?;
+        let mut source = Keys::open(unit, &bound.iter().map(|key| key.usage).collect())?;
         *state.status.lock().unwrap() = Some(Ok(Grant {
             bound: bound.clone(),
             playback,

@@ -66,7 +66,12 @@ impl Filter {
 }
 
 pub(crate) struct Keys {
-    file: AsyncFd<File>,
+    files: Vec<AsyncFd<File>>,
+    // A mouse or keyboard can expose a boot and an extended report.
+    // Pin each trigger to the first collection that actually sends it.
+    // A mirrored report must never fire the same shortcut again.
+    origins: BTreeMap<u8, usize>,
+    start: usize,
     filter: Filter,
 }
 
@@ -80,22 +85,25 @@ impl Keys {
             LOST
         );
         let filter = Filter::keys(usages)?;
-        let mut nodes = selection::matching(unit, |keys, _| {
+        let nodes = selection::matching(unit, |keys, _| {
             filter.by_code.keys().any(|&k| advertised(keys, k))
         })?;
-        // Never guess whether the keyboard collection or a receiver's
-        // other interface emitted a given shortcut.
         ensure!(
-            nodes.len() <= 1,
-            "More than one Linux input interface matches this control."
-        );
-        let (file, caps, _) = nodes
-            .pop()
-            .context("Linux did not expose all selected controls on this device.")?;
-        ensure!(
-            filter.by_code.keys().all(|k| caps.key.contains(k)),
+            filter
+                .by_code
+                .keys()
+                .all(|k| nodes.iter().any(|(_, caps, _)| caps.key.contains(k))),
             "Linux did not expose all selected controls on this device."
         );
+        let mut files = Vec::new();
+        for (file, _, _) in nodes {
+            Self::enable(&file, &filter)?;
+            files.push(file);
+        }
+        Self::attach(files, filter)
+    }
+
+    fn enable(file: &File, filter: &Filter) -> Result<()> {
         let fd = file.as_raw_fd();
         mask(fd, 0, &[0])?;
         mask(fd, KEY, &filter.mask())?;
@@ -120,42 +128,78 @@ impl Keys {
             "Release all controls before testing."
         );
         mask(fd, 0, &[1 << KEY])?;
-        Self::attach(file, filter)
+        Ok(())
     }
-    fn attach(file: File, filter: Filter) -> Result<Self> {
+    fn attach(files: Vec<File>, filter: Filter) -> Result<Self> {
+        ensure!(!files.is_empty(), LOST);
+        let files = files
+            .into_iter()
+            .map(|file| {
+                // SAFETY: each nonblocking File moves into AsyncFd. No other
+                // code closes or replaces it before the AsyncFd drops.
+                unsafe { AsyncFd::register_with_interest(file, tokio::io::Interest::READABLE) }
+            })
+            .collect::<Result<_, _>>()?;
         Ok(Self {
-            // SAFETY: this nonblocking File is moved into AsyncFd. No other
-            // code closes or replaces its descriptor before AsyncFd drops.
-            file: unsafe { AsyncFd::register_with_interest(file, tokio::io::Interest::READABLE)? },
+            files,
             filter,
+            origins: BTreeMap::new(),
+            start: 0,
         })
     }
 
-    pub(crate) async fn next(&self) -> Result<Option<(u8, bool)>> {
-        let event = self
-            .file
-            .async_io(tokio::io::Interest::READABLE, |file| {
-                let mut event = std::mem::MaybeUninit::<Event>::uninit();
-                // SAFETY: read can initialize one input_event of integers.
-                // Require a complete event before accessing any field.
-                let size = unsafe {
-                    libc::read(
-                        file.as_raw_fd(),
-                        event.as_mut_ptr().cast(),
-                        size_of::<Event>(),
-                    )
-                };
-                if size < 0 {
-                    return Err(io::Error::last_os_error());
+    fn read(file: &File) -> io::Result<Event> {
+        let mut event = std::mem::MaybeUninit::<Event>::uninit();
+        // SAFETY: read can initialize one input_event of integers.
+        // Require a complete event before accessing any field.
+        let size = unsafe {
+            libc::read(
+                file.as_raw_fd(),
+                event.as_mut_ptr().cast(),
+                size_of::<Event>(),
+            )
+        };
+        if size < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if size as usize != size_of::<Event>() {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        // SAFETY: all bytes were initialized and any bit pattern is valid.
+        Ok(unsafe { event.assume_init() })
+    }
+
+    async fn event(&mut self) -> io::Result<(usize, Event)> {
+        use std::task::Poll;
+        let n = self.files.len();
+        std::future::poll_fn(|cx| {
+            for offset in 0..n {
+                let i = (self.start + offset) % n;
+                let file = &self.files[i];
+                while let Poll::Ready(result) = file.poll_read_ready(cx) {
+                    let mut ready = result?;
+                    // If readiness was stale, poll again to install the
+                    // waker. Never wait on one interface to service another.
+                    if let Ok(event) = ready.try_io(|fd| Self::read(fd.get_ref())) {
+                        self.start = (i + 1) % n;
+                        return Poll::Ready(event.map(|event| (i, event)));
+                    }
                 }
-                if size as usize != size_of::<Event>() {
-                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-                }
-                // SAFETY: all bytes were initialized and any bit pattern is valid.
-                Ok(unsafe { event.assume_init() })
-            })
-            .await?;
-        self.filter.decode(event)
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    pub(crate) async fn next(&mut self) -> Result<Option<(u8, bool)>> {
+        let (i, event) = self.event().await?;
+        let Some((u, down)) = self.filter.decode(event)? else {
+            return Ok(None);
+        };
+        if down {
+            self.origins.entry(u).or_insert(i);
+        }
+        Ok((self.origins.get(&u) == Some(&i)).then_some((u, down)))
     }
 }
 
@@ -204,18 +248,30 @@ mod tests {
             .build()?
             .block_on(async {
                 for partial in [false, true] {
-                    let (read, mut write) = std::io::pipe()?;
-                    let file = File::from(OwnedFd::from(read));
-                    // SAFETY: file owns the descriptor. fcntl updates only this test pipe.
-                    check(unsafe {
-                        libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK)
-                    })?;
-                    let keys = Keys::attach(file, Filter::keys(&BTreeSet::from([104]))?)?;
-                    for (code, value, expected) in [
-                        (30, 1, None),
-                        (183, 1, Some((104, true))),
-                        (183, 2, None),
-                        (183, 0, Some((104, false))),
+                    let mut files = Vec::new();
+                    let mut pipes = Vec::new();
+                    for _ in 0..2 {
+                        let (read, write) = std::io::pipe()?;
+                        let file = File::from(OwnedFd::from(read));
+                        // SAFETY: file owns the descriptor. fcntl updates only this test pipe.
+                        check(unsafe {
+                            libc::fcntl(file.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK)
+                        })?;
+                        files.push(file);
+                        pipes.push(write);
+                    }
+                    let mut keys = Keys::attach(files, Filter::keys(&BTreeSet::from([104, 105]))?)?;
+                    // Both keyboard reports advertise F13. A duplicate
+                    // cannot activate it twice or end the original hold.
+                    for (source, code, value, expected) in [
+                        (0, 30, 1, None),
+                        (1, 183, 1, Some((104, true))),
+                        (0, 183, 1, None),
+                        (0, 184, 1, Some((105, true))),
+                        (1, 183, 2, None),
+                        (0, 183, 0, None),
+                        (0, 184, 0, Some((105, false))),
+                        (1, 183, 0, Some((104, false))),
                     ] {
                         // SAFETY: input_event has only integer fields. Initialize the entire
                         // structure and send it to an anonymous test pipe, never a device.
@@ -230,16 +286,16 @@ mod tests {
                                 size_of::<Event>(),
                             )
                         };
-                        write.write_all(bytes)?;
+                        pipes[source].write_all(bytes)?;
                         assert_eq!(
                             tokio::time::timeout(Duration::from_secs(1), keys.next()).await??,
                             expected
                         );
                     }
                     if partial {
-                        write.write_all(&[0; 3])?;
+                        pipes[1].write_all(&[0; 3])?;
                     }
-                    drop(write);
+                    drop(pipes.pop());
                     assert!(
                         tokio::time::timeout(Duration::from_secs(1), keys.next())
                             .await?

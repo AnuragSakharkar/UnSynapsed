@@ -25,7 +25,18 @@ pub(super) fn input_choice(
             for (unit, name) in choices {
                 ui.selectable_value(selected, Some(*unit), name);
             }
-        });
+        })
+        .response
+        .on_hover_text(shown);
+}
+
+pub(super) fn receiver_notice(ui: &mut Ui, sources: impl IntoIterator<Item = Option<Unit>>) {
+    if sources.into_iter().flatten().any(Sources::receiver) {
+        caption(
+            ui,
+            tr("Any device on this receiver can send the selected inputs."),
+        );
+    }
 }
 impl App {
     pub(super) fn usb_inputs(&self, mouse: bool) -> Vec<(Unit, String)> {

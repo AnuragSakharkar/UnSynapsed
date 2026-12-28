@@ -16,7 +16,26 @@ pub struct Sources {
     pub mouse: Option<units::Unit>,
 }
 impl Sources {
+    // Selecting a physical receiver explicitly includes the reports of
+    // its paired devices. No receiver child is a separate Linux input.
+    pub fn receiver(unit: units::Unit) -> bool {
+        !unit.bluetooth
+            && crate::pairing::RECEIVERS
+                .iter()
+                .any(|&(pid, _)| pid == unit.pid)
+    }
     pub fn eligible(unit: units::Unit, mouse: bool) -> bool {
+        if Self::receiver(unit) {
+            let eligible = if mouse {
+                crate::pairing::MICE
+            } else {
+                crate::pairing::KEYBOARDS
+            };
+            return PRODUCTS.contains_key(&unit.pid)
+                && eligible
+                    .iter()
+                    .any(|&(pid, _)| crate::pairing::supports(unit.pid, pid));
+        }
         !unit.bluetooth
             && PRODUCTS.get(&unit.pid).is_some_and(|p| {
                 !p.bluetooth
@@ -143,7 +162,7 @@ impl Input {
 #[derive(Debug)]
 pub struct Sampler {
     window: Target,
-    keyboard: Option<Input>,
+    keyboards: Vec<Input>,
     mouse: Option<Input>,
 }
 
@@ -160,29 +179,42 @@ impl Sampler {
             crate::foreground::LINUX_SESSION.wayland && window.focused(),
             "The game window changed."
         );
-        let keyboard = if let Some(unit) = selection.keys.filter(|_| !keys.is_empty()) {
+        let keyboards = if let Some(unit) = selection.keys.filter(|_| !keys.is_empty()) {
             let codes = keys
                 .iter()
                 .enumerate()
                 .map(|(i, &k)| Ok((crate::keycodes::code(k).context(NO_MATCH)?, 1u16 << i)))
                 .collect::<Result<Vec<_>>>()?;
+            // The boot and extended keyboard reports on the same
+            // physical USB input may advertise overlapping keys. Union
+            // only the selected state bits. Do not count key events.
             let files = selection::matching(unit, |mask, _| {
-                codes.iter().all(|&(k, _)| advertised(mask, k))
+                codes.iter().any(|&(k, _)| advertised(mask, k))
             })?;
-            let (file, _) = unique(
-                files
-                    .into_iter()
-                    .filter(|(_, c, _)| codes.iter().all(|&(k, _)| c.key.contains(&k))),
-            )?;
-            Some(Channel::open(
-                file,
-                Channel {
-                    codes,
-                    ..Default::default()
-                },
-            )?)
+            ensure!(
+                codes
+                    .iter()
+                    .all(|(k, _)| files.iter().any(|(_, c, _)| c.key.contains(k))),
+                NO_MATCH
+            );
+            files
+                .into_iter()
+                .map(|(file, caps, _)| {
+                    Channel::open(
+                        file,
+                        Channel {
+                            codes: codes
+                                .iter()
+                                .copied()
+                                .filter(|(k, _)| caps.key.contains(k))
+                                .collect(),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?
         } else {
-            None
+            Vec::new()
         };
         let mouse = if let Some(unit) = selection.mouse {
             let files = selection::matching(unit, |key, rel| {
@@ -207,7 +239,7 @@ impl Sampler {
         ensure!(window.focused(), "The game window changed.");
         Ok(Self {
             window: window.clone(),
-            keyboard,
+            keyboards,
             mouse,
         })
     }
@@ -215,8 +247,10 @@ impl Sampler {
     pub fn sample(&self, mut turns: impl FnMut(bool, i64, i64)) -> Result<State> {
         ensure!(self.window.focused(), "The game window changed.");
         let mut state = State::default();
-        if let Some(input) = &self.keyboard {
-            state = input.sample(&mut turns)?;
+        for input in &self.keyboards {
+            let sample = input.sample(&mut turns)?;
+            state.keys |= sample.keys;
+            state.cancel |= sample.cancel;
         }
         if let Some(input) = &self.mouse {
             state.buttons = input.sample(&mut turns)?.buttons;
@@ -250,6 +284,25 @@ mod tests {
             wheel_mask(&[0, 1, WHEEL, WHEEL_HI, HWHEEL]),
             (1 << WHEEL_HI) | (1 << HWHEEL)
         );
+    }
+
+    #[test]
+    fn eligible_receiver_roles_come_from_the_pairing_catalog() {
+        use crate::pairing::{DOCK_PRO, HYPERPOLLING, RECEIVERS};
+        for &(pid, _) in RECEIVERS {
+            let receiver = units::Unit::new(pid, b"receiver", 1);
+            assert!(Sources::receiver(receiver));
+            assert!(Sources::eligible(receiver, true), "{pid:04X}");
+            assert_eq!(
+                Sources::eligible(receiver, false),
+                !matches!(pid, DOCK_PRO | HYPERPOLLING)
+            );
+            assert!(!Sources::eligible(units::Unit::paired(pid, b"bt"), true));
+        }
+        assert!(!Sources::eligible(
+            units::Unit::new(0x007e, b"charging dock", 0),
+            true
+        ));
     }
 
     #[test]
