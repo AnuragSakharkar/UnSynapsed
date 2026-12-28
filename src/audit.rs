@@ -214,9 +214,7 @@ fn connection(p: &Product) -> Value {
     } else {
         None
     });
-    if wayland_game_input(p) {
-        result["wayland_usb_game_input"] = true.into();
-    }
+    add_wayland_game_input(p, &mut result);
     if p.controls.contains(&catalog::Control::SmartDimming)
         && let Some(route) = catalog::smart_dimming::experimental_route(p.pid)
     {
@@ -265,12 +263,15 @@ fn connection(p: &Product) -> Value {
 
 // Advertise the compiled Linux route, never a live permission. A Bluetooth
 // connection or a shared catalog ID cannot identify the selected USB input.
-fn wayland_game_input(p: &Product) -> bool {
-    cfg!(target_os = "linux")
+fn add_wayland_game_input(p: &Product, result: &mut Value) {
+    if cfg!(target_os = "linux")
         && !p.bluetooth
         && p.variant != "Shared"
         && (crate::game_keys::software_snap_tap(p)
             || crate::game_keys::assignments::linkable(p, p.family == "Mouse"))
+    {
+        result["wayland_usb_game_input"] = true.into();
+    }
 }
 
 fn desktop_inputs(p: &Product) -> impl Iterator<Item = &str> {
@@ -295,7 +296,7 @@ pub fn catalog_input_count(p: &Product) -> usize {
 // onboard table, neither of which covers all historical connections.
 fn additional(p: &Product) -> Value {
     let local = desktop_inputs(p).collect::<Vec<_>>();
-    json!({
+    let mut result = json!({
         "pid": format!("{:04X}", p.pid),
         "name": p.name,
         "family": p.family,
@@ -306,10 +307,11 @@ fn additional(p: &Product) -> Value {
         "writable": p.can_write(),
         "has_controls": p.has_controls(),
         "desktop_inputs": local,
-        "wayland_usb_game_input": wayland_game_input(p),
         "input_test": p.controller_test_only(),
         "system_audio": catalog::levels::standalone(p.pid),
-    })
+    });
+    add_wayland_game_input(p, &mut result);
+    result
 }
 
 pub fn report() -> Value {
@@ -544,7 +546,8 @@ mod tests {
             .flat_map(|m| m["connections"].as_array().unwrap());
         let mut ids = std::collections::BTreeSet::new();
         for route in current.chain(audit["additional_connections"].as_array().unwrap()) {
-            if route["wayland_usb_game_input"] == true {
+            if let Some(supported) = route.get("wayland_usb_game_input") {
+                assert_eq!(supported.as_bool(), Some(true));
                 let pid = route["pid"].as_str().unwrap();
                 assert_eq!(route["connection"], format!("USB 1532:{pid}"));
                 assert_ne!(route["transport"], "Shared");
