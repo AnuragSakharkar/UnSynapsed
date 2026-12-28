@@ -52,6 +52,8 @@ pub(super) struct State {
     monitor: Monitor,
     active: Vec<String>,
     focus_poll: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    restore_after: Option<Instant>,
     pub(super) focus: Option<std::path::PathBuf>,
     audio_game: bool,
     presets: crate::catalog::game_audio::Request,
@@ -66,12 +68,38 @@ pub(super) struct State {
     overridden: BTreeMap<u16, BTreeSet<String>>,
 }
 impl State {
+    #[cfg(target_os = "linux")]
+    fn wayland_focus(
+        &mut self,
+        now: Instant,
+        games: &crate::games::Games,
+        sample: crate::games::wayland::LinkSample,
+    ) -> Option<Duration> {
+        // GNOME can report no window between two Wine applications, even
+        // while both remain open. Do not switch through the desktop slot
+        // or restart its lighting for that brief gap. A real next window
+        // wins immediately. Neither input nor the focus badge is held.
+        if sample.has_program || self.restore_after.is_some_and(|at| now >= at) {
+            self.restore_after = None;
+        } else if self.active.iter().any(|key| {
+            games
+                .get(key)
+                .is_some_and(|g| g.while_focused && !g.removed)
+        }) {
+            self.restore_after
+                .get_or_insert(now + Duration::from_millis(50));
+        }
+        self.focus = sample.input;
+        self.active = sample.active;
+        self.restore_after
+            .map(|at| at.saturating_duration_since(now))
+    }
     fn sample_focus(
         &mut self,
         ctx: &Context,
         games: &crate::games::Games,
         _wake: &crate::wake::Wake,
-    ) {
+    ) -> Option<Duration> {
         let needed = games
             .values()
             .any(|g| !g.removed && (g.while_focused || g.local_inputs().next().is_some()));
@@ -80,13 +108,13 @@ impl State {
             self.focus_poll = needed.then(Instant::now);
             if needed {
                 ctx.request_repaint_after(Duration::from_secs(1));
-                (self.active, self.focus) =
-                    crate::games::wayland::links(_wake, games, &self.monitor.running);
-            } else {
-                self.focus = None;
-                self.active = crate::games::effective(games, &self.monitor.running, None);
+                let sample = crate::games::wayland::links(_wake, games, &self.monitor.running);
+                return self.wayland_focus(Instant::now(), games, sample);
             }
-            return;
+            self.restore_after = None;
+            self.focus = None;
+            self.active = crate::games::effective(games, &self.monitor.running, None);
+            return None;
         }
         if needed {
             let interval = Duration::from_millis(120);
@@ -106,6 +134,7 @@ impl State {
             self.focus = None;
         }
         self.active = crate::games::effective(games, &self.monitor.running, self.focus.as_deref());
+        None
     }
     // An output-only focus link can be active on Wayland without a
     // foreground input lease. Never use a display badge to authorize input.
@@ -253,6 +282,12 @@ impl App {
     /// A game using a headset, lighting scene or a different input device
     /// must not stop an unrelated mouse or keyboard resuming its profile.
     pub(super) fn game_owns_profile(&self, pid: u16) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.games.restore_after.is_some()
+            && self.games.held.values().any(|held| held.pid == pid)
+        {
+            return true;
+        }
         if !self.games.game_open() {
             return false;
         }
@@ -313,7 +348,10 @@ impl App {
         if let Some(delay) = self.games.monitor.interval() {
             ctx.request_repaint_after(delay);
         }
-        self.games.sample_focus(ctx, games, &self.wake);
+        if let Some(delay) = self.games.sample_focus(ctx, games, &self.wake) {
+            ctx.request_repaint_after(delay);
+            return;
+        }
         if self.assignment_pending()
             || self.games.monitor.failed
             || self.macro_update_open()
@@ -800,6 +838,67 @@ mod tests {
                 warning: None,
             },
         );
+    }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_gap_between_wayland_windows_drops_input_without_selecting_the_desktop_slot() {
+        use crate::games::wayland::LinkSample;
+        let games = crate::games::Games::from([
+            ("a".into(), Game::new_link()),
+            ("b".into(), Game::new_link()),
+        ]);
+        let sample = |key: Option<&str>| LinkSample {
+            active: key.into_iter().map(String::from).collect(),
+            input: key.map(Into::into),
+            has_program: key.is_some(),
+        };
+        let t = Instant::now();
+        let choices = [pick(1), pick(2), pick(3)];
+        let mut state = State::default();
+        assert_eq!(state.wayland_focus(t, &games, sample(Some("a"))), None);
+        let first = launch(&mut state, "a", 2, &choices);
+        switched(&mut state, &first[0], 1);
+        assert!(state.focus.is_some());
+        let delay = state.wayland_focus(t, &games, sample(None)).unwrap();
+        assert!(state.focus.is_none() && !state.game_open());
+        assert!(!state.in_focus("a", &games["a"]));
+        assert_eq!(
+            state.wayland_focus(t + delay / 2, &games, sample(None)),
+            Some(delay / 2)
+        );
+        assert_eq!(
+            state.wayland_focus(t + delay / 2, &games, sample(Some("b"))),
+            None
+        );
+        let next = launch(&mut state, "b", 3, &choices);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].from.as_ref(), Some(&pick(2).slot));
+        switched(&mut state, &next[0], 2);
+        // A known unrelated app restores immediately. A lasting absence
+        // of focus also restores once. Repeated empty reports cannot defer it.
+        let at = t + delay;
+        assert_eq!(state.wayland_focus(at, &games, sample(None)), Some(delay));
+        let other = LinkSample {
+            has_program: true,
+            ..sample(None)
+        };
+        assert_eq!(state.wayland_focus(at, &games, other), None);
+        let restore = state.transitions(BTreeMap::new(), &choices);
+        assert_eq!(restore.len(), 1);
+        assert_eq!(restore[0].from.as_ref(), Some(&pick(3).slot));
+        assert_eq!(restore[0].slot, pick(1).slot);
+
+        assert_eq!(state.wayland_focus(at, &games, sample(Some("a"))), None);
+        let first = launch(&mut state, "a", 2, &choices);
+        switched(&mut state, &first[0], 1);
+        assert_eq!(state.wayland_focus(at, &games, sample(None)), Some(delay));
+        assert_eq!(state.wayland_focus(at + delay, &games, sample(None)), None);
+        assert_eq!(
+            state.transitions(BTreeMap::new(), &choices)[0].slot,
+            pick(1).slot
+        );
+        assert_eq!(state.wayland_focus(at + delay, &games, sample(None)), None);
+        assert!(state.transitions(BTreeMap::new(), &choices).is_empty());
     }
     #[test]
     fn tabbing_away_discards_a_queued_switch_and_restores_only_the_confirmed_slot() {

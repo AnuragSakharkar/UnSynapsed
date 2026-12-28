@@ -114,7 +114,15 @@ pub(crate) fn sees_application() -> bool {
             .is_some_and(|w| w.program.is_some())
 }
 
-pub fn links(wake: &Wake, games: &Games, running: &[String]) -> (Vec<String>, Option<PathBuf>) {
+/// A different program and a compositor between two windows both end
+/// input consent immediately. Only the latter may defer output restoration.
+pub struct LinkSample {
+    pub active: Vec<String>,
+    pub input: Option<PathBuf>,
+    pub has_program: bool,
+}
+
+pub fn links(wake: &Wake, games: &Games, running: &[String]) -> LinkSample {
     let need_input = games
         .values()
         .any(|g| !g.removed && g.local_inputs().next().is_some());
@@ -122,7 +130,12 @@ pub fn links(wake: &Wake, games: &Games, running: &[String]) -> (Vec<String>, Op
         .lock()
         .ok()
         .and_then(|mut s| s.sample(need_input, Some(wake)));
-    effective(games, running, observation.as_ref())
+    let (active, input) = effective(games, running, observation.as_ref());
+    LinkSample {
+        active,
+        input,
+        has_program: observation.is_some_and(|window| window.program.is_some()),
+    }
 }
 
 fn effective(
