@@ -395,6 +395,12 @@ Expand **Local playback · Some controls inactive** to see which assignments sta
 
 Locking Windows or switching desktops stops playback. Release the controls and repeat the test after returning to your desktop. If the app shuts down unexpectedly while the wheel is in software mode, reconnect the keyboard to restore its usual wheel behavior.
 
+### Headset stand automations
+
+Open **Automations** on a supported stand. Choose actions for lifting the headset or putting it back. The sensor and local rules run while UnSynapsed is open. Game pause sends Esc only when the linked game is in front.
+
+On Wayland, pause, text and one-shot macros require [focus detection](#wayland-input-setup). After saving the rule and connecting the stand, choose **Use desktop portals** to request input control or **Use /dev/uinput** for [local virtual input](#wayland-shortcut-source). This grant applies only to the reviewed stand rules. Changing the profile, disconnecting the stand, locking the desktop or leaving the session ends the grant. Use **Stop playback** to revoke it. Audio and lighting rules work separately.
+
 ### Controller and headset controls
 
 - On supported analog keypads, save **Stick Assignment** and **Orientation** locally, then review the destination in **Onboard profiles**. If the device uses different active and stored keymaps, the review asks before temporarily changing the storage target. **Switch Dead-Zone** selects a supported response preset.

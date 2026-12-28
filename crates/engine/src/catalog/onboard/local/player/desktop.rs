@@ -571,11 +571,14 @@ impl Session {
         };
         #[cfg(target_os = "linux")]
         let target = if crate::hotkeys::wayland::session() {
-            Target::Portal(
-                source
-                    .and_then(|(c, r)| r.portal(c))
-                    .context("Approve Wayland playback in App Shortcuts first.")?,
-            )
+            let access = match (source, call.target) {
+                (None, Some(Target::Portal(sensor))) if sensor.sensor_event() => {
+                    Some(sensor.clone())
+                }
+                (Some((chord, registry)), _) => registry.portal(chord),
+                _ => None,
+            };
+            Target::Portal(access.context("Approve Wayland playback in App Shortcuts first.")?)
         } else {
             window()?
         };

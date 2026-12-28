@@ -56,22 +56,16 @@ pub(super) async fn listen(
     let map = Keymap::current().await;
     let bound = bindings(keys, &map, state);
     ensure!(!bound.is_empty(), FUNCTION_ONLY);
-    let needs_input = needs_playback(keys, &bound);
+    let needs = Needs::routes(keys, &bound);
+    let needs_input = needs.input != 0;
     if needs_input && crate::games::wayland::available() {
         crate::foreground::shortcut_window();
     }
-    let lock = tokio::time::timeout(
-        Duration::from_secs(2),
-        crate::screencast::login_monitor(false, false),
-    )
-    .await??
-    .context("Could not verify an unlocked desktop session.")?;
-    tokio::pin!(lock);
-    let session = async {
+    unlocked(async {
         // Failure to open uinput only disables actions that produce input.
         // A recording trigger, a launch or a profile link never needs it.
         let playback = if needs_input {
-            prepare_output(keys, &bound, state)
+            prepare_output(needs, state)
                 .await
                 .map(Some)
                 .map_err(|e| format!("{e:#}"))
@@ -97,7 +91,18 @@ pub(super) async fn listen(
                 }
             }
         }
-    };
+    })
+    .await
+}
+
+pub(super) async fn unlocked(session: impl Future<Output = Result<()>>) -> Result<()> {
+    let lock = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::screencast::login_monitor(false, false),
+    )
+    .await??
+    .context("Could not verify an unlocked desktop session.")?;
+    tokio::pin!(lock);
     tokio::select! {
         biased;
         _=&mut lock=>bail!(ENDED),
@@ -105,19 +110,17 @@ pub(super) async fn listen(
     }
 }
 
-async fn prepare_output(
-    keys: &Routes,
-    bound: &BTreeSet<Chord>,
-    state: &Arc<State>,
-) -> Result<Access> {
+pub(super) async fn prepare_output(needs: Needs, state: &Arc<State>) -> Result<Access> {
     ensure!(
         crate::games::wayland::available(),
         "Wayland needs a compatible focus provider. On GNOME or KDE, enable UnSynapsed Focus."
     );
-    let absolute = bound.iter().any(|key| keys[key].pointer());
-    let input = requested(keys, bound);
+    let Needs {
+        input,
+        absolute,
+        text,
+    } = needs;
     let pointer = input & routes::POINTER != 0;
-    let text = bound.iter().any(|key| keys[key].text());
     let seat = if absolute || text {
         native::Session::open(text).await
     } else {

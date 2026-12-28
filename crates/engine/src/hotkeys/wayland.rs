@@ -9,9 +9,11 @@ mod device;
 mod keymap;
 mod native;
 mod pointer;
+mod sensor;
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_lite::{StreamExt, future};
 use keymap::Keymap;
+pub use sensor::Sensor;
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -52,6 +54,7 @@ mod tests {
     use super::*;
     #[test]
     fn request_only_the_inputs_needed_by_bound_actions() {
+        let requested = |keys: &Routes, bound: &BTreeSet<_>| Needs::routes(keys, bound).input;
         let media = Chord { usage: 58, mods: 0 };
         let mouse = Chord {
             usage: 104,
@@ -314,8 +317,8 @@ mod tests {
             ],
         );
         assert_eq!(bound, BTreeSet::from([profile, lighting]));
-        assert!(!needs_playback(&keys, &bound));
-        assert!(needs_playback(&keys, &BTreeSet::from([macro_key])));
+        assert_eq!(Needs::routes(&keys, &bound).input, 0);
+        assert_ne!(Needs::routes(&keys, &BTreeSet::from([macro_key])).input, 0);
 
         let state = Arc::new(State::default());
         let (cancel, _stop) = tokio::sync::oneshot::channel();
@@ -470,6 +473,42 @@ pub(super) struct Listener {
     state: Arc<State>,
     _cancel: tokio::sync::oneshot::Sender<()>,
 }
+fn spawn<F: Future<Output = Result<()>>>(
+    state: Arc<State>,
+    stop: tokio::sync::oneshot::Receiver<()>,
+    wake: Wake,
+    run: impl FnOnce(Arc<State>) -> F + Send + 'static,
+) {
+    let shared = state.clone();
+    let started = std::thread::Builder::new()
+        .name("Wayland shortcuts".into())
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(anyhow::Error::from)
+                .and_then(|rt| {
+                    rt.block_on(future::race(
+                        async {
+                            let _ = stop.await;
+                            Ok(())
+                        },
+                        run(state.clone()),
+                    ))
+                });
+            state.closed.store(true, Ordering::SeqCst);
+            if let Err(e) = result {
+                *state.status.lock().unwrap() =
+                    Some(Err(format!("Wayland shortcut access failed. {e:#}")));
+                wake.now();
+            }
+        });
+    if let Err(e) = started {
+        shared.closed.store(true, Ordering::SeqCst);
+        *shared.status.lock().unwrap() = Some(Err(e.to_string()));
+    }
+}
+
 impl Listener {
     pub(super) fn start(keys: Routes, events: Events, source: Option<Unit>) -> Self {
         let (send, stop) = tokio::sync::oneshot::channel();
@@ -480,39 +519,12 @@ impl Listener {
             state: state.clone(),
             _cancel: send,
         };
-        let started = std::thread::Builder::new()
-            .name("Wayland shortcuts".into())
-            .spawn(move || {
-                let result = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|rt| {
-                        rt.block_on(future::race(
-                            async {
-                                let _ = stop.await;
-                                Ok(())
-                            },
-                            async {
-                                match source {
-                                    Some(unit) => {
-                                        device::listen(unit, &keys, &events, &state).await
-                                    }
-                                    None => listen(&keys, &events, &state).await,
-                                }
-                            },
-                        ))
-                    });
-                state.closed.store(true, Ordering::SeqCst);
-                if let Err(e) = result {
-                    *state.status.lock().unwrap() =
-                        Some(Err(format!("Wayland shortcut access failed. {e:#}")));
-                    events.wake.now();
-                }
-            });
-        if let Err(e) = started {
-            *listener.state.status.lock().unwrap() = Some(Err(e.to_string()));
-        }
+        spawn(state, stop, events.wake.clone(), move |state| async move {
+            match source {
+                Some(unit) => device::listen(unit, &keys, &events, &state).await,
+                None => listen(&keys, &events, &state).await,
+            }
+        });
         listener
     }
     pub(super) fn hold(&self, chord: Chord, at: Instant) -> Option<Hold> {
@@ -574,15 +586,7 @@ impl Listener {
         {
             return None;
         }
-        let mut approved = access.clone();
-        approved.input &= kind.input();
-        if !kind.text() {
-            approved.clipboard = None;
-        }
-        if !kind.pointer() {
-            approved.display = None;
-        }
-        Some(approved)
+        Some(access.restrict(kind))
     }
 }
 impl Drop for Listener {
@@ -612,6 +616,17 @@ pub struct Access {
     clipboard: Option<clipboard::Offer>,
 }
 impl Access {
+    fn restrict(&self, kind: Kind) -> Self {
+        let mut approved = self.clone();
+        approved.input &= kind.input();
+        if !kind.text() {
+            approved.clipboard = None;
+        }
+        if !kind.pointer() {
+            approved.display = None;
+        }
+        approved
+    }
     fn wire(&self) -> Result<&Wire> {
         let Transport::Desktop(wire) = &self.transport else {
             bail!(REQUIREMENTS)
@@ -642,7 +657,7 @@ impl Access {
     pub fn active(&self) -> bool {
         self.state.upgrade().is_some_and(|s| {
             s.playable()
-                && (self.activation.is_none()
+                && ((self.activation.is_none() && self.window.is_none())
                     || ((self.window.is_some() || matches!(self.transport, Transport::Desktop(_)))
                         && s.accepts_window(self.window, crate::foreground::shortcut_window())))
         })
@@ -676,8 +691,7 @@ impl Access {
         ensure!(
             !down
                 || (self.active()
-                    && (!matches!(self.transport, Transport::Usb(_))
-                        || self.has_window() && self.activation.is_some())),
+                    && (!matches!(self.transport, Transport::Usb(_)) || self.has_window())),
             "Desktop access ended. Enable the shortcut again to reconnect."
         );
         Ok(())
@@ -1011,21 +1025,36 @@ fn matching(map: &Keymap, keys: &Routes, entries: Vec<(String, Fields)>) -> BTre
 
 const INPUT_REQUIRED: &str = "Approve keyboard and pointer input for macro playback.";
 
-fn requested(keys: &Routes, bound: &BTreeSet<Chord>) -> u32 {
-    bound
-        .iter()
-        .filter_map(|c| keys.get(c))
-        .fold(0, |a, kind| a | kind.input())
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct Needs {
+    input: u32,
+    text: bool,
+    absolute: bool,
 }
 
-async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
+impl Needs {
+    fn routes(keys: &Routes, bound: &BTreeSet<Chord>) -> Self {
+        Self::new(bound.iter().filter_map(|c| keys.get(c)).copied())
+    }
+    fn new(kinds: impl IntoIterator<Item = Kind>) -> Self {
+        let mut n = Self::default();
+        for k in kinds {
+            n.input |= k.input();
+            n.text |= k.text();
+            n.absolute |= k.pointer();
+        }
+        n
+    }
+}
+
+async fn playback(portal: &mut Portal, state: &Arc<State>, needs: Needs) -> Result<Access> {
     let remote = portal.create(REMOTE, "playback").await?;
-    // Most bindings require only input control. Request extra capabilities
-    // for the approved subset, never merely proposed or rejected actions.
-    let review = portal.review.as_ref().context(REQUIREMENTS)?;
-    let wants_text = review.bound.iter().any(|c| review.keys[c].text());
-    let wants_display = review.bound.iter().any(|c| review.keys[c].pointer());
-    let requested = requested(&review.keys, &review.bound);
+    // Never extend permissions from rejected or merely proposed actions.
+    let Needs {
+        input: requested,
+        text: wants_text,
+        absolute: wants_display,
+    } = needs;
     let options = Options::from([("types", Value::from(requested))]);
     portal
         .request(REMOTE, "SelectDevices", &(&remote, options))
@@ -1064,12 +1093,6 @@ async fn playback(portal: &mut Portal, state: &Arc<State>) -> Result<Access> {
                 == Some(true))
         .then(clipboard::Offer::default),
     })
-}
-
-fn needs_playback(keys: &Routes, bound: &BTreeSet<Chord>) -> bool {
-    bound
-        .iter()
-        .any(|c| keys.get(c).is_some_and(|kind| kind.remote()))
 }
 
 fn proposals(keys: &Routes, map: &Keymap, state: &State) -> Vec<(String, String, String)> {
@@ -1131,15 +1154,15 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
         !bound.is_empty(),
         "Approve the requested shortcuts unchanged in the desktop shortcut prompt."
     );
-    let needs_remote = needs_playback(keys, &bound);
+    let needs = Needs::routes(keys, &bound);
     portal.review = Some(Review {
         session,
         map,
         keys: keys.clone(),
         bound,
     });
-    let playback = if needs_remote {
-        playback(&mut portal, state)
+    let playback = if needs.input != 0 {
+        playback(&mut portal, state, needs)
             .await
             .map(Some)
             .map_err(|e| format!("Wayland macro access failed. {e:#}"))
