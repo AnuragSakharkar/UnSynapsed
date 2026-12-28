@@ -44,7 +44,12 @@ fn source(pid: u16, u: u8, key: impl Fn(u16) -> bool, rel: impl Fn(u16) -> bool)
     (k != POWER && key(k)).then_some(Source::Key(k))
 }
 
-fn choose(candidates: &[Caps], pid: u16, u: u8) -> Result<(usize, Source)> {
+fn choose(
+    candidates: &[Caps],
+    pid: u16,
+    u: u8,
+    preference: Option<[usize; 2]>,
+) -> Result<(usize, Source)> {
     let matches =
         |caps: &Caps| source(pid, u, |v| caps.key.contains(&v), |v| caps.rel.contains(&v));
     let mapped = keyboard_macro(pid, u).map(Source::Key);
@@ -56,11 +61,28 @@ fn choose(candidates: &[Caps], pid: u16, u: u8) -> Result<(usize, Source)> {
     let first = options
         .next()
         .context("Linux did not expose all selected controls on this device.")?;
-    ensure!(
-        options.next().is_none(),
-        "More than one Linux input interface matches this control."
-    );
-    Ok(first)
+    let Some(second) = options.next() else {
+        return Ok(first);
+    };
+    // No preference for a wheel, a macro collection or an ambiguous
+    // receiver. Both candidates must still be the same typing pair.
+    if options.next().is_none()
+        && first.1 == second.1
+        && matches!(first.1, Source::Key(k) if k < MACRO1)
+        && !Button::source(u)
+        && u != SLEEP
+        && typing(&candidates[first.0])
+        && typing(&candidates[second.0])
+    {
+        match preference {
+            Some([a, b]) if (a, b) == (first.0, second.0) => return Ok(first),
+            Some([a, b]) if (a, b) == (second.0, first.0) => return Ok(second),
+            _ => anyhow::bail!(
+                "More than one keyboard interface matches. Identify the keyboard in Settings > General > Linux device permissions."
+            ),
+        }
+    }
+    anyhow::bail!("More than one Linux input interface matches this control.")
 }
 
 pub(super) struct Group {
@@ -68,19 +90,19 @@ pub(super) struct Group {
     pub(super) native_macros: bool,
 }
 
-fn allowed(caps: &Caps, types: &[u16]) -> bool {
+pub(super) fn typing(caps: &Caps) -> bool {
+    (4..=29)
+        .chain([40, 44, 0xe0, 0xe1])
+        .all(|u| code(u).is_some_and(|k| caps.key.contains(&k)))
+}
+pub(super) fn allowed(caps: &Caps, types: &[u16]) -> bool {
     // An ordinary keyboard with a broad HID array (07:00..FF) advertises
     // KEY_POWER even without a physical power button. Require a full typing
     // row set before allowing that bit. A separate power/consumer interface
     // stays out, and POWER is never a mapping source. EV_LED and EV_REP
     // are keyboard output/settings only.
-    let typing = || {
-        (4..=29)
-            .chain([40, 44, 0xe0, 0xe1])
-            .all(|u| code(u).is_some_and(|k| caps.key.contains(&k)))
-    };
     caps.abs.is_empty()
-        && (!caps.key.contains(&POWER) || (caps.rel.is_empty() && typing()))
+        && (!caps.key.contains(&POWER) || (caps.rel.is_empty() && typing(caps)))
         && types
             .iter()
             .all(|t| matches!(*t, 0 | KEY | REL | MSC | 17 | 20))
@@ -141,8 +163,9 @@ pub(super) fn nodes(unit: units::Unit, requested: &[u8]) -> Result<Group> {
     }
     let mut frames = BTreeMap::<usize, Frame>::new();
     let mut native_macros = false;
+    let preference = keyboard::preference(unit, &files);
     for &u in requested {
-        let (index, kind) = choose(&caps, pid, u)?;
+        let (index, kind) = choose(&caps, pid, u, preference)?;
         if matches!(kind, Source::Key(k) if k>=MACRO1) && files[index].1 {
             native_macros = true;
         }
@@ -191,15 +214,41 @@ mod tests {
         assert!(!allowed(&plain, &[0, 1, 4, 21]));
         assert!(!allowed(&keys(&[a, 0x130]), &[0, 1]));
         assert!(!allowed(&keys(&[a, 116]), &[0, 1]));
-        assert!(choose(&[keys(&[a]), plain], 0x0228, 4).is_err());
-        assert!(choose(&[keys(&[a])], 0x0228, 5).is_err());
+        assert!(choose(&[keys(&[a]), plain], 0x0228, 4, None).is_err());
+        assert!(choose(&[keys(&[a])], 0x0228, 5, None).is_err());
         assert_eq!(
-            choose(&[keys(&[a])], 0x0228, 4).unwrap(),
+            choose(&[keys(&[a])], 0x0228, 4, None).unwrap(),
             (0, Source::Key(a))
         );
         let mac = [keys(&[code(104).unwrap()]), keys(&[MACRO1])];
-        assert_eq!(choose(&mac, 0x011b, 104).unwrap(), (1, Source::Key(MACRO1)));
-        assert_eq!(choose(&mac, 0x0228, 104).unwrap().0, 0);
+        assert_eq!(
+            choose(&mac, 0x011b, 104, None).unwrap(),
+            (1, Source::Key(MACRO1))
+        );
+        assert_eq!(choose(&mac, 0x0228, 104, None).unwrap().0, 0);
+    }
+    #[test]
+    fn a_typing_choice_only_resolves_the_two_confirmed_nodes() {
+        let codes = (4..=29)
+            .chain([40, 44, 0xe0, 0xe1])
+            .map(|k| code(k).unwrap())
+            .collect::<Vec<_>>();
+        let both = [keys(&codes), keys(&codes), keys(&codes)];
+        let pick = |count, choice| choose(&both[..count], 0x0228, 4, choice).map(|(i, _)| i);
+        assert!(pick(2, None).is_err());
+        assert_eq!(pick(2, Some([1, 0])).unwrap(), 1);
+        assert_eq!(pick(2, Some([0, 1])).unwrap(), 0);
+        assert!(pick(3, Some([0, 1])).is_err());
+        assert!(pick(2, Some([0, 2])).is_err());
+        assert!(
+            choose(
+                &[keys(&codes), keys(&[code(4).unwrap()])],
+                0x0228,
+                4,
+                Some([0, 1])
+            )
+            .is_err()
+        );
     }
     #[test]
     fn a_full_hid_keyboard_array_is_not_a_dedicated_power_switch() {
@@ -231,11 +280,11 @@ mod tests {
         pointer.rel = vec![0, 1, WHEEL, HWHEEL, WHEEL_HI];
         let caps = [pointer, keys(&[code(4).unwrap()])];
         assert_eq!(
-            choose(&caps, 1, Button::Back as u8).unwrap(),
+            choose(&caps, 1, Button::Back as u8, None).unwrap(),
             (0, Source::Key(0x113))
         );
         assert_eq!(
-            choose(&caps, 1, Button::Up as u8).unwrap(),
+            choose(&caps, 1, Button::Up as u8, None).unwrap(),
             (
                 0,
                 Source::Wheel {
@@ -245,7 +294,7 @@ mod tests {
             )
         );
         assert_eq!(
-            choose(&caps, 1, Button::LeftTilt as u8).unwrap(),
+            choose(&caps, 1, Button::LeftTilt as u8, None).unwrap(),
             (
                 0,
                 Source::Wheel {
@@ -254,6 +303,6 @@ mod tests {
                 }
             )
         );
-        assert_eq!(choose(&caps, 1, 4).unwrap().0, 1);
+        assert_eq!(choose(&caps, 1, 4, None).unwrap().0, 1);
     }
 }

@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) mod function;
+pub mod keyboard;
 pub mod record;
 mod selection;
 use selection::Source;

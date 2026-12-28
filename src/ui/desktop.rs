@@ -1188,6 +1188,9 @@ impl App {
                 };
                 Self::linux_permission_row(ui, pid, setup, extra);
             }
+            if crate::foreground::LINUX_SESSION.wayland {
+                self.wayland_keyboard_choice(ui);
+            }
         });
     }
 
