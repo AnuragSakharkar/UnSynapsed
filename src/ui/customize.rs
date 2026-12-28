@@ -711,7 +711,7 @@ mod tests {
                     match app.page {
                         Screen::Dashboard => app.overview(&mut body),
                         Screen::Customize => app.buttons(&mut body),
-                        _ => panic!("Unexpected navigation"),
+                        _ => panic!("Unexpected navigation: {:?}", app.page),
                     }
                 },
             )
@@ -776,7 +776,32 @@ mod tests {
             true,
         );
         // The dashboard can become clickable while Open is still pending.
-        navigate(&ctx, &mut a, Some(pos2(480., 255.)));
+        let frame = crate::ui::offscreen_frame(
+            &ctx,
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 940.))),
+                ..Default::default()
+            },
+            |ui| {
+                let r = ui.max_rect();
+                a.header(&mut child(ui, r.with_max_y(126.), "header"));
+                let mut body = child(ui, r.with_min_y(126.), ("page", a.page));
+                a.overview(&mut body);
+            },
+        );
+        let tile = frame
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text().starts_with("RAZER ") => {
+                    let c = t.visual_bounding_rect().center();
+                    (c.y > 126.).then_some(c)
+                }
+                _ => None,
+            })
+            .next_back()
+            .expect("missing device tile");
+        navigate(&ctx, &mut a, Some(tile));
         assert_eq!(a.page, Screen::Customize);
         let labels = navigate(&ctx, &mut a, Some(pos2(730., 511.)));
         assert!(labels.iter().any(|label| label == "Action (1) (1)"));

@@ -101,6 +101,8 @@ pub(super) struct Editor {
     properties_width: Option<f32>,
     /// The misc menu asked for the timeline name field to take focus.
     focus_name: bool,
+    /// The Ambient tile or a device's Ambient button asked for the Ambient editor.
+    pub(super) ambient_open: bool,
 }
 
 // Keep Visibility and Opacity above the palette in a narrow window.
@@ -394,7 +396,7 @@ impl Editor {
         let length = self.draft.length;
         let to_time = |fraction: f32| (fraction.clamp(0., 1.) * length as f32).round() as u32;
         let rows = self.draft.layers.len();
-        let title = tr("TIMELINE");
+        let title = tr("CHROMA PROFILE");
         let label = (ui.available_width() * 0.24)
             .max(text_width(ui, title, 13.) + 8.)
             .clamp(92., 210.);
@@ -1082,7 +1084,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing {lang:?} {label}"))
             };
             assert!(
-                bounds(tr("TIMELINE")).right() < bounds("0.00s").left(),
+                bounds(tr("CHROMA PROFILE")).right() < bounds("0.00s").left(),
                 "{lang:?}"
             );
         }
@@ -1331,8 +1333,8 @@ mod tests {
         "Gamma",
         "Smoothing",
         "Ambient colors",
-        "Blend Ambient over this timeline",
-        "Include Ambient settings when saving the timeline",
+        "Blend Ambient over this Chroma profile",
+        "Include Ambient settings when saving the Chroma profile",
         "Screen region",
     ];
 

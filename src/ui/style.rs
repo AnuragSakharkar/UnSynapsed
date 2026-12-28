@@ -40,7 +40,7 @@ pub(super) fn scroll_page(ui: &mut Ui, id: impl AsIdSalt, contents: impl FnOnce(
     scroll_page_mode(ui, id, false, contents);
 }
 
-// Gamer Room is a workspace, not a fixed-width settings form.
+// Chroma Studio is a workspace, not a fixed-width settings form.
 pub(super) fn scroll_page_mode(
     ui: &mut Ui,
     id: impl AsIdSalt,

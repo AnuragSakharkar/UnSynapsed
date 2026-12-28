@@ -351,7 +351,7 @@ impl Canvas {
         }
         let count = if all { self.clipboard.len() } else { 1 };
         if t.layers.len() - 1 + count > 32 {
-            self.notice = "A timeline can contain up to 32 layers.".into();
+            self.notice = "A Chroma profile can contain up to 32 layers.".into();
             return;
         }
         let dst_folder = t.layers[active].folder.clone();

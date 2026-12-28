@@ -670,11 +670,7 @@ impl App {
             }
             Workspace::Dashboard => tabs.extend([
                 (Screen::Dashboard, "DASHBOARD", 90.),
-                (Screen::GamerRoom, "GAMER ROOM", 98.),
-                (Screen::WifiLights, "WI-FI LIGHTS", 92.),
-                (Screen::LightingScenes, "LIGHTING SCENES", 124.),
-                (Screen::SyncLighting, "SYNC LIGHTING", 108.),
-                (Screen::StartupLighting, "STARTUP LIGHTING", 126.),
+                (Screen::GamerRoom, "CHROMA STUDIO", 114.),
                 (Screen::Devices, "DEVICES & MODULES", 136.),
                 (Screen::Shortcuts, "APP SHORTCUTS", 120.),
             ]),
@@ -856,6 +852,7 @@ impl App {
     }
 
     pub(super) fn overview(&mut self, ui: &mut Ui) {
+        self.dashboard_apply_effects(ui);
         let w = ui.available_width();
         let tile = (w - 120.) / 4.;
         let o = ui.cursor().min;
@@ -1281,10 +1278,6 @@ impl App {
                 })
             }
             Screen::GamerRoom => self.gamer_room(ui),
-            Screen::WifiLights => self.wifi_lights(ui),
-            Screen::LightingScenes => self.lighting_scenes(ui),
-            Screen::SyncLighting => self.sync_lighting(ui),
-            Screen::StartupLighting => self.startup_lighting_page(ui),
             Screen::Shortcuts => self.shortcuts(ui),
             _ => {
                 self.general_connection_settings(ui);
@@ -1913,8 +1906,8 @@ mod tests {
             for (draw, source) in [
                 (App::gamer_room as fn(&mut App, &mut Ui), "EFFECT LAYERS"),
                 (App::wifi_lights, "Wi-Fi lights"),
-                (App::lighting_scenes, "Lighting scenes"),
-                (App::startup_lighting_page, "Startup lighting"),
+                (App::lighting_preferences, "Startup lighting"),
+                (App::overview, "Apply Effects"),
             ] {
                 let out = offscreen_frame(&ctx, RawInput::default(), |ui| draw(&mut app, ui));
                 let visible: Vec<_> = out
@@ -2220,7 +2213,7 @@ mod tests {
     }
 
     #[test]
-    fn lighting_extras_have_their_own_navigation_tabs() {
+    fn dashboard_navigation_has_chroma_studio_and_no_lighting_extra_tabs() {
         let ctx = Context::default();
         let mut app = App::workspace(&ctx);
         let frame = |app: &mut App, events| {
@@ -2237,31 +2230,40 @@ mod tests {
                 },
             )
         };
-        for (label, page) in [
-            ("WI-FI LIGHTS", Screen::WifiLights),
-            ("LIGHTING SCENES", Screen::LightingScenes),
-            ("SYNC LIGHTING", Screen::SyncLighting),
-            ("STARTUP LIGHTING", Screen::StartupLighting),
+        let labels: Vec<String> = frame(&mut app, vec![])
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        for gone in [
+            "WI-FI LIGHTS",
+            "LIGHTING SCENES",
+            "SYNC LIGHTING",
+            "STARTUP LIGHTING",
         ] {
-            let pos = frame(&mut app, vec![])
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("missing tab {label}"));
-            let button = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            frame(&mut app, vec![Event::PointerMoved(pos), button(true)]);
-            frame(&mut app, vec![button(false)]);
-            assert_eq!(app.page, page, "{label}");
+            assert!(!labels.iter().any(|l| l == gone), "{gone}");
         }
+        let pos = frame(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == "CHROMA STUDIO" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("missing Chroma Studio tab");
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut app, vec![Event::PointerMoved(pos), button(true)]);
+        frame(&mut app, vec![button(false)]);
+        assert_eq!(app.page, Screen::GamerRoom);
     }
 }

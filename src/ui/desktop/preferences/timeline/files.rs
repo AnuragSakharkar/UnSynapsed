@@ -26,7 +26,7 @@ pub(super) struct Transfer {
 fn title_of(s: &str) -> String {
     let s = s.trim();
     if s.is_empty() {
-        "Timeline".into()
+        "Chroma profile".into()
     } else {
         s.chars().take(48).collect()
     }
@@ -222,7 +222,7 @@ impl Transfer {
         };
         if let Some(picks) = &mut self.exports {
             ui.label(tr(
-                "Choose the saved timelines to include in the local lighting backup.",
+                "Choose the saved Chroma profiles to include in the local lighting backup.",
             ));
             ScrollArea::vertical().max_height(140.).show(ui, |ui| {
                 for name in p.timelines.keys() {
@@ -277,7 +277,7 @@ impl Editor {
         }
         if ui
             .add_enabled(!p.timelines.is_empty(), Button::new(tr("Export")))
-            .on_hover_text(tr("Export saved timelines"))
+            .on_hover_text(tr("Export saved Chroma profiles"))
             .clicked()
         {
             let selected = self.loaded.clone().into_iter().collect();
@@ -305,7 +305,6 @@ impl App {
             return;
         }
         self.go(Screen::GamerRoom);
-        self.desk.prefs.room_tab = super::super::RoomTab::Studio;
         let mut transfer = Transfer::picker(None);
         transfer.read(paths);
         self.desk.prefs.studio.files = Some(transfer);
@@ -389,19 +388,19 @@ impl App {
         if let Some((next, names)) = apply {
             let clean = !self.studio_dirty();
             if names.is_empty() {
-                x.phase = Phase::Done("The selected timelines are already in Studio.".into());
+                x.phase = Phase::Done("The selected Chroma profiles are already in Studio.".into());
             } else if self.store_preferences(next) {
                 if clean {
                     self.studio_request(controls::Intent::Load(names[0].clone()));
                 }
                 x.phase = Phase::Done(format!(
-                    "Imported {} timeline(s). Saved as {}",
+                    "Imported {} Chroma profile(s). Saved as {}",
                     names.len(),
                     names.join(", ")
                 ));
             } else {
                 x.phase = Phase::Done(
-                    "Could not verify the imported timelines. Reopen the library before trying again.".into(),
+                    "Could not verify the imported Chroma profiles. Reopen the library before trying again.".into(),
                 );
             }
         }
@@ -473,7 +472,10 @@ mod tests {
         let names = (1..=256)
             .map(|i| format!("Lighting timeline {i}"))
             .collect::<Vec<_>>();
-        let receipt = format!("Imported 256 timeline(s). Saved as {}", names.join(", "));
+        let receipt = format!(
+            "Imported 256 Chroma profile(s). Saved as {}",
+            names.join(", ")
+        );
         let ctx = Context::default();
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(340., 440.));
         let input = RawInput {

@@ -413,12 +413,7 @@ impl App {
         }
         let editing = matches!(
             self.page,
-            Screen::GamerRoom
-                | Screen::LightingScenes
-                | Screen::StartupLighting
-                | Screen::Shortcuts
-                | Screen::Games
-                | Screen::LinkedDevices
+            Screen::GamerRoom | Screen::Shortcuts | Screen::Games | Screen::LinkedDevices
         ) || self.desk.games_open;
         let wanted = self.studio.wanted.take();
         for &pid in &self.hardware.connected {
@@ -628,7 +623,16 @@ impl App {
             start: Instant::now(),
         });
     }
-    fn scene_route(&self, target: Output) -> Option<(u16, Unit)> {
+    pub(super) fn active_effect(&self, target: Output) -> Option<(String, Option<u8>)> {
+        let (_, run) = self.studio.running(target)?;
+        let level = match &run.targets[&target] {
+            Program::Preset(light) => Some(light.level),
+            Program::Layers(timeline) => Some(timeline.level),
+            _ => None,
+        };
+        Some((run.title.clone(), level))
+    }
+    pub(super) fn scene_route(&self, target: Output) -> Option<(u16, Unit)> {
         let pid = match target {
             Output::Product(model) => self.panel(model)?.pid,
             Output::Mouse | Output::Dock => route(self.pid).pid,
@@ -1499,13 +1503,9 @@ mod tests {
     }
 
     #[test]
-    fn scene_and_startup_pages_discover_panels_without_visiting_studio_first() {
+    fn studio_and_link_pages_discover_panels_without_visiting_device_pages() {
         let ctx = Context::default();
-        for page in [
-            Screen::LightingScenes,
-            Screen::StartupLighting,
-            Screen::WifiLights,
-        ] {
+        for page in [Screen::GamerRoom, Screen::Shortcuts, Screen::Games] {
             let mut app = App::workspace(&ctx);
             let pid = 0x28d;
             let unit = Unit::new(pid, b"keyboard", 1);
@@ -1513,10 +1513,7 @@ mod tests {
             app.hardware.connected = vec![pid];
             app.hardware.arrivals.insert(pid, unit);
             app.poll_panels(&ctx);
-            assert_eq!(
-                app.studio.probing,
-                (page != Screen::WifiLights).then_some((pid, unit))
-            );
+            assert_eq!(app.studio.probing, Some((pid, unit)));
         }
     }
 

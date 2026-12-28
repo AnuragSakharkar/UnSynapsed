@@ -967,6 +967,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(width);
                 card(ui, |ui| self.hardware.list(ui, height, &mut self.photos));
+                self.wifi_lights(ui);
             });
             ui.add_space(4.);
             ui.vertical(|ui| {
@@ -1107,7 +1108,7 @@ impl App {
             return;
         }
         if crate::catalog::room_lights::supported(pid) {
-            caption(ui, tr("Gamer Room   ·   Local Wi-Fi"));
+            caption(ui, tr("Devices & Modules   ·   Local Wi-Fi"));
             if primary(ui, tr("Add WiFi Device"), true) {
                 self.wifi.open = true;
             }
