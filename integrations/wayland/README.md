@@ -13,14 +13,13 @@ From a terminal, you can also run this command as your normal desktop user from 
 cd ./focus-helpers
 ```
 
-Use a new destination for each export. Both methods copy the bundled files locally and leave your desktop configuration alone. A source checkout has the same two folders under `integrations/wayland/`.
+Use a new destination for each export. Both methods copy the bundled files locally and leave your desktop configuration alone. The export includes installable packages and their source files. A source checkout includes the source folders under `integrations/wayland/`.
 
 ## GNOME Shell 45 and newer
 
-From the folder containing `gnome/`, use GNOME’s own extension tool.
+In the exported folder, use GNOME’s extension tool. If you are installing from the source tree, run `gnome-extensions pack ./gnome` first.
 
 ```sh
-gnome-extensions pack ./gnome
 gnome-extensions install ./focus@unsynapsed.remesis.github.io.shell-extension.zip
 ```
 
@@ -28,11 +27,15 @@ Sign out and back in, then enable **UnSynapsed Focus** in Extensions. You can al
 
 ## KDE Plasma 5.27 or 6
 
-Run `kpackagetool6 --type KWin/Script --install ./kwin` from the folder containing `kwin/`. On Plasma 5.27, use `kpackagetool5`. Open **System Settings**, search for **KWin Scripts**, enable **UnSynapsed Focus** and apply. Disable it there to stop sharing. Remove it with `kpackagetool6 --type KWin/Script --remove unsynapsed-focus` or its Plasma 5 equivalent.
+1. In KDE **System Settings**, search for **KWin Scripts**.
+2. Choose **Install from File** and select `UnSynapsed-Focus.kwinscript` in the exported folder. If it does not appear in the list, reopen **KWin Scripts**.
+3. Enable **UnSynapsed Focus** and choose **Apply**. You can disable or remove it from the same page.
+
+If you prefer the terminal or have a source checkout, run `kpackagetool6 --type KWin/Script --install ./kwin` from the folder containing `kwin/`, then enable it in **KWin Scripts**. For Plasma 5.27, use `kpackagetool5`. To remove the script from a terminal, run `kpackagetool6 --type KWin/Script --remove unsynapsed-focus` or its Plasma 5 equivalent.
 
 ## Check a link
 
-In **Linked Games**, select the game executable, choose **While focused** and choose a profile. Switch between the game and another window. A game that hides its process identity may need **While running** for output changes. Focus-dependent input requires a verified executable and an active, unlocked login session. External shortcuts, input permissions and screen sharing have their own approvals.
+In **Linked Games**, select the game executable. To use a profile saved on a device, choose **Read onboard slots** under **Onboard profiles, audio and lighting**, select its slot and choose **While focused**. Save the link. Switch between the game and another window. A game that hides its process identity may need **While running** for output changes. Focus-dependent input requires a verified executable and an active, unlocked login session. External shortcuts, input permissions and screen sharing have their own approvals.
 
 The helpers run inside the shell. They send the focused process ID, a temporary focus counter and fullscreen state over the local session bus only when a listener is present. They never send titles, document names, keystrokes or screen contents. UnSynapsed verifies the shell against the Wayland display and resolves the executable locally. Closing UnSynapsed stops the listener. On KDE the installed script periodically checks whether the listener is present.
 
@@ -48,4 +51,4 @@ Skip this step for normal app switching, shortcuts and fixed positions on a sele
 ./UnSynapsed --export-wayland-focus ./focus-helpers --pointer
 ```
 
-Use a new directory and install or update just the helper for your desktop. To update an existing install, disable it first. On GNOME, pack the new folder, use `gnome-extensions install --force` with the new zip and sign out and back in. On KDE, use `--upgrade` in place of `--install`. Enable the updated helper. Its description should mention the pointer position. The default export leaves pointer support off. While a recording or playback action requests positions in a verified window, the helper can include the cursor position, monitor bounds and window frame in its local reports about every 16 ms. Requests expire after 350 ms without demand or when focus changes. Playback uses the latest sample. Recording keeps the movement you chose to include in the take. The helper writes no log and cannot grant input control, clipboard or screen sharing permissions.
+Use a new directory and install or update just the helper for your desktop. To update an existing install, disable it first. On GNOME, use `gnome-extensions install --force` with the new zip and sign out and back in. On KDE, use `--upgrade` in place of `--install`. Enable the updated helper. Its description should mention the pointer position. The default export leaves pointer support off. While a recording or playback action requests positions in a verified window, the helper can include the cursor position, monitor bounds and window frame in its local reports about every 16 ms. Requests expire after 350 ms without demand or when focus changes. Playback uses the latest sample. Recording keeps the movement you chose to include in the take. The helper writes no log and cannot grant input control, clipboard or screen sharing permissions.

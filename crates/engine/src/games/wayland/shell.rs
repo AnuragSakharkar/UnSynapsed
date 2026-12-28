@@ -173,6 +173,9 @@ impl Desktop {
     }
 }
 
+const KWIN_PACKAGE: &str = "UnSynapsed-Focus.kwinscript";
+const GNOME_PACKAGE: &str = "focus@unsynapsed.remesis.github.io.shell-extension.zip";
+
 /// Only export to a new, private directory. Installing and enabling a
 /// compositor extension remains a separate choice made by its user.
 pub fn export(directory: &Path, pointer: bool) -> Result<()> {
@@ -192,6 +195,13 @@ pub fn export(directory: &Path, pointer: bool) -> Result<()> {
     for name in ["gnome", "kwin", "kwin/contents", "kwin/contents/code"] {
         fs::create_dir(directory.join(name))?;
     }
+    // Build the desktop packages directly from the embedded files. Never
+    // pack additional files from the chosen folder or follow existing links.
+    let mut kwin = zip::ZipWriter::new(fs::File::create_new(directory.join(KWIN_PACKAGE))?);
+    let mut gnome = zip::ZipWriter::new(fs::File::create_new(directory.join(GNOME_PACKAGE))?);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .unix_permissions(0o644);
     for (name, contents) in [
         bundled!("gnome/metadata.json"),
         bundled!("gnome/extension.js"),
@@ -200,13 +210,8 @@ pub fn export(directory: &Path, pointer: bool) -> Result<()> {
         bundled!("README.md"),
         ("LICENSE", include_str!("../../../../../LICENSE")),
     ] {
-        let mut file = fs::File::create_new(directory.join(name))?;
-        if pointer && name.ends_with(".js") {
-            file.write_all(
-                contents
-                    .replace("const allowPointer = false;", "const allowPointer = true;")
-                    .as_bytes(),
-            )?;
+        let text = if pointer && name.ends_with(".js") {
+            contents.replace("const allowPointer = false;", "const allowPointer = true;")
         } else if pointer && name.ends_with("metadata.json") {
             // Extension managers display this before installation.
             let mut metadata: serde_json::Value = serde_json::from_str(contents)?;
@@ -217,12 +222,23 @@ pub fn export(directory: &Path, pointer: bool) -> Result<()> {
             };
             *metadata.pointer_mut(field).context("Missing helper description")? =
                 "Share the focused process ID, focus counter and fullscreen state with UnSynapsed. On request, also share the pointer position and window and monitor bounds.".into();
-            serde_json::to_writer_pretty(&mut file, &metadata)?;
-            writeln!(file)?;
+            serde_json::to_string_pretty(&metadata)? + "\n"
         } else {
-            file.write_all(contents.as_bytes())?;
+            contents.to_owned()
+        };
+        fs::File::create_new(directory.join(name))?.write_all(text.as_bytes())?;
+        for (prefix, bundle) in [("kwin/", &mut kwin), ("gnome/", &mut gnome)] {
+            if let Some(path) = name
+                .strip_prefix(prefix)
+                .or_else(|| (name == "LICENSE").then_some(name))
+            {
+                bundle.start_file(path, options)?;
+                bundle.write_all(text.as_bytes())?;
+            }
         }
     }
+    kwin.finish()?;
+    gnome.finish()?;
     Ok(())
 }
 
@@ -264,6 +280,26 @@ mod tests {
                 std::fs::read_to_string(opt_in.join(script))?
                     .contains("const allowPointer = true;")
             );
+        }
+        for root in [&dest, &opt_in] {
+            for (file, flavor, script) in [
+                (KWIN_PACKAGE, "kwin", "contents/code/main.js"),
+                (GNOME_PACKAGE, "gnome", "extension.js"),
+            ] {
+                use std::io::Read;
+                let mut zip = zip::ZipArchive::new(std::fs::File::open(root.join(file))?)?;
+                assert_eq!(zip.len(), 3);
+                for name in ["metadata.json", script, "LICENSE"] {
+                    let mut data = Vec::new();
+                    zip.by_name(name)?.read_to_end(&mut data)?;
+                    let base = if name == "LICENSE" {
+                        root.to_owned()
+                    } else {
+                        root.join(flavor)
+                    };
+                    assert_eq!(data, std::fs::read(base.join(name))?);
+                }
+            }
         }
         let readme = dest.join("README.md");
         std::fs::write(&readme, "edited")?;

@@ -1129,6 +1129,7 @@ impl App {
                 }
                 Reply::Scene(result) => self.scene_result(result),
                 Reply::SceneTokens(tokens) => self.studio.tokens(&tokens),
+                Reply::Slots(pid, result) => self.linked_slots_read(pid, result),
                 Reply::Switched(result) => self.switched(result),
                 Reply::ObservedDpi(change) => self.notify_dpi(change.pid, change.slot, change.dpi),
                 Reply::CalibrateKeys(pid, result) => self.switch_calibration_reply(pid, result),

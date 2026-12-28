@@ -1894,6 +1894,87 @@ fn existing_mouse_profiles_keep_button_and_wheel_edits_after_hardware_switches()
 }
 
 #[test]
+fn linked_slot_discovery_is_read_only_and_switch_rechecks_the_picked_identity() -> Result<()> {
+    let active = Rc::new(std::cell::Cell::new(1));
+    let uuid = Rc::new(std::cell::Cell::new(47));
+    let (mut session, writes) = recording_session(two_slot_mouse_with_identity(
+        active.clone(),
+        false,
+        uuid.clone(),
+    ));
+    let slots = session.read_slots(DOCK)?;
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0], Slot::named(1, "Default"));
+    assert_eq!(slots[1].label, "Second");
+    assert!(slots[1].identifies_bank());
+    assert!(session.read_slots(WIRED).is_err());
+    assert_eq!(active.get(), 1);
+    assert!(writes.borrow().is_empty());
+
+    let ticket = profiles::Switch {
+        pid: DOCK,
+        mouse: true,
+        target: slots[1].clone(),
+        from: Some(slots[0].clone()),
+        rule: None,
+        resume_only: false,
+    };
+    // The name and number are unchanged, but the profile was replaced.
+    uuid.set(48);
+    assert!(session.switch_profile(ticket.clone()).is_err());
+    assert!(writes.borrow().is_empty());
+    uuid.set(47);
+    let changed = session.switch_profile(ticket.clone())?;
+    assert_eq!(
+        (changed.previous, changed.selected),
+        (slots[0].clone(), slots[1].clone())
+    );
+    assert_eq!(active.get(), 2);
+    let restore = profiles::Switch {
+        target: slots[0].clone(),
+        from: Some(slots[1].clone()),
+        ..ticket
+    };
+    session.switch_profile(restore)?;
+    assert_eq!(active.get(), 1);
+    assert_eq!(*writes.borrow(), [[5, 4], [5, 4]]);
+    Ok(())
+}
+
+#[test]
+fn linked_slot_reads_pin_the_same_transport_without_claiming_a_profile_change() {
+    for (pid, master) in [
+        (DOCK, DOCK),
+        (DONGLE, DONGLE),
+        (0x0290, DOCK),
+        (0x00a7, 0x00a7),
+    ] {
+        let unit = crate::catalog::units::Unit::new(master, b"physical", 1);
+        let mut session = Session::default();
+        session.usb.push(master);
+        session.arrivals.insert(master, unit);
+        if pid != master {
+            session.radios.insert(pid, master);
+        }
+        let mut req = Request {
+            id: RequestId(1),
+            job: Job::ReadSlots(pid),
+            arrival: None,
+        };
+        assert_eq!(req.job.arrival_pid(), Some(pid));
+        assert_eq!(req.job.profile_pid(), None);
+        assert!(!session.current_request(&req));
+        req.arrival = Some(unit);
+        assert!(session.current_request(&req));
+        session.arrivals.insert(
+            master,
+            crate::catalog::units::Unit::new(master, b"physical", 2),
+        );
+        assert!(!session.current_request(&req));
+    }
+}
+
+#[test]
 fn header_activates_existing_slot_once_and_rejects_changed_occupants() {
     use profiles::Switch;
     let active = Rc::new(std::cell::Cell::new(1));

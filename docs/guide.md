@@ -469,7 +469,7 @@ Use a different set of buttons in each program, even if your device has no free 
 
 On Linux, **Scan for games** checks Steam, Lutris and Faugus Launcher, including native and Flatpak installations. For Wine or Proton, select the game’s `.exe`. Matching requires a single identifiable game executable.
 
-**Wayland** · On Sway, Hyprland and niri, **While focused** can switch onboard profiles, audio and lighting. niri 26.04 reports focus without a fullscreen flag, so use focus rules instead of automatic fullscreen detection there. On GNOME Shell and KDE Plasma, enable the [optional focus helper](../integrations/wayland/README.md) for the same behavior. For a Naga V3 Pro, save each profile to a different mouse slot first. In **Linked Games**, choose the game’s full executable path and the saved slot under **Onboard profiles, audio and lighting**. Choose **While focused** and save. Switching to an unrelated window restores the previous slot unless you switched manually.
+**Wayland** · On Sway, Hyprland and niri, **While focused** can switch onboard profiles, audio and lighting. niri 26.04 reports focus without a fullscreen flag, so use focus rules instead of automatic fullscreen detection there. On GNOME Shell and KDE Plasma, enable the [optional focus helper](../integrations/wayland/README.md) for the same behavior. For KDE, export the helper, open **System Settings > KWin Scripts > Install from File** and select *UnSynapsed-Focus.kwinscript*. Enable **UnSynapsed Focus** and apply the change.
 
 UnSynapsed uses the compositor’s local connection to identify the focused process. If that connection is unavailable, the desktop reports no usable process ID, or you use another Wayland compositor, choose **While running** to switch on launch and restore on exit. A link for local input still needs a verified foreground window.
 
@@ -494,6 +494,14 @@ Other software mappings use standard input events. On Windows, macOS and X11, th
 On Linux, if `hid-razer` already exposes the M keys, UnSynapsed needs read access to the keyboard’s input event node. Otherwise, the optional [BlackWidow rule](../devices/72-unsynapsed-blackwidow.rules) grants access to the mode-control interface on full-size models. It does not grant access to keyboard events.
 
 **Onboard profiles, audio and lighting** have a separate timing option. **While focused** follows the active window. **While running** activates on launch and restores on exit. Existing links retain their timing. An onboard link selects a previously stored slot and restores the previous one unless you switch manually. Physical slot cycling still works with UnSynapsed closed on supported devices. Automatic app detection requires UnSynapsed to be running.
+
+**Link profiles already stored on the device**
+
+1. Connect the device over USB or its receiver. In **Linked Games**, add or edit the program and choose its executable.
+2. Under **Onboard profiles, audio and lighting**, select **Read onboard slots** next to the device. On a Naga V3 Pro, slot 1 is always called *Default*. If you only see one slot, save your other profiles to separate slots first.
+3. Choose a slot for the program. Leave **Local profiles** empty for the same device. Select **While focused** for Alt+Tab switching or **While running** for launch and exit, then save. You can assign different programs to different slots.
+
+Reading the list leaves the device unchanged. A link to an existing device slot can work on a fresh installation without a local copy. UnSynapsed checks the stored slot before switching. If you replace a profile, read the slots again and update the link.
 
 For a **Naga V3 Pro** over Bluetooth, save the onboard profiles over USB or the receiver first. Switch the mouse to Bluetooth and choose **Devices & Modules > Scan paired Bluetooth**. Linked Games uses your saved names and checks the slot numbers on the mouse. Bluetooth cannot verify the contents of a slot. If another computer changed them, check your links over USB before using them again.
 

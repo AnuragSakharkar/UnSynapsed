@@ -5,6 +5,7 @@ mod covers;
 mod gallery;
 mod lighting;
 mod scan;
+mod slots;
 use crate::{
     catalog::PRODUCTS,
     games::{Game, Monitor},
@@ -22,6 +23,10 @@ fn wayland_hint(ui: &mut Ui) {
             "On Wayland, choose While focused for Sway, Hyprland or niri. If the program can’t be identified, choose While running. GNOME and KDE need the optional UnSynapsed Focus helper for focus detection.",
         ),
     );
+    caption(
+        ui,
+        tr("Get the focus helper in Settings > Devices > Wayland."),
+    );
 }
 
 #[derive(Default)]
@@ -34,6 +39,7 @@ struct Draft {
     cover: covers::Draft,
     forget: bool,
     search: scan::Search,
+    slots: slots::Directory,
 }
 struct Held {
     pid: u16,
@@ -101,6 +107,15 @@ impl State {
         }
         self.active = crate::games::effective(games, &self.monitor.running, self.focus.as_deref());
     }
+    // An output-only focus link can be active on Wayland without a
+    // foreground input lease. Never use a display badge to authorize input.
+    fn in_focus(&self, name: &str, game: &Game) -> bool {
+        (game.while_focused && !game.removed && self.active.iter().any(|g| g == name))
+            || self
+                .focus
+                .as_deref()
+                .is_some_and(|path| game.matches_focus(name, path))
+    }
     pub(super) fn still_requested(&mut self, selection: &Selection) -> bool {
         if let Origin::Game(game) = &selection.origin
             && !self.active.contains(game)
@@ -117,6 +132,7 @@ impl State {
     pub(super) fn disconnected(&mut self, pid: u16) {
         // A replacement on the same route might reuse every slot number.
         self.held.retain(|_, h| h.pid != pid);
+        self.draft.slots.disconnected(pid);
     }
     pub(super) fn manual(&mut self, model: u16) {
         self.held.remove(&model);
@@ -275,26 +291,6 @@ impl App {
         v.sort_by_key(|s| (s.model, s.slot.id));
         v
     }
-    // A paired Naga exposes the same onboard slots, but only USB reports
-    // their names and identities. Keep those identities in the saved rule.
-    fn game_choices(&self) -> Vec<Selection> {
-        let mut choices = self.stored_choices();
-        if !self.online && self.hardware.connected.contains(&switching::NAGA_BLE) {
-            for (&id, name) in &self.library.onboard {
-                if let Some(slot) = self.library.mouse_slot(id) {
-                    choices.push(Selection {
-                        model: WIRED,
-                        pid: switching::NAGA_BLE,
-                        name: name.clone(),
-                        slot,
-                        from: None,
-                        origin: Origin::Manual,
-                    });
-                }
-            }
-        }
-        choices
-    }
     pub(super) fn poll_games(&mut self, ctx: &Context) {
         if self.closing || self.stopped {
             return;
@@ -340,33 +336,7 @@ impl App {
             }
             self.games.audio_game = playing;
         }
-        let games = self.game_links();
-        let choices = if self.games.held.is_empty()
-            && !self
-                .games
-                .active
-                .iter()
-                .any(|key| games.get(key).is_some_and(|g| !g.devices.is_empty()))
-        {
-            Vec::new()
-        } else {
-            self.game_choices()
-        };
-        let mut wanted = BTreeMap::new();
-        for game in &self.games.active {
-            if let Some(rule) = games.get(game) {
-                for item in &choices {
-                    if rule
-                        .devices
-                        .get(&item.model)
-                        .is_some_and(|k| k.matches(&item.slot))
-                    {
-                        wanted.insert(item.model, (game.clone(), item.clone()));
-                    }
-                }
-            }
-        }
-        for s in self.games.transitions(wanted, &choices) {
+        for s in self.next_game_slots() {
             self.request_switch(s);
         }
         self.linked_lighting(&self.games.active.clone());
@@ -467,6 +437,13 @@ impl App {
     }
     pub(super) fn game_dialog(&mut self, ctx: &Context) {
         let choices = self.game_choices();
+        let readers = self.slot_readers();
+        let busy = self.pending.is_some()
+            || self.stopped
+            || self.closing
+            || self.switching_busy()
+            || self.pair.busy();
+        let mut read_slots = None;
         let keyboard_profiles = self.linkable_keys(false);
         let mouse_profiles = self.linkable_keys(true);
         let sensitivities: Vec<_> = mouse_profiles
@@ -608,32 +585,7 @@ impl App {
                     if crate::foreground::LINUX_SESSION.wayland {
                         wayland_hint(ui);
                     }
-                    if !choices.is_empty() || !d.rule.devices.is_empty() {
-                        caption(ui, tr("Optional. Select an existing slot and restore the previous one afterward unless you switch manually."));
-                    }
-                    for model in choices.iter().map(|s| s.model).chain(d.rule.devices.keys().copied()).collect::<BTreeSet<_>>() {
-                        let selected = d.rule.devices.get(&model);
-                        let label = match selected {
-                            None => tr("None").into(),
-                            Some(key) => choices
-                                .iter()
-                                .find(|c| c.model == model && key.matches(&c.slot))
-                                .map_or_else(|| trf!("Slot {0} · Unavailable", key.id), |c| c.name.clone()),
-                        };
-                        ui.label(device_name(model));
-                        let mut pick = selected.cloned();
-                        ComboBox::from_id_salt(("game-profile", model)).width(320.0f32.min(ui.available_width())).truncate().selected_text(label).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut pick, None, tr("None"));
-                            for c in choices.iter().filter(|s| s.model == model) {
-                                ui.selectable_value(&mut pick, Some(c.slot.clone()), trf!("{0} · Slot {1}", c.name, c.slot.id));
-                            }
-                        });
-                        if let Some(k) = pick {
-                            d.rule.devices.insert(model, k);
-                        } else {
-                            d.rule.devices.remove(&model);
-                        }
-                    }
+                    read_slots = d.slots.show(ui, &mut d.rule, &choices, &readers, busy);
                     audio::linked(ui, &mut d.rule);
                     lighting::show(ui, &lighting, &mut d.rule);
                     self.studio.panel_status(ui);
@@ -730,6 +682,8 @@ impl App {
         } else if close || modal.should_close() {
             self.desk.games_open = false;
             self.games.draft = Draft::default();
+        } else if let Some(reader) = read_slots {
+            self.request_slots(reader);
         }
     }
     pub(super) fn linked_devices(&mut self, ui: &mut Ui) {
@@ -748,12 +702,7 @@ impl App {
                     {
                         pick = Some(Some(name.clone()));
                     }
-                    if self
-                        .games
-                        .focus
-                        .as_deref()
-                        .is_some_and(|path| rule.matches_focus(name, path))
-                    {
+                    if self.games.in_focus(name, rule) {
                         ui.colored_label(GREEN, tr("In focus"));
                     } else if self.games.monitor.running.contains(name) {
                         ui.colored_label(GREEN, tr("Running"));

@@ -166,6 +166,12 @@ impl Setup {
                         .selectable(true)
                         .wrap(),
                 );
+                caption(
+                    ui,
+                    tr(
+                        "On KDE, choose System Settings > KWin Scripts > Install from File. Open UnSynapsed-Focus.kwinscript, enable UnSynapsed Focus and apply. For GNOME, see README.md.",
+                    ),
+                );
             }
             Some(Err(())) => caption(
                 ui,
