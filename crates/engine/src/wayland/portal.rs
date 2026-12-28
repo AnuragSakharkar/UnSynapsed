@@ -28,3 +28,17 @@ pub(crate) fn missing(error: &Error) -> bool {
         if name.as_str() == "org.freedesktop.portal.Error.NotAllowed"
             && detail.trim().trim_end_matches('.').eq_ignore_ascii_case("An app ID is required"))
 }
+
+// org.freedesktop.portal.Request.Response reserves 1 for user cancellation.
+// A backend that cannot start a stream can return 2 even after approval.
+// https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html
+pub(crate) const FAILED: &str = "The desktop portal could not start this feature.";
+pub(crate) const TIMED_OUT: &str = "The desktop portal did not respond in time. Try again.";
+
+pub(crate) fn response(code: u32) -> Result<(), &'static str> {
+    match code {
+        0 => Ok(()),
+        1 => Err("Desktop permission denied or cancelled."),
+        _ => Err(FAILED),
+    }
+}

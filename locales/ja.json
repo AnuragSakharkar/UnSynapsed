@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "デスクトップからの応答がタイムアウトしました。",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "デスクトップアプリがデバイスを使用中です。確認を実行する前に UnSynapsed を終了してください。",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "「スリープ」のショートカットはデスクトップ環境で使用されています。選択を解除してもう一度お試しください。",
+  "The desktop portal could not start this feature.": "デスクトップポータルでこの機能を開始できませんでした。",
+  "The desktop portal did not respond in time. Try again.": "デスクトップポータルの応答がタイムアウトしました。もう一度お試しください。",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "デスクトップポータルが終了しました。再接続するにはショートカットをもう一度有効にしてください。",
   "The desktop rejected this refresh rate.": "デスクトップがこのリフレッシュレートを拒否しました。",
   "The desktop shortcuts changed. Review the key combinations.": "デスクトップのショートカットが変更されました。キーの組み合わせを確認してください。",

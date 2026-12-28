@@ -18,6 +18,7 @@ const SCREENCAST: &str = "org.freedesktop.portal.ScreenCast";
 const SESSION: &str = "org.freedesktop.portal.Session";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const DBUS: &str = "org.freedesktop.DBus";
+#[cfg(test)]
 const DENIED: &str = "Desktop permission denied or cancelled.";
 const DISCONNECTED: &str = "Desktop portal disconnected";
 
@@ -174,11 +175,8 @@ impl Handles {
         }
         self.request = None;
         let (status, fields): (u32, Fields) = msg.body().deserialize().map_err(|_| PORTAL)?;
-        match status {
-            0 => Ok(Some(fields)),
-            1 => Err(DENIED),
-            _ => Err(PORTAL),
-        }
+        crate::wayland::portal::response(status)?;
+        Ok(Some(fields))
     }
 
     fn into_close_calls(self) -> impl Iterator<Item = (&'static str, Path)> {
@@ -258,7 +256,7 @@ impl Portal {
             .add_arg(SERVICE)?
             .build();
         let owners = MessageStream::for_match_rule(changes, &bus, Some(8)).await?;
-        crate::wayland::identity::register(&bus).await;
+        crate::wayland::portal::register(&bus).await;
         let version_reply = bus
             .call_method(
                 Some(SERVICE),
@@ -321,8 +319,8 @@ impl Portal {
             )
             .await
             .map_err(|e| {
-                if crate::wayland::identity::missing(&e) {
-                    crate::wayland::identity::SETUP
+                if crate::wayland::portal::missing(&e) {
+                    crate::wayland::portal::SETUP
                 } else {
                     PORTAL
                 }
@@ -335,7 +333,7 @@ impl Portal {
                 .response(&self.owner, &mut self.owners, &mut self.stream),
         )
         .await
-        .map_err(|_| DENIED)?
+        .map_err(|_| crate::wayland::portal::TIMED_OUT)?
     }
 
     pub(super) async fn start_session(
@@ -724,7 +722,12 @@ mod tests {
 
     #[test]
     fn only_matching_responses_and_closures_end_the_interaction() -> Result<()> {
-        for (code, expected) in [(0u32, None), (1, Some(DENIED)), (2, Some(PORTAL))] {
+        for (code, expected) in [
+            (0u32, None),
+            (1, Some(DENIED)),
+            (2, Some(crate::wayland::portal::FAILED)),
+            (u32::MAX, Some(crate::wayland::portal::FAILED)),
+        ] {
             let mut handles = pending();
             let response = |path: &str| {
                 Message::signal(path, REQUEST, "Response")?.build(&(code, Fields::new()))

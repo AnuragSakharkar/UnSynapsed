@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "เดสก์ท็อปไม่ตอบสนองภายในเวลาที่กำหนด",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "แอปเดสก์ท็อปกำลังใช้อุปกรณ์อยู่ ออกจาก UnSynapsed ก่อนเริ่มตรวจสอบ",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "สภาพแวดล้อมเดสก์ท็อปใช้ปุ่มลัด “โหมดสลีป” อยู่ ยกเลิกการเลือกแล้วลองอีกครั้ง",
+  "The desktop portal could not start this feature.": "พอร์ทัลเดสก์ท็อปไม่สามารถเริ่มฟีเจอร์นี้ได้",
+  "The desktop portal did not respond in time. Try again.": "พอร์ทัลเดสก์ท็อปไม่ตอบสนองภายในเวลาที่กำหนด โปรดลองอีกครั้ง",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "พอร์ทัลเดสก์ท็อปปิดแล้ว เปิดใช้ปุ่มลัดอีกครั้งเพื่อเชื่อมต่อใหม่",
   "The desktop rejected this refresh rate.": "เดสก์ท็อปปฏิเสธอัตรารีเฟรชนี้",
   "The desktop shortcuts changed. Review the key combinations.": "ปุ่มลัดเดสก์ท็อปเปลี่ยนไป โปรดตรวจสอบชุดปุ่ม",

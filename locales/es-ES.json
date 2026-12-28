@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "El escritorio no ha respondido a tiempo.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "La aplicación de escritorio está usando el dispositivo. Sal de UnSynapsed antes de ejecutar la comprobación.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "El entorno de escritorio tiene reservado el atajo «Suspensión». Desmárcalo y vuelve a intentarlo.",
+  "The desktop portal could not start this feature.": "El portal del escritorio no ha podido iniciar esta función.",
+  "The desktop portal did not respond in time. Try again.": "El portal del escritorio no ha respondido a tiempo. Vuelve a intentarlo.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "El portal de escritorio se cerró. Activa de nuevo el atajo para volver a conectar.",
   "The desktop rejected this refresh rate.": "El escritorio ha rechazado esta frecuencia de actualización.",
   "The desktop shortcuts changed. Review the key combinations.": "Los atajos del escritorio han cambiado. Revisa las combinaciones de teclas.",

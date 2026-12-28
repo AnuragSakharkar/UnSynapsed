@@ -11,10 +11,9 @@ mod native;
 mod pointer;
 mod sensor;
 mod status;
-use crate::wayland::identity;
+use crate::wayland::portal as xdg;
 use anyhow::{Context as _, Result, bail, ensure};
 use futures_lite::{StreamExt, future};
-pub use identity::APP_ID;
 use keymap::Keymap;
 pub use sensor::Sensor;
 pub use status::{DesktopCheck, InputEvent, InputKind, NodeAccess};
@@ -22,6 +21,7 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
+pub use xdg::APP_ID;
 use zbus::{
     Connection, MatchRule, Message, MessageStream,
     message::Type,
@@ -526,9 +526,9 @@ pub(super) struct Listener {
 fn portal_error(prefix: &str, error: anyhow::Error) -> String {
     if error
         .downcast_ref::<zbus::Error>()
-        .is_some_and(identity::missing)
+        .is_some_and(xdg::missing)
     {
-        identity::SETUP.into()
+        xdg::SETUP.into()
     } else {
         format!("{prefix} {error:#}")
     }
@@ -917,7 +917,7 @@ impl Portal {
             .add_arg(SERVICE)?
             .build();
         let owners = MessageStream::for_match_rule(changes, &bus, Some(8)).await?;
-        identity::register(&bus).await;
+        xdg::register(&bus).await;
         let version = bus
             .call_method(
                 Some(SERVICE),
@@ -988,7 +988,7 @@ impl Portal {
                 && hdr.member().is_some_and(|m| m == "Response")
             {
                 let (result, values): (u32, Fields) = msg.body().deserialize()?;
-                ensure!(result == 0, "Desktop permission denied or cancelled.");
+                xdg::response(result).map_err(anyhow::Error::msg)?;
                 return Ok(values);
             }
         }
@@ -1011,7 +1011,9 @@ impl Portal {
             .await
             .with_context(|| format!("This desktop could not start {interface}.{method}"))?;
         let path = reply.body().deserialize::<Path>()?;
-        tokio::time::timeout(Duration::from_secs(120), self.response(path)).await?
+        tokio::time::timeout(Duration::from_secs(120), self.response(path))
+            .await
+            .map_err(|_| anyhow::anyhow!(xdg::TIMED_OUT))?
     }
     async fn create(&mut self, interface: &str, token: &str) -> Result<Path> {
         let options = Options::from([("session_handle_token", Value::from(token))]);

@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "Środowisko graficzne nie odpowiedziało na czas.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "Aplikacja komputerowa korzysta z urządzenia. Zamknij UnSynapsed przed sprawdzeniem.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "Środowisko graficzne zarezerwowało skrót „Uśpienie”. Usuń jego zaznaczenie i spróbuj ponownie.",
+  "The desktop portal could not start this feature.": "Portal pulpitu nie mógł uruchomić tej funkcji.",
+  "The desktop portal did not respond in time. Try again.": "Portal pulpitu nie odpowiedział na czas. Spróbuj ponownie.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "Portal środowiska graficznego zakończył działanie. Włącz skrót ponownie, aby przywrócić połączenie.",
   "The desktop rejected this refresh rate.": "Środowisko graficzne odrzuciło tę częstotliwość odświeżania.",
   "The desktop shortcuts changed. Review the key combinations.": "Skróty środowiska graficznego się zmieniły. Sprawdź kombinacje klawiszy.",

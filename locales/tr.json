@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "Masaüstü zamanında yanıt vermedi.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "Masaüstü uygulaması cihazı kullanıyor. Denetimi çalıştırmadan önce UnSynapsed’den çıkın.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "“Uyku” kısayolu masaüstü ortamına ayrılmış. İşaretini kaldırıp tekrar deneyin.",
+  "The desktop portal could not start this feature.": "Masaüstü portalı bu özelliği başlatamadı.",
+  "The desktop portal did not respond in time. Try again.": "Masaüstü portalı zamanında yanıt vermedi. Tekrar deneyin.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "Masaüstü portalı kapandı. Yeniden bağlanmak için kısayolu tekrar etkinleştirin.",
   "The desktop rejected this refresh rate.": "Masaüstü bu yenileme hızını reddetti.",
   "The desktop shortcuts changed. Review the key combinations.": "Masaüstü kısayolları değişti. Tuş kombinasyonlarını gözden geçirin.",

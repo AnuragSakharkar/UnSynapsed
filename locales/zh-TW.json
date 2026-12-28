@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "桌面環境未及時回應。",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "桌面應用程式正在使用此裝置。請先結束 UnSynapsed 再執行檢查。",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "桌面環境已占用「睡眠」快速鍵。請取消勾選後再試一次。",
+  "The desktop portal could not start this feature.": "桌面入口網站無法啟動此功能。",
+  "The desktop portal did not respond in time. Try again.": "桌面入口網站未能及時回應。請再試一次。",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "桌面入口網站已結束運作。請重新啟用快速鍵以重新連線。",
   "The desktop rejected this refresh rate.": "桌面環境拒絕了此更新率。",
   "The desktop shortcuts changed. Review the key combinations.": "桌面快速鍵已變更。請檢查按鍵組合。",

@@ -79,7 +79,7 @@ impl DesktopCheck {
         let Ok(bus) = Connection::session().await else {
             return;
         };
-        self.registered = crate::wayland::identity::register(&bus).await;
+        self.registered = crate::wayland::portal::register(&bus).await;
         (self.shortcuts, self.remote, self.screen, self.clipboard) = tokio::join!(
             version(&bus, GLOBAL),
             version(&bus, REMOTE),

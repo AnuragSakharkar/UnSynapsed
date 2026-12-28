@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "O ambiente gráfico não respondeu a tempo.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "O aplicativo de desktop está usando o dispositivo. Saia do UnSynapsed antes de executar essa verificação.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "O atalho “Suspensão” está reservado para o ambiente de área de trabalho. Desmarque-o e tente novamente.",
+  "The desktop portal could not start this feature.": "O portal da área de trabalho não conseguiu iniciar este recurso.",
+  "The desktop portal did not respond in time. Try again.": "O portal da área de trabalho não respondeu a tempo. Tente novamente.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "O portal da área de trabalho foi encerrado. Reative o atalho para reconectar.",
   "The desktop rejected this refresh rate.": "O ambiente gráfico recusou esta taxa de atualização.",
   "The desktop shortcuts changed. Review the key combinations.": "Os atalhos da área de trabalho mudaram. Revise as combinações de teclas.",

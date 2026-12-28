@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "Le bureau n’a pas répondu à temps.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "L’application de bureau utilise l’appareil. Quittez UnSynapsed avant de lancer cette vérification.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "L’environnement de bureau réserve le raccourci « Veille ». Décochez-le et réessayez.",
+  "The desktop portal could not start this feature.": "Le portail du bureau n’a pas pu lancer cette fonctionnalité.",
+  "The desktop portal did not respond in time. Try again.": "Le portail du bureau n’a pas répondu à temps. Réessayez.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "Le portail du bureau s’est arrêté. Réactivez le raccourci pour vous reconnecter.",
   "The desktop rejected this refresh rate.": "Le bureau a refusé cette fréquence de rafraîchissement.",
   "The desktop shortcuts changed. Review the key combinations.": "Les raccourcis du bureau ont changé. Vérifiez les combinaisons de touches.",

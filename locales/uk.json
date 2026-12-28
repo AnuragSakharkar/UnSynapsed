@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "Середовище стільниці не відповіло вчасно.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "Комп’ютерна програма використовує пристрій. Закрийте UnSynapsed перед перевіркою.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "Середовище стільниці зарезервувало сполучення клавіш «Режим сну». Зніміть позначку й повторіть спробу.",
+  "The desktop portal could not start this feature.": "Порталу стільниці не вдалося запустити цю функцію.",
+  "The desktop portal did not respond in time. Try again.": "Портал стільниці не відповів вчасно. Спробуйте ще раз.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "Портал стільниці завершив роботу. Увімкніть сполучення клавіш знову, щоб відновити з’єднання.",
   "The desktop rejected this refresh rate.": "Середовище стільниці відхилило цю частоту оновлення.",
   "The desktop shortcuts changed. Review the key combinations.": "Гарячі клавіші стільниці змінилися. Перевірте сполучення клавіш.",

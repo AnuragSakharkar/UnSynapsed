@@ -1615,6 +1615,8 @@ mod tests {
                 "Wayland Ambient needs an unlocked, active desktop session with logind.",
                 "Wayland Ambient requires PipeWire 0.3.50 or later.",
                 "Desktop permission denied or cancelled.",
+                "The desktop portal could not start this feature.",
+                "The desktop portal did not respond in time. Try again.",
                 "The desktop closed the session.",
                 "Desktop portal disconnected",
                 "Could not read the selected screen region.",

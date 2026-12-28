@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "Среда рабочего стола не ответила вовремя.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "Устройство занято настольным приложением. Закройте UnSynapsed перед проверкой.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "Сочетание клавиш «Спящий режим» занято окружением рабочего стола. Снимите флажок и повторите попытку.",
+  "The desktop portal could not start this feature.": "Порталу рабочего стола не удалось запустить эту функцию.",
+  "The desktop portal did not respond in time. Try again.": "Портал рабочего стола не ответил вовремя. Повторите попытку.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "Портал рабочего стола завершил работу. Включите сочетание клавиш заново, чтобы восстановить подключение.",
   "The desktop rejected this refresh rate.": "Среда рабочего стола отклонила эту частоту обновления.",
   "The desktop shortcuts changed. Review the key combinations.": "Горячие клавиши рабочего стола изменились. Проверьте сочетания клавиш.",

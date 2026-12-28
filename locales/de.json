@@ -8523,6 +8523,8 @@
   "The desktop did not respond in time.": "Die Desktop-Umgebung hat nicht rechtzeitig geantwortet.",
   "The desktop is using the device. Exit UnSynapsed before running this check.": "Die Desktop-App verwendet das Gerät. Beenden Sie UnSynapsed vor dieser Prüfung.",
   "The desktop owns the Sleep shortcut. Deselect it and try again.": "Die Tastenkombination für „Ruhemodus“ ist für die Desktop-Umgebung reserviert. Heben Sie die Auswahl auf und versuchen Sie es erneut.",
+  "The desktop portal could not start this feature.": "Das Desktop-Portal konnte diese Funktion nicht starten.",
+  "The desktop portal did not respond in time. Try again.": "Das Desktop-Portal hat nicht rechtzeitig geantwortet. Versuchen Sie es erneut.",
   "The desktop portal exited. Enable the shortcut again to reconnect.": "Das Desktop-Portal wurde beendet. Aktivieren Sie die Tastenkombination erneut, um die Verbindung wiederherzustellen.",
   "The desktop rejected this refresh rate.": "Die Desktop-Umgebung hat diese Bildwiederholfrequenz abgelehnt.",
   "The desktop shortcuts changed. Review the key combinations.": "Die Desktop-Kurzbefehle haben sich geändert. Prüfen Sie die Tastenkombinationen.",
