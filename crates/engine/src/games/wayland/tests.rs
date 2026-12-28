@@ -4,9 +4,46 @@ use crate::{
     model::{Slot, WIRED},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
     net::UnixListener,
 };
+
+#[tokio::test(flavor = "current_thread")]
+async fn first_input_refreshes_the_idle_socket_without_skipping_a_focus_event() -> Result<()> {
+    let mut demand = Demand::default();
+    let (input, mut peer) = UnixStream::pair()?;
+    let mut events = tokio::io::BufReader::new(input);
+    demand.request_input(Instant::now());
+    let req = &demand.requests;
+    timeout(INPUT_REFRESH, req.login.notified()).await?;
+    assert!(
+        !timeout(
+            INPUT_REFRESH,
+            Desktop::Hyprland.wait_for_focus(&mut events, REFRESH, None, &req.sample)
+        )
+        .await??
+    );
+    // Input polls keep the subscription alive without waking it each time.
+    demand.request_input(Instant::now());
+    let req = &demand.requests;
+    assert!(
+        timeout(Duration::from_millis(5), req.sample.notified())
+            .await
+            .is_err()
+    );
+
+    // An unlock and a buffered focus change both request a refresh. We
+    // still need to revoke the prior token before taking the next sample.
+    peer.write_all(b"activewindowv2>>1234\n").await?;
+    assert!(!events.fill_buf().await?.is_empty());
+    req.sample.notify_one();
+    assert!(
+        Desktop::Hyprland
+            .wait_for_focus(&mut events, REFRESH, None, &req.sample)
+            .await?
+    );
+    Ok(())
+}
 
 #[test]
 fn only_unambiguous_session_sockets_are_candidates() {

@@ -172,19 +172,19 @@ impl Desktop {
         events: &mut Events,
         refresh: Duration,
         active: Option<View>,
+        sample: &Notify,
     ) -> Result<bool> {
         let until = Instant::now() + refresh;
         while Instant::now() < until {
             // An idle stream is fine. Do not reuse a target after a partial event.
-            let Ok(available) = timeout(
-                until.saturating_duration_since(Instant::now()),
-                events.fill_buf(),
-            )
-            .await
-            else {
-                break;
-            };
-            ensure!(!available?.is_empty());
+            // fill_buf is cancellation-safe. Always finish reading the
+            // frame once it starts, including a change back to the same app.
+            tokio::select! {
+                biased;
+                available = events.fill_buf() => ensure!(!available?.is_empty()),
+                _ = sample.notified() => break,
+                _ = tokio::time::sleep_until(until.into()) => break,
+            }
             if timeout(REQUEST_TIMEOUT, self.next_event(events, active)).await?? {
                 return Ok(true);
             }

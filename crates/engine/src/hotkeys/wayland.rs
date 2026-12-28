@@ -1258,6 +1258,12 @@ async fn listen(keys: &Routes, events: &Events, state: &Arc<State>) -> Result<()
         !bound.is_empty(),
         "Approve the requested shortcuts unchanged in the desktop shortcut prompt."
     );
+    // Request focus tracking as soon as the desktop accepts a windowed
+    // shortcut. A playback prompt can be the last window change before the
+    // first press. Never look up a replacement target after that press.
+    if bound.iter().any(|k| keys[k].windowed()) && crate::games::wayland::available() {
+        crate::foreground::shortcut_window();
+    }
     let needs = Needs::routes(keys, &bound);
     portal.review = Some(Review {
         session,

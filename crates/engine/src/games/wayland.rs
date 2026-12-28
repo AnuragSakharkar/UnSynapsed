@@ -15,7 +15,11 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{net::UnixStream, sync::watch, time::timeout};
+use tokio::{
+    net::UnixStream,
+    sync::{Notify, watch},
+    time::timeout,
+};
 mod foreign;
 mod geometry;
 mod hypr;
@@ -46,14 +50,30 @@ struct Sample {
     window: Window,
     pointer: Option<crate::pointer::Geometry>,
 }
+#[derive(Default)]
+struct Requests {
+    login: Notify,
+    sample: Notify,
+}
 #[derive(Clone, Default)]
 struct Demand {
+    requests: Arc<Requests>,
     last: Option<Instant>,
     input: Option<Instant>,
     pointer: Option<(u64, Instant)>,
     wake: Wake,
 }
 impl Demand {
+    fn request_input(&mut self, now: Instant) {
+        // A settings check may have started an output-only observer. Do
+        // not wait for the idle refresh (up to 3 s), or poll faster just
+        // because a shortcut is held. A new sample must still pass login.
+        if !self.wants_input() {
+            self.requests.login.notify_one();
+            self.requests.sample.notify_one();
+        }
+        self.input = Some(now);
+    }
     fn wants_input(&self) -> bool {
         self.input.is_some_and(|t| t.elapsed() < LIFETIME)
     }
@@ -133,7 +153,7 @@ impl Focus {
             let mut demand = self.demand.lock().ok()?;
             demand.last = Some(now);
             if input {
-                demand.input = Some(now);
+                demand.request_input(now);
             }
             if let Some(wake) = wake {
                 demand.wake = wake.clone();
@@ -170,6 +190,7 @@ impl Focus {
 }
 
 struct Publisher {
+    requests: Arc<Requests>,
     tx: watch::Sender<Sample>,
     demand: Arc<Mutex<Demand>>,
     unlocked: std::sync::atomic::AtomicBool,
@@ -235,14 +256,18 @@ impl Publisher {
 
     async fn login(&self) {
         loop {
-            if self.input()
-                && let Ok(Ok(Some(stop))) = timeout(
-                    Duration::from_secs(5),
-                    crate::screencast::login_monitor(false, false),
-                )
-                .await
+            if !self.input() {
+                self.requests.login.notified().await;
+                continue;
+            }
+            if let Ok(Ok(Some(stop))) = timeout(
+                Duration::from_secs(5),
+                crate::screencast::login_monitor(false, false),
+            )
+            .await
             {
                 self.unlocked.store(true, Ordering::Release);
+                self.requests.sample.notify_one();
                 stop.await;
                 self.unlocked.store(false, Ordering::Release);
                 self.revoke();
@@ -283,11 +308,13 @@ impl Backend {
         fullscreen.then_some(Self::Fullscreen(display))
     }
     fn watch(self, demand: Arc<Mutex<Demand>>) -> Option<watch::Receiver<Sample>> {
+        let requests = demand.lock().ok()?.requests.clone();
         let (tx, rx) = watch::channel(Sample::default());
         std::thread::Builder::new()
             .name("Wayland focus".into())
             .spawn(move || {
                 let source = Publisher {
+                    requests,
                     tx,
                     demand,
                     unlocked: false.into(),
@@ -413,7 +440,7 @@ impl Endpoint {
             };
             if self
                 .desktop
-                .wait_for_focus(&mut events, refresh, view)
+                .wait_for_focus(&mut events, refresh, view, &source.requests.sample)
                 .await?
             {
                 // A focus change can be followed immediately by a return
